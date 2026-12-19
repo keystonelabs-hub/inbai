@@ -25,4 +25,4 @@ A contributor who has landed several accepted changes, reviewed other people's w
 
 ## Conduct reports
 
-Report conduct concerns through a [private security advisory](https://github.com/Impakta-io/inbai/security/advisories/new) or by contacting a maintainer directly. Reports are handled under the [code of conduct](CODE_OF_CONDUCT.md).
+Report conduct concerns through a [private security advisory](https://github.com/keystonelabs-hub/inbai/security/advisories/new) or by contacting a maintainer directly. Reports are handled under the [code of conduct](CODE_OF_CONDUCT.md).

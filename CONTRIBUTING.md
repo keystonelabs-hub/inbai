@@ -8,7 +8,7 @@ AI assistance is optional. It is never required. Work done with AI and work done
 
 ## Ways to contribute
 
-- [Report a bug](https://github.com/Impakta-io/inbai/issues/new?template=bug.yml) or [suggest a feature](https://github.com/Impakta-io/inbai/issues/new?template=feature.yml).
+- [Report a bug](https://github.com/keystonelabs-hub/inbai/issues/new?template=bug.yml) or [suggest a feature](https://github.com/keystonelabs-hub/inbai/issues/new?template=feature.yml).
 - [Propose a design change](docs/contributing/proposals.md) before a large pull request.
 - Improve the docs. Outlines marked `Status: planned` describe work that is not built yet.
 - Add a mail backend, an agent-framework example, or a deployment recipe once those areas exist. The boundary is in [mail backends](docs/contributing/mail-backends.md).
