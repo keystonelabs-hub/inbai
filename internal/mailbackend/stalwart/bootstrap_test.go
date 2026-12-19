@@ -56,6 +56,14 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 			writeMethod(w, name, "tc", map[string]any{"created": map[string]any{
 				"sender": map[string]any{"id": "t1"}, "ip": map[string]any{"id": "t2"},
 			}})
+		case "x:Tracer/query":
+			writeMethod(w, name, "l", map[string]any{"ids": []string{}})
+		case "x:Tracer/set":
+			want := `{"create":{"stdout":{"@type":"Stdout","ansi":false,"enable":true,"level":"info"}}}`
+			if got, _ := json.Marshal(args); string(got) != want {
+				t.Errorf("tracer set %s, want %s", got, want)
+			}
+			writeMethod(w, name, "lc", map[string]any{"created": map[string]any{"stdout": map[string]any{"id": "l1"}}})
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Role/set":
@@ -128,6 +136,8 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 		"x:MtaStageData/set",
 		"x:MtaInboundThrottle/query",
 		"x:MtaInboundThrottle/set",
+		"x:Tracer/query",
+		"x:Tracer/set",
 		"x:Role/query",
 		"x:Role/set",
 		"x:Role/query",
@@ -192,6 +202,8 @@ func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
 			answerThrottles(w, name, currentThrottles())
+		case "x:Tracer/query", "x:Tracer/get":
+			answerTracers(w, name, currentTracers())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role", "service-role"}})
 		case "x:Role/get":
@@ -235,7 +247,7 @@ func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
 		t.Fatalf("result %+v", result)
 	}
 	for _, method := range methods {
-		if method == "x:Role/set" || method == "x:ApiKey/set" {
+		if method == "x:Role/set" || method == "x:ApiKey/set" || method == "x:Tracer/set" {
 			t.Fatalf("created new objects: %v", methods)
 		}
 	}
@@ -287,6 +299,8 @@ func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
 			answerThrottles(w, name, currentThrottles())
+		case "x:Tracer/query", "x:Tracer/get":
+			answerTracers(w, name, currentTracers())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role", "service-role", "operator-role"}})
 		case "x:Role/get":
@@ -374,6 +388,8 @@ func TestBootstrapGrantsTheLimitPermissionsOnARerun(t *testing.T) {
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
 			answerThrottles(w, name, currentThrottles())
+		case "x:Tracer/query", "x:Tracer/get":
+			answerTracers(w, name, currentTracers())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role", "service-role", "operator-role"}})
 		case "x:Role/get":
@@ -434,6 +450,8 @@ func TestBootstrapReportsARefusedRoleUpdate(t *testing.T) {
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
 			answerThrottles(w, name, currentThrottles())
+		case "x:Tracer/query", "x:Tracer/get":
+			answerTracers(w, name, currentTracers())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role"}})
 		case "x:Role/get":
@@ -472,6 +490,8 @@ func TestBootstrapResetsAnExistingOperatorPassword(t *testing.T) {
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
 			answerThrottles(w, name, currentThrottles())
+		case "x:Tracer/query", "x:Tracer/get":
+			answerTracers(w, name, currentTracers())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"r"}})
 		case "x:Role/get":
@@ -752,6 +772,140 @@ func TestBootstrapStopsWhenTheThrottleUpdateIsRefused(t *testing.T) {
 	err := exemptSignedInFromSenderThrottle(context.Background(), &Client{BaseURL: srv.URL})
 	if err == nil || !strings.Contains(err.Error(), "invalidProperties") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// fileTracer is the file log Stalwart adds at its first start outside
+// recovery mode when no log target is stored.
+func fileTracer() map[string]any {
+	return map[string]any{"id": "file-l", "@type": "Log", "enable": true, "level": "info",
+		"path": "/var/log/stalwart", "prefix": "stalwart.log", "rotate": "daily"}
+}
+
+// currentTracers is the list after Bootstrap created the stdout log, so a
+// rerun sends no create.
+func currentTracers() []map[string]any {
+	return []map[string]any{{"id": "stdout-l", "@type": "Stdout", "enable": true, "level": "info", "ansi": false}}
+}
+
+func answerTracers(w http.ResponseWriter, name string, list []map[string]any) {
+	if name == "x:Tracer/query" {
+		ids := []string{}
+		for _, one := range list {
+			ids = append(ids, one["id"].(string))
+		}
+		writeMethod(w, name, "l", map[string]any{"ids": ids})
+		return
+	}
+	writeMethod(w, name, "lg", map[string]any{"list": list})
+}
+
+// tracerServer answers the tracer calls from list and records each set. A
+// created tracer joins the list, so a rerun finds it.
+func tracerServer(t *testing.T, list []map[string]any, sets *[]map[string]any) *httptest.Server {
+	t.Helper()
+	list = append([]map[string]any{}, list...)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, args := oneCall(t, r.Body)
+		switch name {
+		case "x:Tracer/query", "x:Tracer/get":
+			answerTracers(w, name, list)
+		case "x:Tracer/set":
+			*sets = append(*sets, args)
+			created := map[string]any{"id": "l1"}
+			for key, value := range args["create"].(map[string]any)["stdout"].(map[string]any) {
+				created[key] = value
+			}
+			list = append(list, created)
+			writeMethod(w, name, "lc", map[string]any{"created": map[string]any{"stdout": map[string]any{"id": "l1"}}})
+		default:
+			t.Errorf("unexpected method %s", name)
+		}
+	}))
+}
+
+func TestBootstrapCreatesTheStdoutLog(t *testing.T) {
+	for name, list := range map[string][]map[string]any{
+		"no log target": nil,
+		"file log only": {fileTracer()},
+	} {
+		var sets []map[string]any
+		srv := tracerServer(t, list, &sets)
+		// The second run is a rerun of init: it finds the one it made.
+		for range 2 {
+			if err := ensureStdoutLog(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		srv.Close()
+		if len(sets) != 1 {
+			t.Errorf("%s: tracer sets %v, want one create", name, sets)
+			continue
+		}
+		got, _ := json.Marshal(sets[0])
+		want := `{"create":{"stdout":{"@type":"Stdout","ansi":false,"enable":true,"level":"info"}}}`
+		if string(got) != want {
+			t.Errorf("%s: tracer set %s, want %s", name, got, want)
+		}
+	}
+}
+
+func TestBootstrapLeavesAStdoutLogAlone(t *testing.T) {
+	debug := currentTracers()
+	debug[0]["level"] = "debug"
+	disabled := currentTracers()
+	disabled[0]["enable"] = false
+	for name, list := range map[string][]map[string]any{
+		"rerun":         currentTracers(),
+		"other level":   debug,
+		"disabled":      disabled,
+		"with file log": append([]map[string]any{fileTracer()}, currentTracers()...),
+	} {
+		var sets []map[string]any
+		srv := tracerServer(t, list, &sets)
+		if err := ensureStdoutLog(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		srv.Close()
+		if len(sets) != 0 {
+			t.Errorf("%s: tracer sets %v, want none", name, sets)
+		}
+	}
+}
+
+func TestBootstrapStopsWhenTheStdoutLogIsRefused(t *testing.T) {
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, _ := oneCall(t, r.Body)
+		methods = append(methods, name)
+		switch name {
+		case "x:Domain/set":
+			writeMethod(w, name, "d", map[string]any{"created": map[string]any{"d1": map[string]any{"id": "dom"}}})
+		case "x:SystemSettings/set":
+			writeMethod(w, name, "s", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaStageData/set":
+			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, currentThrottles())
+		case "x:Tracer/query":
+			writeMethod(w, name, "l", map[string]any{"ids": []string{}})
+		case "x:Tracer/set":
+			writeMethod(w, name, "lc", map[string]any{"notCreated": map[string]any{
+				"stdout": map[string]any{"type": "invalidProperties", "description": "level"},
+			}})
+		default:
+			t.Errorf("went on to %s after the log target was refused", name)
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	_, err := Bootstrap(context.Background(), &Client{BaseURL: srv.URL, User: "admin", Password: "pw"}, Input{
+		Domain:           "example.com",
+		OperatorPassword: "operator-secret",
+	})
+	if err == nil || !strings.Contains(err.Error(), "mail server log") || !strings.Contains(err.Error(), "invalidProperties") {
+		t.Fatalf("err = %v, methods %v", err, methods)
 	}
 }
 

@@ -149,6 +149,9 @@ func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 	if err := exemptSignedInFromSenderThrottle(ctx, client); err != nil {
 		return Result{}, err
 	}
+	if err := ensureStdoutLog(ctx, client); err != nil {
+		return Result{}, fmt.Errorf("mail server log: %w", err)
+	}
 	inboxRole, err := ensureRole(ctx, client, "inbox", inboxRoleDescription, permSet(inboxPermissions))
 	if err != nil {
 		return Result{}, err
@@ -307,6 +310,56 @@ func createDefaultThrottles(ctx context.Context, client *Client) error {
 		}
 	}
 	return nil
+}
+
+// stdoutLog is the log target Bootstrap creates: Stalwart writes info lines to
+// the container log, which docker compose logs reads.
+var stdoutLog = map[string]any{"@type": "Stdout", "enable": true, "level": "info", "ansi": false}
+
+// ensureStdoutLog makes Stalwart write its log to standard output. Without a
+// stored log target Stalwart only adds a file log, and the image has no
+// folder for it, so the container log stays empty. Any stdout target that
+// exists is left alone, whatever its level or state, so an operator's choice
+// stays and a rerun sends nothing. Stalwart reads log targets when it starts
+// outside recovery mode.
+func ensureStdoutLog(ctx context.Context, client *Client) error {
+	raw, err := client.invoke(ctx, "l", "x:Tracer/query", map[string]any{})
+	if err != nil {
+		return err
+	}
+	var query struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.Unmarshal(raw, &query); err != nil {
+		return err
+	}
+	if len(query.IDs) > 0 {
+		got, err := client.invoke(ctx, "lg", "x:Tracer/get", map[string]any{"ids": query.IDs})
+		if err != nil {
+			return err
+		}
+		var list struct {
+			List []struct {
+				Type string `json:"@type"`
+			} `json:"list"`
+		}
+		if err := json.Unmarshal(got, &list); err != nil {
+			return err
+		}
+		for _, tracer := range list.List {
+			if tracer.Type == "Stdout" {
+				return nil
+			}
+		}
+	}
+	raw, err = client.invoke(ctx, "lc", "x:Tracer/set", map[string]any{
+		"create": map[string]any{"stdout": stdoutLog},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = createdOnly(raw, "stdout")
+	return err
 }
 
 // senderToRecipient reports whether key is exactly sender domain and recipient.

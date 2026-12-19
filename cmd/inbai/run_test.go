@@ -62,6 +62,10 @@ func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 			writeInit(w, name, "tc", map[string]any{"created": map[string]any{
 				"sender": map[string]any{"id": "t1"}, "ip": map[string]any{"id": "t2"},
 			}})
+		case "x:Tracer/query":
+			writeInit(w, name, "l", map[string]any{"ids": []string{}})
+		case "x:Tracer/set":
+			writeInit(w, name, "lc", map[string]any{"created": map[string]any{"stdout": map[string]any{"id": "l1"}}})
 		case "x:Role/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Role/set":

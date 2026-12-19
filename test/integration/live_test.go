@@ -65,15 +65,31 @@ func TestOneInboxOnStalwart(t *testing.T) {
 		"--config", cfg,
 	}
 	must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...)
+	recoveryAdmin := stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}
+	oneStdoutLog(t, recoveryAdmin)
 
 	// An install from before the limit permissions: Stalwart refuses calls at
 	// the same moment until init runs again, and it needs no restart for that.
 	initAgainLiftsTheLimit(t, cfg, password, func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) })
+	oneStdoutLog(t, recoveryAdmin)
 
 	env[1] = "STALWART_RECOVERY_MODE=0"
 	must(t, compose, env, "docker", "compose", "-p", "inbai-live", "up", "-d", "--force-recreate", "stalwart")
 	waitURL(t, "https://127.0.0.1:8443/jmap/", true)
 	waitURL(t, "http://127.0.0.1:8787/healthz", false)
+
+	// Stalwart reads its stored log targets when it starts outside recovery
+	// mode, so the new container writes the stdout log init created.
+	logDeadline := time.Now().Add(30 * time.Second)
+	for strings.TrimSpace(stalwartLog(t, compose, env)) == "" {
+		if time.Now().After(logDeadline) {
+			t.Fatal("the stalwart container wrote no log lines after it started in normal mode")
+		}
+		time.Sleep(time.Second)
+	}
+	if testing.Verbose() {
+		defer func() { t.Logf("stalwart log, last 200 lines:\n%s", lastLines(stalwartLog(t, compose, env), 200)) }()
+	}
 
 	// The service key the running inbaid uses gets no limit refusal.
 	noLimitForTheServiceKey(t, stalwartCall{base: "https://127.0.0.1:8443", apiKey: serviceKey(t, cfg)})
@@ -122,6 +138,11 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	got := must(t, root, cli, filepath.Join(bin, "inbai"), "message", "get", "--config", cfg, "--json", "alice@inbai.test", id)
 	if !strings.Contains(got, "hello from inbai") {
 		t.Fatalf("message %s", got)
+	}
+	// The log notes the message Stalwart queued. Event names stand in
+	// parentheses, such as (queue.authenticated-message-queued).
+	if mailLog := stalwartLog(t, compose, env); !strings.Contains(mailLog, "(queue.") {
+		t.Fatalf("the stalwart log has no line about a queued message:\n%s", lastLines(mailLog, 40))
 	}
 
 	// Bulk generate 10 addresses against live Stalwart.
@@ -724,6 +745,55 @@ func (c stalwartCall) sendAtOnce(n int) atOnce {
 	close(start)
 	wg.Wait()
 	return result
+}
+
+// oneStdoutLog expects exactly one stored stdout log target, at level info.
+func oneStdoutLog(t *testing.T, admin stalwartCall) {
+	t.Helper()
+	query := admin.methods(t, []any{"x:Tracer/query", map[string]any{}, "q"})
+	var ids struct {
+		IDs []string `json:"ids"`
+	}
+	_ = json.Unmarshal(query[0], &ids)
+	got := admin.methods(t, []any{"x:Tracer/get", map[string]any{"ids": ids.IDs}, "g"})
+	var list struct {
+		List []struct {
+			Type   string `json:"@type"`
+			Level  string `json:"level"`
+			Enable bool   `json:"enable"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(got[0], &list); err != nil {
+		t.Fatalf("tracers %s: %v", got[0], err)
+	}
+	t.Logf("stored log targets: %+v", list.List)
+	stdout := 0
+	for _, tracer := range list.List {
+		if tracer.Type != "Stdout" {
+			continue
+		}
+		stdout++
+		if tracer.Level != "info" || !tracer.Enable {
+			t.Fatalf("stdout log target %+v, want enabled at level info", tracer)
+		}
+	}
+	if stdout != 1 {
+		t.Fatalf("%d stdout log targets, want 1: %s", stdout, got[0])
+	}
+}
+
+// stalwartLog is the stalwart container's log in the test's own project.
+func stalwartLog(t *testing.T, compose string, env []string) string {
+	t.Helper()
+	return must(t, compose, env, "docker", "compose", "-p", "inbai-live", "logs", "--no-color", "--no-log-prefix", "stalwart")
+}
+
+func lastLines(text string, n int) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // serviceKey is the Stalwart API key the test's own init wrote to its config file.

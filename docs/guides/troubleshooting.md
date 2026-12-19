@@ -1,4 +1,4 @@
-Status: current — `inbai doctor` reports DNS, reverse DNS, port 25, TLS, blocklists, and whether agent registration is on. `inbaid` writes one JSON line per request. Common relay, init, and startup errors are covered below.
+Status: current — `inbai doctor` reports DNS, reverse DNS, port 25, TLS, blocklists, and whether agent registration is on. `inbaid` writes one JSON line per request, and Stalwart writes its log to the container log. Common relay, init, and startup errors are covered below.
 
 # Troubleshooting
 
@@ -46,6 +46,20 @@ When a proxy on another machine or in a container sits in front of `inbaid`, as 
 The path has no query string. Headers and bodies are not written, so a token in `Authorization` does not appear.
 
 The response header `X-Request-Id` is the same value. Send that header when you want to choose the ID. Use letters, digits, `.`, `_`, and `-`, up to 64 characters. Quote `requestId` when you report a failed call.
+
+## Read the mail server's log
+
+Stalwart writes its log to the container log, at level `info`. `inbai init` sets this up; on an install from before, run `inbai init` again with the same domain and flags. For a stack that `inbai init` started:
+
+```sh
+docker compose -f "<config-dir>/stack/compose.yaml" logs stalwart
+```
+
+For the stack in [deploy/compose](../../deploy/compose/README.md), run `docker compose logs stalwart` in that folder, in the shell where its variables are exported. Add `--since 1h` to read the last hour only, or `--follow` to keep reading. Docker keeps at most five files of 10 MB each.
+
+Each line has a time, a level, a short text, and the event name in parentheses. A message Stalwart takes in has lines for the SMTP `MAIL FROM` and `RCPT TO` commands, one when it is queued, and one when it is stored in an inbox. A refused message has a line that says why, such as a recipient that does not exist.
+
+The lines hold mail addresses and IP addresses, so the log holds personal data.
 
 ## Relay authentication failures
 
@@ -187,6 +201,8 @@ outbound port 25 looks blocked over IPv4. Mail to other servers will not be deli
 
 Inbound mail still arrives. To send, ask your provider to open outbound port 25, or send through a relay with `inbai domain relay`. See [If outbound port 25 is blocked](public-host.md#if-outbound-port-25-is-blocked) and [Outbound mail](domain-setup.md#outbound-mail).
 
+To see what Stalwart did with a message, read the [mail server's log](#read-the-mail-servers-log).
+
 ## Init was interrupted
 
 Docker-mode `inbai init` starts Stalwart in recovery mode, with a one-time admin password, to set up the domain. It then recreates the container in normal mode.
@@ -226,6 +242,8 @@ A send is `502` with `mail server refused the request: notQueued:` when Stalwart
 | --- | --- | --- |
 | `452 4.4.5 Rate limit exceeded, try again later.` | Stalwart allows 25 messages per clock hour per sender domain and recipient address. An install set up before this fix counts sends through inbAI too. | Run `inbai init` again with the same domain and flags. The limit then applies only to mail from the internet. |
 | `550 5.1.1 Mailbox does not exist.` | The recipient is on a domain this server hosts, and no inbox has that address. | Check the address. |
+
+The [mail server's log](#read-the-mail-servers-log) has a line for a recipient that does not exist.
 
 ## A send fails with 503 the mail server is busy
 
