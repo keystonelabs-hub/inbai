@@ -30,6 +30,9 @@ func badName(local string) error {
 	if strings.HasPrefix(local, ".") {
 		return fmt.Errorf("%w: inbox name %q may not start or end with a dot or hold two dots in a row", mailbackend.ErrInvalid, local)
 	}
+	if strings.ContainsRune(local, '\u200b') {
+		return fmt.Errorf("%w: inbox name %q may hold only letters, digits, dots, and the symbols !#$%%&'*+-=?^_{|}~`, not U+200B", mailbackend.ErrInvalid, local)
+	}
 	return nil
 }
 
@@ -167,5 +170,24 @@ func TestSearchQueryTheBackendRefusesIsBadRequest(t *testing.T) {
 	mustJSON(t, res, &problem)
 	if status != http.StatusBadRequest || problem.Detail != "invalid mail backend input: imap argument holds a line break or NUL" {
 		t.Fatalf("search: %d %+v", status, problem)
+	}
+}
+
+// A zero-width space in a name is a 400 with the reason, on create and on
+// generate. The service passes it on and the backend refuses it.
+func TestZeroWidthInboxNameIsBadRequest(t *testing.T) {
+	srv := badNameServer(&badNameMail{fakeMail: &fakeMail{id: "id"}})
+	defer srv.Close()
+	for path, body := range map[string]string{
+		"/v1/inboxes":          `{"localPart":"a\u200bb"}`,
+		"/v1/inboxes/generate": `{"prefix":"a\u200bb","count":1}`,
+	} {
+		res := operatorJSON(t, srv.URL, http.MethodPost, path, body)
+		var problem problemBody
+		status := res.StatusCode
+		mustJSON(t, res, &problem)
+		if status != http.StatusBadRequest || problem.Title != "Bad request" || !strings.Contains(problem.Detail, `not U+200B`) || !strings.Contains(problem.Detail, `\u200b`) {
+			t.Errorf("%s: %d %+v", path, status, problem)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
@@ -64,11 +65,24 @@ type Attachment struct {
 // (RFC 5321, section 4.5.3.1.1). Other mail servers may refuse a longer one.
 const maxLocalBytes = 64
 
+// localSymbols are the symbols besides letters, digits and dots that the mail
+// server accepts in a name. It has no @ or /.
+const localSymbols = "!#$%&'*+-=?^_{|}~`"
+
+// notLocalChar reports whether r may not be in an inbox name: it is not a
+// letter or digit of any script, a dot, or one of localSymbols.
+func notLocalChar(r rune) bool {
+	return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '.' && !strings.ContainsRune(localSymbols, r)
+}
+
 // cleanLocal lowercases and trims an inbox name and refuses one the mail server
-// would drop a character from or refuse. Stalwart drops whitespace and control
-// characters inside a name, so the stored address would differ from the
-// account. It refuses a dot at either end and two dots in a row, and a name
-// longer than maxLocalBytes bytes.
+// would not store as given.
+// A name holds letters or digits of any script, dots, and the symbols in
+// localSymbols. A dot may not start or end it or come twice in a row, and it may
+// not be longer than maxLocalBytes bytes.
+// Stalwart drops whitespace and control characters inside a name, so the stored
+// address would differ from the account. It refuses every other character, and
+// the caller would see that as a gateway error.
 // The error wraps mailbackend.ErrInvalid.
 func cleanLocal(raw string) (string, error) {
 	local := strings.ToLower(strings.TrimSpace(raw))
@@ -79,6 +93,10 @@ func cleanLocal(raw string) (string, error) {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}) {
 		return "", fmt.Errorf("%w: inbox name %q may not hold @, /, a space, or a control character", mailbackend.ErrInvalid, raw)
+	}
+	if i := strings.IndexFunc(local, notLocalChar); i >= 0 {
+		r, _ := utf8.DecodeRuneInString(local[i:])
+		return "", fmt.Errorf("%w: inbox name %q may hold only letters, digits, dots, and the symbols %s, not %U", mailbackend.ErrInvalid, raw, localSymbols, r)
 	}
 	if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
 		return "", fmt.Errorf("%w: inbox name %q may not start or end with a dot or hold two dots in a row", mailbackend.ErrInvalid, raw)
@@ -119,7 +137,19 @@ func CreateInbox(ctx context.Context, client *Client, in InboxInput) (string, er
 	if accountExists(err) {
 		return "", fmt.Errorf("account %s: %w", local, mailbackend.ErrExists)
 	}
-	return id, err
+	return id, nameRefused(err)
+}
+
+// nameRefused turns a create refused as invalidPatch into an error that wraps
+// mailbackend.ErrInvalid and keeps the server's reason. The refusal holds only
+// a type and a text, so it is matched by type. It is the answer for a name the
+// mail server does not accept. Any other error is returned as it is.
+func nameRefused(err error) error {
+	var refused *mailbackend.RefusedError
+	if errors.As(err, &refused) && refused.Type == "invalidPatch" {
+		return fmt.Errorf("%w: %s", mailbackend.ErrInvalid, refused.Error())
+	}
+	return err
 }
 
 // accountExists reports whether err is Stalwart refusing an account create
