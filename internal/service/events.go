@@ -255,6 +255,7 @@ func (s *Service) EventHead(ctx context.Context, caller Caller, inbox string) (i
 
 // SubscribeWebhook registers a signed webhook for one inbox. The subscription records who
 // created it. An agent may hold MaxWebhooksPerInbox on one inbox; the next is ErrQuota.
+// An inbox the mail server does not have is ErrNotFound.
 func (s *Service) SubscribeWebhook(ctx context.Context, caller Caller, inbox, rawURL string) (string, string, error) {
 	if err := s.permit(ctx, caller, inbox, PermRead); err != nil {
 		return "", "", err
@@ -264,6 +265,9 @@ func (s *Service) SubscribeWebhook(ctx context.Context, caller Caller, inbox, ra
 	}
 	if err := events.CheckWebhookURL(ctx, rawURL, s.feed.AllowPrivate(), nil); err != nil {
 		return "", "", fmt.Errorf("%w: %s", ErrInvalid, err)
+	}
+	if err := s.inboxExists(ctx, inbox); err != nil {
+		return "", "", err
 	}
 	sub := store.Subscription{Agent: caller.Agent, Inbox: inbox, URL: rawURL}
 	limit := MaxWebhooksPerInbox

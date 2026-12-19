@@ -161,7 +161,7 @@ func (e ownEnv) agent(name string) Caller {
 
 func (e ownEnv) grant(t *testing.T, caller Caller, inbox string, perm Permission) {
 	t.Helper()
-	if err := e.svc.Grant(operator, caller.Agent, inbox, perm); err != nil {
+	if err := e.svc.Grant(context.Background(), operator, anyAgent{}, caller.Agent, inbox, perm); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -965,13 +965,13 @@ func TestOperatorInboxRightsAreUnchanged(t *testing.T) {
 			t.Fatalf("bob holds %v after the delete", got)
 		}
 		// The operator grants owner on an inbox and inbox:create on *, and nowhere else.
-		if err := env.svc.Grant(operator, ada.Agent, "*", PermOwner); !errors.Is(err, ErrInvalid) {
+		if err := env.svc.Grant(context.Background(), operator, anyAgent{}, ada.Agent, "*", PermOwner); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("owner on * err %v", err)
 		}
-		if err := env.svc.Grant(operator, ada.Agent, "inbox-x", PermCreate); !errors.Is(err, ErrInvalid) {
+		if err := env.svc.Grant(context.Background(), operator, anyAgent{}, ada.Agent, "inbox-x", PermCreate); !errors.Is(err, ErrInvalid) {
 			t.Fatalf("inbox:create on an inbox err %v", err)
 		}
-		if err := env.svc.Grant(operator, ada.Agent, "inbox-x", PermOwner); err != nil {
+		if err := env.svc.Grant(context.Background(), operator, anyAgent{}, ada.Agent, "inbox-x", PermOwner); err != nil {
 			t.Fatal(err)
 		}
 		if me, err := env.svc.WhoAmI(ctx, operator); err != nil || !me.Operator || me.Agent != "" {

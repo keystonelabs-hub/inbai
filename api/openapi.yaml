@@ -660,6 +660,9 @@ paths:
           description: Created
         "403":
           $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: No credential names the agent, or the mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
   /v1/agents/{name}/suspend:
@@ -991,6 +994,9 @@ paths:
           description: Stored
         "403":
           $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: The mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
   /v1/retention/run:
@@ -1245,7 +1251,7 @@ paths:
           description: The caller does not own this inbox, does not hold the permission itself, or the permission is one an owner cannot share.
         "404":
           $ref: "#/components/responses/Problem"
-          description: No credential names the agent.
+          description: No credential names the agent, or the mail server has no inbox with this id.
         "429":
           $ref: "#/components/responses/Problem"
   /v1/inboxes/{id}/shares/{agent}/{permission}:
@@ -1341,6 +1347,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: The list is not empty and the mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
   /v1/inboxes/{id}/quota:
@@ -1897,6 +1906,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: The mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
         "503":

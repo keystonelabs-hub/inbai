@@ -16,7 +16,8 @@ import (
 const maxAllowlist = 100
 
 // SetAllowlist replaces the sender allowlist for one inbox.
-// An empty list removes it. An operator may do this, and so may an agent with manage on that inbox.
+// An empty list removes it. A list for an inbox the mail server does not have is ErrNotFound.
+// An operator may do this, and so may an agent with manage on that inbox.
 // A read grant does not. The list is a signal on a later message read. It does not reject mail.
 func (s *Service) SetAllowlist(ctx context.Context, caller Caller, inbox string, senders []string) error {
 	if inbox == "" || strings.ContainsAny(inbox, " \t") {
@@ -31,6 +32,12 @@ func (s *Service) SetAllowlist(ctx context.Context, caller Caller, inbox string,
 	normalized, err := normalizeSenders(senders)
 	if err != nil {
 		return err
+	}
+	// Clearing a list stores nothing, so it does not ask the mail server.
+	if len(normalized) > 0 {
+		if err := s.inboxExists(ctx, inbox); err != nil {
+			return err
+		}
 	}
 	if err := s.storeAllowlist(ctx, inbox, normalized); err != nil {
 		return err

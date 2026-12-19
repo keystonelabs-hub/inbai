@@ -91,7 +91,7 @@ func TestServiceBoxReturnsTheAddressTheServiceGave(t *testing.T) {
 	mail := &domainMail{}
 	svc := service.New(mail)
 	svc.SetPrimaryDomain("example.com")
-	if err := svc.Grant(service.Caller{Operator: true}, "ada", "*", service.PermCreate); err != nil {
+	if err := svc.Grant(context.Background(), service.Caller{Operator: true}, anyAgent{}, "ada", "*", service.PermCreate); err != nil {
 		t.Fatal(err)
 	}
 	// Domain is left empty: the address comes from the service, not from the box.
