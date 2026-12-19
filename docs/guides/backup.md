@@ -46,6 +46,16 @@ If you run `inbaid serve` in a terminal instead of as a service, stop it with Ct
 
 ### 3. Copy the inbAI database
 
+`inbai backup` reads the database address from `databaseUrl` in `config.json`, so you need no variable.
+
+Version `0.1.0-alpha.8` and older do not read it. Their `inbai backup` stops with `INBAI_DATABASE_URL is required. It is the inbAI database, not the Stalwart database.` On those versions, set the variable first. Use the `databaseUrl` value from `config.json`:
+
+```sh
+export INBAI_DATABASE_URL='<databaseUrl from config.json>'
+```
+
+The value holds the database password. Run `unset INBAI_DATABASE_URL` when the backup is done.
+
 ```sh
 inbai backup --file "$BACKUP/inbai.json"
 ```
@@ -56,8 +66,6 @@ Expected, with your own numbers:
 backed up 2 events and 0 suppressed recipients
 This file has no message bodies. Dump the Stalwart database and its volume as well.
 ```
-
-`inbai backup` reads the database address from `databaseUrl` in `config.json`, so you need no variable.
 
 ### 4. Copy Stalwart's database
 
@@ -161,6 +169,8 @@ On a public install, add `--public`, and add `--no-service` so `inbaid` does not
 `init` starts Stalwart on the restored database and keeps its domain, inboxes and mail. It prints a new connect code. Do not save it: the next step puts the connect code from the backup in force again.
 
 ### 5. Restore the inbAI database
+
+If `version.txt` names `0.1.0-alpha.8` or older, set `INBAI_DATABASE_URL` first, as in [step 3 of the backup](#3-copy-the-inbai-database).
 
 ```sh
 inbai restore --file "$BACKUP/inbai.json"
