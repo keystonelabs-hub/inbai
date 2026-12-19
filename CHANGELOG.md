@@ -28,12 +28,14 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - The docs and the `inbaid` help text now label IMAP mode, sign-in by URL, and running several `inbaid` replicas as experimental. What that means is in [What beta promises](docs/contributing/releasing.md#what-beta-promises).
 - The Go module path is now `github.com/keystonelabs-hub/inbai`. Nothing changes for installs; only people who build from source with their own tooling notice.
 - **Upgrade:** `POST /v1/register` refuses a field other than `code` and `label` with `400` and `unknown field "<name>"`, as every other `/v1` route does. Before, it ignored the field. An MCP tool refuses an argument its `inputSchema` does not list with the tool error `unknown argument "<name>"` and does nothing. Before, it ignored the argument. A client must send only the documented fields and arguments. `POST /oauth/register` and the Stalwart ingest hook still ignore fields they do not know.
+- **Upgrade:** sends through inbAI no longer count toward Stalwart's limit of 25 messages per clock hour per sender domain and recipient address. The limit still applies to mail from the internet. A new install has this from the start. On an existing install, run `inbai init` again with the same domain and flags. Until then, the 26th send in a clock hour to one recipient is `502`.
 
 ### Fixed
 
 - A rerun of `inbai init` without `--hostname`, `--api-host`, `--pg-port`, `--https-port`, `--smtp-port`, or `--recovery-port` keeps the value the first run stored. It used to go back to the default, such as `mail.<domain>` or `api.<domain>`. A flag you give still changes the value, and `init` prints one line that says what changes. The SMTP port still moves to 25 with a first `--public` and back with `--local`.
 - Reading, downloading an attachment of, or replying to a message the inbox does not have is `404` with `message was not found: <messageId>`, and the MCP tools show the same text. Before, it was `502` with `internal error`. Any other mail server failure is still `502`.
 - A JSON body with a field the route does not have is `400` with `unknown field "<name>"`. Before, the detail said `request body is not JSON`.
+- A send that Stalwart does not queue is `502` with `mail server refused the request: notQueued:` and Stalwart's reply. Before, it was `202` and the mail was lost. `inbaid` removes the stored copy and gives the send back to the quota. See [A send fails with "mail server refused the request"](docs/guides/troubleshooting.md#a-send-fails-with-mail-server-refused-the-request).
 - `inbai init --public` no longer shows a carrier-grade NAT or reserved address (such as one in `100.64.0.0/10`) as the value of the API `A` record. It shows the placeholder, as it does for a private address.
 
 ## v0.1.0-alpha.8 (2026-12-18)

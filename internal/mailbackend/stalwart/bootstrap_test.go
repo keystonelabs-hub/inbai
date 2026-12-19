@@ -47,6 +47,15 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 				t.Errorf("mta stage data %s, want %s", got, want)
 			}
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query":
+			writeMethod(w, name, "t", map[string]any{"ids": []string{}})
+		case "x:MtaInboundThrottle/set":
+			if _, ok := args["create"].(map[string]any)["sender"]; !ok {
+				t.Errorf("throttle set %v", args)
+			}
+			writeMethod(w, name, "tc", map[string]any{"created": map[string]any{
+				"sender": map[string]any{"id": "t1"}, "ip": map[string]any{"id": "t2"},
+			}})
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Role/set":
@@ -117,6 +126,8 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 		"x:Domain/set",
 		"x:SystemSettings/set",
 		"x:MtaStageData/set",
+		"x:MtaInboundThrottle/query",
+		"x:MtaInboundThrottle/set",
 		"x:Role/query",
 		"x:Role/set",
 		"x:Role/query",
@@ -171,6 +182,8 @@ func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
 			writeMethod(w, name, "s", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaStageData/set":
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, currentThrottles())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role", "service-role"}})
 		case "x:Role/get":
@@ -264,6 +277,8 @@ func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 			writeMethod(w, name, "s", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaStageData/set":
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, currentThrottles())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role", "service-role", "operator-role"}})
 		case "x:Role/get":
@@ -343,6 +358,8 @@ func TestBootstrapReportsARefusedRoleUpdate(t *testing.T) {
 			writeMethod(w, name, "s", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaStageData/set":
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, currentThrottles())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role"}})
 		case "x:Role/get":
@@ -379,6 +396,8 @@ func TestBootstrapResetsAnExistingOperatorPassword(t *testing.T) {
 			writeMethod(w, name, "s", map[string]any{"updated": map[string]any{"singleton": nil}})
 		case "x:MtaStageData/set":
 			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, currentThrottles())
 		case "x:Role/query":
 			writeMethod(w, name, "q", map[string]any{"ids": []string{"r"}})
 		case "x:Role/get":
@@ -502,6 +521,163 @@ func TestBootstrapStopsWhenTheAuthResultsSettingIsRefused(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "addAuthResultsHeader") {
 		t.Fatalf("err = %v, methods %v", err, methods)
+	}
+}
+
+// stalwartThrottles is the throttle list Stalwart 1.x has after its first
+// start outside recovery mode, as the real server returned it.
+func stalwartThrottles() []map[string]any {
+	return []map[string]any{
+		{"id": "sender-t", "description": "Sender address to recipient throttle", "enable": true,
+			"key": map[string]any{"senderDomain": true, "rcpt": true}, "match": map[string]any{"match": map[string]any{}, "else": "true"},
+			"rate": map[string]any{"count": 25, "period": 3600000}},
+		{"id": "ip-t", "description": "Sender IP throttle", "enable": true,
+			"key": map[string]any{"remoteIp": true}, "match": map[string]any{"match": map[string]any{}, "else": "true"},
+			"rate": map[string]any{"count": 5, "period": 1000}},
+	}
+}
+
+// currentThrottles is the list after Bootstrap changed it, so a rerun sends no update.
+func currentThrottles() []map[string]any {
+	list := stalwartThrottles()
+	list[0]["match"] = signedOutOnly
+	return list
+}
+
+func answerThrottles(w http.ResponseWriter, name string, list []map[string]any) {
+	if name == "x:MtaInboundThrottle/query" {
+		ids := []string{}
+		for _, one := range list {
+			ids = append(ids, one["id"].(string))
+		}
+		writeMethod(w, name, "t", map[string]any{"ids": ids})
+		return
+	}
+	writeMethod(w, name, "tg", map[string]any{"list": list})
+}
+
+// throttleServer answers the throttle calls from list and records each set.
+func throttleServer(t *testing.T, list []map[string]any, sets *[]map[string]any) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, args := oneCall(t, r.Body)
+		switch name {
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, list)
+		case "x:MtaInboundThrottle/set":
+			*sets = append(*sets, args)
+			if update, ok := args["update"].(map[string]any); ok {
+				updated := map[string]any{}
+				for id := range update {
+					updated[id] = nil
+				}
+				writeMethod(w, name, "tu", map[string]any{"updated": updated})
+				return
+			}
+			writeMethod(w, name, "tc", map[string]any{"created": map[string]any{
+				"sender": map[string]any{"id": "t1"}, "ip": map[string]any{"id": "t2"},
+			}})
+		default:
+			t.Errorf("unexpected method %s", name)
+		}
+	}))
+}
+
+func TestBootstrapExemptsSignedInSendsFromTheSenderThrottle(t *testing.T) {
+	var sets []map[string]any
+	srv := throttleServer(t, stalwartThrottles(), &sets)
+	defer srv.Close()
+	if err := exemptSignedInFromSenderThrottle(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sets) != 1 {
+		t.Fatalf("throttle sets %v, want one", sets)
+	}
+	got, _ := json.Marshal(sets[0])
+	want := `{"update":{"sender-t":{"match":{"else":"is_empty(authenticated_as)","match":{}}}}}`
+	if string(got) != want {
+		t.Fatalf("throttle set %s, want %s", got, want)
+	}
+}
+
+func TestBootstrapLeavesThrottlesAlone(t *testing.T) {
+	edited := stalwartThrottles()
+	edited[0]["match"] = map[string]any{"match": map[string]any{"0": map[string]any{"if": "is_local_domain(sender_domain)", "then": "false"}}, "else": "true"}
+	ipOnly := stalwartThrottles()[1:]
+	for name, list := range map[string][]map[string]any{
+		"rerun":              currentThrottles(),
+		"operator edit":      edited,
+		"no sender throttle": ipOnly,
+		"wider key":          {{"id": "x", "key": map[string]any{"senderDomain": true, "rcpt": true, "remoteIp": true}, "match": map[string]any{"match": map[string]any{}, "else": "true"}}},
+	} {
+		var sets []map[string]any
+		srv := throttleServer(t, list, &sets)
+		if err := exemptSignedInFromSenderThrottle(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		srv.Close()
+		if len(sets) != 0 {
+			t.Errorf("%s: throttle sets %v, want none", name, sets)
+		}
+	}
+}
+
+func TestBootstrapCreatesTheThrottlesOnANewInstall(t *testing.T) {
+	var sets []map[string]any
+	srv := throttleServer(t, nil, &sets)
+	defer srv.Close()
+	if err := exemptSignedInFromSenderThrottle(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sets) != 1 {
+		t.Fatalf("throttle sets %v, want one create", sets)
+	}
+	create, _ := sets[0]["create"].(map[string]any)
+	sender, _ := create["sender"].(map[string]any)
+	ip, _ := create["ip"].(map[string]any)
+	if len(create) != 2 || sender == nil || ip == nil {
+		t.Fatalf("create %v, want the sender and IP throttles", create)
+	}
+	for name, check := range map[string]struct {
+		body  map[string]any
+		match string
+	}{
+		"sender": {sender, `{"else":"is_empty(authenticated_as)","match":{}}`},
+		"ip":     {ip, `{"else":"true","match":{}}`},
+	} {
+		if got, _ := json.Marshal(check.body["match"]); string(got) != check.match {
+			t.Errorf("%s match %s, want %s", name, got, check.match)
+		}
+		if check.body["enable"] != true {
+			t.Errorf("%s is not enabled: %v", name, check.body)
+		}
+	}
+	if got, _ := json.Marshal(sender["rate"]); string(got) != `{"count":25,"period":3600000}` {
+		t.Errorf("sender rate %s", got)
+	}
+	if got, _ := json.Marshal(ip["rate"]); string(got) != `{"count":5,"period":1000}` {
+		t.Errorf("ip rate %s", got)
+	}
+}
+
+func TestBootstrapStopsWhenTheThrottleUpdateIsRefused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, _ := oneCall(t, r.Body)
+		switch name {
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, stalwartThrottles())
+		case "x:MtaInboundThrottle/set":
+			writeMethod(w, name, "tu", map[string]any{"notUpdated": map[string]any{
+				"sender-t": map[string]any{"type": "invalidProperties", "description": "match"},
+			}})
+		default:
+			t.Errorf("unexpected method %s", name)
+		}
+	}))
+	defer srv.Close()
+	err := exemptSignedInFromSenderThrottle(context.Background(), &Client{BaseURL: srv.URL})
+	if err == nil || !strings.Contains(err.Error(), "invalidProperties") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

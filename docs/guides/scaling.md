@@ -28,6 +28,8 @@ The send quotas and per-recipient-domain rate limit still apply, so a large send
 
 The JSON report counts those as errors.
 
+Stalwart limits mail from the internet to 25 messages per clock hour per sender domain and recipient address, and asks the sending server to try again later. Sends through inbAI are not counted.
+
 ### Read the report
 
 The `events` field has one of three values:

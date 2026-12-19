@@ -53,6 +53,12 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 			writeInit(w, name, "s", map[string]any{"updated": map[string]any{}})
 		case "x:MtaStageData/set":
 			writeInit(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query":
+			writeInit(w, name, "t", map[string]any{"ids": []string{}})
+		case "x:MtaInboundThrottle/set":
+			writeInit(w, name, "tc", map[string]any{"created": map[string]any{
+				"sender": map[string]any{"id": "t1"}, "ip": map[string]any{"id": "t2"},
+			}})
 		case "x:Role/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Role/set":
@@ -281,6 +287,12 @@ func TestInitDockerPublicBindsStandardPorts(t *testing.T) {
 			writeInit(w, name, "s", map[string]any{"updated": map[string]any{}})
 		case "x:MtaStageData/set":
 			writeInit(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query":
+			writeInit(w, name, "t", map[string]any{"ids": []string{}})
+		case "x:MtaInboundThrottle/set":
+			writeInit(w, name, "tc", map[string]any{"created": map[string]any{
+				"sender": map[string]any{"id": "t1"}, "ip": map[string]any{"id": "t2"},
+			}})
 		case "x:Role/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Role/set":
