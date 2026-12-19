@@ -224,10 +224,20 @@ If `inbaid` runs as a systemd service, whether `inbai service install` or [By ha
    sudo systemctl edit inbaid
    ```
 
-2. Add the variables you want under `[Service]`. This example removes the daily inbox limit and raises the per-minute one:
+2. Add the variables you want under `[Service]`. If the override already has lines, such as `User=` and `INBAI_CONFIG` from [By hand](#by-hand), keep them and add only the `Environment=` lines for the limits. This example removes the daily inbox limit and raises the per-minute one. It is the whole override when `inbai service install` set up the service:
 
    ```ini
    [Service]
+   Environment=INBAI_QUOTA_INBOX_DAILY=unlimited
+   Environment=INBAI_RATE_RECIPIENT_PER_MINUTE=300
+   ```
+
+   After a By hand setup for the user `ops`, the same file reads:
+
+   ```ini
+   [Service]
+   User=ops
+   Environment=INBAI_CONFIG=/home/ops/.config/inbai/config.json
    Environment=INBAI_QUOTA_INBOX_DAILY=unlimited
    Environment=INBAI_RATE_RECIPIENT_PER_MINUTE=300
    ```
@@ -248,15 +258,16 @@ To go back to the defaults, remove the lines and restart.
 
 ### Check the values
 
-The operator token is the one `inbaid` runs with. [Use the token](agents.md#use-the-token) says where it comes from. The URL is the default address; use your own if `inbaid` listens elsewhere.
+Copy `operatorToken` from `config.json` into `INBAI_OPERATOR_TOKEN`, as [Use the token](agents.md#use-the-token) says. The URL is the default address; use your own if `inbaid` listens elsewhere.
 
 ```sh
+export INBAI_OPERATOR_TOKEN='the-operator-token'
 curl -s -H "Authorization: Bearer $INBAI_OPERATOR_TOKEN" http://127.0.0.1:8787/v1/me
 ```
 
-Expected: JSON with `inboxDailySends` and `domainDailySends`. They are the per-inbox and per-sender-domain limits. The workspace and per-minute limits are not shown. The `whoami` tool of [MCP](../agents/mcp.md) shows the same two numbers.
+Expected: after the example above, `inboxDailySends` is `2147483647` and `domainDailySends` is still `5000`, unless you changed that variable too. They are the per-inbox and per-sender-domain limits. The workspace and per-minute limits are not shown, and the `whoami` tool of [MCP](../agents/mcp.md) shows the same two numbers.
 
-`unlimited` shows as `2147483647`. That is the largest number the counter can hold.
+`2147483647` is how `unlimited` shows. It is the largest number the counter can hold.
 
 > [!WARNING]
 > With `unlimited` and an open [connect code](agents.md#connect-code), anyone who holds the code can register agents that send from your domain with no ceiling. Keep the limits, or run `inbai connect-code off` to turn registration off.
