@@ -300,7 +300,7 @@ Stalwart also limits mail that arrives from the internet. These limits protect y
 
 A sender that goes over a limit gets a temporary "try again later" answer. A mail server tries again, so the mail is delayed, not lost. Mail that you send through inbAI is not counted against the first limit.
 
-Both limits are settings in Stalwart, its inbound throttles, and you change them there. `inbai init` writes the defaults on a new install. On an install from before this change, the next `inbai init` raises the first limit from 25 to 100 an hour, but only while the stored value is still 25 an hour and the rest of that throttle is unchanged. A value that you changed stays.
+Both limits are settings in Stalwart, its inbound throttles, and you change them there. `inbai init` writes the defaults on a new install. On an install from before this change, the next `inbai init` raises the first limit from 25 to 100 an hour. It does that when the stored value is 25 an hour and the rest of that throttle is unchanged, also when you set 25 yourself. Any other value stays. To keep a lower limit, set a number other than 25.
 
 ## Upgrade
 
