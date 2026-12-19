@@ -217,10 +217,13 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 | --- | --- | --- |
 | `inbox` | yes | The inbox id. |
 | `after` | no | An event id, the same cursor as `after` on `GET /v1/events`. |
-| `timeoutSeconds` | no | Seconds to wait. The default is 5 and the maximum is 25. |
+| `timeoutSeconds` | no | Seconds to wait. The default is 5 and the maximum is 25. A larger value is cut to 25. |
 
 - Without `after`, the tool waits for changes recorded after the call starts. It does not return older changes.
 - With `after`, the tool returns changes with a larger id at once when there are any, and otherwise waits.
+- A change is recorded when `inbaid` learns of it, not when the mail arrives.
+- Without the Stalwart [ingest hint](events.md#ingest-hint), `inbaid` asks the mail server every 30 seconds, so a change can be recorded up to about 30 seconds after the mail arrived.
+- An empty result does not mean that no mail arrived. Pass `after` on the next call, and the change is returned then.
 
 A call returns up to 50 changes, oldest first. The result JSON has `messages` and `after`. It comes in the same two text blocks as a message result, with `externalContent` set to true.
 

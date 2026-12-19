@@ -124,7 +124,8 @@ Stalwart posts to `POST /v1/hooks/ingest` with `X-Inbai-Ingest` set to `INBAI_IN
 
 - `message-ingest` events are matched on `data.to`.
 - The numeric `accountId` is not the JMAP account id.
-- A slow sweep also asks for changes when no hint arrives.
+- Without a hint, a sweep asks for changes every 30 seconds.
+- `inbai init` and the Compose stack do not set up the hint.
 
 This route is for Stalwart. An agent does not call it and does not use the ingest secret.
 
