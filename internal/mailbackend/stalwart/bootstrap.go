@@ -142,6 +142,9 @@ func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 	if err := addAuthResultsToAllMail(ctx, client); err != nil {
 		return Result{}, err
 	}
+	if err := exemptSignedInFromSenderThrottle(ctx, client); err != nil {
+		return Result{}, err
+	}
 	inboxRole, err := ensureRole(ctx, client, "inbox", inboxRoleDescription, permSet(inboxPermissions))
 	if err != nil {
 		return Result{}, err
@@ -199,6 +202,118 @@ func addAuthResultsToAllMail(ctx context.Context, client *Client) error {
 		return err
 	}
 	return updatedID(raw, "singleton")
+}
+
+// signedOutOnly is a throttle match that applies to SMTP sessions that did
+// not sign in, such as mail from the internet on port 25.
+var signedOutOnly = map[string]any{"match": map[string]any{}, "else": "is_empty(authenticated_as)"}
+
+// alwaysOn is the match Stalwart gives its default throttles.
+var alwaysOn = map[string]any{"match": map[string]any{}, "else": "true"}
+
+type throttleMatch struct {
+	Match map[string]any `json:"match"`
+	Else  string         `json:"else"`
+}
+
+// exemptSignedInFromSenderThrottle stops Stalwart's default limit of 25
+// messages an hour per sender domain and recipient from refusing inbAI's own
+// sends. A JMAP send is a signed-in session, and Stalwart refuses send 26 but
+// still reports the submission as created. Mail from the internet keeps the
+// limit. Only a throttle that still has Stalwart's default match is changed,
+// so an operator's edit stays and a rerun sends nothing.
+//
+// Stalwart adds its two default throttles at the first start outside
+// recovery mode, when none exist. On a new install Bootstrap runs before
+// that, so it creates the same two, with signed-in sessions exempt from the
+// sender one.
+func exemptSignedInFromSenderThrottle(ctx context.Context, client *Client) error {
+	raw, err := client.invoke(ctx, "t", "x:MtaInboundThrottle/query", map[string]any{})
+	if err != nil {
+		return err
+	}
+	var query struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.Unmarshal(raw, &query); err != nil {
+		return err
+	}
+	if len(query.IDs) == 0 {
+		return createDefaultThrottles(ctx, client)
+	}
+	got, err := client.invoke(ctx, "tg", "x:MtaInboundThrottle/get", map[string]any{
+		"ids":        query.IDs,
+		"properties": []string{"id", "key", "match"},
+	})
+	if err != nil {
+		return err
+	}
+	var list struct {
+		List []struct {
+			ID    string          `json:"id"`
+			Key   map[string]bool `json:"key"`
+			Match throttleMatch   `json:"match"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(got, &list); err != nil {
+		return err
+	}
+	for _, throttle := range list.List {
+		if !senderToRecipient(throttle.Key) || !unedited(throttle.Match) {
+			continue
+		}
+		raw, err := client.invoke(ctx, "tu", "x:MtaInboundThrottle/set", map[string]any{
+			"update": map[string]any{throttle.ID: map[string]any{"match": signedOutOnly}},
+		})
+		if err != nil {
+			return err
+		}
+		if err := updatedID(raw, throttle.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func createDefaultThrottles(ctx context.Context, client *Client) error {
+	raw, err := client.invoke(ctx, "tc", "x:MtaInboundThrottle/set", map[string]any{
+		"create": map[string]any{
+			"sender": map[string]any{
+				"enable":      true,
+				"description": "Sender address to recipient throttle",
+				"key":         map[string]bool{"senderDomain": true, "rcpt": true},
+				"match":       signedOutOnly,
+				"rate":        map[string]any{"count": 25, "period": 3600000},
+			},
+			"ip": map[string]any{
+				"enable":      true,
+				"description": "Sender IP throttle",
+				"key":         map[string]bool{"remoteIp": true},
+				"match":       alwaysOn,
+				"rate":        map[string]any{"count": 5, "period": 1000},
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	for _, key := range []string{"sender", "ip"} {
+		if _, err := createdOnly(raw, key); err != nil {
+			return fmt.Errorf("inbound throttle: %w", err)
+		}
+	}
+	return nil
+}
+
+// senderToRecipient reports whether key is exactly sender domain and recipient.
+func senderToRecipient(key map[string]bool) bool {
+	return len(key) == 2 && key["senderDomain"] && key["rcpt"]
+}
+
+// unedited reports whether match applies to every session, as Stalwart's
+// default does.
+func unedited(match throttleMatch) bool {
+	return len(match.Match) == 0 && (match.Else == "" || match.Else == "true")
 }
 
 // CreateAPIKey issues a new API key for the service account and returns its secret.

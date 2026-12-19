@@ -207,6 +207,13 @@ func writeMethods(w http.ResponseWriter, responses []any) {
 // destroyed records the ids Deliver asked to remove.
 func deliverServer(t *testing.T, send []any, destroy map[string]any, destroyed *[]string) *httptest.Server {
 	t.Helper()
+	return submissionServer(t, send, nil, destroy, destroyed)
+}
+
+// submissionServer is deliverServer that also answers EmailSubmission/get
+// with status. A nil status fails the test when Deliver asks for it.
+func submissionServer(t *testing.T, send []any, status map[string]any, destroy map[string]any, destroyed *[]string) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		names, args := allCalls(t, r.Body)
 		switch names[0] {
@@ -226,6 +233,15 @@ func deliverServer(t *testing.T, send []any, destroy map[string]any, destroyed *
 				*destroyed = append(*destroyed, id.(string))
 			}
 			writeMethods(w, []any{[]any{"Email/set", destroy, "e"}})
+		case "EmailSubmission/get":
+			if status == nil {
+				t.Errorf("asked for the submission status of a queued send")
+			}
+			ids, _ := args[0]["ids"].([]any)
+			if len(ids) != 1 || ids[0] != "sub" {
+				t.Errorf("submission get ids %v", args[0]["ids"])
+			}
+			writeMethods(w, []any{[]any{"EmailSubmission/get", status, "g"}})
 		default:
 			t.Errorf("methods %v", names)
 		}
@@ -314,5 +330,61 @@ func TestDeliverFailsWhenTheSubmissionResultIsMissing(t *testing.T) {
 	}
 	if strings.Join(destroyed, ",") != "msg" {
 		t.Fatalf("destroyed %v, want the stored copy", destroyed)
+	}
+}
+
+func submitted(undoStatus any) []any {
+	created := map[string]any{"id": "sub"}
+	if undoStatus != nil {
+		created["undoStatus"] = undoStatus
+	}
+	return []any{
+		[]any{"Email/set", map[string]any{"created": map[string]any{"m": map[string]any{"id": "msg"}}}, "e"},
+		[]any{"EmailSubmission/set", map[string]any{"created": map[string]any{"s": created}}, "s"},
+	}
+}
+
+func TestDeliverFailsAndRemovesTheCopyWhenNothingWasQueued(t *testing.T) {
+	var destroyed []string
+	status := map[string]any{"list": []any{map[string]any{"id": "sub", "deliveryStatus": map[string]any{
+		"bob@example.com": map[string]any{"smtpReply": "452 4.4.5 Rate limit exceeded, try again later.", "delivered": "no", "displayed": "unknown"},
+	}}}}
+	srv := submissionServer(t, submitted("final"), status, destroyedMsg, &destroyed)
+	defer srv.Close()
+	err := deliverTo(srv)
+	refused := (*mailbackend.RefusedError)(nil)
+	if !errors.As(err, &refused) || refused.Type != "notQueued" || refused.Description != "452 4.4.5 Rate limit exceeded, try again later." {
+		t.Fatalf("deliver error %v, want a notQueued refusal with the SMTP reply", err)
+	}
+	if strings.Join(destroyed, ",") != "msg" {
+		t.Fatalf("destroyed %v, want the stored copy", destroyed)
+	}
+}
+
+func TestDeliverNamesNoReasonWhenTheStatusIsUnreadable(t *testing.T) {
+	var destroyed []string
+	srv := submissionServer(t, submitted("final"), map[string]any{"list": []any{}}, destroyedMsg, &destroyed)
+	defer srv.Close()
+	err := deliverTo(srv)
+	refused := (*mailbackend.RefusedError)(nil)
+	if !errors.As(err, &refused) || refused.Description != "the mail server refused every recipient" {
+		t.Fatalf("deliver error %v", err)
+	}
+	if strings.Join(destroyed, ",") != "msg" {
+		t.Fatalf("destroyed %v, want the stored copy", destroyed)
+	}
+}
+
+func TestDeliverSucceedsWhenTheSubmissionIsQueued(t *testing.T) {
+	for _, undo := range []any{"pending", nil} {
+		var destroyed []string
+		srv := submissionServer(t, submitted(undo), nil, destroyedMsg, &destroyed)
+		if err := deliverTo(srv); err != nil {
+			t.Errorf("undoStatus %v: deliver error %v", undo, err)
+		}
+		srv.Close()
+		if len(destroyed) != 0 {
+			t.Errorf("undoStatus %v: destroyed %v", undo, destroyed)
+		}
 	}
 }

@@ -190,14 +190,73 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 	if err != nil {
 		return fmt.Errorf("stalwart did not store the message: %w", err)
 	}
-	if _, err := createdOnly(found["s"], "s"); err != nil {
-		err = fmt.Errorf("stalwart did not submit the message: %w", err)
-		if cleanup := DeleteMessage(ctx, client, msg.AccountID, emailID); cleanup != nil {
-			return fmt.Errorf("%w (stored copy %s was not removed: %v)", err, emailID, cleanup)
-		}
-		return err
+	submissionID, err := createdOnly(found["s"], "s")
+	if err != nil {
+		return removeCopy(ctx, client, msg.AccountID, emailID, fmt.Errorf("stalwart did not submit the message: %w", err))
+	}
+	// Stalwart answers created even when it refused every recipient and
+	// queued nothing. A queued send, also one with a later sendAt, is
+	// pending, so final right after create means the mail will not go out.
+	if submissionUndoStatus(found["s"], "s") == "final" {
+		refused := &mailbackend.RefusedError{Type: "notQueued", Description: notQueuedReason(ctx, client, msg.AccountID, submissionID)}
+		return removeCopy(ctx, client, msg.AccountID, emailID, fmt.Errorf("stalwart did not queue the message: %w", refused))
 	}
 	return nil
+}
+
+// removeCopy deletes the stored copy of a send that failed and returns
+// failure, with a note when the copy could not be removed.
+func removeCopy(ctx context.Context, client *Client, accountID, emailID string, failure error) error {
+	if cleanup := DeleteMessage(ctx, client, accountID, emailID); cleanup != nil {
+		return fmt.Errorf("%w (stored copy %s was not removed: %v)", failure, emailID, cleanup)
+	}
+	return failure
+}
+
+// submissionUndoStatus returns the undoStatus Stalwart gave the created
+// submission, or "" when the answer has none.
+func submissionUndoStatus(raw json.RawMessage, key string) string {
+	var body struct {
+		Created map[string]struct {
+			UndoStatus string `json:"undoStatus"`
+		} `json:"created"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return ""
+	}
+	return body.Created[key].UndoStatus
+}
+
+// notQueuedReason returns the SMTP reply Stalwart recorded for the refused
+// recipient. Deliver sends to one recipient, so any entry is that one.
+func notQueuedReason(ctx context.Context, client *Client, accountID, submissionID string) string {
+	const fallback = "the mail server refused every recipient"
+	raw, err := client.invoke(ctx, "g", "EmailSubmission/get", map[string]any{
+		"accountId":  accountID,
+		"ids":        []string{submissionID},
+		"properties": []string{"deliveryStatus"},
+	})
+	if err != nil {
+		return fallback
+	}
+	var got struct {
+		List []struct {
+			DeliveryStatus map[string]struct {
+				SMTPReply string `json:"smtpReply"`
+			} `json:"deliveryStatus"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return fallback
+	}
+	for _, sub := range got.List {
+		for _, status := range sub.DeliveryStatus {
+			if reply := strings.TrimSpace(status.SMTPReply); reply != "" {
+				return reply
+			}
+		}
+	}
+	return fallback
 }
 
 // SenderAddresses returns the email of each JMAP Identity on the account, in the order Stalwart lists them.

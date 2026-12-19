@@ -57,6 +57,7 @@ func TestOneInboxOnStalwart(t *testing.T) {
 		filepath.Join(bin, "inbai"), "init",
 		"--url", "http://127.0.0.1:8080",
 		"--stalwart-url", "https://127.0.0.1:8443",
+		"--api-url", "http://127.0.0.1:8787",
 		"--domain", "inbai.test",
 		"--config", cfg,
 	)
@@ -249,6 +250,55 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	listOut := must(t, root, nil, filepath.Join(bin, "inbai"), "inbox", "list", "--config", loginCfg, "--json")
 	if !strings.Contains(listOut, "alice@inbai.test") {
 		t.Fatalf("inbox list after login: %s", listOut)
+	}
+
+	burstToOneRecipient(t, root, cli, filepath.Join(bin, "inbai"), cfg)
+}
+
+// burstToOneRecipient sends 26 messages from one new inbox to another and
+// expects all 26 to arrive. Stalwart's default inbound throttle allows 25 per
+// clock hour per sender domain and recipient, and it refused number 26 while
+// still answering that the submission was created. The run stays under
+// inbAI's own limits: 30 a minute per recipient domain and 50 a day per inbox.
+func burstToOneRecipient(t *testing.T, root string, cli []string, inbai, cfg string) {
+	t.Helper()
+	const count = 26
+	must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "burst-from")
+	must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "burst-to")
+	for i := 1; i <= count; i++ {
+		must(t, root, cli, inbai, "message", "send", "--config", cfg,
+			"--from", "burst-from@inbai.test", "--to", "burst-to@inbai.test",
+			"--subject", fmt.Sprintf("burst %d", i), "--body", "burst")
+	}
+	var listed struct {
+		Messages []struct {
+			Subject string `json:"subject"`
+		} `json:"messages"`
+	}
+	arrived := 0
+	deadline := time.Now().Add(90 * time.Second)
+	for arrived < count {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d burst messages arrived", arrived, count)
+		}
+		time.Sleep(2 * time.Second)
+		out := must(t, root, cli, inbai, "message", "list", "--config", cfg, "--json", "burst-to@inbai.test")
+		if err := json.Unmarshal([]byte(out), &listed); err != nil {
+			t.Fatalf("list %s: %v", out, err)
+		}
+		arrived = 0
+		for _, message := range listed.Messages {
+			if strings.HasPrefix(message.Subject, "burst ") {
+				arrived++
+			}
+		}
+	}
+
+	// A recipient Stalwart refuses is an error, not a send that is lost.
+	out, err := command(t, root, cli, inbai, "message", "send", "--config", cfg,
+		"--from", "burst-from@inbai.test", "--to", "nobody@inbai.test", "--subject", "nobody", "--body", "nobody")
+	if err == nil || !strings.Contains(out, "mail server refused the request: notQueued: 550") {
+		t.Fatalf("send to an address that does not exist: err %v\n%s", err, out)
 	}
 }
 
