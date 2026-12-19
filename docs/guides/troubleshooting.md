@@ -117,7 +117,7 @@ Install Docker Engine with the Compose plugin, then run `inbai init` again. Chec
 
 ## Init says a port is already allocated
 
-On a local trial, `inbai init` does not check ports before it starts the stack. When another program holds one, `docker compose up` fails. Init prints this line and then Docker's own output:
+On a local trial, `inbai init` does not check ports before it starts the stack. The stack takes four ports. When another program holds one of them, `docker compose up` fails. Init prints this line and then Docker's own output:
 
 ```text
 init: docker compose up: exit status 1
@@ -125,7 +125,7 @@ init: docker compose up: exit status 1
 
 Docker's output ends with the address and port it could not take, in the form `Bind for 127.0.0.1:<port> failed: port is already allocated`. The words before that differ between Docker versions.
 
-These are the local ports and the flag that moves each one:
+These are the four ports of the stack and the flag that moves each one:
 
 | Port | Used by | Flag |
 | --- | --- | --- |
@@ -133,7 +133,6 @@ These are the local ports and the flag that moves each one:
 | `2525` | SMTP | `inbai init --smtp-port` |
 | `8443` | Stalwart HTTPS | `inbai init --https-port` |
 | `8080` | Stalwart recovery | `inbai init --recovery-port` |
-| `8787` | `inbaid` | `inbaid serve --addr` |
 
 Pick a free port and run `init` again with the same domain:
 
@@ -141,7 +140,9 @@ Pick a free port and run `init` again with the same domain:
 inbai init --domain inbai.test --pg-port 5434
 ```
 
-To move `inbaid`, start it with another address, for example `inbaid serve --addr 127.0.0.1:8788`. The `--public` check for ports 25, 80, and 443 is a different case. See [Init says port 25, 80, or 443 is in use](#init-says-port-25-80-or-443-is-in-use). The port table is in [Ports](public-host.md#ports).
+Port `8787` is not part of the stack. `inbaid` takes it on the host, so a taken `8787` does not stop `init`. It stops `inbaid serve` later, when it starts. Start `inbaid` with another address, for example `inbaid serve --addr 127.0.0.1:8788`, and run `init` again with `--api-url http://127.0.0.1:8788` so that later commands find it.
+
+The `--public` check for ports 25, 80, and 443 is a different case. See [Init says port 25, 80, or 443 is in use](#init-says-port-25-80-or-443-is-in-use). The port table is in [Ports](public-host.md#ports).
 
 ## Init stops because of too little memory
 

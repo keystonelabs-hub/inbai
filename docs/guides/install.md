@@ -10,7 +10,7 @@ This page covers getting the `inbai` and `inbaid` programs onto a machine, and r
 
 | Item | What you need |
 | --- | --- |
-| Memory | 4 GB is what was tested. The whole server used under 1 GB there. 2 GB is about twice that, but 2 GB was not tested. |
+| Memory | 4 GB is what was tested. The whole server stayed under 1 GB there while it sent 100 messages. 2 GB is about twice that, but 2 GB was not tested. |
 | Disk | At least 5 GB free, plus room for stored mail. Install and `inbai init` used about 1.9 GB of it. The 5 GB is a suggestion, not a tested limit. |
 | CPU type | `amd64` or `arm64`. Releases are built for both. Only `amd64` was tested. |
 | Docker | Docker Engine with the Compose plugin, so that `docker compose` works. `inbai init` runs it. |
