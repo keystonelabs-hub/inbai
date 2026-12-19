@@ -252,7 +252,48 @@ func TestOneInboxOnStalwart(t *testing.T) {
 		t.Fatalf("inbox list after login: %s", listOut)
 	}
 
+	unknownInbox(t, root, cli, filepath.Join(bin, "inbai"), cfg, baseURL, operatorToken)
 	burstToOneRecipient(t, root, cli, filepath.Join(bin, "inbai"), cfg)
+}
+
+// unknownInbox deletes a new inbox and expects 404 with inbox was not found
+// from the message routes and a second delete for its id. A string that is
+// not an inbox id is 404 on delete too. An empty inbox that exists stays 200.
+func unknownInbox(t *testing.T, root string, cli []string, inbai, cfg, baseURL, token string) {
+	t.Helper()
+	out := must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "gone")
+	var gone struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(out), &gone); err != nil || gone.ID == "" {
+		t.Fatalf("create gone %s: %v", out, err)
+	}
+	inbox := "/v1/inboxes/" + url.PathEscape(gone.ID)
+	var listed struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	doJSON(t, baseURL, token, http.MethodGet, inbox+"/messages", "", http.StatusOK, &listed)
+	if len(listed.Messages) != 0 {
+		t.Fatalf("GET %s/messages on a new inbox: %d messages", inbox, len(listed.Messages))
+	}
+	doJSON(t, baseURL, token, http.MethodDelete, inbox, "", http.StatusNoContent, nil)
+
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodGet, inbox + "/messages", ""},
+		{http.MethodGet, inbox + "/messages?q=x", ""},
+		{http.MethodPost, inbox + "/messages", `{"to":"gone@inbai.test","subject":"gone","text":"gone"}`},
+		{http.MethodDelete, inbox + "/messages/m1", ""},
+		{http.MethodDelete, inbox, ""},
+		{http.MethodDelete, "/v1/inboxes/zz404", ""},
+	} {
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		doJSON(t, baseURL, token, call.method, call.path, call.body, http.StatusNotFound, &problem)
+		if problem.Detail != "inbox was not found" {
+			t.Fatalf("%s %s: detail %q, want inbox was not found", call.method, call.path, problem.Detail)
+		}
+	}
 }
 
 // burstToOneRecipient sends 26 messages from one new inbox to another and

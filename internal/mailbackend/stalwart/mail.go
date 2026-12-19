@@ -84,7 +84,7 @@ func (m Mail) SetStorageQuota(ctx context.Context, accountID string, limitBytes 
 }
 
 func (m Mail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
-	return noInbox(Deliver(ctx, m.Client, Delivery{
+	return m.noAccount(ctx, msg.AccountID, Deliver(ctx, m.Client, Delivery{
 		AccountID:   msg.AccountID,
 		From:        msg.From,
 		To:          msg.To,
@@ -107,15 +107,45 @@ func noInbox(err error) error {
 	return err
 }
 
+// noAccount is noInbox for calls that also get serverUnavailable when the
+// account is gone, such as Identity/get and Email/set. A mail server in
+// trouble says serverUnavailable too, so only a clear no from InboxExists
+// becomes mailbackend.ErrNoInbox. A failed check returns err unchanged.
+func (m Mail) noAccount(ctx context.Context, accountID string, err error) error {
+	err = noInbox(err)
+	var problem *methodError
+	if !errors.As(err, &problem) || problem.Type != "serverUnavailable" {
+		return err
+	}
+	if exists, checkErr := InboxExists(ctx, m.Client, accountID); checkErr == nil && !exists {
+		return mailbackend.ErrNoInbox
+	}
+	return err
+}
+
+// emptyInbox reports whether an empty first page belongs to an account that
+// is gone. Stalwart answers such a query with no messages, not an error. A
+// failed check counts as no, so the caller keeps the empty page.
+func (m Mail) emptyInbox(ctx context.Context, accountID string, page mailbackend.Page, found int) bool {
+	if found > 0 || page.After != "" {
+		return false
+	}
+	exists, err := InboxExists(ctx, m.Client, accountID)
+	return err == nil && !exists
+}
+
 func (m Mail) SenderAddresses(ctx context.Context, accountID string) ([]string, error) {
 	addresses, err := SenderAddresses(ctx, m.Client, accountID)
-	return addresses, noInbox(err)
+	return addresses, m.noAccount(ctx, accountID, err)
 }
 
 func (m Mail) List(ctx context.Context, accountID string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
 	raw, next, err := queryMessages(ctx, m.Client, accountID, nil, page, false)
 	if err != nil {
 		return nil, "", noInbox(err)
+	}
+	if m.emptyInbox(ctx, accountID, page, len(raw)) {
+		return nil, "", mailbackend.ErrNoInbox
 	}
 	return toMessages(raw), next, nil
 }
@@ -124,6 +154,9 @@ func (m Mail) Search(ctx context.Context, accountID, query string, page mailback
 	raw, next, err := queryMessages(ctx, m.Client, accountID, map[string]any{"text": query}, page, false)
 	if err != nil {
 		return nil, "", noInbox(err)
+	}
+	if m.emptyInbox(ctx, accountID, page, len(raw)) {
+		return nil, "", mailbackend.ErrNoInbox
 	}
 	return toMessages(raw), next, nil
 }
@@ -137,7 +170,7 @@ func (m Mail) Get(ctx context.Context, accountID, messageID string) (mailbackend
 }
 
 func (m Mail) Delete(ctx context.Context, accountID, messageID string) error {
-	return noInbox(DeleteMessage(ctx, m.Client, accountID, messageID))
+	return m.noAccount(ctx, accountID, DeleteMessage(ctx, m.Client, accountID, messageID))
 }
 
 // ListInboxes returns one page of accounts. An account in the config domain

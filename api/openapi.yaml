@@ -1187,6 +1187,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: The mail server has no inbox with that id. The detail is inbox was not found.
         "409":
           $ref: "#/components/responses/Problem"
           description: The id is the operator or service account inbai init created. It is not an inbox and is not deleted.
