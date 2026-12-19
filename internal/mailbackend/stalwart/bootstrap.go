@@ -92,10 +92,10 @@ var servicePermissions = append(append([]string{}, inboxPermissions...),
 	"sysDomainQuery",
 	"sysRoleGet",
 	"sysRoleQuery",
-	// inbaid and the CLI sign in as one account for every call. Without these,
-	// Stalwart refuses that account's fifth request or upload in flight.
+	// inbaid and the CLI sign in as one account for every call. Without this,
+	// Stalwart refuses that account's fifth request or fifth upload in flight.
+	// It lifts only those counts, not the size of an upload.
 	"unlimitedRequests",
-	"unlimitedUploads",
 )
 
 // The operator can change where outbound mail goes. The service account cannot.

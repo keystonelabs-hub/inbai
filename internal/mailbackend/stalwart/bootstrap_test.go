@@ -174,12 +174,16 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 	if _, ok := inboxPerms["impersonate"]; ok {
 		t.Error("inbox role can impersonate")
 	}
-	for _, name := range []string{"unlimitedRequests", "unlimitedUploads"} {
-		if servicePerms[name] != true || operatorPerms[name] != true {
-			t.Errorf("the service or operator role lacks %s", name)
-		}
-		if _, ok := inboxPerms[name]; ok {
-			t.Errorf("the inbox role holds %s", name)
+	if servicePerms["unlimitedRequests"] != true || operatorPerms["unlimitedRequests"] != true {
+		t.Error("the service or operator role lacks unlimitedRequests")
+	}
+	if _, ok := inboxPerms["unlimitedRequests"]; ok {
+		t.Error("the inbox role holds unlimitedRequests")
+	}
+	// unlimitedUploads lifts the upload size cap, which no role needs.
+	for i, role := range roleCreates {
+		if _, ok := role["enabledPermissions"].(map[string]any)["unlimitedUploads"]; ok {
+			t.Errorf("role %d holds unlimitedUploads", i)
 		}
 	}
 }
@@ -370,10 +374,10 @@ func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 	}
 }
 
-// An install from before the limit permissions gets them on its service and
+// An install from before the limit permission gets it on its service and
 // operator roles when init runs again. The inbox role is left alone.
-func TestBootstrapGrantsTheLimitPermissionsOnARerun(t *testing.T) {
-	limits := []string{"unlimitedRequests", "unlimitedUploads"}
+func TestBootstrapGrantsTheLimitPermissionOnARerun(t *testing.T) {
+	limits := []string{"unlimitedRequests"}
 	updates := map[string]map[string]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, args := oneCall(t, r.Body)
@@ -434,6 +438,9 @@ func TestBootstrapGrantsTheLimitPermissionsOnARerun(t *testing.T) {
 			if perms[name] != true {
 				t.Errorf("%s update lacks %s", id, name)
 			}
+		}
+		if _, ok := perms["unlimitedUploads"]; ok {
+			t.Errorf("%s update adds unlimitedUploads", id)
 		}
 	}
 }

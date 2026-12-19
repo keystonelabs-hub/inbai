@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -68,7 +69,7 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	recoveryAdmin := stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}
 	oneStdoutLog(t, recoveryAdmin)
 
-	// An install from before the limit permissions: Stalwart refuses calls at
+	// An install from before the limit permission: Stalwart refuses calls at
 	// the same moment until init runs again, and it needs no restart for that.
 	initAgainLiftsTheLimit(t, cfg, password, func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) })
 	oneStdoutLog(t, recoveryAdmin)
@@ -103,6 +104,11 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	if err := json.Unmarshal([]byte(createdOut), &alice); err != nil || alice.ID == "" {
 		t.Fatalf("create %s: %v", createdOut, err)
 	}
+	// Uploads at the same moment to an inbox, as inbaid makes them for attachments.
+	uploadsAtTheSameMoment(t,
+		stalwartCall{base: "https://127.0.0.1:8443", apiKey: serviceKey(t, cfg)},
+		stalwartCall{base: "https://127.0.0.1:8443", user: "admin", password: password},
+		alice.ID)
 	must(t, root, cli, filepath.Join(bin, "inbai"), "message", "send", "--config", cfg,
 		"--from", "alice@inbai.test", "--to", "alice@inbai.test", "--subject", "hello", "--body", "hello from inbai")
 
@@ -299,32 +305,33 @@ const atOnceRounds = 3
 // atOnceCount is how many requests one round sends. Stalwart's limit is 4.
 const atOnceCount = 24
 
-// initAgainLiftsTheLimit takes the two limit permissions away from the
-// service role, shows that Stalwart then refuses some of the service key's
-// requests at the same moment, runs init again, and shows that none is
-// refused afterwards. Stalwart is in recovery mode here and is not restarted
+// initAgainLiftsTheLimit takes the limit permission away from the service
+// role, shows that Stalwart then refuses some of the service key's requests at
+// the same moment, runs init again, and shows that none is refused afterwards.
+// Stalwart is in recovery mode here and is not restarted
 // in between, which is how a rerun of init reaches an existing install.
 func initAgainLiftsTheLimit(t *testing.T, cfg, password string, initAgain func()) {
 	t.Helper()
 	svc := stalwartCall{base: "http://127.0.0.1:8080", apiKey: serviceKey(t, cfg)}
 	admin := stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}
-	setServiceLimits(t, admin, false)
+	setServiceLimit(t, admin, false)
 	// Stalwart may take a moment to apply a role change, so a few rounds are allowed.
 	refused := false
 	for round := 1; round <= 5 && !refused; round++ {
 		got := svc.sendAtOnce(atOnceCount)
-		t.Logf("without the limit permissions, round %d: %d ok, %d refused, other %v", round, got.ok, got.refused, got.other)
+		t.Logf("without the limit permission, round %d: %d ok, %d refused, other %v", round, got.ok, got.refused, got.other)
 		refused = got.refused > 0
 	}
 	if !refused {
-		t.Fatal("without the limit permissions Stalwart refused none of the requests at the same moment, so this check measures nothing")
+		t.Fatal("without the limit permission Stalwart refused none of the requests at the same moment, so this check measures nothing")
 	}
 	initAgain()
 	noLimitForTheServiceKey(t, svc)
+	serviceRoleHolds(t, admin)
 }
 
-// noLimitForTheServiceKey sends rounds of requests at the same moment with the
-// service key and expects every one to pass.
+// noLimitForTheServiceKey sends rounds of requests at the same moment with
+// the service key and expects every one to pass.
 func noLimitForTheServiceKey(t *testing.T, svc stalwartCall) {
 	t.Helper()
 	for round := 1; round <= atOnceRounds; round++ {
@@ -336,8 +343,45 @@ func noLimitForTheServiceKey(t *testing.T, svc stalwartCall) {
 	}
 }
 
-// callsAtTheSameMoment sends 20 messages at once from one new inbox and lists
-// 8 inboxes at once through inbaid, and expects every call to pass. With the
+// uploadsAtTheSameMoment sends rounds of uploads at the same moment to one
+// inbox with the service key, which holds unlimitedRequests and not
+// unlimitedUploads, and expects every one to pass. Then it takes the limit
+// permission away for a few rounds to show what it lifts, and gives it back.
+func uploadsAtTheSameMoment(t *testing.T, svc, admin stalwartCall, account string) {
+	t.Helper()
+	serviceRoleHolds(t, admin)
+	for round := 1; round <= atOnceRounds; round++ {
+		got := svc.uploadAtOnce(account, atOnceCount)
+		t.Logf("uploads at the same moment, round %d: %d ok, %d refused, other %v", round, got.ok, got.refused, got.other)
+		if got.ok != atOnceCount {
+			t.Fatalf("round %d of %d uploads at the same moment: %d ok, %d refused for the limit, other %v",
+				round, atOnceCount, got.ok, got.refused, got.other)
+		}
+	}
+	// Without the permission the refusals are only reported: small uploads
+	// may finish before the next one starts.
+	setServiceLimit(t, admin, false)
+	for round := 1; round <= 5; round++ {
+		got := svc.uploadAtOnce(account, atOnceCount)
+		t.Logf("uploads without the limit permission, round %d: %d ok, %d refused, other %v", round, got.ok, got.refused, got.other)
+	}
+	setServiceLimit(t, admin, true)
+	// Stalwart may take a moment to apply the role change.
+	for round := 1; ; round++ {
+		got := svc.uploadAtOnce(account, atOnceCount)
+		if got.ok == atOnceCount {
+			break
+		}
+		if round == 5 {
+			t.Fatalf("uploads after the limit permission came back: %d ok, %d refused, other %v", got.ok, got.refused, got.other)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// callsAtTheSameMoment sends 20 messages at once from one new inbox, 5 of
+// them with an attachment, lists 8 inboxes at once through inbaid, and
+// expects every call to pass. With the
 // earlier sends of this test, inbai.test gets fewer than 60 messages a minute,
 // inbAI's default limit per recipient domain.
 func callsAtTheSameMoment(t *testing.T, root string, cli []string, inbai, cfg, baseURL, token string, inboxes []string) {
@@ -353,8 +397,14 @@ func callsAtTheSameMoment(t *testing.T, root string, cli []string, inbai, cfg, b
 	must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "same-moment-to")
 	var calls []apiCall
 	for i := 1; i <= sends; i++ {
+		// Every fourth send has a small attachment, which inbaid uploads first.
+		attachments := ""
+		if i%4 == 0 {
+			data := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "attachment of send %d", i))
+			attachments = fmt.Sprintf(`,"attachments":[{"name":"note-%d.txt","type":"text/plain","data":%q}]`, i, data)
+		}
 		calls = append(calls, apiCall{http.MethodPost, "/v1/inboxes/" + url.PathEscape(from.ID) + "/messages",
-			fmt.Sprintf(`{"from":"same-moment-from@inbai.test","to":"same-moment-to@inbai.test","subject":"same moment %d","text":"x"}`, i),
+			fmt.Sprintf(`{"from":"same-moment-from@inbai.test","to":"same-moment-to@inbai.test","subject":"same moment %d","text":"x"%s}`, i, attachments),
 			http.StatusAccepted})
 	}
 	for _, id := range inboxes[:8] {
@@ -681,11 +731,21 @@ type stalwartCall struct {
 }
 
 func (c stalwartCall) post(client *http.Client, body []byte) (int, []byte, error) {
-	req, err := http.NewRequest(http.MethodPost, c.base+"/jmap/", bytes.NewReader(body))
+	return c.do(client, http.MethodPost, "/jmap/", "application/json", body)
+}
+
+func (c stalwartCall) do(client *http.Client, method, path, contentType string, body []byte) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, c.base+path, reader)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	if c.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	} else {
@@ -836,6 +896,45 @@ func lastLines(text string, n int) string {
 	return strings.Join(lines, "\n")
 }
 
+// uploadAtOnce sends n small uploads to one account at the same moment.
+// refused is Stalwart's limit on requests or uploads at the same moment.
+func (c stalwartCall) uploadAtOnce(account string, n int) atOnce {
+	body := []byte(strings.Repeat("u", 16<<10))
+	client := stalwartHTTP()
+	var (
+		mu     sync.Mutex
+		result atOnce
+		wg     sync.WaitGroup
+	)
+	start := make(chan struct{})
+	for range n {
+		wg.Go(func() {
+			<-start
+			code, raw, err := c.do(client, http.MethodPost, "/jmap/upload/"+url.PathEscape(account), "text/plain", body)
+			var problem struct {
+				Type   string `json:"type"`
+				Limit  string `json:"limit"`
+				BlobID string `json:"blobId"`
+			}
+			_ = json.Unmarshal(raw, &problem)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil && (code == http.StatusOK || code == http.StatusCreated) && problem.BlobID != "":
+				result.ok++
+			case err == nil && code == http.StatusBadRequest && problem.Type == "urn:ietf:params:jmap:error:limit" && strings.HasPrefix(problem.Limit, "maxConcurrent"):
+				result.refused++
+				result.other = append(result.other, "limit "+problem.Limit)
+			default:
+				result.other = append(result.other, fmt.Sprintf("%d %v %.200s", code, err, raw))
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	return result
+}
+
 // serviceKey is the Stalwart API key the test's own init wrote to its config file.
 func serviceKey(t *testing.T, cfgPath string) string {
 	t.Helper()
@@ -850,10 +949,13 @@ func serviceKey(t *testing.T, cfgPath string) string {
 	return cfg.APIKey
 }
 
-// setServiceLimits gives the inbAI service role the two permissions that lift
-// Stalwart's limit on calls at the same moment, or takes them away, as an
-// install from before them had it.
-func setServiceLimits(t *testing.T, admin stalwartCall, on bool) {
+// serviceRole is the inbAI service role as Stalwart has it.
+type serviceRole struct {
+	id    string
+	perms map[string]bool
+}
+
+func findServiceRole(t *testing.T, admin stalwartCall) serviceRole {
 	t.Helper()
 	query := admin.methods(t, []any{"x:Role/query", map[string]any{}, "q"})
 	var ids struct {
@@ -879,18 +981,36 @@ func setServiceLimits(t *testing.T, admin stalwartCall, on bool) {
 				perms[name] = true
 			}
 		}
-		for _, name := range []string{"unlimitedRequests", "unlimitedUploads"} {
-			if on {
-				perms[name] = true
-			} else {
-				delete(perms, name)
-			}
-		}
-		set := admin.methods(t, []any{"x:Role/set", map[string]any{"update": map[string]any{role.ID: map[string]any{"enabledPermissions": perms}}}, "s"})
-		if !strings.Contains(string(set[0]), `"updated"`) || strings.Contains(string(set[0]), "notUpdated\":{\"") {
-			t.Fatalf("role update %s", set[0])
-		}
-		return
+		return serviceRole{id: role.ID, perms: perms}
 	}
 	t.Fatalf("no inbAI service role in %s", got[0])
+	return serviceRole{}
+}
+
+// setServiceLimit gives the inbAI service role the permission that lifts
+// Stalwart's limit on calls at the same moment, or takes it away, as an
+// install from before it had it.
+func setServiceLimit(t *testing.T, admin stalwartCall, on bool) {
+	t.Helper()
+	role := findServiceRole(t, admin)
+	if on {
+		role.perms["unlimitedRequests"] = true
+	} else {
+		delete(role.perms, "unlimitedRequests")
+	}
+	set := admin.methods(t, []any{"x:Role/set", map[string]any{"update": map[string]any{role.id: map[string]any{"enabledPermissions": role.perms}}}, "s"})
+	if !strings.Contains(string(set[0]), `"updated"`) || strings.Contains(string(set[0]), "notUpdated\":{\"") {
+		t.Fatalf("role update %s", set[0])
+	}
+}
+
+// serviceRoleHolds checks that init gave the service role the limit
+// permission and not the one that lifts the upload size cap, so the uploads
+// that passed did so without it.
+func serviceRoleHolds(t *testing.T, admin stalwartCall) {
+	t.Helper()
+	role := findServiceRole(t, admin)
+	if !role.perms["unlimitedRequests"] || role.perms["unlimitedUploads"] {
+		t.Fatalf("service role after init: unlimitedRequests %v, unlimitedUploads %v", role.perms["unlimitedRequests"], role.perms["unlimitedUploads"])
+	}
 }
