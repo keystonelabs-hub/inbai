@@ -99,11 +99,11 @@ Add `--api-host <name>` for another API host name, or `--hostname <name>` for an
 
 `init` writes a Docker Compose stack, pulls images, starts PostgreSQL, Stalwart (the mail server), and Caddy, creates the domain and its accounts, and writes `config.json`. The first run takes several minutes. Docker's progress goes to standard error.
 
-Before it writes or starts anything, `init --public` checks the host and prints one line per check to standard error:
+Before it writes a file or starts anything, `init --public` checks the host and prints one line per check to standard error:
 
 - **Ports 25, 80, and 443 are free.**
   - `init` connects to each port on `127.0.0.1` and on each address of the host's network interfaces (IPv4, and IPv6 other than link-local), so a server bound to one address is found too.
-  - If something answers, `init` names the port and the address. It prints `sudo ss -ltnp 'sport = :25'` (with that port) so you can see what holds it, and stops without writing anything.
+  - If something answers, `init` names the port and the address. It prints `sudo ss -ltnp 'sport = :25'` (with that port) so you can see what holds it, and stops without writing a file.
   - With `--smtp-port`, it checks that port instead of 25.
   - A rerun on a host that already runs a public install skips this check, because the stack's own containers hold the ports.
 - **Outbound port 25 is open.**
@@ -305,7 +305,7 @@ Registration: on. Anyone with the connect code can register an agent (0 of 100 r
 
 The `Registration` line says whether agents can register with the connect code. It is not a check: it is neither `ok` nor `fix:`, and it changes neither the exit code nor what `--wait` waits for. When `doctor` cannot ask `inbaid`, it says `Registration: not checked` and why.
 
-The command exits 0 only when every check line is `ok`. A check line that is not `ok` ends in `fix:` and says what to change. [Troubleshooting](troubleshooting.md#inbai-doctor) explains each kind of line.
+The command exits 0 when no check line is a `fix`. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. A check line that fails has `fix:` and then says what to change. [Troubleshooting](troubleshooting.md#inbai-doctor) explains each kind of line.
 
 DNS and reverse DNS changes can take a while to spread, so `--wait 30m` keeps checking:
 
