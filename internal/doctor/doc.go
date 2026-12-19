@@ -1,4 +1,4 @@
-// Copyright 2026 Impakta-io
+// Copyright 2026 Keystone Labs ApS
 // SPDX-License-Identifier: Apache-2.0
 
 // Package doctor checks whether a mail host can be reached and trusted.
