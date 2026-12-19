@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Impakta-io
+# Copyright 2026 Keystone Labs ApS
 # SPDX-License-Identifier: Apache-2.0
 #
 # Installs the inbai and inbaid release binaries from GitHub Releases.

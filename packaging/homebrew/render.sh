@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2026 Impakta-io
+# Copyright 2026 Keystone Labs ApS
 # SPDX-License-Identifier: Apache-2.0
 #
 # Renders a Homebrew Formula/inbai.rb for a release tag from checksums.txt.
