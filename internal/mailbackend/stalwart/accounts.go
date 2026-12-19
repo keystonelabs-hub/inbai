@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
@@ -121,7 +122,8 @@ type mailAccount struct {
 	DomainID string
 }
 
-// DeleteInbox removes one account.
+// DeleteInbox removes one account. An account the server does not have is
+// mailbackend.ErrNoInbox.
 func DeleteInbox(ctx context.Context, client *Client, id string) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
@@ -135,11 +137,20 @@ func DeleteInbox(ctx context.Context, client *Client, id string) error {
 	if err != nil {
 		return err
 	}
+	// Stalwart answers notFound for an id it does not have. It leaves an id
+	// it cannot read as an account id out of both lists.
 	var result struct {
-		NotDestroyed map[string]json.RawMessage `json:"notDestroyed"`
+		Destroyed    []string `json:"destroyed"`
+		NotDestroyed map[string]struct {
+			Type string `json:"type"`
+		} `json:"notDestroyed"`
 	}
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return err
+	}
+	refused, isRefused := result.NotDestroyed[id]
+	if (isRefused && refused.Type == "notFound") || (!isRefused && !slices.Contains(result.Destroyed, id)) {
+		return mailbackend.ErrNoInbox
 	}
 	if len(result.NotDestroyed) > 0 {
 		return fmt.Errorf("account %s was not deleted", id)

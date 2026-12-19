@@ -71,3 +71,22 @@ func TestUnknownInboxForOperator(t *testing.T) {
 		expectStatus(t, res, route.want, fmt.Sprintf("%s %s", route.method, route.path))
 	}
 }
+
+func (noInboxMail) DeleteInbox(context.Context, string) error { return mailbackend.ErrNoInbox }
+
+// Deleting an inbox the mail server does not have answers 404, not 204. An
+// agent without a grant on the id still gets 403 and learns nothing.
+func TestDeleteUnknownInbox(t *testing.T) {
+	srv := httptest.NewServer((&Server{
+		Service:   service.New(noInboxMail{&fakeMail{id: "alice-id"}}),
+		Directory: auth.NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787"),
+		Token:     "operator-token",
+		Issuer:    "http://127.0.0.1:8787",
+		Domain:    "example.com",
+	}).Handler())
+	defer srv.Close()
+	ada := agentToken(t, srv.URL, "ada")
+
+	expectStatus(t, agentJSON(t, srv.URL, ada, http.MethodDelete, "/v1/inboxes/zz404", ""), http.StatusForbidden, "agent DELETE /v1/inboxes/zz404")
+	expectStatus(t, operatorJSON(t, srv.URL, http.MethodDelete, "/v1/inboxes/zz404", ""), http.StatusNotFound, "DELETE /v1/inboxes/zz404")
+}
