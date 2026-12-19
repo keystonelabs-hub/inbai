@@ -6,6 +6,8 @@ This page gets you from nothing to one sent and read message on your own compute
 
 You need a Mac or Linux computer with Docker and the Compose plugin, and about ten minutes. The first run downloads container images.
 
+For memory, disk, and tested systems, see [What you need](install.md#what-you-need).
+
 ## 1. Check Docker
 
 ```sh

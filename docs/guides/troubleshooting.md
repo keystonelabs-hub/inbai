@@ -109,6 +109,84 @@ docker compose -p inbai -f "<config-dir>/stack/compose.yaml" down -v
 
 That deletes the earlier install's mail, inboxes, and accounts. Run `inbai init` again afterwards.
 
+## Init says Docker Compose is required
+
+Docker-mode `inbai init` runs `docker compose`. When that fails, init stops with:
+
+```text
+docker compose is required to start the local stack (<error>); install Docker or pass --url with INBAI_RECOVERY_PASSWORD
+```
+
+`<error>` is what Docker said. When Docker is there but the Compose plugin is not, it is `exit status 1: docker: unknown command: docker compose`.
+
+Install Docker Engine with the Compose plugin, then run `inbai init` again. Check it with `docker compose version`. On Linux, `sh install.sh --docker` installs Docker Engine with Docker's official convenience script when Docker is missing. The flag is Linux only. See [Install script](install.md#install-script) and [What you need](install.md#what-you-need).
+
+## Init says a port is already allocated
+
+On a local trial, `inbai init` does not check ports before it starts the stack. The stack takes four ports. When another program holds one of them, `docker compose up` fails. Init prints this line and then Docker's own output:
+
+```text
+init: docker compose up: exit status 1
+```
+
+Docker's output ends with the address and port it could not take, in the form `Bind for 127.0.0.1:<port> failed: port is already allocated`. The words before that differ between Docker versions.
+
+These are the four ports of the stack and the flag that moves each one:
+
+| Port | Used by | Flag |
+| --- | --- | --- |
+| `5433` | PostgreSQL | `inbai init --pg-port` |
+| `2525` | SMTP | `inbai init --smtp-port` |
+| `8443` | Stalwart HTTPS | `inbai init --https-port` |
+| `8080` | Stalwart recovery | `inbai init --recovery-port` |
+
+Pick a free port and run `init` again with the same domain:
+
+```sh
+inbai init --domain inbai.test --pg-port 5434
+```
+
+Port `8787` is not part of the stack. `inbaid` takes it on the host, so a taken `8787` does not stop `init`. It stops `inbaid serve` later, when it starts. Start `inbaid` with another address, for example `inbaid serve --addr 127.0.0.1:8788`, and run `init` again with `--api-url http://127.0.0.1:8788` so that later commands find it.
+
+The `--public` check for ports 25, 80, and 443 is a different case. See [Init says port 25, 80, or 443 is in use](#init-says-port-25-80-or-443-is-in-use). The port table is in [Ports](public-host.md#ports).
+
+## Init stops because of too little memory
+
+Too little memory has no message of its own. It looks like [Init times out](#init-times-out): `inbai init` waits 5 minutes for Stalwart and then stops. These lines are from a run where the Stalwart container was given too little memory on purpose:
+
+```text
+init: Stalwart recovery API did not answer within 5m0s: context deadline exceeded (last error: ...)
+stalwart exited with code 137
+```
+
+The two logs follow, and the last line is `Stalwart exited; see its log above.`
+
+These are the signs that memory is the cause:
+
+- The state line is `stalwart exited with code 137`. Code 137 means the container was killed, and too little memory is the usual reason.
+- The state line is `stalwart is restarting`.
+- After init, a container keeps restarting or exits with code 137.
+
+To check, run these on the server:
+
+```sh
+free -m
+docker stats --no-stream
+sudo dmesg | grep -i "out of memory"
+```
+
+Expected on a Linux server that is short of memory: little `available` memory in `free -m`, and a kernel line about a killed process from the third command. Add memory or stop other programs, then run `inbai init` again. See [What you need](install.md#what-you-need) for what was measured.
+
+## Outbound port 25 is blocked
+
+`inbai init --public` checks outbound port 25 before it starts. When it looks blocked, init prints this warning and goes on:
+
+```text
+outbound port 25 looks blocked over IPv4. Mail to other servers will not be delivered until your provider opens it or you set a relay with inbai domain relay. See "If outbound port 25 is blocked" in docs/guides/public-host.md.
+```
+
+Inbound mail still arrives. To send, ask your provider to open outbound port 25, or send through a relay with `inbai domain relay`. See [If outbound port 25 is blocked](public-host.md#if-outbound-port-25-is-blocked) and [Outbound mail](domain-setup.md#outbound-mail).
+
 ## Init was interrupted
 
 Docker-mode `inbai init` starts Stalwart in recovery mode, with a one-time admin password, to set up the domain. It then recreates the container in normal mode.
