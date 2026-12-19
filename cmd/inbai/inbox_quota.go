@@ -9,7 +9,10 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/keystonelabs-hub/inbai/internal/config"
 )
 
 func inboxQuotaGet(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -28,9 +31,9 @@ func inboxQuotaGet(args []string, stdout, stderr io.Writer, getenv func(string) 
 	if code != 0 {
 		return code
 	}
-	inbox := fs.Arg(0)
-	if _, id, ok := resolveInbox(cfg, inbox); ok {
-		inbox = id
+	inbox, code := quotaInboxID(cfg, fs.Arg(0), stderr)
+	if code != 0 {
+		return code
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -64,9 +67,9 @@ func inboxQuotaSet(args []string, stdout, stderr io.Writer, getenv func(string) 
 	if code != 0 {
 		return code
 	}
-	inbox := fs.Arg(0)
-	if _, id, ok := resolveInbox(cfg, inbox); ok {
-		inbox = id
+	inbox, code := quotaInboxID(cfg, fs.Arg(0), stderr)
+	if code != 0 {
+		return code
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -77,6 +80,22 @@ func inboxQuotaSet(args []string, stdout, stderr io.Writer, getenv func(string) 
 	}
 	emit(stdout, *asJSON, formatStorageQuota(q), q)
 	return 0
+}
+
+// quotaInboxID turns the argument into the id the server takes. An address
+// that is not in the config stops here: the server knows ids only, and would
+// answer for it as if it were one. An argument without @ is sent as an id.
+func quotaInboxID(cfg config.File, arg string, stderr io.Writer) (string, int) {
+	address, id, ok := resolveInbox(cfg, arg)
+	if ok {
+		return id, 0
+	}
+	// Test the argument, not the address: resolveInbox adds the config domain to a bare name.
+	if strings.Contains(arg, "@") {
+		writef(stderr, "inbox quota: %s is not in the config. Use its inbox id from inbai inbox list.\n", address)
+		return "", 1
+	}
+	return arg, 0
 }
 
 func formatStorageQuota(q apiStorageQuota) string {

@@ -5,6 +5,7 @@ package stalwart
 
 import (
 	"context"
+	"errors"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
@@ -83,7 +84,7 @@ func (m Mail) SetStorageQuota(ctx context.Context, accountID string, limitBytes 
 }
 
 func (m Mail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
-	return Deliver(ctx, m.Client, Delivery{
+	return noInbox(Deliver(ctx, m.Client, Delivery{
 		AccountID:   msg.AccountID,
 		From:        msg.From,
 		To:          msg.To,
@@ -92,17 +93,29 @@ func (m Mail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 		InReplyTo:   msg.InReplyTo,
 		References:  msg.References,
 		Attachments: msg.Attachments,
-	})
+	}))
+}
+
+// noInbox turns Stalwart's accountNotFound into mailbackend.ErrNoInbox. It is
+// for calls that name an inbox's own account: there the account id is the
+// inbox id the caller gave.
+func noInbox(err error) error {
+	var problem *methodError
+	if errors.As(err, &problem) && problem.Type == "accountNotFound" {
+		return mailbackend.ErrNoInbox
+	}
+	return err
 }
 
 func (m Mail) SenderAddresses(ctx context.Context, accountID string) ([]string, error) {
-	return SenderAddresses(ctx, m.Client, accountID)
+	addresses, err := SenderAddresses(ctx, m.Client, accountID)
+	return addresses, noInbox(err)
 }
 
 func (m Mail) List(ctx context.Context, accountID string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
 	raw, next, err := queryMessages(ctx, m.Client, accountID, nil, page, false)
 	if err != nil {
-		return nil, "", err
+		return nil, "", noInbox(err)
 	}
 	return toMessages(raw), next, nil
 }
@@ -110,7 +123,7 @@ func (m Mail) List(ctx context.Context, accountID string, page mailbackend.Page)
 func (m Mail) Search(ctx context.Context, accountID, query string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
 	raw, next, err := queryMessages(ctx, m.Client, accountID, map[string]any{"text": query}, page, false)
 	if err != nil {
-		return nil, "", err
+		return nil, "", noInbox(err)
 	}
 	return toMessages(raw), next, nil
 }
@@ -118,13 +131,13 @@ func (m Mail) Search(ctx context.Context, accountID, query string, page mailback
 func (m Mail) Get(ctx context.Context, accountID, messageID string) (mailbackend.Message, error) {
 	raw, err := GetMessage(ctx, m.Client, accountID, messageID, m.AuthservID)
 	if err != nil {
-		return mailbackend.Message{}, err
+		return mailbackend.Message{}, noInbox(err)
 	}
 	return toMessage(raw), nil
 }
 
 func (m Mail) Delete(ctx context.Context, accountID, messageID string) error {
-	return DeleteMessage(ctx, m.Client, accountID, messageID)
+	return noInbox(DeleteMessage(ctx, m.Client, accountID, messageID))
 }
 
 // ListInboxes returns one page of accounts. An account in the config domain

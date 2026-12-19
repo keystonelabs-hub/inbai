@@ -47,7 +47,7 @@ func GetStorageQuota(ctx context.Context, client *Client, accountID string) (mai
 		return mailbackend.StorageQuota{}, err
 	}
 	if len(got.List) == 0 {
-		return mailbackend.StorageQuota{}, fmt.Errorf("account %s not found", accountID)
+		return mailbackend.StorageQuota{}, mailbackend.ErrNoInbox
 	}
 	return mailbackend.StorageQuota{
 		LimitBytes: got.List[0].Quotas.MaxDiskQuota,
@@ -80,6 +80,22 @@ func SetStorageQuota(ctx context.Context, client *Client, accountID string, limi
 	})
 	if err != nil {
 		return err
+	}
+	// Stalwart answers notFound for an id it does not have. It leaves an id
+	// it cannot read as an account id out of both lists.
+	var result struct {
+		Updated    map[string]json.RawMessage `json:"updated"`
+		NotUpdated map[string]struct {
+			Type string `json:"type"`
+		} `json:"notUpdated"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return err
+	}
+	refused, isRefused := result.NotUpdated[accountID]
+	_, isUpdated := result.Updated[accountID]
+	if (isRefused && refused.Type == "notFound") || (!isRefused && !isUpdated) {
+		return mailbackend.ErrNoInbox
 	}
 	return updatedID(raw, accountID)
 }

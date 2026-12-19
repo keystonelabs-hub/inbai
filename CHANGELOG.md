@@ -31,6 +31,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 
 ### Fixed
 
+- `GET` and `PUT /v1/inboxes/{id}/quota` answer `404` with `inbox was not found` for an inbox id the mail server does not have. Before, they were `502` with `internal error`. The message routes answer the same `404` when the mail server says the id is no account. `inbai inbox quota get` and `set` stop with `is not in the config` for an address that is not in the config file, as the other inbox commands do. Before, they sent the address as an inbox id.
 - A rerun of `inbai init` without `--hostname`, `--api-host`, `--pg-port`, `--https-port`, `--smtp-port`, or `--recovery-port` keeps the value the first run stored. It used to go back to the default, such as `mail.<domain>` or `api.<domain>`. A flag you give still changes the value, and `init` prints one line that says what changes. The SMTP port still moves to 25 with a first `--public` and back with `--local`.
 - Reading, downloading an attachment of, or replying to a message the inbox does not have is `404` with `message was not found: <messageId>`, and the MCP tools show the same text. Before, it was `502` with `internal error`. Any other mail server failure is still `502`.
 - A JSON body with a field the route does not have is `400` with `unknown field "<name>"`. Before, the detail said `request body is not JSON`.
