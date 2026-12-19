@@ -16,6 +16,7 @@ info:
     request body is not JSON.
     A 502 detail is the mail server's reason when it refused the request.
     Otherwise it names the X-Request-Id to find in the server log, not the error.
+    A call the mail server is too busy for is 503 with Retry-After 2. Send it again.
     The caller is an operator bearer token, an agent access token, or an agent key.
     An agent key starts with inbai_ak_ and is accepted wherever an access token is, on /v1 and /mcp.
     It names an agent and never an operator. A bearer value with that prefix that is not a key,
@@ -1135,6 +1136,9 @@ paths:
           description: The agent already owns as many inboxes as its limit, or the client address has 10 failures in the last minute.
         "502":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
     get:
       operationId: listInboxes
       summary: List every inbox for the operator, or the inboxes an agent holds a grant on.
@@ -1197,6 +1201,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "502":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}/shares:
     parameters:
       - name: id
@@ -1572,6 +1579,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "502":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}/messages/{messageId}:
     parameters:
       - name: id
@@ -1603,6 +1613,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "502":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
     delete:
       operationId: deleteMessage
       summary: Delete one message.
@@ -1617,6 +1630,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "502":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}:
     parameters:
       - name: id
@@ -1697,6 +1713,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "502":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /healthz:
     get:
       operationId: health

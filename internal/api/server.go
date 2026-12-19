@@ -1122,7 +1122,27 @@ var serviceProblems = []struct {
 	{service.ErrDomainsUnavailable, http.StatusServiceUnavailable, "Domain list unavailable"},
 }
 
+// busyRetryAfter is the Retry-After value, in seconds, of an answer to a call
+// the mail server was too busy for. Its calls at the same moment finish in
+// well under a second.
+const busyRetryAfter = "2"
+
+// busyDetail is the problem detail of a call the mail server was too busy for.
+// The wrapped text names the server's limit, so it goes to the request log line.
+func busyDetail(w http.ResponseWriter, err error) (string, bool) {
+	if !errors.Is(err, mailbackend.ErrBusy) {
+		return "", false
+	}
+	logError(w, err)
+	return mailbackend.ErrBusy.Error(), true
+}
+
 func writeServiceError(w http.ResponseWriter, err error) {
+	if detail, ok := busyDetail(w, err); ok {
+		w.Header().Set("Retry-After", busyRetryAfter)
+		writeProblem(w, http.StatusServiceUnavailable, "Mail server busy", detail)
+		return
+	}
 	for _, known := range serviceProblems {
 		if errors.Is(err, known.err) {
 			writeProblem(w, known.status, known.title, err.Error())
@@ -1151,6 +1171,9 @@ func hiddenDetail(w http.ResponseWriter, err error) string {
 // toolError is the error an MCP tool caller sees. It is the same text
 // writeServiceError puts in the problem detail.
 func toolError(w http.ResponseWriter, err error) error {
+	if detail, ok := busyDetail(w, err); ok {
+		return errors.New(detail)
+	}
 	for _, known := range serviceProblems {
 		if errors.Is(err, known.err) {
 			return err
