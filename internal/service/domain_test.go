@@ -128,7 +128,7 @@ func (e domainEnv) agent(t *testing.T, name string, grants ...Permission) Caller
 	t.Helper()
 	caller := Caller{Agent: name + e.suffix}
 	for _, perm := range grants {
-		if err := e.svc.Grant(operator, caller.Agent, provisionScope, perm); err != nil {
+		if err := e.svc.Grant(context.Background(), operator, anyAgent{}, caller.Agent, provisionScope, perm); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -295,7 +295,7 @@ func TestAgentOwnsTheInboxItCreatesInAnOpenDomain(t *testing.T) {
 func TestAgentWithoutACreateGrantIsRefusedInEveryDomain(t *testing.T) {
 	domainBackends(t, func(t *testing.T, env domainEnv) {
 		bob := env.agent(t, "bob")
-		if err := env.svc.Grant(operator, bob.Agent, "some-inbox"+env.suffix, PermRead); err != nil {
+		if err := env.svc.Grant(context.Background(), operator, anyAgent{}, bob.Agent, "some-inbox"+env.suffix, PermRead); err != nil {
 			t.Fatal(err)
 		}
 		env.set(t, "second.example", flag(true))
@@ -387,7 +387,7 @@ func TestGrantOnAnInboxInAnOperatorOnlyDomainDoesNotAllowCreating(t *testing.T) 
 			t.Fatal(err)
 		}
 		for _, perm := range []Permission{PermRead, PermSend} {
-			if err := env.svc.Grant(operator, ada.Agent, inbox.ID, perm); err != nil {
+			if err := env.svc.Grant(context.Background(), operator, anyAgent{}, ada.Agent, inbox.ID, perm); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -587,7 +587,7 @@ func TestWhoAmIListsTheDomainsTheCallerMayCreateIn(t *testing.T) {
 			}
 		}
 		reader := env.agent(t, "reader")
-		if err := env.svc.Grant(operator, reader.Agent, "some-inbox"+env.suffix, PermRead); err != nil {
+		if err := env.svc.Grant(context.Background(), operator, anyAgent{}, reader.Agent, "some-inbox"+env.suffix, PermRead); err != nil {
 			t.Fatal(err)
 		}
 		if got := domains(reader); got == nil || len(got) != 0 {

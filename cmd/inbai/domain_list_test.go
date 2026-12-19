@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -371,7 +372,7 @@ func TestInboxCreateAndGenerateSendTheDomain(t *testing.T) {
 
 func TestMCPStdioCreateInboxPassesTheDomain(t *testing.T) {
 	stdio, direct, svc := inboxBoxes(t)
-	if err := svc.Grant(service.Caller{Operator: true}, "ada", "*", service.PermCreate); err != nil {
+	if err := svc.Grant(context.Background(), service.Caller{Operator: true}, anyAgent{}, "ada", "*", service.PermCreate); err != nil {
 		t.Fatal(err)
 	}
 	// The refusal names the domain, so the same text from both means stdio sent it.

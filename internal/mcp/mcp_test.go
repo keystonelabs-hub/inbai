@@ -62,7 +62,7 @@ func TestToolsListAndAMissingGrantDoesNotRead(t *testing.T) {
 func TestGrantedReadMarksTheBodyExternal(t *testing.T) {
 	mail := &fakeMail{messages: []mailbackend.Message{{ID: "m", Subject: "hello", Text: "body"}}}
 	svc := service.New(mail)
-	if err := svc.Grant(service.Caller{Operator: true}, "ada", "inbox-a", service.PermRead); err != nil {
+	if err := svc.Grant(context.Background(), service.Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", service.PermRead); err != nil {
 		t.Fatal(err)
 	}
 	box := ServiceBox{Service: svc, Caller: service.Caller{Agent: "ada"}}
@@ -202,7 +202,7 @@ func feedBox(t *testing.T, log store.Log) ServiceBox {
 	t.Helper()
 	svc := service.New(&fakeMail{})
 	svc.SetFeed(events.New(log))
-	if err := svc.Grant(service.Caller{Operator: true}, "ada", "inbox-a", service.PermRead); err != nil {
+	if err := svc.Grant(context.Background(), service.Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", service.PermRead); err != nil {
 		t.Fatal(err)
 	}
 	return ServiceBox{Service: svc, Caller: service.Caller{Agent: "ada"}}

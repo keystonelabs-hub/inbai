@@ -32,6 +32,8 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - **Upgrade:** sends through inbAI no longer count toward Stalwart's limit of 25 messages per clock hour per sender domain and recipient address. The limit still applies to mail from the internet. A new install has this from the start. On an existing install, run `inbai init` again with the same domain and flags. Until then, the 26th send in a clock hour to one recipient is `502`. The same rerun lets inbAI's accounts on Stalwart make more than four calls at the same moment. Until then, a call that Stalwart stays too busy for is `503`.
 - **Upgrade:** the default send limits go up for a server that did not set the variables: per inbox a day from 50 to 500 (`INBAI_QUOTA_INBOX_DAILY`), per sender domain a day from 500 to 5000 (`INBAI_QUOTA_DOMAIN_DAILY`), per workspace a day from 5000 to 20000 (`INBAI_QUOTA_WORKSPACE_DAILY`), and per recipient domain a minute from 30 to 60 (`INBAI_RATE_RECIPIENT_PER_MINUTE`). To keep the old limits, set the four variables to 50, 500, 5000 and 30. The four variables now accept `unlimited`. See [Change the send limits](docs/guides/install.md#change-the-send-limits).
 - `NOTICE` now names Keystone Labs ApS as the copyright holder. The links in `GOVERNANCE.md`, `CODE_OF_CONDUCT.md` and `CONTRIBUTING.md` point at the `keystonelabs-hub` organisation.
+- **Upgrade:** `POST /v1/grants`, `POST /v1/inboxes/{id}/shares`, `PUT /v1/inboxes/{id}/allowlist`, `PUT /v1/retention` with an inbox, and `POST /v1/webhooks` answer `404` for an inbox id that has no inbox. `POST /v1/grants` answers `404` for an agent name no credential has. A script that grants before it creates the agent or the inbox must create them first.
+- These five writes now ask the mail server whether the inbox exists. While it is down they fail with `502` and store nothing. Clearing an allowlist, removing a grant, share or webhook, and setting the server default retention do not ask it.
 
 ### Fixed
 
@@ -46,6 +48,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - A JSON body with a field the route does not have is `400` with `unknown field "<name>"`. Before, the detail said `request body is not JSON`.
 - A send that Stalwart does not queue is `502` with `mail server refused the request: notQueued:` and Stalwart's reply. Before, it was `202` and the mail was lost. `inbaid` removes the stored copy and gives the send back to the quota. See [A send fails with "mail server refused the request"](docs/guides/troubleshooting.md#a-send-fails-with-mail-server-refused-the-request).
 - `inbai init --public` no longer shows a carrier-grade NAT or reserved address (such as one in `100.64.0.0/10`) as the value of the API `A` record. It shows the placeholder, as it does for a private address.
+- inbAI refuses a grant or setting for an inbox that does not exist. A grant, a share, a sender allowlist with senders, an inbox retention setting, and a new webhook answer `404` with `not found: no inbox has id <id>` and store nothing. A grant for an agent name no credential has is `404` too. A caller without the permission still gets `403`. Before, these were stored.
 
 ## v0.1.0-alpha.8 (2026-12-18)
 

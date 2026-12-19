@@ -15,16 +15,22 @@ const retentionServer = "server"
 
 // SetRetention stores how many days an inbox keeps mail.
 // An empty inbox sets the server default. Zero keeps mail. Only an operator may do this.
-func (s *Service) SetRetention(caller Caller, inbox string, days int) error {
+// A named inbox the mail server does not have is ErrNotFound.
+func (s *Service) SetRetention(ctx context.Context, caller Caller, inbox string, days int) error {
 	if !caller.Operator {
 		return ErrForbidden
 	}
 	if days < 0 {
 		return fmt.Errorf("%w: retention days must be zero or greater", ErrInvalid)
 	}
+	if inbox != "" {
+		if err := s.inboxExists(ctx, inbox); err != nil {
+			return err
+		}
+	}
 	scope := retentionScope(inbox)
 	if s.db != nil {
-		if err := s.db.SaveRetention(context.Background(), scope, days); err != nil {
+		if err := s.db.SaveRetention(ctx, scope, days); err != nil {
 			return err
 		}
 	} else {
@@ -36,7 +42,7 @@ func (s *Service) SetRetention(caller Caller, inbox string, days int) error {
 		s.mu.Unlock()
 	}
 	target := scope
-	return s.record(context.Background(), caller, "retention.set", fmt.Sprintf("%s %d", target, days))
+	return s.record(ctx, caller, "retention.set", fmt.Sprintf("%s %d", target, days))
 }
 
 // RetentionDays returns the days stored for an inbox, or the server default when the inbox has no row.

@@ -21,13 +21,13 @@ import (
 func TestAgentCannotGrantItself(t *testing.T) {
 	mail := &fakeMail{messages: []mailbackend.Message{{ID: "m", Subject: "secret"}}}
 	svc := New(mail)
-	if err := svc.Grant(Caller{Agent: "ada"}, "ada", "inbox-a", PermRead); !errors.Is(err, ErrForbidden) {
+	if err := svc.Grant(context.Background(), Caller{Agent: "ada"}, anyAgent{}, "ada", "inbox-a", PermRead); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("err = %v", err)
 	}
 	if _, _, err := svc.List(context.Background(), Caller{Agent: "ada"}, "inbox-a", mailbackend.Page{}); !errors.Is(err, ErrForbidden) || mail.listed {
 		t.Fatalf("list err %v listed %v", err, mail.listed)
 	}
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermRead); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := svc.List(context.Background(), Caller{Agent: "ada"}, "inbox-a", mailbackend.Page{}); err != nil || !mail.listed {
@@ -125,10 +125,10 @@ func TestProvisionGrantCreatesAnInbox(t *testing.T) {
 	if _, err := svc.CreateInbox(context.Background(), Caller{Agent: "ada"}, mailbackend.InboxSpec{Local: "bob"}, ""); !errors.Is(err, ErrForbidden) || mail.creates != 0 {
 		t.Fatalf("read grant created err %v calls %d", err, mail.creates)
 	}
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermProvision); !errors.Is(err, ErrInvalid) {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermProvision); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("scope err %v", err)
 	}
-	if err := svc.Grant(Caller{Operator: true}, "ada", "*", PermProvision); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "*", PermProvision); err != nil {
 		t.Fatal(err)
 	}
 	id, err := svc.CreateInbox(context.Background(), Caller{Agent: "ada"}, mailbackend.InboxSpec{Local: "ada"}, "")
@@ -638,7 +638,7 @@ func TestReservedAccountsAreNotInboxes(t *testing.T) {
 		t.Fatalf("create after refused key %q err %v", id.ID, err)
 	}
 	mail.creates = 0
-	if err := svc.Grant(operator, "ada", "*", PermProvision); err != nil {
+	if err := svc.Grant(context.Background(), operator, anyAgent{}, "ada", "*", PermProvision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.CreateInbox(ctx, Caller{Agent: "ada"}, mailbackend.InboxSpec{Local: "operator"}, ""); !errors.Is(err, ErrConflict) || mail.creates != 0 {
@@ -811,6 +811,14 @@ func (f *fakeIdentities) Exists(agent string) (bool, error) {
 	return f.known[agent], nil
 }
 
+// anyAgent knows every agent name, for tests that grant as setup.
+type anyAgent struct{}
+
+func (anyAgent) Create(string, bool) (string, string, error) { return "id", "secret", nil }
+func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
+func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
+func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
+
 type fakeMail struct {
 	created  string
 	creates  int
@@ -927,7 +935,7 @@ func (f *fakeMail) Download(context.Context, string, string) ([]byte, error) {
 func TestRevokeRemovesTheGrant(t *testing.T) {
 	mail := &fakeMail{messages: []mailbackend.Message{{ID: "m", Subject: "hello"}}}
 	svc := New(mail)
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermRead); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.Revoke(Caller{Agent: "ada"}, "ada", "inbox-a", PermRead); !errors.Is(err, ErrForbidden) || mail.listed {

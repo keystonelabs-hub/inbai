@@ -38,14 +38,16 @@ type deleteEnv struct {
 	warnings *syncBuffer
 }
 
-// checkedMail is fakeMail with an answer to InboxExists.
+// checkedMail is fakeMail with an answer to InboxExists. checks counts the calls.
 type checkedMail struct {
 	*fakeMail
 	exists   bool
 	checkErr error
+	checks   int
 }
 
 func (c *checkedMail) InboxExists(context.Context, string) (bool, error) {
+	c.checks++
 	return c.exists, c.checkErr
 }
 
@@ -166,7 +168,7 @@ func (e deleteEnv) fill(t *testing.T, inbox string) {
 	ctx := context.Background()
 	for _, agent := range []string{e.name("ada"), e.name("cy")} {
 		for _, perm := range []Permission{PermRead, PermManage} {
-			if err := e.svc.Grant(opCaller, agent, inbox, perm); err != nil {
+			if err := e.svc.Grant(context.Background(), opCaller, anyAgent{}, agent, inbox, perm); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -174,7 +176,7 @@ func (e deleteEnv) fill(t *testing.T, inbox string) {
 	if err := e.svc.SetAllowlist(ctx, opCaller, inbox, []string{"example.org"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.svc.SetRetention(opCaller, inbox, 7); err != nil {
+	if err := e.svc.SetRetention(context.Background(), opCaller, inbox, 7); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.feed.Remember(ctx, inbox, inbox+"@example.com"); err != nil {
@@ -452,7 +454,7 @@ func TestDeleteInboxKeepsEverythingWhileTheAccountMayExist(t *testing.T) {
 // * is the scope of inbox:provision grants. Deleting it would drop every one of them.
 func TestDeleteInboxRefusesTheProvisionScope(t *testing.T) {
 	env := memoryDeleteEnv(&store.Memory{})
-	if err := env.svc.Grant(opCaller, "ada", provisionScope, PermProvision); err != nil {
+	if err := env.svc.Grant(context.Background(), opCaller, anyAgent{}, "ada", provisionScope, PermProvision); err != nil {
 		t.Fatal(err)
 	}
 	env.mail.exists = false

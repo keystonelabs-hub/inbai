@@ -21,7 +21,7 @@ func TestEventsWithoutAGrantDoNotReadTheLog(t *testing.T) {
 	if _, err := svc.Events(context.Background(), Caller{Agent: "ada"}, "inbox-b", 0, 0); !errors.Is(err, ErrForbidden) || log.since != 0 {
 		t.Fatalf("err %v reads %d", err, log.since)
 	}
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermRead); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	if err := log.Put(context.Background(), "inbox-a", "", "s1", []store.Record{{MessageID: "m", Kind: "created"}}); err != nil {
@@ -43,7 +43,7 @@ func TestEventHeadWithoutAGrantDoesNotReadTheLog(t *testing.T) {
 	if err := log.Put(context.Background(), "inbox-b", "", "s1", []store.Record{{MessageID: "m3", Kind: "created"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermRead); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.EventHead(context.Background(), Caller{Agent: "ada"}, "inbox-b"); !errors.Is(err, ErrForbidden) || log.heads != 0 {
@@ -92,7 +92,7 @@ func TestWebhookRequiresAReadGrant(t *testing.T) {
 func TestWebhookRefusesInternalURLs(t *testing.T) {
 	svc := New(&eventMail{})
 	svc.SetFeed(events.New(&store.Memory{}))
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermRead); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	for _, raw := range []string{
@@ -114,7 +114,7 @@ func TestWebhookAllowPrivateIsAnOperatorSetting(t *testing.T) {
 	feed := events.New(&store.Memory{})
 	svc := New(&eventMail{})
 	svc.SetFeed(feed)
-	if err := svc.Grant(Caller{Operator: true}, "ada", "inbox-a", PermRead); err != nil {
+	if err := svc.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	feed.SetAllowPrivate(true)

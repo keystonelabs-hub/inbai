@@ -165,7 +165,7 @@ var opCaller = Caller{Operator: true}
 
 func (e hookEnv) grant(t *testing.T, agent, inbox string) {
 	t.Helper()
-	if err := e.svc.Grant(opCaller, agent, inbox, PermRead); err != nil {
+	if err := e.svc.Grant(context.Background(), opCaller, anyAgent{}, agent, inbox, PermRead); err != nil {
 		t.Fatal(err)
 	}
 }

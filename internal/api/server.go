@@ -418,7 +418,7 @@ func (s *Server) createGrant(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err)
 		return
 	}
-	err := s.Service.Grant(s.requestCaller(r), body.Agent, body.Inbox, service.Permission(body.Permission))
+	err := s.Service.Grant(r.Context(), s.requestCaller(r), s.identities(), body.Agent, body.Inbox, service.Permission(body.Permission))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -492,7 +492,7 @@ func (s *Server) putRetention(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusBadRequest, "Bad request", "days is required")
 		return
 	}
-	if err := s.Service.SetRetention(s.requestCaller(r), body.Inbox, *body.Days); err != nil {
+	if err := s.Service.SetRetention(r.Context(), s.requestCaller(r), body.Inbox, *body.Days); err != nil {
 		writeServiceError(w, err)
 		return
 	}

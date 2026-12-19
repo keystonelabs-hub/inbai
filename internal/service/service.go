@@ -218,7 +218,10 @@ func (s *Service) Allow(agent, inbox string, perm Permission) {
 }
 
 // Grant records a permission. Only an operator may do that.
-func (s *Service) Grant(caller Caller, agent, inbox string, perm Permission) error {
+// agent must be an agent that a credential names, and inbox must be an inbox the mail
+// server has, else ErrNotFound and nothing is stored. * is not checked: it names no inbox.
+// The operator check comes first, so a caller that may not grant learns nothing about either.
+func (s *Service) Grant(ctx context.Context, caller Caller, identities Identities, agent, inbox string, perm Permission) error {
 	if !caller.Operator {
 		return ErrForbidden
 	}
@@ -228,14 +231,29 @@ func (s *Service) Grant(caller Caller, agent, inbox string, perm Permission) err
 	if err := grantScope(perm, inbox); err != nil {
 		return err
 	}
+	if identities == nil {
+		return fmt.Errorf("%w: credentials are not configured", ErrInvalid)
+	}
+	found, err := identities.Exists(agent)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+	}
+	if inbox != provisionScope {
+		if err := s.inboxExists(ctx, inbox); err != nil {
+			return err
+		}
+	}
 	if s.db != nil {
-		if err := s.db.SaveGrant(context.Background(), agent, inbox, string(perm)); err != nil {
+		if err := s.db.SaveGrant(ctx, agent, inbox, string(perm)); err != nil {
 			return err
 		}
 	} else {
 		s.Allow(agent, inbox, perm)
 	}
-	return s.record(context.Background(), caller, "grant", agent+" "+inbox+" "+string(perm))
+	return s.record(ctx, caller, "grant", agent+" "+inbox+" "+string(perm))
 }
 
 // Revoke removes one permission. Only an operator may do that.
@@ -659,6 +677,29 @@ func (s *Service) DeleteInbox(ctx context.Context, caller Caller, id string) err
 	}
 	s.forgetInbox(ctx, id)
 	return s.record(ctx, caller, "inbox.delete", id)
+}
+
+// inboxExists returns ErrNotFound when the mail server says it has no inbox with id.
+// A backend that cannot tell is not asked. A failed check returns its error, so the
+// caller stores nothing. Call it after the permission check, so a caller without the
+// permission learns nothing about which ids exist. An empty id is ErrInvalid and the mail
+// server is not asked.
+func (s *Service) inboxExists(ctx context.Context, id string) error {
+	if id == "" {
+		return fmt.Errorf("%w: inbox id is required", ErrInvalid)
+	}
+	check, ok := s.mail.(mailbackend.InboxChecker)
+	if !ok {
+		return nil
+	}
+	exists, err := check.InboxExists(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("%w: no inbox has id %s", ErrNotFound, id)
+	}
+	return nil
 }
 
 // forgetInbox removes what inbAI keeps for a deleted inbox: every agent's grants on it, its
