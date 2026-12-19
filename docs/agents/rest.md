@@ -14,7 +14,7 @@ An agent exchanges a client id and secret at `POST /oauth/token` with `grant_typ
 
 | Status | When |
 | --- | --- |
-| `401` | The token is missing or rejected. The answer is a problem document. When the server has a public URL, it also has a `WWW-Authenticate` header that points at the protected-resource metadata. Without one, the `401` has no such header. |
+| `401` | The token is missing or rejected. The answer is a problem document with a `WWW-Authenticate` header that points at the protected-resource metadata. |
 | `503` | The server cannot read whether the agent is suspended, so the token is not accepted. Retry the same token later. |
 
 An [agent key](overview.md#agent-key) is sent the same way, needs no exchange, and gets the same answers.
@@ -73,7 +73,7 @@ Optional `quotaBytes` overrides the server's default per-inbox disk storage cap 
 
 An agent with `inbox:create` owns the inbox it creates. It gets `owner`, `read`, `send`, `reply`, `delete`, and `manage` on it, or no `send` and `reply` when the operator set `INBAI_OWNER_SENDS=false`. An agent with only `inbox:provision` gets no grant on the inbox.
 
-Its local part is 3 to 40 of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit (`400` otherwise). The local part is lower-cased before the check, so `Alice` becomes `alice`. A local part with `..` is refused. A role name such as `postmaster` is `409`.
+Its local part is 3 to 40 of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit (`400` otherwise). For an agent with `inbox:create`, the local part is lower-cased before the check, so `Alice` becomes `alice`, and a local part with `..` is refused. A role name such as `postmaster` is `409`.
 
 | Status | When |
 | --- | --- |
