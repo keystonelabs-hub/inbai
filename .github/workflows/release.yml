@@ -80,7 +80,7 @@ jobs:
         shell: bash
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAP_REPO: Impakta-io/homebrew-tap
+          TAP_REPO: keystonelabs-hub/homebrew-tap
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
