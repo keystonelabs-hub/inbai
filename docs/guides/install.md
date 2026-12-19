@@ -6,6 +6,25 @@ This page covers getting the `inbai` and `inbaid` programs onto a machine, and r
 
 `inbai` is the command-line client for the operator. `inbaid` is the server that agents call over REST and MCP. Both come in one archive.
 
+## What you need
+
+| Item | What you need |
+| --- | --- |
+| Memory | 4 GB is what was tested. The whole server used under 1 GB there. 2 GB is about twice that, but 2 GB was not tested. |
+| Disk | At least 5 GB free, plus room for stored mail. Install and `inbai init` used about 1.9 GB of it. The 5 GB is a suggestion, not a tested limit. |
+| CPU type | `amd64` or `arm64`. Releases are built for both. Only `amd64` was tested. |
+| Docker | Docker Engine with the Compose plugin, so that `docker compose` works. `inbai init` runs it. |
+| Operating system | Linux, or macOS for a trial. A public host must be Linux. See the table below. |
+
+These numbers come from one server, measured on 2026-12-19 with inbAI 0.1.0-alpha.8 and a build of `main`. It had Ubuntu 26.04 LTS, `amd64`, 2 vCPU, 4 GB of memory, and no swap. It had Docker 29.10.2 with Compose v5.8.1, which `install.sh --docker` installed. It ran in local mode.
+
+What was measured there:
+
+- **Memory:** the running stack (Stalwart, PostgreSQL, and `inbaid`) added about 300 to 400 MB to the fresh server. The whole server stayed under 1 GB while it sent 100 messages with a 133 KB attachment each.
+- **Disk:** install plus `inbai init` used about 1.9 GB. The Docker images are about 1.1 GB of that. 100 messages of about 135 KB added about 180 MB.
+
+These were not measured: a server with 1 GB or 2 GB of memory, `arm64`, and public mode, which adds Caddy as a third container.
+
 ## Where each one runs
 
 | System | `inbai` and `inbaid` | A public mail server |

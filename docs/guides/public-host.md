@@ -22,6 +22,7 @@ Check each item before you start. Items 1 to 3 depend on the provider, so check 
 4. **Ports 25, 80, and 443 free.** Run `sudo ss -ltn 'sport = :25 or sport = :80 or sport = :443'` on the server. Expected: no output. If a web server or mail server already uses one of these ports, stop it or use another machine.
 5. **Docker Engine with the Compose plugin**, and a user who can run `docker`. [Step 3](#3-install-docker-and-inbai) shows how to check and install it.
 6. **A domain you control**, and access to its DNS records.
+7. **Enough memory and disk.** See [What you need](install.md#what-you-need).
 
 This setup does not work on a home connection. Home providers usually block port 25, give you a changing IP address, and do not let you set reverse DNS. A provider that blocks outbound port 25 cannot send directly; use the relay fallback below.
 
