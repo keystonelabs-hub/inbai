@@ -665,6 +665,9 @@ paths:
           description: No credential names the agent, or the mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/agents/{name}/suspend:
     post:
       operationId: suspendAgent
@@ -999,6 +1002,9 @@ paths:
           description: The mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/retention/run:
     post:
       operationId: runRetention
@@ -1254,6 +1260,9 @@ paths:
           description: No credential names the agent, or the mail server has no inbox with this id.
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}/shares/{agent}/{permission}:
     parameters:
       - name: id
@@ -1352,6 +1361,9 @@ paths:
           description: The list is not empty and the mail server has no inbox with this id. Nothing is stored.
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}/quota:
     parameters:
       - name: id
