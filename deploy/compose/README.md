@@ -163,10 +163,10 @@ Earlier versions of this file published Stalwart's HTTPS on port 443 of every in
 
 ## Upgrade Stalwart
 
-This file pins `stalwartlabs/stalwart:v1`.
+This file pins `stalwartlabs/stalwart:v1.3.1`. That is the version inbAI is tested with. A newer inbAI names a newer tag in its own copy of this file.
 
 1. Stop `inbaid` and back up the inbAI database (`inbai backup`) and Stalwart's `stalwart` database and volume. See [Backup](../../docs/guides/backup.md).
-2. Pull a newer image on the same tag, or change the tag in `compose.yaml`. Then recreate the containers. Export `PG_PASSWORD`, `STALWART_RECOVERY_ADMIN_PASSWORD`, and `INBAI_CONFIG_DIR` again first, because Compose needs them even to restart:
+2. Take the `compose.yaml` of the inbAI version you run, or change the tag in your copy to the one that version names. Then pull the image and recreate the containers. Export `PG_PASSWORD`, `STALWART_RECOVERY_ADMIN_PASSWORD`, and `INBAI_CONFIG_DIR` again first, because Compose needs them even to restart:
 
    ```sh
    docker compose pull stalwart

@@ -155,3 +155,28 @@ func TestComposeCapsTheCaddyLog(t *testing.T) {
 		}
 	}
 }
+
+var exactStalwartImage = regexp.MustCompile(`^stalwartlabs/stalwart:v\d+\.\d+\.\d+$`)
+
+// Both stacks run the same Stalwart, at an exact version. A moving tag such as
+// v1 lets two installs of one release run different servers.
+func TestComposeStacksPinTheSameStalwartVersion(t *testing.T) {
+	image := regexp.MustCompile(`(?m)^    image: (\S+)$`)
+	var got []string
+	for name, svc := range map[string]string{
+		"cmd/inbai/stack/compose.yaml": deployService(t, string(stackCompose), "stalwart"),
+		"deploy/compose/compose.yaml":  deployService(t, readDeployCompose(t, "compose.yaml"), "stalwart"),
+	} {
+		m := image.FindStringSubmatch(svc)
+		if m == nil {
+			t.Fatalf("%s: the stalwart service has no image", name)
+		}
+		if !exactStalwartImage.MatchString(m[1]) {
+			t.Errorf("%s: image %q is not stalwartlabs/stalwart at an exact vX.Y.Z tag", name, m[1])
+		}
+		got = append(got, m[1])
+	}
+	if got[0] != got[1] {
+		t.Errorf("the stacks name different Stalwart images: %q and %q", got[0], got[1])
+	}
+}
