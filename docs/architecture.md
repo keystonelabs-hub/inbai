@@ -50,7 +50,7 @@ flowchart LR
   internet --> stalwart
 ```
 
-- `inbai` is the operator CLI. `init`, `domain add`, `domain relay`, and `doctor` talk to Stalwart. `domain add` for a domain other than the config domain also calls `inbaid`. `backup` and `restore` open the inbAI database, and so does `init` to store the first connect code. The other commands call the REST API on `inbaid`.
+- `inbai` is the operator CLI. `init`, `domain add`, `domain relay`, and `doctor` talk to Stalwart. `domain add` for a domain other than the config domain also calls `inbaid`. `backup` and `restore` open the inbAI database, and so does `init` to store the first connect code. `service` runs `systemctl`, and `version` prints the version. The other commands call the REST API on `inbaid`.
 - `inbaid` is the server. REST and MCP are transports over one service layer.
 - The service layer is the only place that checks grants.
 - PostgreSQL holds inbAI state and the job queue. Stalwart holds messages.
@@ -241,7 +241,8 @@ The prune deletes, a thousand rows per statement:
 | Failed jobs | after 7 days |
 | Finished webhook deliveries | after `INBAI_DELIVERY_RETENTION_DAYS` (default 7) |
 | Events | after `INBAI_EVENT_RETENTION_DAYS` (default 30) |
-| Send counters | once their day or minute has passed |
+| Send counters | an hour after their day or minute has passed |
+| Sign-in rows: codes, tokens, connections, and clients | at the times in [Pruning](guides/agents.md#pruning) |
 
 ### Ingest hint and bounces
 
@@ -368,7 +369,7 @@ With `inbai init --public`, only ports 25, 80, and 443 are public:
 
 Stalwart's HTTPS listener is bound to `127.0.0.1`, and its other client and admin listeners, including submission with implicit TLS on port 465, stay inside the container or on the internal network.
 
-The repository Compose file still publishes Stalwart's port 443 and has no proxy.
+The repository Compose file binds Stalwart's HTTPS port to loopback and has a Caddy proxy under the `public` profile.
 
 ## Validated with Stalwart
 
