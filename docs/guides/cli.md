@@ -389,7 +389,7 @@ How to read a line is in [troubleshooting](troubleshooting.md).
 inbai inbox create alice
 ```
 
-That creates `alice@example.com` when the config domain is `example.com`. The address and account id are written into the config file.
+That creates `alice@example.com` when the config domain is `example.com`. The argument is the name before the `@` only. A name that is empty, holds `@`, `/`, or a space, or starts or ends with a dot, or holds two dots in a row, stops with `400` and the reason. The address and account id are written into the config file.
 
 | Flag | What it does |
 | --- | --- |

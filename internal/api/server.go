@@ -1107,6 +1107,7 @@ var serviceProblems = []struct {
 	{service.ErrForbidden, http.StatusForbidden, "Forbidden"},
 	{service.ErrQuota, http.StatusTooManyRequests, "Quota exceeded"},
 	{service.ErrInvalid, http.StatusBadRequest, "Bad request"},
+	{mailbackend.ErrInvalid, http.StatusBadRequest, "Bad request"},
 	{service.ErrNotFound, http.StatusNotFound, "Not found"},
 	{mailbackend.ErrNotFound, http.StatusNotFound, "Not found"},
 	{mailbackend.ErrNoInbox, http.StatusNotFound, "Not found"},

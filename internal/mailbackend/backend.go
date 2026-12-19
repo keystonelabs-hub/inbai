@@ -10,7 +10,8 @@ import (
 )
 
 // ErrInvalid means the input holds bytes a backend must not write to its mail
-// server, such as a line break in a search query.
+// server, such as a line break in a search query or an inbox name the mail
+// server would change or refuse.
 var ErrInvalid = errors.New("invalid mail backend input")
 
 // ErrExists means the mail server already has an account with the address a
