@@ -77,7 +77,8 @@ Each inbox it creates gets `owner`, `read`, `send`, `reply`, `delete`, and `mana
 
 - An agent owns at most 10 inboxes. `INBAI_AGENT_INBOX_LIMIT` sets another limit for every agent. Zero stops agents from creating any. The existing send limits apply to these inboxes too.
 - `INBAI_OWNER_SENDS=false` gives new owners no `send` and no `reply`. Inboxes created before the change keep their grants.
-- The agent's inbox name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. The name is lower-cased before the check, so `Alice` becomes `alice`. A name with `..` is refused. Role names such as `postmaster`, `abuse`, `admin`, and `security` are refused. The operator can still create any name.
+- The agent's inbox name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. The name is lower-cased before the check, so `Alice` becomes `alice`. A name with `..` is refused. Role names such as `postmaster`, `abuse`, `admin`, and `security` are refused.
+- The operator can create names that skip those rules, but not one over 64 bytes, and the mail server's own rules still apply.
 - The agent cannot ask for a storage quota above the server default. The same holds for an agent with `inbox:provision`.
 - The agent creates inboxes in the config domain and in each domain you opened with `inbai domain open`. The same holds for an agent with `inbox:provision`. See [More mail domains](public-host.md#more-mail-domains).
 

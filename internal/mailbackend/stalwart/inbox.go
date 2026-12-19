@@ -60,10 +60,15 @@ type Attachment struct {
 	BlobID string `json:"blobId,omitempty"`
 }
 
+// maxLocalBytes is the longest name before the @ that SMTP carries: 64 octets
+// (RFC 5321, section 4.5.3.1.1). Other mail servers may refuse a longer one.
+const maxLocalBytes = 64
+
 // cleanLocal lowercases and trims an inbox name and refuses one the mail server
 // would drop a character from or refuse. Stalwart drops whitespace and control
 // characters inside a name, so the stored address would differ from the
-// account. It refuses a dot at either end and two dots in a row.
+// account. It refuses a dot at either end and two dots in a row, and a name
+// longer than maxLocalBytes bytes.
 // The error wraps mailbackend.ErrInvalid.
 func cleanLocal(raw string) (string, error) {
 	local := strings.ToLower(strings.TrimSpace(raw))
@@ -77,6 +82,9 @@ func cleanLocal(raw string) (string, error) {
 	}
 	if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
 		return "", fmt.Errorf("%w: inbox name %q may not start or end with a dot or hold two dots in a row", mailbackend.ErrInvalid, raw)
+	}
+	if len(local) > maxLocalBytes {
+		return "", fmt.Errorf("%w: inbox name is %d bytes long, the limit is %d", mailbackend.ErrInvalid, len(local), maxLocalBytes)
 	}
 	return local, nil
 }
