@@ -259,7 +259,7 @@ func TestOneInboxOnStalwart(t *testing.T) {
 // expects all 26 to arrive. Stalwart's default inbound throttle allows 25 per
 // clock hour per sender domain and recipient, and it refused number 26 while
 // still answering that the submission was created. The run stays under
-// inbAI's own limits: 30 a minute per recipient domain and 50 a day per inbox.
+// inbAI's own limits: 60 a minute per recipient domain and 500 a day per inbox.
 func burstToOneRecipient(t *testing.T, root string, cli []string, inbai, cfg string) {
 	t.Helper()
 	const count = 26
