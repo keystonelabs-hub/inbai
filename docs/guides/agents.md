@@ -77,7 +77,7 @@ Each inbox it creates gets `owner`, `read`, `send`, `reply`, `delete`, and `mana
 
 - An agent owns at most 10 inboxes. `INBAI_AGENT_INBOX_LIMIT` sets another limit for every agent. Zero stops agents from creating any. The existing send limits apply to these inboxes too.
 - `INBAI_OWNER_SENDS=false` gives new owners no `send` and no `reply`. Inboxes created before the change keep their grants.
-- The agent's inbox name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. Role names such as `postmaster`, `abuse`, `admin`, and `security` are refused. The operator can still create any name.
+- The agent's inbox name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. The name is lower-cased before the check, so `Alice` becomes `alice`. A name with `..` is refused. Role names such as `postmaster`, `abuse`, `admin`, and `security` are refused. The operator can still create any name.
 - The agent cannot ask for a storage quota above the server default. The same holds for an agent with `inbox:provision`.
 - The agent creates inboxes in the config domain and in each domain you opened with `inbai domain open`. The same holds for an agent with `inbox:provision`. See [More mail domains](public-host.md#more-mail-domains).
 
@@ -101,7 +101,7 @@ The mail server creates the account before inbAI writes the owner's grants. If i
 
 ## Storage quota
 
-An agent with `manage` can set an inbox's storage quota from 1 byte up to the server default for new inboxes (`INBAI_STORAGE_QUOTA_BYTES`, 100 MiB unless set). It cannot clear the quota or raise it above that default. Before this release an agent with `manage` could.
+An agent with `manage` can set an inbox's storage quota from 1 byte up to the server default for new inboxes (`INBAI_STORAGE_QUOTA_BYTES`, 100 MiB unless set). It cannot clear the quota or raise it above that default.
 
 Only the operator sets a larger quota or none. When the server default is `0`, no default cap applies, and neither does this limit.
 
@@ -115,7 +115,7 @@ Only the operator sets a larger quota or none. When the server default is `0`, n
 
 `POST /v1/agents/ada/suspend`, or `inbai agent suspend ada`, stops the agent on the next call, with an access token or with a key.
 
-- A name that no client credential and no key names is `404`.
+- A name that no client credential, key, registration, or sign-in connection names is `404`.
 - If the suspension cannot be stored, the call fails and no audit row is written.
 
 ### Resume an agent
@@ -132,11 +132,11 @@ These cases answer differently:
 | Case | Result |
 | --- | --- |
 | Resuming an agent that is not suspended | `204`, and it still writes an audit row |
-| A name that no client credential and no key names | `404` |
+| A name that no client credential, key, registration, or sign-in connection names | `404` |
 | An agent token or key calls the route | `403` |
 | The change cannot be stored | The call fails, the agent stays suspended, and no audit row is written |
 
-The five `inbai agent` commands call these routes. `--json` prints the result. See [CLI](cli.md#agent).
+`inbai agent create`, `grant`, `revoke`, `suspend`, and `resume` call these routes. `--json` prints the result. See [CLI](cli.md#agent).
 
 ## Agent keys
 
@@ -238,7 +238,7 @@ The audit log records `agent.register` with the new agent as the actor and its l
 
 ### List and manage registered agents
 
-`inbai agent list`, or `GET /v1/agents`, lists every agent with a client credential, a key, or a registration: its id, when it registered, whether it is suspended, how many inboxes it owns, and its label. The command escapes a label that holds a control character.
+`inbai agent list`, or `GET /v1/agents`, lists every agent with a client credential, a key, a registration, or a sign-in connection: its id, when it registered, whether it is suspended, how many inboxes it owns, and its label. The command escapes a label that holds a control character.
 
 - A registered agent is suspended, resumed, granted, and revoked by its id like any other agent.
 - Revoking its key with `inbai agent key revoke` stops it.
@@ -333,6 +333,7 @@ The hourly prune deletes:
 - A revoked connection 30 days after it was revoked.
 - A registered client that no sign-in used within a day.
 - A registered client whose connections are all revoked 30 days after its last sign-in.
+- A reconnect code that expired or was used.
 
 ### What sign-in needs
 
