@@ -1698,10 +1698,10 @@ Environment:
 | `INBAI_IMAP_TLS_INSECURE` | IMAP mode: 1 skips IMAP and SMTP certificate checks |  |
 | `INBAI_AUTHSERV_ID` | IMAP mode: authserv-id of trusted Authentication-Results |  |
 | `INBAI_IMAP_TLS` | IMAP mode: deprecated; 1 means tls for both |  |
-| `INBAI_QUOTA_INBOX_DAILY` | Limits and quotas: daily sends per inbox | 50 |
-| `INBAI_QUOTA_DOMAIN_DAILY` | Limits and quotas: daily sends per sender domain | 500 |
-| `INBAI_QUOTA_WORKSPACE_DAILY` | Limits and quotas: daily sends per workspace | 5000 |
-| `INBAI_RATE_RECIPIENT_PER_MINUTE` | Limits and quotas: per recipient domain | 30 |
+| `INBAI_QUOTA_INBOX_DAILY` | Limits and quotas: daily sends per inbox, or unlimited | 500 |
+| `INBAI_QUOTA_DOMAIN_DAILY` | Limits and quotas: daily sends per sender domain, or unlimited | 5000 |
+| `INBAI_QUOTA_WORKSPACE_DAILY` | Limits and quotas: daily sends per workspace, or unlimited | 20000 |
+| `INBAI_RATE_RECIPIENT_PER_MINUTE` | Limits and quotas: sends a minute per recipient domain, or unlimited | 60 |
 | `INBAI_STORAGE_QUOTA_BYTES` | Limits and quotas: storage per new inbox | 104857600 |
 | `INBAI_AGENT_INBOX_LIMIT` | Limits and quotas: inboxes one agent may own | 10 |
 | `INBAI_OWNER_SENDS` | Limits and quotas: false gives new owners no send or reply | true |

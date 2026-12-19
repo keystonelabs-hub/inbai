@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"os"
 	"testing"
 )
@@ -168,5 +169,23 @@ func TestOlderJobTableGainsTheAgentColumn(t *testing.T) {
 	job, found, err = db.Job(ctx, "new-job")
 	if err != nil || !found || job.Agent != "ada" {
 		t.Fatalf("new job %+v found %v err %v", job, found, err)
+	}
+}
+
+func TestPostgresConsumeAtTheLargestLimit(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	buckets := []BucketLimit{{Key: "inbox\nbig\n2026-12-19", Limit: math.MaxInt32}}
+	for want := 1; want <= 2; want++ {
+		if ok, err := db.ConsumeBuckets(ctx, buckets); err != nil || !ok {
+			t.Fatalf("consume %d ok %v err %v", want, ok, err)
+		}
+		snap, err := db.Export(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Quotas) != 1 || snap.Quotas[0].Used != want {
+			t.Fatalf("after consume %d quotas %+v", want, snap.Quotas)
+		}
 	}
 }

@@ -53,13 +53,13 @@ var ErrConflict = errors.New("conflict")
 
 const (
 	// DefaultInboxDaily is the default daily send cap per inbox.
-	DefaultInboxDaily = 50
+	DefaultInboxDaily = 500
 	// DefaultDomainDaily is the default daily send cap per sender domain.
-	DefaultDomainDaily = 500
+	DefaultDomainDaily = 5000
 	// DefaultWorkspaceDaily is the default daily send cap across the workspace.
-	DefaultWorkspaceDaily = 5000
+	DefaultWorkspaceDaily = 20000
 	// DefaultRecipientPerMinute is the default per-minute send rate limit per recipient domain.
-	DefaultRecipientPerMinute = 30
+	DefaultRecipientPerMinute = 60
 	// DefaultStorageQuotaBytes is the default per-inbox disk storage cap (100 MiB).
 	DefaultStorageQuotaBytes int64 = 100 * 1024 * 1024
 )

@@ -183,6 +183,84 @@ Keep your own changes in such an override and not in `inbaid.service` itself: `i
 
 The Compose file that `inbai init` writes sets `restart: unless-stopped` on its containers, so Docker starts them again after a reboot. The unit does not start them. See [After a reboot](public-host.md#after-a-reboot), including what to do for an install made by an older `inbai`.
 
+## Change the send limits
+
+`inbaid` ships with four send limits switched on. They are your own server's settings, not a license limit or a plan limit. Any operator can raise them, set them to `unlimited`, or turn sending off.
+
+### Why the limits are on
+
+An agent that loops, or a leaked agent key or connect code, would otherwise send without end. On a self-hosted server nobody upstream stops it for you, and it is your own domain and your own IP address that end up on a blocklist.
+
+A `429` is fixed in a minute by raising a number. A blocklisted domain or IP address takes days or weeks to clear. That is why the defaults are on, and why switching them off is one word.
+
+| What it counts | Default | Variable | What it is for |
+| --- | --- | --- | --- |
+| Sends per inbox, per UTC day | 500 | `INBAI_QUOTA_INBOX_DAILY` | An agent that loops. |
+| Sends per sender domain, per UTC day | 5000 | `INBAI_QUOTA_DOMAIN_DAILY` | A leaked agent key or connect code. |
+| Sends per workspace, per UTC day | 20000 | `INBAI_QUOTA_WORKSPACE_DAILY` | The IP address that all your domains share. |
+| Sends per recipient domain, per minute | 60 | `INBAI_RATE_RECIPIENT_PER_MINUTE` | Pacing toward one mail provider. Counted for the whole server together, not per inbox. |
+
+### Values
+
+Each variable takes one of three kinds of value:
+
+| Value | Meaning |
+| --- | --- |
+| A whole number | The limit. |
+| `unlimited` | No limit. Any letter case works. |
+| `0` | Every send is refused. Use it as a stop switch. |
+
+Anything else, such as a negative number or text, stops `inbaid` at start and names the variable.
+
+### Set a value
+
+The limits are read when `inbaid` starts, so a change needs a restart.
+
+If `inbaid` runs as a systemd service, whether `inbai service install` or [By hand](#by-hand) set it up:
+
+1. Open an override:
+
+   ```sh
+   sudo systemctl edit inbaid
+   ```
+
+2. Add the variables you want under `[Service]`. This example removes the daily inbox limit and raises the per-minute one:
+
+   ```ini
+   [Service]
+   Environment=INBAI_QUOTA_INBOX_DAILY=unlimited
+   Environment=INBAI_RATE_RECIPIENT_PER_MINUTE=300
+   ```
+
+3. Restart it:
+
+   ```sh
+   sudo systemctl restart inbaid
+   ```
+
+If you run `inbaid serve` yourself, set the variables in that shell and start it again:
+
+```sh
+INBAI_QUOTA_INBOX_DAILY=unlimited inbaid serve
+```
+
+To go back to the defaults, remove the lines and restart.
+
+### Check the values
+
+The operator token is the one `inbaid` runs with. [Use the token](agents.md#use-the-token) says where it comes from. The URL is the default address; use your own if `inbaid` listens elsewhere.
+
+```sh
+curl -s -H "Authorization: Bearer $INBAI_OPERATOR_TOKEN" http://127.0.0.1:8787/v1/me
+```
+
+Expected: JSON with `inboxDailySends` and `domainDailySends`. They are the per-inbox and per-sender-domain limits. The workspace and per-minute limits are not shown. The `whoami` tool of [MCP](../agents/mcp.md) shows the same two numbers.
+
+`unlimited` shows as `2147483647`. That is the largest number the counter can hold.
+
+> [!WARNING]
+> With `unlimited` and an open [connect code](agents.md#connect-code), anyone who holds the code can register agents that send from your domain with no ceiling. Keep the limits, or run `inbai connect-code off` to turn registration off.
+
 ## Upgrade
 
 Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.

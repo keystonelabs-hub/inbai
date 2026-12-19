@@ -61,3 +61,7 @@ An agent that reads mail can be told by a message to share or delete an inbox. T
 The storage quota rule changes behaviour for an existing agent that holds `manage`: it can no longer raise a quota above the default.
 
 Deleting an inbox already removes every grant on it, so a shared inbox disappears for everyone when its owner deletes it.
+
+## Notes
+
+- 2026-12-19: the default send limits are now 500 a day per inbox and 5000 a day per domain, and an operator can set `unlimited`, which removes the bound the Decision names. See [Change the send limits](../guides/install.md#change-the-send-limits).

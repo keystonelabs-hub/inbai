@@ -19,14 +19,14 @@ go run ./tools/load -url http://127.0.0.1:8787 -inboxes 10 -messages 1 -concurre
 
 `-inboxes` and `-messages` are the size of that run. A count above 50 addresses becomes a job, and the tool waits for it.
 
-The send quotas and per-recipient-domain rate limit still apply, so a large send run stops with HTTP 429 until the operator raises them via these variables:
+The send quotas and per-recipient-domain rate limit still apply, so a large send run stops with HTTP 429 until the operator raises them via these variables, or sets them to `unlimited`:
 
 - `INBAI_QUOTA_INBOX_DAILY`
 - `INBAI_QUOTA_DOMAIN_DAILY`
 - `INBAI_QUOTA_WORKSPACE_DAILY`
 - `INBAI_RATE_RECIPIENT_PER_MINUTE`
 
-The JSON report counts those as errors.
+The JSON report counts those as errors. [Change the send limits](install.md#change-the-send-limits) says how to set them, and why they are on by default.
 
 Stalwart limits mail from the internet to 25 messages per clock hour per sender domain and recipient address, and asks the sending server to try again later. Sends through inbAI are not counted.
 
