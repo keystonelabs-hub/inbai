@@ -679,10 +679,10 @@ func toolDefs() []map[string]any {
 			"text":    map[string]any{"type": "string"},
 		}),
 		destructive(tool("delete_message", "Delete one message.", []string{"inbox", "messageId"}, map[string]any{"inbox": inbox, "messageId": map[string]any{"type": "string"}})),
-		readOnly(tool("wait_for_message", "Return message changes recorded on the event feed after the cursor, waiting up to timeoutSeconds for one. Without after it waits for changes from now on. Pass the result's after on the next call. Each entry has id (the message id), kind (created, destroyed, or resync), and subject, which repeats kind and is kept for compatibility. An entry has no preview, receivedAt, or authentication: call get_message to read the message. A resync has no id and means changes before it may be missing, so call list_messages to catch up. Needs the event database.", []string{"inbox"}, map[string]any{
+		readOnly(tool("wait_for_message", "Return message changes recorded on the event feed after the cursor, waiting up to timeoutSeconds for one. Without after it waits for changes from now on. Pass the result's after on the next call. An empty result does not mean that no mail arrived: a change can be recorded up to about 30 seconds after the mail. Each entry has id (the message id), kind (created, destroyed, or resync), and subject, which repeats kind and is kept for compatibility. An entry has no preview, receivedAt, or authentication: call get_message to read the message. A resync has no id and means changes before it may be missing, so call list_messages to catch up. Needs the event database.", []string{"inbox"}, map[string]any{
 			"inbox":          inbox,
 			"after":          map[string]any{"type": "integer", "minimum": 0, "description": "Event id from the previous result's after. Omit it to wait for changes from now on."},
-			"timeoutSeconds": map[string]any{"type": "number", "description": "Seconds to wait. The default is 5 and the maximum is 25."},
+			"timeoutSeconds": map[string]any{"type": "number", "description": "Seconds to wait. The default is 5 and the maximum is 25. A larger value is cut to 25."},
 		})),
 	}
 }
