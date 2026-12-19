@@ -1109,7 +1109,9 @@ paths:
           $ref: "#/components/responses/Problem"
           description: >-
             The localPart does not follow the inbox-name rule for an agent with inbox:create, or domain is not
-            a domain name, or the operator named a domain that was not added.
+            a domain name, or the operator named a domain that was not added. For any caller the localPart may
+            not be empty, hold @, /, or any space or control character, start or end with a dot, or hold two dots
+            in a row. The detail names the reason.
         "401":
           $ref: "#/components/responses/Problem"
         "403":

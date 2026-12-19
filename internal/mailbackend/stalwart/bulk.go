@@ -6,7 +6,6 @@ package stalwart
 import (
 	"context"
 	"fmt"
-	"strings"
 )
 
 // accountBatch is how many accounts one Account/set request creates.
@@ -42,9 +41,9 @@ func createBatch(ctx context.Context, client *Client, specs []InboxInput) ([]str
 	create := make(map[string]any, len(specs))
 	keys := make([]string, len(specs))
 	for i, spec := range specs {
-		local := strings.ToLower(strings.TrimSpace(spec.Local))
-		if local == "" || strings.ContainsAny(local, " @/\t") {
-			return nil, fmt.Errorf("local part %q is not an address", spec.Local)
+		local, err := cleanLocal(spec.Local)
+		if err != nil {
+			return nil, err
 		}
 		if spec.DomainID == "" || spec.RoleID == "" {
 			return nil, fmt.Errorf("inbox needs a domain and a role")

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
@@ -59,6 +60,27 @@ type Attachment struct {
 	BlobID string `json:"blobId,omitempty"`
 }
 
+// cleanLocal lowercases and trims an inbox name and refuses one the mail server
+// would drop a character from or refuse. Stalwart drops whitespace and control
+// characters inside a name, so the stored address would differ from the
+// account. It refuses a dot at either end and two dots in a row.
+// The error wraps mailbackend.ErrInvalid.
+func cleanLocal(raw string) (string, error) {
+	local := strings.ToLower(strings.TrimSpace(raw))
+	if local == "" {
+		return "", fmt.Errorf("%w: inbox name may not be empty", mailbackend.ErrInvalid)
+	}
+	if strings.ContainsAny(local, "@/") || strings.ContainsFunc(local, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return "", fmt.Errorf("%w: inbox name %q may not hold @, /, a space, or a control character", mailbackend.ErrInvalid, raw)
+	}
+	if strings.HasPrefix(local, ".") || strings.HasSuffix(local, ".") || strings.Contains(local, "..") {
+		return "", fmt.Errorf("%w: inbox name %q may not start or end with a dot or hold two dots in a row", mailbackend.ErrInvalid, raw)
+	}
+	return local, nil
+}
+
 // CreateInbox creates a Stalwart account that can receive mail.
 // An account that already has the address is mailbackend.ErrExists: unlike
 // Bootstrap, it never returns the id of an account it did not create.
@@ -66,9 +88,9 @@ func CreateInbox(ctx context.Context, client *Client, in InboxInput) (string, er
 	if client == nil {
 		return "", fmt.Errorf("missing stalwart client")
 	}
-	local := strings.ToLower(strings.TrimSpace(in.Local))
-	if local == "" || strings.ContainsAny(local, " @/\t") {
-		return "", fmt.Errorf("local part %q is not an address", in.Local)
+	local, err := cleanLocal(in.Local)
+	if err != nil {
+		return "", err
 	}
 	if in.DomainID == "" || in.RoleID == "" {
 		return "", fmt.Errorf("inbox needs a domain and a role")

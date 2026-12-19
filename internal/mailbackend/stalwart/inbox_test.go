@@ -388,3 +388,44 @@ func TestDeliverSucceedsWhenTheSubmissionIsQueued(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateInboxRefusesABadNameWithoutCallingTheServer(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, args := allCalls(t, r.Body)
+		create := args[0]["create"].(map[string]any)["a"].(map[string]any)
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{"created": map[string]any{"a": map[string]any{"id": "id-" + create["name"].(string)}}}, "a"}})
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, APIKey: "key"}
+	for _, name := range []string{"alice@example.com", "", "  ", "a b", "a/b", "a\tb", "a\nb", "a\x00b", ".dot", "dot.", "a..b"} {
+		_, err := CreateInbox(context.Background(), client, InboxInput{DomainID: "dom", RoleID: "role", Local: name})
+		if !errors.Is(err, mailbackend.ErrInvalid) {
+			t.Errorf("name %q: error %v, want mailbackend.ErrInvalid", name, err)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("%d requests for refused names, want 0", requests)
+	}
+	for name, want := range map[string]string{"a.b": "id-a.b", "a+b": "id-a+b", "a-b": "id-a-b", "a!b": "id-a!b", "a'b": "id-a'b", "ü": "id-ü", "UPPER": "id-upper"} {
+		id, err := CreateInbox(context.Background(), client, InboxInput{DomainID: "dom", RoleID: "role", Local: name})
+		if err != nil || id != want {
+			t.Errorf("name %q: id %q error %v, want %q", name, id, err, want)
+		}
+	}
+}
+
+func TestCleanLocalSaysWhy(t *testing.T) {
+	for name, want := range map[string]string{
+		"alice@example.com": `inbox name "alice@example.com" may not hold @, /, a space, or a control character`,
+		"":                  "inbox name may not be empty",
+		".dot":              `inbox name ".dot" may not start or end with a dot or hold two dots in a row`,
+		"a\nb":              `inbox name "a\nb" may not hold @, /, a space, or a control character`,
+	} {
+		_, err := cleanLocal(name)
+		if err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("name %q: error %v, want ending %q", name, err, want)
+		}
+	}
+}
