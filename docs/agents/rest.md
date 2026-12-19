@@ -281,6 +281,7 @@ A JSON body may hold only the fields its route documents.
 | `400` | A JSON body has any other field. | `unknown field "<name>"` |
 | `400` | The body is not JSON. | `request body is not JSON` |
 | `404` | The inbox does not have that message id, on get, attachment, and reply, after the grant check. | `message was not found: <messageId>` |
+| `404` | The mail server reports that it has no inbox with that id, on the quota and message routes, after the grant check. | `inbox was not found` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |
 | `502` | Any other failure. | `internal error, see the server log for request id <id>` |
 

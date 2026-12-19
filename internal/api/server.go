@@ -1109,6 +1109,7 @@ var serviceProblems = []struct {
 	{service.ErrInvalid, http.StatusBadRequest, "Bad request"},
 	{service.ErrNotFound, http.StatusNotFound, "Not found"},
 	{mailbackend.ErrNotFound, http.StatusNotFound, "Not found"},
+	{mailbackend.ErrNoInbox, http.StatusNotFound, "Not found"},
 	{service.ErrUnavailable, http.StatusServiceUnavailable, "Event store unavailable"},
 	{service.ErrSuppressed, http.StatusConflict, "Suppressed"},
 	{service.ErrConflict, http.StatusConflict, "Conflict"},

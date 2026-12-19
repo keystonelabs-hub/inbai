@@ -151,6 +151,7 @@ A tool error has the same text as the REST problem `detail`:
 
 - A refused send names the mail server's reason.
 - A message id the inbox does not have is `message was not found: <messageId>`.
+- An inbox id the mail server reports it does not have is `inbox was not found`, on the quota and message tools.
 - Any other mail or database failure names a request id for the operator's log instead of the error.
 
 `delete_inbox`, `share_inbox`, and `unshare_inbox` answer `deleted`, `shared`, and `unshared`. The other inbox tools answer with JSON in one text block: the same fields as the REST route, and `inboxes` and `next` for `list_inboxes`.

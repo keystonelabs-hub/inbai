@@ -22,6 +22,10 @@ var ErrExists = errors.New("mail account already exists")
 // may show its text: it names the message id and not the account.
 var ErrNotFound = errors.New("message was not found")
 
+// ErrNoInbox means the mail server has no account for the inbox id a call
+// named. A transport may show its text: it does not name the account.
+var ErrNoInbox = errors.New("inbox was not found")
+
 // RefusedError means the mail server processed the request and refused one
 // operation in it, such as a send over quota or from a sender it does not
 // allow. Type and Description are the server's own reason, for example a JMAP

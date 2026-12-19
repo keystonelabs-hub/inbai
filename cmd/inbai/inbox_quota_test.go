@@ -5,9 +5,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -51,5 +54,59 @@ func TestInboxQuotaCommands(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "128 / 2048 bytes") {
 		t.Fatalf("set stdout %s", stdout.String())
+	}
+}
+
+func TestInboxQuotaAddress(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		_, _ = w.Write([]byte(`{"limitBytes":2048,"usedBytes":128}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	raw, err := json.Marshal(map[string]any{
+		"apiUrl":  srv.URL,
+		"domain":  "example.com",
+		"inboxes": map[string]string{"alice@example.com": "alice-id"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := func(string) string { return "operator-token" }
+
+	for _, args := range [][]string{
+		{"inbox", "quota", "get", "--config", cfgPath, "agentbox@example.com"},
+		{"inbox", "quota", "set", "--config", cfgPath, "agentbox@example.com", "2048"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr, env); code != 1 {
+			t.Fatalf("%v: exit %d", args, code)
+		}
+		want := "inbox quota: agentbox@example.com is not in the config. Use its inbox id from inbai inbox list.\n"
+		if stderr.String() != want || stdout.Len() != 0 {
+			t.Fatalf("%v: stderr %q stdout %q", args, stderr.String(), stdout.String())
+		}
+	}
+	if len(requests) != 0 {
+		t.Fatalf("requests reached the server: %v", requests)
+	}
+
+	for _, args := range [][]string{
+		{"inbox", "quota", "get", "--config", cfgPath, "alice@example.com"},
+		{"inbox", "quota", "set", "--config", cfgPath, "alice@example.com", "2048"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := run(args, &stdout, &stderr, env); code != 0 {
+			t.Fatalf("%v: exit %d %s", args, code, stderr.String())
+		}
+	}
+	if got := strings.Join(requests, ","); got != "GET /v1/inboxes/alice-id/quota,PUT /v1/inboxes/alice-id/quota" {
+		t.Fatalf("requests %s", got)
 	}
 }

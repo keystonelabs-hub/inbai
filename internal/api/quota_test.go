@@ -21,10 +21,16 @@ type quotaMail struct {
 }
 
 func (q *quotaMail) GetStorageQuota(_ context.Context, id string) (mailbackend.StorageQuota, error) {
+	if id == "no-such-inbox" {
+		return mailbackend.StorageQuota{}, mailbackend.ErrNoInbox
+	}
 	return q.quotas[id], nil
 }
 
 func (q *quotaMail) SetStorageQuota(_ context.Context, id string, limitBytes int64) error {
+	if id == "no-such-inbox" {
+		return mailbackend.ErrNoInbox
+	}
 	if q.quotas == nil {
 		q.quotas = map[string]mailbackend.StorageQuota{}
 	}
@@ -68,6 +74,22 @@ func TestStorageQuotaRoutes(t *testing.T) {
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.LimitBytes != 2048 {
 		t.Fatalf("put body %s err %v", rec.Body.String(), err)
+	}
+
+	// An inbox the mail server does not have is 404, not 502.
+	req = httptest.NewRequest(http.MethodGet, "/v1/inboxes/no-such-inbox/quota", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "inbox was not found") {
+		t.Fatalf("get unknown inbox: %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPut, "/v1/inboxes/no-such-inbox/quota", strings.NewReader(`{"limitBytes":2048}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "inbox was not found") {
+		t.Fatalf("put unknown inbox: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Missing limitBytes returns 400.

@@ -458,7 +458,7 @@ Delivery to another server still depends on the DNS records from `domain add` an
 The message commands look the address up in the `inboxes` map of the config file, which `inbox create` and `inbox generate` fill.
 
 - A bare local part such as `alice` stands for `alice@` and the config domain, the way `inbox create` reads it. So `inbai message list alice` and `inbai message list alice@example.com` are the same.
-- `inbox delete` and `inbox quota` take it too.
+- `inbox delete` and `inbox quota` take it too. For `inbox quota`, an address works only for an inbox in the config file. For any other inbox, use its id from `inbai inbox list`.
 - Any other address fails with `is not in the config`, and the error names the full address.
 - `inbox allowlist` takes the account id only.
 

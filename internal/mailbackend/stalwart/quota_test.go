@@ -5,11 +5,14 @@ package stalwart
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
 
 func TestStorageQuotaGetSetAndCreate(t *testing.T) {
@@ -72,5 +75,64 @@ func TestStorageQuotaGetSetAndCreate(t *testing.T) {
 	}
 	if q, ok := updatedQuota.(map[string]any); !ok || len(q) != 0 {
 		t.Fatalf("cleared quota %#v", updatedQuota)
+	}
+}
+
+// Stalwart lists no account for an id it does not have, and refuses an update
+// of it with notFound.
+func TestQuotaForAnUnknownAccountIsErrNoInbox(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		names, _ := allCalls(t, strings.NewReader(string(body)))
+		switch names[0] {
+		case "x:Account/get":
+			writeMethods(w, []any{[]any{"x:Account/get", map[string]any{"list": []any{}}, "q"}})
+		case "x:Account/set":
+			notFound := map[string]any{"zzz": map[string]any{"type": "notFound"}}
+			writeMethods(w, []any{[]any{"x:Account/set", map[string]any{"notUpdated": notFound}, "q"}})
+		default:
+			t.Errorf("unexpected method %s", names[0])
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, APIKey: "key"}
+	ctx := context.Background()
+
+	if _, err := GetStorageQuota(ctx, client, "zzz"); !errors.Is(err, mailbackend.ErrNoInbox) {
+		t.Fatalf("get: %v", err)
+	}
+	if err := SetStorageQuota(ctx, client, "zzz", 2048); !errors.Is(err, mailbackend.ErrNoInbox) {
+		t.Fatalf("set: %v", err)
+	}
+}
+
+// Stalwart leaves an id it cannot read as an account id out of updated and
+// notUpdated. That is an unknown inbox too.
+func TestSetStorageQuotaWithAnIDStalwartIgnores(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{"accountId": "c"}, "q"}})
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, APIKey: "key"}
+
+	if err := SetStorageQuota(context.Background(), client, "zz404", 2048); !errors.Is(err, mailbackend.ErrNoInbox) {
+		t.Fatalf("set: %v", err)
+	}
+}
+
+// A refusal for another reason is not an unknown inbox.
+func TestSetStorageQuotaKeepsAnotherRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		refused := map[string]any{"d": map[string]any{"type": "invalidProperties"}}
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{"notUpdated": refused}, "q"}})
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, APIKey: "key"}
+
+	err := SetStorageQuota(context.Background(), client, "d", 2048)
+	if err == nil || errors.Is(err, mailbackend.ErrNoInbox) || !strings.Contains(err.Error(), "invalidProperties") {
+		t.Fatalf("set: %v", err)
 	}
 }
