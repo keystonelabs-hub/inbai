@@ -73,7 +73,7 @@ Optional `quotaBytes` overrides the server's default per-inbox disk storage cap 
 
 An agent with `inbox:create` owns the inbox it creates. It gets `owner`, `read`, `send`, `reply`, `delete`, and `manage` on it, or no `send` and `reply` when the operator set `INBAI_OWNER_SENDS=false`. An agent with only `inbox:provision` gets no grant on the inbox.
 
-Its local part is 3 to 40 of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit (`400` otherwise). For an agent with `inbox:create`, the local part is lower-cased before the check, so `Alice` becomes `alice`, and a local part with `..` is refused. A role name such as `postmaster` is `409`.
+For an agent with `inbox:create`, the local part is 3 to 40 of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit (`400` otherwise). It is lower-cased before the check, so `Alice` becomes `alice`, and a local part with `..` is refused. A role name such as `postmaster` is `409`.
 
 | Status | When |
 | --- | --- |
