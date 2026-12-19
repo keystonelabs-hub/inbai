@@ -14,7 +14,7 @@ An agent exchanges a client id and secret at `POST /oauth/token` with `grant_typ
 
 | Status | When |
 | --- | --- |
-| `401` | The token is missing or rejected. The answer is a problem document with a `WWW-Authenticate` header that points at the protected-resource metadata. |
+| `401` | The token is missing or rejected. The answer is a problem document. When the server has a public URL, it also has a `WWW-Authenticate` header that points at the protected-resource metadata. Without one, the `401` has no such header. |
 | `503` | The server cannot read whether the agent is suspended, so the token is not accepted. Retry the same token later. |
 
 An [agent key](overview.md#agent-key) is sent the same way, needs no exchange, and gets the same answers.
@@ -49,6 +49,7 @@ See [the overview](overview.md#status-codes) for the statuses. Discovery metadat
 | `POST /v1/agents`, `GET /v1/agents` | Operator only. An agent gets `403`. |
 | `GET /v1/connections`, `DELETE /v1/connections/{id}` | Operator only. An agent gets `403`. |
 | `POST /v1/agents/{name}/suspend`, `POST /v1/agents/{name}/resume`, `POST /v1/agents/{name}/reconnect` | Operator only. An agent gets `403`. |
+| `POST /v1/agents/{name}/keys`, `GET /v1/agents/{name}/keys` | Operator only. An agent gets `403`. |
 | `POST /v1/grants`, `DELETE /v1/grants/{agent}/{inbox}/{permission}` | Operator only. An agent gets `403`. |
 | `GET /v1/audit` | Operator only. An agent gets `403`. |
 | `GET /v1/domains`, `PUT /v1/domains/{name}` | Operator only. An agent gets `403`. |
@@ -59,6 +60,7 @@ See [the overview](overview.md#status-codes) for the statuses. Discovery metadat
 | `POST /v1/inboxes` | The operator, or an agent with `inbox:create` or `inbox:provision`. |
 | `POST /v1/inboxes/generate` | The operator, or an agent with `inbox:provision`. |
 | `DELETE /v1/inboxes/{id}`, `POST /v1/inboxes/{id}/shares`, `DELETE /v1/inboxes/{id}/shares/{agent}/{permission}` | The operator, or an agent with `owner` on that inbox. |
+| `DELETE /v1/keys/{id}` | The operator, or an agent that sends an agent key. The agent may revoke only that key, by its id or as `current`. Any other caller or id gets `403`. |
 | `GET /v1/inboxes`, `GET /v1/me` | Any token. |
 
 Every other route below takes an agent token, and the agent's grants decide the answer.
@@ -71,7 +73,7 @@ Optional `quotaBytes` overrides the server's default per-inbox disk storage cap 
 
 An agent with `inbox:create` owns the inbox it creates. It gets `owner`, `read`, `send`, `reply`, `delete`, and `manage` on it, or no `send` and `reply` when the operator set `INBAI_OWNER_SENDS=false`. An agent with only `inbox:provision` gets no grant on the inbox.
 
-Its local part is 3 to 40 of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit (`400` otherwise). A role name such as `postmaster` is `409`.
+Its local part is 3 to 40 of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit (`400` otherwise). The local part is lower-cased before the check, so `Alice` becomes `alice`. A local part with `..` is refused. A role name such as `postmaster` is `409`.
 
 | Status | When |
 | --- | --- |
@@ -93,7 +95,7 @@ A server has a primary domain and may have more. `GET /v1/me` lists the ones you
 - The operator may close a domain later. You then cannot create inboxes in it, and the inboxes you hold there work as before.
 - The local part rules and your inbox limit are the same in every domain.
 
-The operator adds domains and opens them to agents: see [more mail domains](../guides/public-host.md#more-mail-domains). `GET /v1/domains` and `PUT /v1/domains/{name}` are operator only.
+The operator adds domains and opens them to agents: see [more mail domains](../guides/public-host.md#more-mail-domains). `GET /v1/domains` and `PUT /v1/domains/{name}` are operator only. Both need the database and answer `503` without it.
 
 ## List inboxes
 
@@ -119,8 +121,10 @@ An agent with `manage` may set a cap from 1 byte up to the server default and ge
 
 | Status | When |
 | --- | --- |
+| `400` | The agent is the caller itself. |
 | `403` | The permission is `owner`, `manage`, `inbox:create`, or `inbox:provision`. So is a caller that does not own the inbox, before the agent is looked up. |
-| `404` | No credential names the agent. |
+| `403` | The owner does not hold that permission on the inbox itself. An owner without `send` or `reply`, as `INBAI_OWNER_SENDS=false` makes it, cannot share them. |
+| `404` | No client credential, agent key, registration, or sign-in connection names the agent. A revoked key or connection still counts. |
 
 `DELETE /v1/inboxes/{id}/shares/{agent}/{permission}` takes a share back and answers `204`, also when it was already gone.
 
@@ -199,14 +203,16 @@ Create, bulk generate, send, and reply take an optional `Idempotency-Key` header
 
 A repeated generate returns the same `inboxes` and `existing`, or `202` with the same `jobId` when the first call became a job.
 
-The key is bound to the request:
+A key belongs to the caller that sent it: the same header value from another agent, or from the operator, is another key. For a send or a reply the key also belongs to the inbox, and for a create to the `localPart`:
 
-| Call | The key is bound to |
-| --- | --- |
-| Send | The inbox, `from`, `to`, `subject`, `text`, and each attachment's name, type, and bytes. |
-| Reply | The same as a send, and the message id as well. |
-| Create | `localPart`, `quotaBytes`, and `domain`. |
-| Generate | `prefix`, `count`, and `domain`. |
+| Call | The key belongs to | The rest of the request it is bound to |
+| --- | --- | --- |
+| Send | The caller and the inbox | `from`, `to`, `subject`, `text`, and each attachment's name, type, and bytes. |
+| Reply | The caller and the inbox | The same as a send, and the message id as well. |
+| Create | The caller and the `localPart` | `quotaBytes` and `domain`. |
+| Generate | The caller | `prefix`, `count`, `domain`, and `quotaBytes`. |
+
+The same key on another inbox, or with another `localPart`, is a new request and is carried out: the mail is sent again, or a second inbox is created.
 
 Send, reply, create, and generate keep separate keys, so a reply is not answered by a send that used the same key.
 
@@ -215,7 +221,7 @@ The key is held from the moment the request starts.
 | Case | Answer |
 | --- | --- |
 | A repeat while the first request is still running | `409` with `a request with this Idempotency-Key is still in progress; retry later`. |
-| The same key with a different request | `422` with `this Idempotency-Key was used for a different request`. Nothing is created or sent. |
+| The same key from the same caller, for the same inbox or `localPart`, with a different request | `422` with `this Idempotency-Key was used for a different request`. Nothing is created or sent. |
 | The first request failed | The key is given back, so a retry with that key runs again. |
 | A server stopped mid-request and left the key running | A retry takes the key over after 10 minutes. |
 | A key stored by an older server, before keys were bound to a request | The key still answers any repeat with its first result. |
@@ -245,13 +251,18 @@ With a database, the counters are in PostgreSQL and stay there after `inbaid` re
 
 `GET /v1/audit` lists actions that:
 
-- created an agent
-- changed a grant
+- created or registered an agent
+- created or revoked a connection
+- issued or revoked an agent key
+- changed the connect code or refused one
+- granted or revoked a permission
 - suspended or resumed an agent
 - created an inbox with `POST /v1/inboxes` or deleted one
 - shared an inbox or took a share back (`inbox.share`, `inbox.unshare`)
-- set a sender allowlist, a storage quota, or a retention period
-- deleted mail by retention
+- issued or used a reconnect code
+- set a sender allowlist or a storage quota
+- added, opened, or closed a mail domain
+- set a retention period or deleted mail by retention
 
 An agent that creates, deletes, or shares an inbox, or sets an allowlist or a quota, is recorded under its own id. A bulk generate is not recorded.
 
@@ -261,7 +272,7 @@ The log does not contain secrets or message bodies. When `inbaid` has a database
 
 ## Errors
 
-Errors use `application/problem+json` with `type`, `title`, `status`, and `detail`. A `400`, `403`, `404`, `409`, `422`, `429`, `501`, or event-store `503` says why in `detail`.
+Errors use `application/problem+json` with `type`, `title`, `status`, and `detail`. A `400`, `401`, `403`, `404`, `409`, `413`, `422`, `429`, `501`, or `503` says why in `detail`. A `503` comes from the event store, registration, the domain list, or the credential store.
 
 A JSON body may hold only the fields its route documents.
 
@@ -359,8 +370,8 @@ A client can skip registration: its `client_id` is then the `https` URL of a cli
 
 | Fault | Answer |
 | --- | --- |
-| The client or the redirect URI cannot be trusted, or a parameter is repeated, or `state` is over 1000 characters | An error page and no redirect. |
-| Any other fault | A `303` to the redirect URI with `error`, `state`, and `iss`: `unsupported_response_type`, `invalid_request` for missing or bad PKCE, or `invalid_target`. |
+| The client or the redirect URI cannot be trusted, or a parameter is repeated, or `state` is over 1000 bytes | An error page and no redirect. |
+| Any other fault | A `303` to the redirect URI with `error`, `error_description`, `state`, and `iss`: `unsupported_response_type`, `invalid_request` for missing or bad PKCE, or `invalid_target`. |
 
 The page posts the connect code, or a reconnect code, to `POST /oauth/authorize`. A correct code is answered with status `200` and a page that sends the browser on to the redirect URI with `code`, `state`, and `iss`, by a refresh and a link. `iss` is the public URL.
 

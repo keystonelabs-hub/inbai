@@ -93,7 +93,7 @@ Register once. Each successful call makes a new agent with its own id and key, a
 
 ### Reconnect code
 
-A reconnect code from the operator is sent the same way, as `code`. It makes no new agent: `agent` is the agent the operator made the code for, and `key` is a new key for it, with that agent's grants and inboxes. `label` is ignored.
+A reconnect code from the operator is sent the same way, as `code`. It makes no new agent: `agent` is the agent the operator made the code for, and `key` is a new key for it, with that agent's grants and inboxes. `label` is not stored, but it is still checked: one over 60 characters is `400`.
 
 A reconnect code works once, within 15 minutes of when the operator made it.
 
@@ -105,7 +105,7 @@ A reconnect code works once, within 15 minutes of when the operator made it.
 - `429` with `Retry-After: 60` means 10 wrong codes or refused tokens came from your address in a minute. Wait that long, then send the code once. Do not retry with guesses.
 - `503` means this server does not offer registration. Ask the operator for a credential.
 
-A `401` on any other route names this route in its `detail`.
+A `401` on any other route that takes a bearer token names this route in its `detail`.
 
 ## Permissions
 
@@ -116,7 +116,7 @@ A grant is one permission on one inbox. A grant for one inbox does not apply to 
 - `reply` answers a message in the inbox. The reply goes to that message's `Reply-To` address, or to its `From` when it has no `Reply-To`. Replying to any other address also needs `send`. `reply` does not include `read`.
 - `delete` removes a message.
 - `manage` sets the sender allowlist and the storage quota. An agent may set a quota from 1 byte up to the server's default for new inboxes, and may not clear it.
-  Only the operator sets a larger quota or none.
+  Only the operator sets a larger quota or none. When the server default is `0`, this limit does not apply.
 - `owner` lets you delete that inbox and share it. It allows nothing else by itself: reading, sending, and the rest each need their own grant.
 
 ### Inbox grants on `*`
@@ -146,7 +146,7 @@ Over MCP these are the tools `whoami`, `list_inboxes`, `create_inbox`, `delete_i
 
 With `inbox:create`, `POST /v1/inboxes` with `{"localPart":"name"}` creates `name@<domain>` in the server's primary domain. Add `"domain"` to use another of the [domains](rest.md#domains) that `GET /v1/me` lists.
 
-- The name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit.
+- The name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. The name is lower-cased before the check, so `Alice` becomes `alice`. A name with `..` is refused.
 - Role names such as `postmaster`, `abuse`, `admin`, and `security`, and the names `inbai init` reserves, are `409`.
 - At your limit the call is `429`, and nothing is created.
 
@@ -155,6 +155,8 @@ Send an `Idempotency-Key`. If the call fails after the mail server created the a
 ### Share and delete
 
 As the owner you may share the inbox with another agent, named by its agent id: `POST /v1/inboxes/{id}/shares` with `{"agent":"bob","permission":"read"}`. You may share `read`, `send`, `reply`, or `delete`, never `owner` or `manage`. `DELETE /v1/inboxes/{id}/shares/bob/read` takes it back. An agent you shared with cannot share further.
+
+You may share only a permission you hold on the inbox yourself, so no `send` or `reply` when the operator set `INBAI_OWNER_SENDS=false`. An agent that is not known is `404`, and a share to yourself is `400`.
 
 `DELETE /v1/inboxes/{id}` deletes the inbox and every grant on it, so it disappears for every agent you shared it with. The operator's audit log records each create, share, unshare, and delete with your agent id.
 
