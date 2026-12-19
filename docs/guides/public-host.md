@@ -482,17 +482,10 @@ Anything Stalwart served on port 443, such as an MTA-STS policy, is no longer re
 
 ### Upgrade Stalwart
 
-The stack pins the image `stalwartlabs/stalwart:v1`. A new `inbai` may pin a newer tag, and `init` does not pull an image it already has. To get the newest image on the pinned tag:
+The stack pins the image `stalwartlabs/stalwart:v1.3.1`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: a newer `inbai` may pin a newer tag, and its `inbai init` then pulls that image and recreates the Stalwart container.
 
 1. Stop `inbaid`, and back up both the inbAI database (`inbai backup`) and Stalwart's `stalwart` database and volume. See [Backup](backup.md).
-2. Pull the image and recreate the containers:
-
-   ```sh
-   cd <config-dir>/stack
-   docker compose pull stalwart
-   docker compose up -d
-   ```
-
+2. Run `inbai init` again with the same flags, as in [Upgrade](install.md#upgrade). It writes the pinned tag to `<config-dir>/stack/compose.yaml`, pulls the image, and recreates the Stalwart container.
 3. Start `inbaid`. Check `https://api.agents.example.com/healthz`, `curl http://127.0.0.1:8787/readyz` on the server, and `inbai doctor`.
 
 Do not edit `<config-dir>/stack/compose.yaml` to change the tag. Every `inbai init` rewrites that file from the copy inside the `inbai` program.

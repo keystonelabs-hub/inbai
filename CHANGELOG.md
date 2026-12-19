@@ -17,6 +17,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 
 ### Changed
 
+- **Upgrade:** inbAI now runs Stalwart 1.3.1 exactly, not the newest 1.x: both Compose stacks name `stalwartlabs/stalwart:v1.3.1`. Two installs of the same release now run the same mail server. An existing install moves to it on the next `inbai init` with the same flags, which pulls the image and recreates the Stalwart container. Back up first, as in [Upgrade Stalwart](docs/guides/public-host.md#upgrade-stalwart). A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
 - **Upgrade:** with `--public`, Caddy writes an access log line for each request to the container log, and Docker keeps at most five files of 10 MB each for the `caddy` container. Caddy writes `Authorization` and `Cookie` as `REDACTED`. The log holds IP addresses. Run `inbai init --public` again on an existing public install to get the access log and the cap. See [Run inbAI on a public host](docs/guides/public-host.md#4-set-up-the-server).
 
 - The release doc now says what beta promises: what stays stable, what can change in any release, what is experimental, and which version gets security fixes.

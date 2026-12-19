@@ -12,17 +12,18 @@ Releases follow semantic versioning:
 
 ## Before each tag
 
-Do these steps in order. Use the same commit for every step.
+Do these steps in order. From step 2 on, use the same commit for every step.
 
-1. The release pull request is merged, and CI on `main` is green.
-2. Run the real-Stalwart test on the commit you will tag. Use a machine with Docker where ports 25, 8443, 8080 and 8787 are free:
+1. Check for a newer Stalwart version. When there is one, change the tag in `cmd/inbai/stack/compose.yaml` and `deploy/compose/compose.yaml` in a pull request of its own, and merge it. The test in step 3 then runs on that version.
+2. The release pull request is merged, and CI on `main` is green.
+3. Run the real-Stalwart test on the commit you will tag. Use a machine with Docker where ports 25, 8443, 8080 and 8787 are free:
 
    ```sh
    INBAI_INTEGRATION=1 go test ./test/integration -count=1 -timeout 10m
    ```
 
    It must print `ok`. A skip is not a pass. Never run it on a machine that runs a real inbAI or another mail server. During the run, port 25 is open on every network interface, so do not run it on a server on the public internet.
-3. Sync the docs to the website. In a checkout of the [website repository](https://github.com/keystonelabs-hub/inbai-website), run these from the `handbook` folder:
+4. Sync the docs to the website. In a checkout of the [website repository](https://github.com/keystonelabs-hub/inbai-website), run these from the `handbook` folder:
 
    ```sh
    node sync.mjs <path to inbai at that commit>
@@ -32,7 +33,7 @@ Do these steps in order. Use the same commit for every step.
    ```
 
    Open the sync pull request. It must be open and green before you tag. Merge it right after the release is published.
-4. Write the commit and both results where the release is tracked. Then create the tag.
+5. Write the commit and both results where the release is tracked. Then create the tag.
 
 ## Tag and publish
 
