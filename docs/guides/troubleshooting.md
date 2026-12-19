@@ -10,19 +10,23 @@ Status: current — `inbai doctor` reports DNS, reverse DNS, port 25, TLS, block
 inbai doctor
 ```
 
-Each check line is `ok` or `fix`, apart from one `Blocklist` case. The command exits 0 when no check line is a `fix`. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. The last line, `Registration`, is not a check: it is neither `ok` nor `fix`, and it does not change the exit code. After you publish DNS records, run `inbai doctor --wait 30m` to keep checking until every check line is `ok`.
+Each check line is `ok` or `fix`, apart from one `Blocklist` case. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. The command exits 0 when no check line is a `fix`.
+
+The last line, `Registration`, is not a check: it is neither `ok` nor `fix`, and it does not change the exit code.
+
+After you publish DNS records, run `inbai doctor --wait 30m` to keep checking until no check line is a `fix`.
 
 | Line | A fix means |
 | --- | --- |
 | `Domain` | Run `inbai domain add --domain <domain>`. Stalwart does not have the domain configured. |
-| `Address` | Publish an `A` or `AAAA` record for the mail host. `the lookup failed` means the DNS query itself failed, not that the record is missing: run `inbai doctor` again. |
+| `Address` | Publish an `A` or `AAAA` record for the mail host. `the lookup failed` means the DNS query itself failed, not that the record is missing. |
 | `DNS` | Publish the quoted MX or TXT record. TXT is where SPF, DKIM, and DMARC live. |
 | `PTR` | Ask the host's IP provider to set reverse DNS to the mail hostname. |
 | `Port 25` | Allow inbound TCP 25 from the internet to the mail host. |
 | `API address` | Shown when `config.json` has an `https` `publicUrl`. Publish an `A` record for the API host name with the server's public IPv4 address. Remote MCP clients need IPv4. |
 | `TLS`, with an `https` `publicUrl` | The API host name must present a certificate public clients trust. After `inbai init --public`, Caddy obtains one once the `A` record resolves and inbound TCP 80 and 443 reach the host. `docker compose -f <config-dir>/stack/compose.yaml logs caddy` shows why it has not. |
 | `TLS`, without an `https` `publicUrl` | The check is on port 443 of the mail host, and the certificate Stalwart generates does not pass. A local trial keeps this line as a fix. |
-| `Blocklist` | The address is listed: request removal before sending mail. The list refused the query: check that list from a public resolver. The lookup failed: the list gave no answer, so run `inbai doctor` again. |
+| `Blocklist` | The address is listed: request removal before sending mail. The list refused the query: check that list from a public resolver. `the lookup failed`: the DNS query to the list itself failed. It does not say the address is listed. |
 | `Registration` | Not a check: never a fix, and it does not change the exit code or what `--wait` waits for. It says whether anyone with the connect code can register an agent. Run `inbai connect-code off` once your agents are connected. `not checked` says why, for example no token, or no answer from `inbaid` at the API URL. |
 
 `doctor` checks Spamhaus ZEN and SpamCop. It does not send a message.

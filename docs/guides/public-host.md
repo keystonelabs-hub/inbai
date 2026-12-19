@@ -310,7 +310,7 @@ The command exits 0 when no check line is a `fix`. A `Blocklist` line for an IPv
 DNS and reverse DNS changes can take a while to spread, so `--wait 30m` keeps checking:
 
 - It prints every line once, then checks again every 20 seconds and prints only the lines that changed, for example a `fix:` line that turns `ok`.
-- When every check line is `ok` it prints one summary line and exits 0.
+- When no check line is a `fix` it prints one summary line and exits 0.
 - If 30 minutes pass first, it prints the lines that are still open and exits 1.
 - Press Ctrl-C to stop earlier.
 
