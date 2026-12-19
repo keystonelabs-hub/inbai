@@ -1004,6 +1004,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/domains:
     get:
       operationId: listDomains
@@ -1175,6 +1178,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}:
     parameters:
       - name: id
@@ -1370,6 +1376,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "501":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
     put:
       operationId: setStorageQuota
       summary: Set or clear the disk storage quota for one inbox. Limit zero clears the cap.
@@ -1406,6 +1415,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "501":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/generate:
     post:
       operationId: generateInboxes
@@ -1483,6 +1495,9 @@ paths:
           description: The Idempotency-Key was used for a generate with a different prefix, count, or domain. Nothing was created.
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/jobs/{id}:
     get:
       operationId: getJob
@@ -1542,6 +1557,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
     post:
       operationId: sendMessage
       summary: Submit a plain-text message as the inbox.
@@ -1673,6 +1691,9 @@ paths:
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/Problem"
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/inboxes/{id}/messages/{messageId}/reply:
     parameters:
       - name: id
@@ -1767,6 +1788,9 @@ paths:
           description: Inboxes synced
         "401":
           description: Rejected secret
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
   /v1/events:
     get:
       operationId: listEvents

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -166,31 +165,13 @@ func (c *Client) download(ctx context.Context, accountID, blobID string) ([]byte
 		return nil, fmt.Errorf("download needs an account and a blob")
 	}
 	endpoint := strings.TrimRight(c.BaseURL, "/") + "/jmap/download/" + url.PathEscape(accountID) + "/" + url.PathEscape(blobID) + "/file"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	// A GET has no body, so a busy answer can be sent again.
+	status, raw, err := c.get(ctx, "download", endpoint, 25<<20+1)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case c.APIKey != "":
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	default:
-		req.SetBasicAuth(c.User, c.Password)
-	}
-	httpClient := c.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	res, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 25<<20+1))
-	if err != nil {
-		return nil, err
-	}
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download returned %d", res.StatusCode)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("download returned %d", status)
 	}
 	if len(raw) > 25<<20 {
 		return nil, fmt.Errorf("attachment is larger than 25MB")

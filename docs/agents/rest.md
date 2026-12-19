@@ -272,7 +272,7 @@ The log does not contain secrets or message bodies. When `inbaid` has a database
 
 ## Errors
 
-Errors use `application/problem+json` with `type`, `title`, `status`, and `detail`. A `400`, `401`, `403`, `404`, `409`, `413`, `422`, `429`, `501`, or `503` says why in `detail`. A `503` comes from the event store, registration, the domain list, or the credential store.
+Errors use `application/problem+json` with `type`, `title`, `status`, and `detail`. A `400`, `401`, `403`, `404`, `409`, `413`, `422`, `429`, `501`, or `503` says why in `detail`. A `503` comes from the event store, registration, the domain list, the credential store, or a busy mail server.
 
 A JSON body may hold only the fields its route documents.
 
@@ -284,6 +284,7 @@ A JSON body may hold only the fields its route documents.
 | `404` | The mail server reports that it has no inbox with that id, on the quota and message routes and on inbox delete, after the grant check. | `inbox was not found` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |
 | `502` | Any other failure. | `internal error, see the server log for request id <id>` |
+| `503` | The mail server had too many calls at the same moment. It changed nothing, so a send was not sent or counted. Send the call again after `Retry-After: 2` seconds. | `the mail server is busy, try again` |
 
 The id is the response's `X-Request-Id`, and the operator finds the cause on that request's log line. An MCP tool error shows the same text.
 
