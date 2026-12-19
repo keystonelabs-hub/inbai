@@ -44,6 +44,36 @@ func TestCreateInboxesBatchesAccountSet(t *testing.T) {
 	}
 }
 
+func TestCreateInboxesRefusesTheBatchForAZeroWidthName(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{}, "b"}})
+	}))
+	defer srv.Close()
+	_, err := CreateInboxes(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, []InboxInput{
+		{DomainID: "dom", RoleID: "role", Local: "fine"},
+		{DomainID: "dom", RoleID: "role", Local: "a\u200bb"},
+	})
+	if !errors.Is(err, mailbackend.ErrInvalid) || requests != 0 {
+		t.Fatalf("err %v after %d requests, want ErrInvalid and none", err, requests)
+	}
+}
+
+func TestCreateInboxesMapsAnInvalidPatchRefusalToErrInvalid(t *testing.T) {
+	for typ, invalid := range map[string]bool{"invalidPatch": true, "forbidden": false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeMethods(w, []any{[]any{"x:Account/set", map[string]any{"notCreated": map[string]any{"u0": map[string]any{"type": typ, "description": "Invalid email local part"}}}, "b"}})
+		}))
+		_, err := CreateInboxes(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, []InboxInput{{DomainID: "dom", RoleID: "role", Local: "alice"}})
+		srv.Close()
+		var refused *mailbackend.RefusedError
+		if errors.Is(err, mailbackend.ErrInvalid) != invalid || errors.As(err, &refused) == invalid {
+			t.Errorf("%s: err %v, ErrInvalid want %v", typ, err, invalid)
+		}
+	}
+}
+
 func TestDeliverUploadsAttachments(t *testing.T) {
 	var uploaded string
 	var attached bool

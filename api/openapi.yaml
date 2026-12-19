@@ -1110,8 +1110,10 @@ paths:
           description: >-
             The localPart does not follow the inbox-name rule for an agent with inbox:create, or domain is not
             a domain name, or the operator named a domain that was not added. For any caller the localPart may
-            not be empty, hold @, /, or any space or control character, start or end with a dot, or hold two dots
-            in a row, or be longer than 64 bytes. The detail names the reason.
+            not be empty, hold @, /, a space, a control character, or any other character that is not a letter,
+            a digit, a dot, or one of !#$%&'*+-=?^_{|}~ and the backtick (an invisible zero-width space is one),
+            start or end with a dot, or hold two dots in a row, or be longer than 64 bytes. The detail names the
+            reason.
         "401":
           $ref: "#/components/responses/Problem"
         "403":
@@ -1454,6 +1456,7 @@ paths:
           $ref: "#/components/responses/Problem"
           description: >-
             An inbox name would be longer than 64 bytes: the prefix plus the five digits is what counts.
+            The prefix may not hold a character that the create route refuses, such as a zero-width space.
             This is the answer for up to 50 inboxes. A larger count is a job, which fails with the same reason.
         "401":
           $ref: "#/components/responses/Problem"

@@ -66,7 +66,7 @@ func createBatch(ctx context.Context, client *Client, specs []InboxInput) ([]str
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nameRefused(err)
 		}
 		ids[i] = id
 	}
