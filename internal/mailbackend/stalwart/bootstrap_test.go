@@ -642,6 +642,7 @@ func stalwartThrottles() []map[string]any {
 func currentThrottles() []map[string]any {
 	list := stalwartThrottles()
 	list[0]["match"] = signedOutOnly
+	list[0]["rate"] = map[string]any{"count": 100, "period": 3600000}
 	return list
 }
 
@@ -695,7 +696,7 @@ func TestBootstrapExemptsSignedInSendsFromTheSenderThrottle(t *testing.T) {
 		t.Fatalf("throttle sets %v, want one", sets)
 	}
 	got, _ := json.Marshal(sets[0])
-	want := `{"update":{"sender-t":{"match":{"else":"is_empty(authenticated_as)","match":{}}}}}`
+	want := `{"update":{"sender-t":{"match":{"else":"is_empty(authenticated_as)","match":{}},"rate":{"count":100,"period":3600000}}}}`
 	if string(got) != want {
 		t.Fatalf("throttle set %s, want %s", got, want)
 	}
@@ -719,6 +720,73 @@ func TestBootstrapLeavesThrottlesAlone(t *testing.T) {
 		srv.Close()
 		if len(sets) != 0 {
 			t.Errorf("%s: throttle sets %v, want none", name, sets)
+		}
+	}
+}
+
+func TestBootstrapRaisesTheSenderRateOnAnInitialisedInstall(t *testing.T) {
+	signedOut := func(rate map[string]any) []map[string]any {
+		list := stalwartThrottles()
+		list[0]["match"] = signedOutOnly
+		list[0]["rate"] = rate
+		return list
+	}
+	operatorMatch := map[string]any{"match": map[string]any{"0": map[string]any{"if": "is_local_domain(sender_domain)", "then": "false"}}, "else": "true"}
+	otherKey := signedOut(map[string]any{"count": 25, "period": 3600000})
+	otherKey[0]["key"] = map[string]any{"senderDomain": true}
+	ownMatch := stalwartThrottles()
+	ownMatch[0]["match"] = operatorMatch
+	otherPeriod := signedOut(map[string]any{"count": 25, "period": 1000})
+	for name, tc := range map[string]struct {
+		list []map[string]any
+		want string
+	}{
+		"signed-out match, 25": {signedOut(map[string]any{"count": 25, "period": 3600000}),
+			`{"update":{"sender-t":{"rate":{"count":100,"period":3600000}}}}`},
+		"signed-out match, 25.0": {signedOut(map[string]any{"count": 25.0, "period": 3600000.0}),
+			`{"update":{"sender-t":{"rate":{"count":100,"period":3600000}}}}`},
+		"operator rate of 50":   {signedOut(map[string]any{"count": 50, "period": 3600000}), ""},
+		"operator period":       {otherPeriod, ""},
+		"operator match, 25":    {ownMatch, ""},
+		"other key, 25":         {otherKey, ""},
+		"rerun at 100":          {currentThrottles(), ""},
+		"no rate in the answer": {signedOut(nil), ""},
+	} {
+		var sets []map[string]any
+		srv := throttleServer(t, tc.list, &sets)
+		if err := exemptSignedInFromSenderThrottle(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		srv.Close()
+		if tc.want == "" {
+			if len(sets) != 0 {
+				t.Errorf("%s: throttle sets %v, want none", name, sets)
+			}
+			continue
+		}
+		if len(sets) != 1 {
+			t.Errorf("%s: throttle sets %v, want one", name, sets)
+			continue
+		}
+		if got, _ := json.Marshal(sets[0]); string(got) != tc.want {
+			t.Errorf("%s: throttle set %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+func TestIsSignedOutOnly(t *testing.T) {
+	for name, tc := range map[string]struct {
+		match throttleMatch
+		want  bool
+	}{
+		"inbAI's match": {throttleMatch{Match: map[string]any{}, Else: "is_empty(authenticated_as)"}, true},
+		"no match map":  {throttleMatch{Else: "is_empty(authenticated_as)"}, true},
+		"default":       {throttleMatch{Match: map[string]any{}, Else: "true"}, false},
+		"other else":    {throttleMatch{Match: map[string]any{}, Else: "false"}, false},
+		"has a rule":    {throttleMatch{Match: map[string]any{"0": map[string]any{"if": "x", "then": "y"}}, Else: "is_empty(authenticated_as)"}, false},
+	} {
+		if got := isSignedOutOnly(tc.match); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
 	}
 }
@@ -753,7 +821,7 @@ func TestBootstrapCreatesTheThrottlesOnANewInstall(t *testing.T) {
 			t.Errorf("%s is not enabled: %v", name, check.body)
 		}
 	}
-	if got, _ := json.Marshal(sender["rate"]); string(got) != `{"count":25,"period":3600000}` {
+	if got, _ := json.Marshal(sender["rate"]); string(got) != `{"count":100,"period":3600000}` {
 		t.Errorf("sender rate %s", got)
 	}
 	if got, _ := json.Marshal(ip["rate"]); string(got) != `{"count":5,"period":1000}` {

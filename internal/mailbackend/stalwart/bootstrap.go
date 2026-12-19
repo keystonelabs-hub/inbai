@@ -223,12 +223,27 @@ type throttleMatch struct {
 	Else  string         `json:"else"`
 }
 
-// exemptSignedInFromSenderThrottle stops Stalwart's default limit of 25
-// messages an hour per sender domain and recipient from refusing inbAI's own
-// sends. A JMAP send is a signed-in session, and Stalwart refuses send 26 but
-// still reports the submission as created. Mail from the internet keeps the
-// limit. Only a throttle that still has Stalwart's default match is changed,
-// so an operator's edit stays and a rerun sends nothing.
+// Stalwart's default lets one sender domain send 25 messages an hour to one
+// recipient. An agent inbox that a busy system mails needs more, so inbAI
+// writes 100. A stored 25 is raised only while it is still the default.
+const (
+	senderRatePerHour    = 100
+	oldSenderRatePerHour = 25
+	senderRatePeriod     = 3600000 // one hour in milliseconds
+)
+
+type throttleRate struct {
+	Count  float64 `json:"count"`
+	Period float64 `json:"period"`
+}
+
+// exemptSignedInFromSenderThrottle stops Stalwart's default limit per sender
+// domain and recipient from refusing inbAI's own sends. A JMAP send is a
+// signed-in session, and Stalwart refuses a send over the limit but still
+// reports the submission as created. Mail from the internet keeps the limit,
+// raised from 25 to 100 an hour. Only a throttle whose match is Stalwart's
+// default or the one inbAI wrote, and whose rate is still 25 an hour, is
+// changed. An operator's edit stays and a rerun sends nothing.
 //
 // Stalwart adds its two default throttles at the first start outside
 // recovery mode, when none exist. On a new install Bootstrap runs before
@@ -250,7 +265,7 @@ func exemptSignedInFromSenderThrottle(ctx context.Context, client *Client) error
 	}
 	got, err := client.invoke(ctx, "tg", "x:MtaInboundThrottle/get", map[string]any{
 		"ids":        query.IDs,
-		"properties": []string{"id", "key", "match"},
+		"properties": []string{"id", "key", "match", "rate"},
 	})
 	if err != nil {
 		return err
@@ -260,17 +275,32 @@ func exemptSignedInFromSenderThrottle(ctx context.Context, client *Client) error
 			ID    string          `json:"id"`
 			Key   map[string]bool `json:"key"`
 			Match throttleMatch   `json:"match"`
+			Rate  throttleRate    `json:"rate"`
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(got, &list); err != nil {
 		return err
 	}
 	for _, throttle := range list.List {
-		if !senderToRecipient(throttle.Key) || !unedited(throttle.Match) {
+		if !senderToRecipient(throttle.Key) {
+			continue
+		}
+		isDefault := unedited(throttle.Match)
+		if !isDefault && !isSignedOutOnly(throttle.Match) {
+			continue
+		}
+		change := map[string]any{}
+		if isDefault {
+			change["match"] = signedOutOnly
+		}
+		if throttle.Rate.Count == oldSenderRatePerHour && throttle.Rate.Period == senderRatePeriod {
+			change["rate"] = map[string]any{"count": senderRatePerHour, "period": senderRatePeriod}
+		}
+		if len(change) == 0 {
 			continue
 		}
 		raw, err := client.invoke(ctx, "tu", "x:MtaInboundThrottle/set", map[string]any{
-			"update": map[string]any{throttle.ID: map[string]any{"match": signedOutOnly}},
+			"update": map[string]any{throttle.ID: change},
 		})
 		if err != nil {
 			return err
@@ -290,7 +320,7 @@ func createDefaultThrottles(ctx context.Context, client *Client) error {
 				"description": "Sender address to recipient throttle",
 				"key":         map[string]bool{"senderDomain": true, "rcpt": true},
 				"match":       signedOutOnly,
-				"rate":        map[string]any{"count": 25, "period": 3600000},
+				"rate":        map[string]any{"count": senderRatePerHour, "period": senderRatePeriod},
 			},
 			"ip": map[string]any{
 				"enable":      true,
@@ -371,6 +401,11 @@ func senderToRecipient(key map[string]bool) bool {
 // default does.
 func unedited(match throttleMatch) bool {
 	return len(match.Match) == 0 && (match.Else == "" || match.Else == "true")
+}
+
+// isSignedOutOnly reports whether match is exactly the one inbAI wrote.
+func isSignedOutOnly(match throttleMatch) bool {
+	return len(match.Match) == 0 && match.Else == "is_empty(authenticated_as)"
 }
 
 // CreateAPIKey issues a new API key for the service account and returns its secret.

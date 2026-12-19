@@ -28,7 +28,7 @@ The send quotas and per-recipient-domain rate limit still apply, so a large send
 
 The JSON report counts those as errors. [Change the send limits](install.md#change-the-send-limits) says how to set them, and why they are on by default.
 
-Stalwart limits mail from the internet to 25 messages per clock hour per sender domain and recipient address, and asks the sending server to try again later. Sends through inbAI are not counted.
+Stalwart limits mail from the internet to 100 messages per clock hour per sender domain and recipient address, and asks the sending server to try again later. Sends through inbAI are not counted. [Limits on mail from the internet](install.md#limits-on-mail-from-the-internet) says how to change it.
 
 Stalwart also limits how many calls one account makes at the same moment. `inbai init` lifts that limit for the accounts inbAI uses. On an install set up before that, run `inbai init` again, or some calls of a run with `-concurrency` above 1 are `503`. See [A send fails with 503](troubleshooting.md#a-send-fails-with-503-the-mail-server-is-busy).
 
