@@ -389,7 +389,7 @@ How to read a line is in [troubleshooting](troubleshooting.md).
 inbai inbox create alice
 ```
 
-That creates `alice@example.com` when the config domain is `example.com`. The argument is the name before the `@` only. A name that is empty, holds `@`, `/`, or a space, or starts or ends with a dot, or holds two dots in a row, stops with `400` and the reason. The address and account id are written into the config file.
+That creates `alice@example.com` when the config domain is `example.com`. The argument is the name before the `@` only. A name that is empty, holds `@`, `/`, or a space, or starts or ends with a dot, or holds two dots in a row, or is longer than 64 bytes, stops with `400` and the reason. The address and account id are written into the config file.
 
 | Flag | What it does |
 | --- | --- |
@@ -415,7 +415,7 @@ Both commands use the operator token.
 
 `inbai inbox generate --count 10` asks `inbaid` to create `u00000@example.com` through `u00009@example.com`.
 
-- `--prefix` changes the local-part prefix.
+- `--prefix` changes the local-part prefix. The prefix plus the five digits may not be longer than 64 bytes. Up to 50 inboxes stop with `400` and the reason. A larger count is a job that fails with the reason in its `error` field, and creates nothing.
 - `--domain` names another domain that `inbai domain add --domain` added.
 
 When the server returns a job, the command polls it and prints progress. It records every address it created in the config file. It reports any it skipped because they already exist (`--json` lists them under `existing`). If every address already exists, the command fails.

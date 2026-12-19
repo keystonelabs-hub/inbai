@@ -416,12 +416,43 @@ func TestCreateInboxRefusesABadNameWithoutCallingTheServer(t *testing.T) {
 	}
 }
 
+func TestCreateInboxRefusesANameOver64Bytes(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, args := allCalls(t, r.Body)
+		create := args[0]["create"].(map[string]any)["a"].(map[string]any)
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{"created": map[string]any{"a": map[string]any{"id": "id-" + create["name"].(string)}}}, "a"}})
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, APIKey: "key"}
+	for _, name := range []string{strings.Repeat("a", 64), strings.Repeat("ü", 32)} {
+		if _, err := CreateInbox(context.Background(), client, InboxInput{DomainID: "dom", RoleID: "role", Local: name}); err != nil {
+			t.Errorf("%d-byte name: %v", len(name), err)
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("%d requests for allowed names, want 2", requests)
+	}
+	for _, name := range []string{strings.Repeat("a", 65), strings.Repeat("ü", 33)} {
+		_, err := CreateInbox(context.Background(), client, InboxInput{DomainID: "dom", RoleID: "role", Local: name})
+		if !errors.Is(err, mailbackend.ErrInvalid) {
+			t.Errorf("%d-byte name: error %v, want mailbackend.ErrInvalid", len(name), err)
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("%d requests after refused names, want 2", requests-2)
+	}
+}
+
 func TestCleanLocalSaysWhy(t *testing.T) {
 	for name, want := range map[string]string{
-		"alice@example.com": `inbox name "alice@example.com" may not hold @, /, a space, or a control character`,
-		"":                  "inbox name may not be empty",
-		".dot":              `inbox name ".dot" may not start or end with a dot or hold two dots in a row`,
-		"a\nb":              `inbox name "a\nb" may not hold @, /, a space, or a control character`,
+		"alice@example.com":      `inbox name "alice@example.com" may not hold @, /, a space, or a control character`,
+		"":                       "inbox name may not be empty",
+		".dot":                   `inbox name ".dot" may not start or end with a dot or hold two dots in a row`,
+		"a\nb":                   `inbox name "a\nb" may not hold @, /, a space, or a control character`,
+		strings.Repeat("a", 300): "inbox name is 300 bytes long, the limit is 64",
+		strings.Repeat("ü", 33):  "inbox name is 66 bytes long, the limit is 64",
 	} {
 		_, err := cleanLocal(name)
 		if err == nil || !strings.HasSuffix(err.Error(), want) {

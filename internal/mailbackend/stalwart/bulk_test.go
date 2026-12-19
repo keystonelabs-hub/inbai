@@ -209,3 +209,19 @@ func TestCreateInboxesRefusesTheWholeBatchForOneBadName(t *testing.T) {
 		t.Fatalf("ids %v err %v requests %d", ids, err, requests)
 	}
 }
+
+func TestCreateInboxesRefusesTheWholeBatchForOneLongName(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{}, "b"}})
+	}))
+	defer srv.Close()
+	ids, err := CreateInboxes(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, []InboxInput{
+		{DomainID: "dom", RoleID: "role", Local: "u00000"},
+		{DomainID: "dom", RoleID: "role", Local: strings.Repeat("a", 60) + "00001"},
+	})
+	if !errors.Is(err, mailbackend.ErrInvalid) || ids != nil || requests != 0 {
+		t.Fatalf("ids %v err %v requests %d", ids, err, requests)
+	}
+}

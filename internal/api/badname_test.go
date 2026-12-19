@@ -24,6 +24,9 @@ type badNameMail struct {
 }
 
 func badName(local string) error {
+	if len(local) > 64 {
+		return fmt.Errorf("%w: inbox name is %d bytes long, the limit is 64", mailbackend.ErrInvalid, len(local))
+	}
 	if strings.HasPrefix(local, ".") {
 		return fmt.Errorf("%w: inbox name %q may not start or end with a dot or hold two dots in a row", mailbackend.ErrInvalid, local)
 	}
@@ -111,6 +114,38 @@ func TestGenerateWithABadPrefixIsBadRequest(t *testing.T) {
 	status := res.StatusCode
 	mustJSON(t, res, &problem)
 	if status != http.StatusBadRequest || problem.Title != "Bad request" || !strings.Contains(problem.Detail, "inbox name") {
+		t.Fatalf("generate: %d %+v", status, problem)
+	}
+}
+
+func TestLongInboxNameIsBadRequestOverRESTAndMCP(t *testing.T) {
+	srv := badNameServer(&badNameMail{fakeMail: &fakeMail{id: "id"}})
+	defer srv.Close()
+	const want = "invalid mail backend input: inbox name is 70 bytes long, the limit is 64"
+	name := strings.Repeat("a", 70)
+	res := operatorJSON(t, srv.URL, http.MethodPost, "/v1/inboxes", `{"localPart":"`+name+`"}`)
+	var problem problemBody
+	status := res.StatusCode
+	mustJSON(t, res, &problem)
+	if status != http.StatusBadRequest || problem.Title != "Bad request" || problem.Detail != want {
+		t.Fatalf("create: %d %+v", status, problem)
+	}
+	text, isErr := callTool(t, srv.URL, "operator-token", "create_inbox", `{"name":"`+name+`"}`)
+	if !isErr || text != want {
+		t.Fatalf("create_inbox: error %v text %q", isErr, text)
+	}
+}
+
+// The name of a generated inbox is the prefix plus five digits.
+func TestGenerateWithALongPrefixIsBadRequest(t *testing.T) {
+	srv := badNameServer(&badNameMail{fakeMail: &fakeMail{id: "id"}})
+	defer srv.Close()
+	res := operatorJSON(t, srv.URL, http.MethodPost, "/v1/inboxes/generate", `{"prefix":"`+strings.Repeat("a", 60)+`","count":1}`)
+	var problem problemBody
+	status := res.StatusCode
+	mustJSON(t, res, &problem)
+	const want = "invalid mail backend input: inbox name is 65 bytes long, the limit is 64"
+	if status != http.StatusBadRequest || problem.Detail != want {
 		t.Fatalf("generate: %d %+v", status, problem)
 	}
 }
