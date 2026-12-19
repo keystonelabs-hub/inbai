@@ -1,4 +1,4 @@
-// Copyright 2026 Impakta-io
+// Copyright 2026 Keystone Labs ApS
 // SPDX-License-Identifier: Apache-2.0
 
 // Package cli dispatches the inbai and inbaid commands and prints their help.

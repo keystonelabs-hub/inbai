@@ -32,6 +32,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - **Upgrade:** sends through inbAI no longer count toward Stalwart's limit of 25 messages per clock hour per sender domain and recipient address. The limit still applies to mail from the internet. A new install has this from the start. On an existing install, run `inbai init` again with the same domain and flags. Until then, the 26th send in a clock hour to one recipient is `502`. The same rerun lets inbAI's accounts on Stalwart make more than four calls at the same moment. Until then, a call that Stalwart stays too busy for is `503`.
 - **Upgrade:** the default send limits go up for a server that did not set the variables: per inbox a day from 50 to 500 (`INBAI_QUOTA_INBOX_DAILY`), per sender domain a day from 500 to 5000 (`INBAI_QUOTA_DOMAIN_DAILY`), per workspace a day from 5000 to 20000 (`INBAI_QUOTA_WORKSPACE_DAILY`), and per recipient domain a minute from 30 to 60 (`INBAI_RATE_RECIPIENT_PER_MINUTE`). To keep the old limits, set the four variables to 50, 500, 5000 and 30. The four variables now accept `unlimited`. See [Change the send limits](docs/guides/install.md#change-the-send-limits).
 - `NOTICE` now names Keystone Labs ApS as the copyright holder. The links in `GOVERNANCE.md`, `CODE_OF_CONDUCT.md` and `CONTRIBUTING.md` point at the `keystonelabs-hub` organisation.
+- The file headers in the Go sources and in `packaging/` name Keystone Labs ApS as the copyright holder.
 
 ### Fixed
 

@@ -1,4 +1,4 @@
-// Copyright 2026 Impakta-io
+// Copyright 2026 Keystone Labs ApS
 // SPDX-License-Identifier: Apache-2.0
 
 // Package load measures inbox provisioning and mail calls against a running inbaid.
