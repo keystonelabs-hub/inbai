@@ -227,6 +227,14 @@ A send is `502` with `mail server refused the request: notQueued:` when Stalwart
 | `452 4.4.5 Rate limit exceeded, try again later.` | Stalwart allows 25 messages per clock hour per sender domain and recipient address. An install set up before this fix counts sends through inbAI too. | Run `inbai init` again with the same domain and flags. The limit then applies only to mail from the internet. |
 | `550 5.1.1 Mailbox does not exist.` | The recipient is on a domain this server hosts, and no inbox has that address. | Check the address. |
 
+## A send fails with 429 send quota exceeded
+
+A send is `429` with `send quota exceeded` when one of four limits is used up: sends per inbox per day, per sender domain per day, per workspace per day, or per recipient domain per minute. The response does not say which one.
+
+The daily counters reset at 00:00 UTC and the per-minute counter at the start of each UTC minute. A failed send is given back.
+
+Raise the limit that you hit, or set it to `unlimited`, and restart `inbaid`. A limit of `0` refuses every send, so check that nobody set it as a stop switch. The steps are in [Change the send limits](install.md#change-the-send-limits).
+
 ## Requests fail with 401 after `docker compose down -v`
 
 The service API key in `config.json` belonged to the deleted Stalwart database. Run `inbai init` again with the same domain. It sees that Stalwart refuses the key, issues a new one, and saves it. Then restart `inbaid`.

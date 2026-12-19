@@ -309,14 +309,14 @@ A failed request releases the key, and a key left by a server that stopped is ta
 
 ### Quotas
 
-These are product defaults and can be overridden:
+These are product defaults and can be overridden. A send limit also takes `unlimited`. See [Change the send limits](guides/install.md#change-the-send-limits).
 
 | Limit | Default | Override |
 | --- | --- | --- |
-| Send quota per inbox | 50 messages per day | `INBAI_QUOTA_INBOX_DAILY` |
-| Send quota per sender domain | 500 per day | `INBAI_QUOTA_DOMAIN_DAILY` |
-| Send quota per workspace | 5000 per day | `INBAI_QUOTA_WORKSPACE_DAILY` |
-| Rate limit per recipient domain | 30 messages per minute | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
+| Send quota per inbox | 500 messages per day | `INBAI_QUOTA_INBOX_DAILY` |
+| Send quota per sender domain | 5000 per day | `INBAI_QUOTA_DOMAIN_DAILY` |
+| Send quota per workspace | 20000 per day | `INBAI_QUOTA_WORKSPACE_DAILY` |
+| Rate limit per recipient domain | 60 messages per minute | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
 | Disk storage quota per new inbox on Stalwart | 100 MiB | `INBAI_STORAGE_QUOTA_BYTES` |
 
 ### Errors and paging

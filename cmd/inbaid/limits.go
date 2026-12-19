@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -15,19 +16,19 @@ func applySendLimits(svc *service.Service, getenv func(string) string) error {
 	if getenv == nil {
 		return nil
 	}
-	inbox, err := parseLimit(getenv, "INBAI_QUOTA_INBOX_DAILY", service.DefaultInboxDaily)
+	inbox, err := parseSendLimit(getenv, "INBAI_QUOTA_INBOX_DAILY", service.DefaultInboxDaily)
 	if err != nil {
 		return err
 	}
-	domain, err := parseLimit(getenv, "INBAI_QUOTA_DOMAIN_DAILY", service.DefaultDomainDaily)
+	domain, err := parseSendLimit(getenv, "INBAI_QUOTA_DOMAIN_DAILY", service.DefaultDomainDaily)
 	if err != nil {
 		return err
 	}
-	workspace, err := parseLimit(getenv, "INBAI_QUOTA_WORKSPACE_DAILY", service.DefaultWorkspaceDaily)
+	workspace, err := parseSendLimit(getenv, "INBAI_QUOTA_WORKSPACE_DAILY", service.DefaultWorkspaceDaily)
 	if err != nil {
 		return err
 	}
-	rcpt, err := parseLimit(getenv, "INBAI_RATE_RECIPIENT_PER_MINUTE", service.DefaultRecipientPerMinute)
+	rcpt, err := parseSendLimit(getenv, "INBAI_RATE_RECIPIENT_PER_MINUTE", service.DefaultRecipientPerMinute)
 	if err != nil {
 		return err
 	}
@@ -51,6 +52,23 @@ func applySendLimits(svc *service.Service, getenv func(string) string) error {
 	svc.SetInboxLimit(owned)
 	svc.SetOwnerSends(ownerSends)
 	return nil
+}
+
+// unlimitedSends is what the word unlimited means for a send limit. The counter column
+// in PostgreSQL is a 32-bit integer, so this is the largest number it can hold.
+const unlimitedSends = math.MaxInt32
+
+// parseSendLimit reads a send limit. It takes a whole number from 0 up, or the word unlimited.
+func parseSendLimit(getenv func(string) string, name string, fallback int) (int, error) {
+	raw := strings.TrimSpace(getenv(name))
+	if strings.EqualFold(raw, "unlimited") {
+		return unlimitedSends, nil
+	}
+	n, err := parseLimit(getenv, name, fallback)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be a non-negative integer or unlimited", name)
+	}
+	return n, nil
 }
 
 func parseLimit(getenv func(string) string, name string, fallback int) (int, error) {

@@ -7,8 +7,11 @@ import (
 	"bytes"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/keystonelabs-hub/inbai/internal/service"
 )
 
 func runCapture(args ...string) (int, string, string) {
@@ -105,5 +108,28 @@ func TestServeBadFlagExitsTwo(t *testing.T) {
 	code, stdout, stderr := runCapture("serve", "--nope")
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "flag provided but not defined: -nope") {
 		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
+func TestSendLimitDefaultsInHelpMatchTheCode(t *testing.T) {
+	want := map[string]int{
+		"INBAI_QUOTA_INBOX_DAILY":         service.DefaultInboxDaily,
+		"INBAI_QUOTA_DOMAIN_DAILY":        service.DefaultDomainDaily,
+		"INBAI_QUOTA_WORKSPACE_DAILY":     service.DefaultWorkspaceDaily,
+		"INBAI_RATE_RECIPIENT_PER_MINUTE": service.DefaultRecipientPerMinute,
+	}
+	seen := 0
+	for _, c := range program.All() {
+		for _, env := range c.Env {
+			if n, ok := want[env.Name]; ok {
+				seen++
+				if env.Default != strconv.Itoa(n) {
+					t.Errorf("%s help default %q, code default %d", env.Name, env.Default, n)
+				}
+			}
+		}
+	}
+	if seen != len(want) {
+		t.Fatalf("found %d of %d send limit rows", seen, len(want))
 	}
 }

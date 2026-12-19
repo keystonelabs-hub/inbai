@@ -232,12 +232,12 @@ The server's product defaults allow these submitted messages:
 
 | Limit | Default | Variable |
 | --- | --- | --- |
-| Per inbox per UTC day | 50 | `INBAI_QUOTA_INBOX_DAILY` |
-| Per sender domain per UTC day (the domain of the address the message is sent as) | 500 | `INBAI_QUOTA_DOMAIN_DAILY` |
-| Per workspace per UTC day | 5000 | `INBAI_QUOTA_WORKSPACE_DAILY` |
-| Per recipient domain per UTC minute | 30 | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
+| Per inbox per UTC day | 500 | `INBAI_QUOTA_INBOX_DAILY` |
+| Per sender domain per UTC day (the domain of the address the message is sent as) | 5000 | `INBAI_QUOTA_DOMAIN_DAILY` |
+| Per workspace per UTC day | 20000 | `INBAI_QUOTA_WORKSPACE_DAILY` |
+| Per recipient domain per UTC minute | 60 | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
 
-An operator can adjust those limits with those variables. Once a limit is reached, the next send is `429`. A failed submit does not consume the quota.
+An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send. Once a limit is reached, the next send is `429`. A failed submit does not consume the quota. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
 
 With a database, the counters are in PostgreSQL and stay there after `inbaid` restarts. Without one they stay in the process.
 

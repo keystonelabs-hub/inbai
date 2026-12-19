@@ -2164,10 +2164,12 @@ components:
           description: How many inboxes the agent owns.
         inboxDailySends:
           type: integer
-          description: Messages one inbox may send per UTC day.
+          description: >-
+            Messages one inbox may send per UTC day. 2147483647 means the operator set `unlimited`.
         domainDailySends:
           type: integer
-          description: Messages one sender domain may send per UTC day.
+          description: >-
+            Messages one sender domain may send per UTC day. 2147483647 means the operator set `unlimited`.
         storageQuotaBytes:
           type: integer
           description: The default storage cap for a new inbox. Zero is no cap.
