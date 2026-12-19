@@ -10,11 +10,11 @@ Agents can wait for mail without a public inbound port. The durable record is a 
 - IMAP mode reads only the variable.
 
 > [!NOTE]
-> Without a database, `GET /v1/events` and `POST /v1/webhooks` answer 503.
+> Without a database, the events, webhooks, suppressions, and ingest routes answer 503, and `wait_for_message` fails.
 
 ## Feed
 
-`GET /v1/events?inbox=ACCOUNT_ID&after=0&timeout=25` returns up to 50 events with `id` greater than `after`, oldest first. It answers as soon as there is one, or when `timeout` elapses. `timeout` is seconds and is capped at 25.
+`GET /v1/events?inbox=ACCOUNT_ID&after=0&timeout=25` returns up to 50 events with `id` greater than `after`, oldest first. It answers as soon as there is one, or when `timeout` elapses. `timeout` is seconds, defaults to 25, and is capped at 25.
 
 The response is `{"events":[{"id":1,"inbox":"ACCOUNT_ID","messageId":"...","kind":"created"}],"after":1}`.
 
@@ -79,7 +79,7 @@ The `url` must meet these rules:
 
 - It is `https`.
 - It does not carry a user name or password.
-- It resolves only to public addresses. A loopback, link-local (including `169.254.169.254`), private, carrier-grade NAT, multicast or unspecified address is refused with 400.
+- It resolves only to public addresses. A loopback, link-local (including `169.254.169.254`), private, carrier-grade NAT, multicast or unspecified address, or another reserved range (documentation, benchmark, NAT64, 6to4), is refused with 400.
 
 `inbaid` checks the address again when it connects, so a name that later resolves to an internal address is refused too.
 
@@ -112,7 +112,7 @@ A disabled webhook stays disabled when access comes back. The agent deletes it a
 
 ### List and delete
 
-`GET /v1/webhooks?inbox=ACCOUNT_ID` returns `{"webhooks":[{"id":"...","inbox":"ACCOUNT_ID","url":"https://agent.example/hook","agent":"ada","active":true}]}`. A disabled webhook has `"active":false` and a `disabledReason` of `read grant revoked` or `agent suspended`. The secret is never returned.
+`GET /v1/webhooks?inbox=ACCOUNT_ID` returns `{"webhooks":[{"id":"...","inbox":"ACCOUNT_ID","url":"https://agent.example/hook","agent":"ada","active":true}]}`. A disabled webhook has `"active":false` and a `disabledReason` of `read grant revoked`, `agent suspended`, or `webhook has no owner`. The secret is never returned.
 
 An agent sees only the webhooks it created, and needs no grant to list them, so it can still find and delete them after losing access. An operator sees every webhook on the inbox.
 
@@ -130,7 +130,7 @@ This route is for Stalwart. An agent does not call it and does not use the inges
 
 ## Suppression
 
-A Stalwart `delivery.dsn-perm-fail` event is a hard bounce. `inbaid` stores the recipient and the `details` text, and a later send or reply to that address is rejected with 409 before quota is consumed.
+A Stalwart `delivery.dsn-perm-fail` event is a hard bounce. `inbaid` stores the recipient and a reason: `delivery.dsn-perm-fail`, followed by the `details` text when there is one, cut to 240 bytes. A later send or reply to that address is rejected with 409 before quota is consumed.
 
 - `delivery.dsn-temp-fail` and `delivery.failed` are temporary and do not suppress anyone.
 - The address is matched case-insensitively.
