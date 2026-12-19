@@ -226,3 +226,23 @@ func (anyAgent) Create(string, bool) (string, string, error) { return "id", "sec
 func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
 func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
 func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
+
+// TestZeroOtherLimitsStart pins what the install guide says: 0 is accepted for the agent inbox
+// limit (no inbox) and the storage quota (no cap).
+func TestZeroOtherLimitsStart(t *testing.T) {
+	for _, name := range []string{"INBAI_AGENT_INBOX_LIMIT", "INBAI_STORAGE_QUOTA_BYTES"} {
+		if err := applySendLimits(service.New(&stubWorkerMail{}), envOf(map[string]string{name: "0"})); err != nil {
+			t.Fatalf("%s=0: %v", name, err)
+		}
+	}
+	svc := service.New(&stubWorkerMail{})
+	if err := applySendLimits(svc, envOf(map[string]string{"INBAI_AGENT_INBOX_LIMIT": "0"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Grant(service.Caller{Operator: true}, "ada", "*", service.PermCreate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateInbox(context.Background(), service.Caller{Agent: "ada"}, mailbackend.InboxSpec{Local: "ada-box"}, ""); !errors.Is(err, service.ErrQuota) {
+		t.Fatalf("create with limit 0: %v", err)
+	}
+}
