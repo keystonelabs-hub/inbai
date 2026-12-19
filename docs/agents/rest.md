@@ -125,6 +125,7 @@ An agent with `manage` may set a cap from 1 byte up to the server default and ge
 | `403` | The permission is `owner`, `manage`, `inbox:create`, or `inbox:provision`. So is a caller that does not own the inbox, before the agent is looked up. |
 | `403` | The owner does not hold that permission on the inbox itself. An owner without `send` or `reply`, as `INBAI_OWNER_SENDS=false` makes it, cannot share them. |
 | `404` | No client credential, agent key, registration, or sign-in connection names the agent. A revoked key or connection still counts. |
+| `404` | The mail server has no inbox with that id. Nothing is stored. |
 
 `DELETE /v1/inboxes/{id}/shares/{agent}/{permission}` takes a share back and answers `204`, also when it was already gone.
 
@@ -282,6 +283,7 @@ A JSON body may hold only the fields its route documents.
 | `400` | The body is not JSON. | `request body is not JSON` |
 | `404` | The inbox does not have that message id, on get, attachment, and reply, after the grant check. | `message was not found: <messageId>` |
 | `404` | The mail server reports that it has no inbox with that id, on the quota and message routes and on inbox delete, after the grant check. | `inbox was not found` |
+| `404` | The mail server has no inbox with that id, on a grant, a share, a sender allowlist that is not empty, an inbox retention setting, or a new webhook, after the permission check. Nothing is stored. | `not found: no inbox has id <id>` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |
 | `502` | Any other failure. | `internal error, see the server log for request id <id>` |
 

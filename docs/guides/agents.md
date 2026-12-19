@@ -57,6 +57,8 @@ curl -s -X POST -H "Authorization: Bearer $INBAI_OPERATOR_TOKEN" \
 
 `inbai agent grant ada ACCOUNT_ID read` does the same. `ACCOUNT_ID` is the inbox's account id. Give it to the agent with the grant.
 
+The agent and the inbox must exist first. A name no credential has, or an id the mail server has no inbox for, is `404` and nothing is stored.
+
 `inbai inbox list` prints the id after each address. `inbai inbox list --json` and `POST /v1/inboxes` return it as `id`.
 
 ### Permissions

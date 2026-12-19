@@ -69,7 +69,7 @@ func TestApplyOwnerSettingsFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	ada := service.Caller{Agent: "ada"}
-	if err := svc.Grant(service.Caller{Operator: true}, "ada", "*", service.PermCreate); err != nil {
+	if err := svc.Grant(context.Background(), service.Caller{Operator: true}, anyAgent{}, "ada", "*", service.PermCreate); err != nil {
 		t.Fatal(err)
 	}
 	me, err := svc.WhoAmI(context.Background(), ada)
@@ -218,3 +218,11 @@ func TestOtherLimitsRefuseUnlimited(t *testing.T) {
 		}
 	}
 }
+
+// anyAgent knows every agent name, for tests that grant as setup.
+type anyAgent struct{}
+
+func (anyAgent) Create(string, bool) (string, string, error) { return "id", "secret", nil }
+func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
+func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
+func (anyAgent) Exists(string) (bool, error)                 { return true, nil }

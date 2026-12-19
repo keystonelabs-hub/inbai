@@ -44,7 +44,7 @@ func TestGrantIsVisibleToAnotherProcess(t *testing.T) {
 	defer db.Close()
 	first := New(&fakeMail{})
 	first.SetDB(db)
-	if err := first.Grant(Caller{Operator: true}, "durable-ada", "inbox-a", PermRead); err != nil {
+	if err := first.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "durable-ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
 	second := New(&fakeMail{messages: []mailbackend.Message{{ID: "m", Subject: "hello"}}})
@@ -180,7 +180,7 @@ func TestQueuedJobIsReadOnlyByItsAgentOrAnOperator(t *testing.T) {
 	first.SetDB(db)
 	first.SetSyncLimit(1)
 	for _, agent := range []string{"jobs-ada", "jobs-bob"} {
-		if err := first.Grant(operator, agent, "*", PermProvision); err != nil {
+		if err := first.Grant(context.Background(), operator, anyAgent{}, agent, "*", PermProvision); err != nil {
 			t.Fatal(err)
 		}
 	}

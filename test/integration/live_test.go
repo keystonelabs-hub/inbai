@@ -460,6 +460,46 @@ func unknownInbox(t *testing.T, root string, cli []string, inbai, cfg, baseURL, 
 			t.Fatalf("%s %s: detail %q, want inbox was not found", call.method, call.path, problem.Detail)
 		}
 	}
+	unknownInboxWrites(t, baseURL, token, gone.ID)
+}
+
+// unknownInboxWrites expects 404 from the routes that store a grant or a
+// setting, for the id of a deleted inbox and for two strings that are not
+// inbox ids. The agent ada exists. A list read afterwards shows no allowlist.
+func unknownInboxWrites(t *testing.T, baseURL, token, goneID string) {
+	t.Helper()
+	for _, id := range []string{goneID, "zz404", "gone@inbai.test"} {
+		inbox := "/v1/inboxes/" + url.PathEscape(id)
+		for _, call := range []struct{ method, path, body string }{
+			{http.MethodPost, "/v1/grants", fmt.Sprintf(`{"agent":"ada","inbox":%q,"permission":"read"}`, id)},
+			{http.MethodPost, inbox + "/shares", `{"agent":"ada","permission":"read"}`},
+			{http.MethodPut, inbox + "/allowlist", `{"senders":["a@inbai.test"]}`},
+			{http.MethodPut, "/v1/retention", fmt.Sprintf(`{"inbox":%q,"days":30}`, id)},
+		} {
+			req, err := http.NewRequest(call.method, baseURL+call.path, strings.NewReader(call.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusNotFound {
+				t.Errorf("%s %s %s: status %d %s, want 404", call.method, call.path, call.body, res.StatusCode, raw)
+			}
+		}
+		var list struct {
+			Set bool `json:"set"`
+		}
+		doJSON(t, baseURL, token, http.MethodGet, inbox+"/allowlist", "", http.StatusOK, &list)
+		if list.Set {
+			t.Fatalf("GET %s/allowlist: a list is stored for an inbox that does not exist", inbox)
+		}
+	}
 }
 
 // burstToOneRecipient sends 26 messages from one new inbox to another and

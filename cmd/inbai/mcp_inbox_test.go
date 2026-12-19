@@ -108,7 +108,7 @@ func TestMCPStdioInboxToolsMatchTheHTTPShape(t *testing.T) {
 	if !strings.Contains(denied, `"isError":true`) {
 		t.Fatalf("create without the grant %s", denied)
 	}
-	if err := svc.Grant(op, "ada", "*", service.PermCreate); err != nil {
+	if err := svc.Grant(context.Background(), op, anyAgent{}, "ada", "*", service.PermCreate); err != nil {
 		t.Fatal(err)
 	}
 	sameResult(t, stdio, direct, "whoami", `{}`)
@@ -194,3 +194,11 @@ func TestMCPStdioRefusalIsTheRESTDetail(t *testing.T) {
 		t.Fatalf("got %s %v", got, err)
 	}
 }
+
+// anyAgent knows every agent name, for tests that grant as setup.
+type anyAgent struct{}
+
+func (anyAgent) Create(string, bool) (string, string, error) { return "id", "secret", nil }
+func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
+func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
+func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
