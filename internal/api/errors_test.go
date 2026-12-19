@@ -140,6 +140,51 @@ func TestRefusedSendShowsTheReason(t *testing.T) {
 	assertHidden(t, rec.Body.String())
 }
 
+func TestABusyMailServerAnswers503WithRetryAfter(t *testing.T) {
+	var logs bytes.Buffer
+	busy := fmt.Errorf("%w: stalwart Email/set: maxConcurrentRequests: limit (%s)", mailbackend.ErrBusy, internalFailure)
+	mail := &failingMail{fakeMail: &fakeMail{id: "alice-id"}, err: busy}
+	handler := (&Server{Service: service.New(mail), Token: "operator-token", Domain: "example.com", Log: &logs}).Handler()
+
+	send := func(id string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/inboxes/alice-id/messages", strings.NewReader(sendJSON))
+		req.Header.Set("Authorization", "Bearer operator-token")
+		req.Header.Set("X-Request-Id", id)
+		req.Header.Set("Idempotency-Key", "busy-key")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := send("rest-busy")
+	var problem struct {
+		Status int    `json:"status"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &problem); err != nil || rec.Code != http.StatusServiceUnavailable || problem.Status != http.StatusServiceUnavailable {
+		t.Fatalf("send %d %s", rec.Code, rec.Body.String())
+	}
+	if problem.Detail != "the mail server is busy, try again" || rec.Header().Get("Retry-After") != busyRetryAfter {
+		t.Fatalf("detail %q Retry-After %q", problem.Detail, rec.Header().Get("Retry-After"))
+	}
+	assertHidden(t, rec.Body.String())
+	if line := logFor(t, &logs, "rest-busy"); !strings.Contains(line.Error, "maxConcurrentRequests") {
+		t.Fatalf("log line %+v lacks the limit", line)
+	}
+
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_messages","arguments":{"inbox":"alice-id"}}}`
+	rec = serveOnce(t, handler, http.MethodPost, "/mcp", call, "mcp-busy")
+	if !strings.Contains(rec.Body.String(), `"isError":true`) || !strings.Contains(rec.Body.String(), "the mail server is busy, try again") {
+		t.Fatalf("mcp %d %s", rec.Code, rec.Body.String())
+	}
+	assertHidden(t, rec.Body.String())
+
+	// The refused send did not use up its Idempotency-Key: the same key sends once the server has room.
+	mail.err = nil
+	if rec := send("rest-again"); rec.Code != http.StatusAccepted {
+		t.Fatalf("retry with the same key %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestServiceErrorsKeepTheirText(t *testing.T) {
 	mail := &fakeMail{id: "alice-id"}
 	handler := (&Server{Service: service.New(mail), Token: "operator-token", Domain: "example.com"}).Handler()

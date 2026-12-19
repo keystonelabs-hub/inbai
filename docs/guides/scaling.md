@@ -30,6 +30,8 @@ The JSON report counts those as errors. [Change the send limits](install.md#chan
 
 Stalwart limits mail from the internet to 25 messages per clock hour per sender domain and recipient address, and asks the sending server to try again later. Sends through inbAI are not counted.
 
+Stalwart also limits how many calls one account makes at the same moment. `inbai init` lifts that limit for the accounts inbAI uses. On an install set up before that, run `inbai init` again, or some calls of a run with `-concurrency` above 1 are `503`. See [A send fails with 503](troubleshooting.md#a-send-fails-with-503-the-mail-server-is-busy).
+
 ### Read the report
 
 The `events` field has one of three values:

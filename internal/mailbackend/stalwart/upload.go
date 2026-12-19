@@ -4,11 +4,9 @@
 package stalwart
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,32 +23,13 @@ func (c *Client) upload(ctx context.Context, accountID, contentType string, data
 		contentType = "application/octet-stream"
 	}
 	endpoint := strings.TrimRight(c.BaseURL, "/") + "/jmap/upload/" + url.PathEscape(accountID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+	// data is a byte slice, so a busy answer can be sent again in full.
+	status, body, err := c.post(ctx, "upload", endpoint, contentType, data, 1<<20)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", contentType)
-	switch {
-	case c.APIKey != "":
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	default:
-		req.SetBasicAuth(c.User, c.Password)
-	}
-	httpClient := c.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("stalwart upload returned HTTP %d", resp.StatusCode)
+	if status != http.StatusOK && status != http.StatusCreated {
+		return "", fmt.Errorf("stalwart upload returned HTTP %d", status)
 	}
 	var got struct {
 		BlobID string `json:"blobId"`

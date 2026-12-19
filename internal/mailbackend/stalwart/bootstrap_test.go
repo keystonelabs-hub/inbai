@@ -164,6 +164,14 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 	if _, ok := inboxPerms["impersonate"]; ok {
 		t.Error("inbox role can impersonate")
 	}
+	for _, name := range []string{"unlimitedRequests", "unlimitedUploads"} {
+		if servicePerms[name] != true || operatorPerms[name] != true {
+			t.Errorf("the service or operator role lacks %s", name)
+		}
+		if _, ok := inboxPerms[name]; ok {
+			t.Errorf("the inbox role holds %s", name)
+		}
+	}
 }
 
 func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
@@ -345,6 +353,72 @@ func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 	}
 	if len(inboxPerms) != len(inboxPermissions)+1 {
 		t.Errorf("inbox role has %d permissions, want %d", len(inboxPerms), len(inboxPermissions)+1)
+	}
+}
+
+// An install from before the limit permissions gets them on its service and
+// operator roles when init runs again. The inbox role is left alone.
+func TestBootstrapGrantsTheLimitPermissionsOnARerun(t *testing.T) {
+	limits := []string{"unlimitedRequests", "unlimitedUploads"}
+	updates := map[string]map[string]any{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, args := oneCall(t, r.Body)
+		switch name {
+		case "x:Domain/set":
+			writeMethod(w, name, "d", map[string]any{"notCreated": map[string]any{
+				"d1": map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "dom"}},
+			}})
+		case "x:SystemSettings/set":
+			writeMethod(w, name, "s", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaStageData/set":
+			writeMethod(w, name, "m", map[string]any{"updated": map[string]any{"singleton": nil}})
+		case "x:MtaInboundThrottle/query", "x:MtaInboundThrottle/get":
+			answerThrottles(w, name, currentThrottles())
+		case "x:Role/query":
+			writeMethod(w, name, "q", map[string]any{"ids": []string{"inbox-role", "service-role", "operator-role"}})
+		case "x:Role/get":
+			writeMethod(w, name, "g", map[string]any{"list": []map[string]any{
+				{"id": "inbox-role", "description": inboxRoleDescription, "enabledPermissions": permSet(inboxPermissions)},
+				{"id": "service-role", "description": serviceRoleDescription, "enabledPermissions": without(servicePermissions, limits...)},
+				{"id": "operator-role", "description": operatorRoleDescription, "enabledPermissions": without(operatorPermissions, limits...)},
+			}})
+		case "x:Role/set":
+			update, _ := args["update"].(map[string]any)
+			for id, patch := range update {
+				updates[id] = patch.(map[string]any)
+				writeMethod(w, name, "p", map[string]any{"updated": map[string]any{id: nil}})
+			}
+		case "x:Account/set":
+			if _, ok := args["update"]; ok {
+				writeMethod(w, name, "u", map[string]any{"updated": map[string]any{"op": nil}})
+				return
+			}
+			writeMethod(w, name, "a", map[string]any{"notCreated": map[string]any{
+				"operator": map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "op"}},
+				"svc":      map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "svc-id"}},
+			}})
+		default:
+			t.Errorf("unexpected method %s", name)
+		}
+	}))
+	defer srv.Close()
+
+	if _, err := Bootstrap(context.Background(), &Client{BaseURL: srv.URL, User: "admin", Password: "pw"}, Input{
+		Domain:           "example.com",
+		OperatorPassword: "operator-secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(updates) != 2 || updates["inbox-role"] != nil {
+		t.Fatalf("updates %v, want the service and operator roles only", updates)
+	}
+	for _, id := range []string{"service-role", "operator-role"} {
+		perms, _ := updates[id]["enabledPermissions"].(map[string]any)
+		for _, name := range limits {
+			if perms[name] != true {
+				t.Errorf("%s update lacks %s", id, name)
+			}
+		}
 	}
 }
 

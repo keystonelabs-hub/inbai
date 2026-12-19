@@ -9,8 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"strings"
+	"time"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
 
 const jmapPath = "/jmap/"
@@ -106,39 +110,19 @@ func (c *Client) invokeMany(ctx context.Context, calls []jmapCall) (map[string]j
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+jmapPath, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	switch {
-	case c.APIKey != "":
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	default:
-		req.SetBasicAuth(c.User, c.Password)
-	}
-	httpClient := c.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
-	}
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
 	label := "jmap"
 	if len(calls) > 0 {
 		label = calls[0].Name
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxJMAPResponse+1))
+	status, body, err := c.post(ctx, label, strings.TrimRight(c.BaseURL, "/")+jmapPath, "application/json", payload, maxJMAPResponse+1)
 	if err != nil {
 		return nil, err
 	}
 	if len(body) > maxJMAPResponse {
 		return nil, fmt.Errorf("stalwart %s: response too large (more than %d MiB)", label, maxJMAPResponse>>20)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("stalwart %s returned HTTP %d", label, resp.StatusCode)
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("stalwart %s returned HTTP %d", label, status)
 	}
 	var parsed jmapResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -154,4 +138,110 @@ func (c *Client) invokeMany(ctx context.Context, calls []jmapCall) (map[string]j
 		out[method.ID] = method.Raw
 	}
 	return out, nil
+}
+
+// Stalwart lets one account have only a few requests and uploads in flight,
+// and a set number a minute. It refuses one over the limit before it reads
+// the body, so the same request can be sent again. inbaid signs in as one
+// account for every call, so calls at the same moment share that limit.
+// busyTries is the most sends of one request. The waits between them start
+// at busyFirstWait and double, with jitter, so together they stay under
+// 0.6 seconds: short against a client's timeout, and long enough for the
+// calls ahead of it to finish.
+const (
+	busyTries     = 4
+	busyFirstWait = 50 * time.Millisecond
+)
+
+// busyWait is the first wait between tries. Tests make it shorter.
+var busyWait = busyFirstWait
+
+// jmapLimitType is the JMAP problem type of a request over a server limit.
+const jmapLimitType = "urn:ietf:params:jmap:error:limit"
+
+// busyLimits are the limit names of a refusal that a later try can pass.
+// Stalwart's source names the upload limit both ways.
+var busyLimits = map[string]bool{
+	"maxConcurrentRequests": true,
+	"maxConcurrentUploads":  true,
+	"maxConcurrentUpload":   true,
+}
+
+// post sends payload to endpoint and returns the status and at most limit
+// bytes of the answer. A busy answer is sent again in full, up to busyTries
+// times. Then post returns mailbackend.ErrBusy with the server's reason.
+func (c *Client) post(ctx context.Context, label, endpoint, contentType string, payload []byte, limit int64) (int, []byte, error) {
+	wait := busyWait
+	for try := 1; ; try++ {
+		status, body, err := c.postOnce(ctx, endpoint, contentType, payload, limit)
+		if err != nil {
+			return 0, nil, err
+		}
+		reason, busy := busyReason(status, body)
+		if !busy {
+			return status, body, nil
+		}
+		if try == busyTries {
+			return 0, nil, fmt.Errorf("%w: stalwart %s: %s", mailbackend.ErrBusy, label, reason)
+		}
+		// Jitter spreads out calls that were refused at the same moment.
+		pause := wait/2 + rand.N(wait)
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, nil, ctx.Err()
+		case <-timer.C:
+		}
+		wait *= 2
+	}
+}
+
+func (c *Client) postOnce(ctx context.Context, endpoint, contentType string, payload []byte, limit int64) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	switch {
+	case c.APIKey != "":
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	default:
+		req.SetBasicAuth(c.User, c.Password)
+	}
+	httpClient := c.HTTP
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, body, nil
+}
+
+// busyReason reports whether an answer is a refusal over a limit of requests
+// at the same moment or a minute, and returns the server's reason for the log.
+func busyReason(status int, body []byte) (string, bool) {
+	var problem struct {
+		Type   string `json:"type"`
+		Limit  string `json:"limit"`
+		Detail string `json:"detail"`
+	}
+	_ = json.Unmarshal(body, &problem)
+	switch {
+	case status == http.StatusTooManyRequests:
+		if problem.Detail != "" {
+			return "HTTP 429: " + problem.Detail, true
+		}
+		return "HTTP 429", true
+	case status == http.StatusBadRequest && problem.Type == jmapLimitType && busyLimits[problem.Limit]:
+		return problem.Limit + ": " + problem.Detail, true
+	}
+	return "", false
 }

@@ -27,6 +27,13 @@ var ErrNotFound = errors.New("message was not found")
 // named. A transport may show its text: it does not name the account.
 var ErrNoInbox = errors.New("inbox was not found")
 
+// ErrBusy means the mail server refused the request because the account had
+// too many calls at the same moment, and still did after a few tries. The
+// server changed nothing, so the caller may send the same request again. The
+// wrapped text names the server's limit for the log. A transport shows only
+// this sentinel's text.
+var ErrBusy = errors.New("the mail server is busy, try again")
+
 // RefusedError means the mail server processed the request and refused one
 // operation in it, such as a send over quota or from a sender it does not
 // allow. Type and Description are the server's own reason, for example a JMAP

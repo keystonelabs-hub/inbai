@@ -4,12 +4,14 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,19 +56,27 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	must(t, compose, env, "docker", "compose", "-p", "inbai-live", "up", "-d", "--build")
 	waitURL(t, "http://127.0.0.1:8080/jmap/", false)
 
-	must(t, root, []string{"INBAI_RECOVERY_PASSWORD=" + password},
-		filepath.Join(bin, "inbai"), "init",
+	initEnv := []string{"INBAI_RECOVERY_PASSWORD=" + password}
+	initArgs := []string{"init",
 		"--url", "http://127.0.0.1:8080",
 		"--stalwart-url", "https://127.0.0.1:8443",
 		"--api-url", "http://127.0.0.1:8787",
 		"--domain", "inbai.test",
 		"--config", cfg,
-	)
+	}
+	must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...)
+
+	// An install from before the limit permissions: Stalwart refuses calls at
+	// the same moment until init runs again, and it needs no restart for that.
+	initAgainLiftsTheLimit(t, cfg, password, func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) })
 
 	env[1] = "STALWART_RECOVERY_MODE=0"
 	must(t, compose, env, "docker", "compose", "-p", "inbai-live", "up", "-d", "--force-recreate", "stalwart")
 	waitURL(t, "https://127.0.0.1:8443/jmap/", true)
 	waitURL(t, "http://127.0.0.1:8787/healthz", false)
+
+	// The service key the running inbaid uses gets no limit refusal.
+	noLimitForTheServiceKey(t, stalwartCall{base: "https://127.0.0.1:8443", apiKey: serviceKey(t, cfg)})
 
 	cli := []string{"INBAI_OPERATOR_TOKEN=" + operatorToken}
 	createdOut := must(t, root, cli, filepath.Join(bin, "inbai"), "inbox", "create", "--config", cfg, "--json", "alice")
@@ -254,6 +265,161 @@ func TestOneInboxOnStalwart(t *testing.T) {
 
 	unknownInbox(t, root, cli, filepath.Join(bin, "inbai"), cfg, baseURL, operatorToken)
 	burstToOneRecipient(t, root, cli, filepath.Join(bin, "inbai"), cfg)
+	gen := make([]string, len(generated.Inboxes))
+	for i, inbox := range generated.Inboxes {
+		gen[i] = inbox.ID
+	}
+	callsAtTheSameMoment(t, root, cli, filepath.Join(bin, "inbai"), cfg, baseURL, operatorToken, gen)
+}
+
+// atOnceRounds is how many times a check sends its requests at the same moment.
+const atOnceRounds = 3
+
+// atOnceCount is how many requests one round sends. Stalwart's limit is 4.
+const atOnceCount = 24
+
+// initAgainLiftsTheLimit takes the two limit permissions away from the
+// service role, shows that Stalwart then refuses some of the service key's
+// requests at the same moment, runs init again, and shows that none is
+// refused afterwards. Stalwart is in recovery mode here and is not restarted
+// in between, which is how a rerun of init reaches an existing install.
+func initAgainLiftsTheLimit(t *testing.T, cfg, password string, initAgain func()) {
+	t.Helper()
+	svc := stalwartCall{base: "http://127.0.0.1:8080", apiKey: serviceKey(t, cfg)}
+	admin := stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}
+	setServiceLimits(t, admin, false)
+	// Stalwart may take a moment to apply a role change, so a few rounds are allowed.
+	refused := false
+	for round := 1; round <= 5 && !refused; round++ {
+		got := svc.sendAtOnce(atOnceCount)
+		t.Logf("without the limit permissions, round %d: %d ok, %d refused, other %v", round, got.ok, got.refused, got.other)
+		refused = got.refused > 0
+	}
+	if !refused {
+		t.Fatal("without the limit permissions Stalwart refused none of the requests at the same moment, so this check measures nothing")
+	}
+	initAgain()
+	noLimitForTheServiceKey(t, svc)
+}
+
+// noLimitForTheServiceKey sends rounds of requests at the same moment with the
+// service key and expects every one to pass.
+func noLimitForTheServiceKey(t *testing.T, svc stalwartCall) {
+	t.Helper()
+	for round := 1; round <= atOnceRounds; round++ {
+		got := svc.sendAtOnce(atOnceCount)
+		if got.ok != atOnceCount {
+			t.Fatalf("round %d of %d requests at the same moment: %d ok, %d refused for the limit, other %v",
+				round, atOnceCount, got.ok, got.refused, got.other)
+		}
+	}
+}
+
+// callsAtTheSameMoment sends 20 messages at once from one new inbox and lists
+// 8 inboxes at once through inbaid, and expects every call to pass. With the
+// earlier sends of this test, inbai.test gets fewer than 60 messages a minute,
+// inbAI's default limit per recipient domain.
+func callsAtTheSameMoment(t *testing.T, root string, cli []string, inbai, cfg, baseURL, token string, inboxes []string) {
+	t.Helper()
+	const sends = 20
+	out := must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "same-moment-from")
+	var from struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(out), &from); err != nil || from.ID == "" {
+		t.Fatalf("create same-moment-from %s: %v", out, err)
+	}
+	must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "same-moment-to")
+	var calls []apiCall
+	for i := 1; i <= sends; i++ {
+		calls = append(calls, apiCall{http.MethodPost, "/v1/inboxes/" + url.PathEscape(from.ID) + "/messages",
+			fmt.Sprintf(`{"from":"same-moment-from@inbai.test","to":"same-moment-to@inbai.test","subject":"same moment %d","text":"x"}`, i),
+			http.StatusAccepted})
+	}
+	for _, id := range inboxes[:8] {
+		calls = append(calls, apiCall{http.MethodGet, "/v1/inboxes/" + url.PathEscape(id) + "/messages", "", http.StatusOK})
+	}
+	if failed := atOnceThroughInbaid(baseURL, token, calls); len(failed) > 0 {
+		t.Fatalf("%d of %d calls at the same moment failed: %v", len(failed), len(calls), failed)
+	}
+
+	var listed struct {
+		Messages []struct {
+			Subject string `json:"subject"`
+		} `json:"messages"`
+	}
+	arrived := 0
+	deadline := time.Now().Add(90 * time.Second)
+	for arrived < sends {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d messages sent at the same moment arrived", arrived, sends)
+		}
+		time.Sleep(2 * time.Second)
+		out := must(t, root, cli, inbai, "message", "list", "--config", cfg, "--json", "same-moment-to@inbai.test")
+		if err := json.Unmarshal([]byte(out), &listed); err != nil {
+			t.Fatalf("list %s: %v", out, err)
+		}
+		arrived = 0
+		for _, message := range listed.Messages {
+			if strings.HasPrefix(message.Subject, "same moment ") {
+				arrived++
+			}
+		}
+	}
+}
+
+type apiCall struct {
+	method, path, body string
+	want               int
+}
+
+// atOnceThroughInbaid sends every call at the same moment and returns the ones
+// that did not get their status.
+func atOnceThroughInbaid(baseURL, token string, calls []apiCall) []string {
+	var (
+		mu     sync.Mutex
+		failed []string
+		wg     sync.WaitGroup
+	)
+	client := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: len(calls)}}
+	start := make(chan struct{})
+	for _, call := range calls {
+		wg.Go(func() {
+			var body io.Reader
+			if call.body != "" {
+				body = strings.NewReader(call.body)
+			}
+			req, err := http.NewRequest(call.method, baseURL+call.path, body)
+			if err != nil {
+				mu.Lock()
+				failed = append(failed, err.Error())
+				mu.Unlock()
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", "application/json")
+			<-start
+			res, err := client.Do(req)
+			result := ""
+			if err != nil {
+				result = err.Error()
+			} else {
+				raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+				_ = res.Body.Close()
+				if res.StatusCode != call.want {
+					result = fmt.Sprintf("%d %s", res.StatusCode, raw)
+				}
+			}
+			if result != "" {
+				mu.Lock()
+				failed = append(failed, call.method+" "+call.path+": "+result)
+				mu.Unlock()
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	return failed
 }
 
 // unknownInbox deletes a new inbox and expects 404 with inbox was not found
@@ -442,4 +608,179 @@ func tail(text string) string {
 		return text[len(text)-2000:]
 	}
 	return text
+}
+
+// stalwartCall is one JMAP request straight to the test stack's Stalwart,
+// signed in with the test's own service key or recovery password.
+type stalwartCall struct {
+	base     string
+	apiKey   string
+	user     string
+	password string
+}
+
+func (c stalwartCall) post(client *http.Client, body []byte) (int, []byte, error) {
+	req, err := http.NewRequest(http.MethodPost, c.base+"/jmap/", bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	} else {
+		req.SetBasicAuth(c.user, c.password)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	return res.StatusCode, raw, err
+}
+
+func stalwartHTTP() *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConnsPerHost: 64,
+			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the local Stalwart certificate is self-signed
+		},
+	}
+}
+
+// methods sends one JMAP request with calls and returns the method responses.
+func (c stalwartCall) methods(t *testing.T, calls ...[]any) []json.RawMessage {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{
+		"using":       []string{"urn:ietf:params:jmap:core", "urn:stalwart:jmap"},
+		"methodCalls": calls,
+	})
+	code, raw, err := c.post(stalwartHTTP(), body)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("stalwart %v: %d %v %s", calls, code, err, raw)
+	}
+	var got struct {
+		MethodResponses [][]json.RawMessage `json:"methodResponses"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("stalwart %s: %v", raw, err)
+	}
+	out := make([]json.RawMessage, len(got.MethodResponses))
+	for i, response := range got.MethodResponses {
+		var name string
+		_ = json.Unmarshal(response[0], &name)
+		if name == "error" || len(response) < 2 {
+			t.Fatalf("stalwart %v: %s", calls, raw)
+		}
+		out[i] = response[1]
+	}
+	return out
+}
+
+// atOnce is what Stalwart answered to requests sent at the same moment.
+type atOnce struct {
+	ok, refused int
+	other       []string
+}
+
+// sendAtOnce sends n JMAP requests at the same moment, each with 16 calls and
+// a 1 MiB body so that Stalwart's work on them overlaps. Only the HTTP status
+// counts: refused is Stalwart's limit on requests at the same moment.
+func (c stalwartCall) sendAtOnce(n int) atOnce {
+	calls := make([][]any, 16)
+	for i := range calls {
+		calls[i] = []any{"Core/echo", map[string]any{"text": strings.Repeat("x", 64<<10)}, fmt.Sprintf("e%d", i)}
+	}
+	body, _ := json.Marshal(map[string]any{"using": []string{"urn:ietf:params:jmap:core"}, "methodCalls": calls})
+	client := stalwartHTTP()
+	var (
+		mu     sync.Mutex
+		result atOnce
+		wg     sync.WaitGroup
+	)
+	start := make(chan struct{})
+	for range n {
+		wg.Go(func() {
+			<-start
+			code, raw, err := c.post(client, body)
+			var problem struct {
+				Type  string `json:"type"`
+				Limit string `json:"limit"`
+			}
+			_ = json.Unmarshal(raw, &problem)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil && code == http.StatusOK:
+				result.ok++
+			case err == nil && code == http.StatusBadRequest && problem.Type == "urn:ietf:params:jmap:error:limit" && problem.Limit == "maxConcurrentRequests":
+				result.refused++
+			default:
+				result.other = append(result.other, fmt.Sprintf("%d %v %.200s", code, err, raw))
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	return result
+}
+
+// serviceKey is the Stalwart API key the test's own init wrote to its config file.
+func serviceKey(t *testing.T, cfgPath string) string {
+	t.Helper()
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.File
+	if err := json.Unmarshal(raw, &cfg); err != nil || cfg.APIKey == "" {
+		t.Fatalf("config file has no API key: %v", err)
+	}
+	return cfg.APIKey
+}
+
+// setServiceLimits gives the inbAI service role the two permissions that lift
+// Stalwart's limit on calls at the same moment, or takes them away, as an
+// install from before them had it.
+func setServiceLimits(t *testing.T, admin stalwartCall, on bool) {
+	t.Helper()
+	query := admin.methods(t, []any{"x:Role/query", map[string]any{}, "q"})
+	var ids struct {
+		IDs []string `json:"ids"`
+	}
+	_ = json.Unmarshal(query[0], &ids)
+	got := admin.methods(t, []any{"x:Role/get", map[string]any{"ids": ids.IDs}, "g"})
+	var list struct {
+		List []struct {
+			ID                 string          `json:"id"`
+			Description        string          `json:"description"`
+			EnabledPermissions map[string]bool `json:"enabledPermissions"`
+		} `json:"list"`
+	}
+	_ = json.Unmarshal(got[0], &list)
+	for _, role := range list.List {
+		if role.Description != "inbAI service" {
+			continue
+		}
+		perms := map[string]bool{}
+		for name, enabled := range role.EnabledPermissions {
+			if enabled {
+				perms[name] = true
+			}
+		}
+		for _, name := range []string{"unlimitedRequests", "unlimitedUploads"} {
+			if on {
+				perms[name] = true
+			} else {
+				delete(perms, name)
+			}
+		}
+		set := admin.methods(t, []any{"x:Role/set", map[string]any{"update": map[string]any{role.ID: map[string]any{"enabledPermissions": perms}}}, "s"})
+		if !strings.Contains(string(set[0]), `"updated"`) || strings.Contains(string(set[0]), "notUpdated\":{\"") {
+			t.Fatalf("role update %s", set[0])
+		}
+		return
+	}
+	t.Fatalf("no inbAI service role in %s", got[0])
 }
