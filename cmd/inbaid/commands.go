@@ -60,7 +60,7 @@ var commands = []cli.Command{
 			{Group: "Limits and quotas", Name: "INBAI_QUOTA_WORKSPACE_DAILY", Text: "daily sends per workspace, 0 stops sends, or unlimited", Default: "20000"},
 			{Group: "Limits and quotas", Name: "INBAI_RATE_RECIPIENT_PER_MINUTE", Text: "sends a minute per recipient domain, 0 stops sends, or unlimited", Default: "60"},
 			{Group: "Limits and quotas", Name: "INBAI_STORAGE_QUOTA_BYTES", Text: "bytes of storage per new inbox, 0 sets no cap", Default: "104857600"},
-			{Group: "Limits and quotas", Name: "INBAI_AGENT_INBOX_LIMIT", Text: "inboxes one agent may own, 0 allows none", Default: "10"},
+			{Group: "Limits and quotas", Name: "INBAI_AGENT_INBOX_LIMIT", Text: "inboxes one agent may own, 0 lets agents create none; a registered agent keeps its limit", Default: "10"},
 			{Group: "Limits and quotas", Name: "INBAI_OWNER_SENDS", Text: "false gives new owners no send or reply", Default: "true"},
 			{Group: "Sign-in", Name: "INBAI_OAUTH_REDIRECT_HOSTS", Text: "hosts, comma-separated, a sign-in may return to", Default: "any host"},
 			{Group: "Webhooks", Name: "INBAI_WEBHOOK_WORKERS", Text: "concurrent posts, 1 to 256", Default: "16"},

@@ -77,7 +77,7 @@ Each inbox it creates gets `owner`, `read`, `send`, `reply`, `delete`, and `mana
 
 ### Rules for created inboxes
 
-- An agent owns at most 10 inboxes. `INBAI_AGENT_INBOX_LIMIT` sets another limit for every agent. Zero stops agents from creating any, and there is no word for no limit: see [What 0 means for each limit](install.md#what-0-means-for-each-limit). The existing send limits apply to these inboxes too.
+- An agent owns at most 10 inboxes. `INBAI_AGENT_INBOX_LIMIT` sets another limit for every agent. Zero stops agents from creating any, and there is no word for no limit: see [What 0 means for each limit](install.md#what-0-means-for-each-limit). A later change to that setting does not change the limit of an agent that already registered with the connect code. The existing send limits apply to these inboxes too.
 - `INBAI_OWNER_SENDS=false` gives new owners no `send` and no `reply`. Inboxes created before the change keep their grants.
 - The agent's inbox name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. The name is lower-cased before the check, so `Alice` becomes `alice`. A name with `..` is refused. Role names such as `postmaster`, `abuse`, `admin`, and `security` are refused.
 - The operator can create names that skip those rules, but not one over 64 bytes, and the mail server's own rules still apply.

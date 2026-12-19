@@ -279,7 +279,7 @@ Expected: after the example above, `inboxDailySends` is `2147483647` and `domain
 | Setting | What `0` does | How to say no limit |
 | --- | --- | --- |
 | The four send limits above | Refuses every send. | The word `unlimited`. |
-| `INBAI_AGENT_INBOX_LIMIT` | An agent may own no inbox. | No word for it. `unlimited` stops `inbaid` at start, so set a high number. |
+| `INBAI_AGENT_INBOX_LIMIT` | Stops agents from creating inboxes. Inboxes that an agent already owns stay. An agent that registered with the connect code keeps the limit in force when it registered, so a later `0` does not stop that agent. | No word for it. `unlimited` stops `inbaid` at start, so set a high number. |
 | `INBAI_STORAGE_QUOTA_BYTES` | New inboxes get no storage cap. | `0` itself. |
 | One inbox's storage quota: `inbai inbox quota set <inbox-id> <limit-bytes>`, or `limitBytes` over REST | Clears the cap on that inbox. An agent may clear it only when the server has no default cap. | `0` itself. |
 | How many agents may register: `inbai connect-code limit <n>`, or `limit` over REST | No limit on registrations. | `0` itself. |
