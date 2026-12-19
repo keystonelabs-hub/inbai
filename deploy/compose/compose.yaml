@@ -41,6 +41,13 @@ services:
     # unless told otherwise, so the mount names that owner.
     tmpfs:
       - /etc/stalwart:uid=2000,gid=2000
+    # Stalwart writes its log to the container log. Docker keeps at most five
+    # files of 10 MB each.
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
   inbaid:
     restart: unless-stopped
     build:

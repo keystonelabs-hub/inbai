@@ -144,14 +144,16 @@ func TestCaddyfilesWriteAnAccessLog(t *testing.T) {
 }
 
 // The access log goes to the caddy container's log, so both Compose files cap that log.
-func TestComposeCapsTheCaddyLog(t *testing.T) {
+func TestComposeCapsTheCaddyAndStalwartLogs(t *testing.T) {
 	want := "    logging:\n      driver: json-file\n      options:\n        max-size: 10m\n        max-file: \"5\"\n"
-	for name, svc := range map[string]string{
-		"cmd/inbai/stack/compose.yaml": deployService(t, string(stackCompose), "caddy"),
-		"deploy/compose/compose.yaml":  deployService(t, readDeployCompose(t, "compose.yaml"), "caddy"),
-	} {
-		if !strings.Contains(svc, want) {
-			t.Errorf("%s: the caddy service does not cap its log:\n%s", name, svc)
+	for _, service := range []string{"caddy", "stalwart"} {
+		for name, svc := range map[string]string{
+			"cmd/inbai/stack/compose.yaml": deployService(t, string(stackCompose), service),
+			"deploy/compose/compose.yaml":  deployService(t, readDeployCompose(t, "compose.yaml"), service),
+		} {
+			if !strings.Contains(svc, want) {
+				t.Errorf("%s: the %s service does not cap its log:\n%s", name, service, svc)
+			}
 		}
 	}
 }
