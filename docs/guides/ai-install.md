@@ -14,21 +14,34 @@ How to guide:
 - Use only the commands on this page and the pages it links to. Use plain words: the person may be new to a terminal.
 - Linked pages are also on the web, such as https://inbai.org/docs/guides/troubleshooting/.
 
-Never ask for a secret, and tell the person not to paste one:
+Never ask for a secret, and tell the person not to paste one. Never paste:
 
-| Never paste | Safe to paste |
-| --- | --- |
-| The connect code | The output of `inbai version` |
-| The contents of `config.json` | The output of `inbai domain add` |
-| An agent key | The output of `inbai doctor` |
-| A recovery password | The output of `systemctl status inbaid` |
-| The output of `inbai connect-code rotate` | Error lines |
+- The connect code, or the output of `inbai connect-code rotate`
+- A reconnect code, from `inbai agent reconnect`
+- An agent key, or a client secret from `inbai agent create`
+- The operator token
+- The Stalwart API key, also called the service API key
+- The operator password, or a recovery password
+- The database URL or the database password
+- The contents of `config.json`, or of the stack's `.env` file
+
+Safe to paste:
+
+- The output of `inbai version`, `inbai domain add`, `inbai doctor`, and `systemctl status inbaid`
+- Only the error line or lines that a step asks for
 
 The end of the `inbai init` output shows the connect code, so never ask for that output. When `init` fails, ask for its last error line only.
 
-If the connect code lands in the chat, the person runs `inbai connect-code rotate` on the server. The old code stops working at once. For another secret, point to [Agent credentials](agents.md).
+If the connect code lands in the chat, the person runs `inbai connect-code rotate` on the server, and does not paste its output: it shows the new code. The old code stops working at once.
 
-If you can run commands on the server yourself, do not read `config.json`, and do not print the connect code.
+`inbai connect-code rotate` replaces only the connect code. It does not undo another secret in the chat. Never ask the person to paste or read out the value. Instead:
+
+- An agent key: the person revokes it, as in [List and revoke keys](agents.md#list-and-revoke-keys).
+- A reconnect code: a new code for the same agent replaces an unused one. See [Rules for a reconnect code](agents.md#rules-for-a-reconnect-code).
+- A client secret: the person suspends that agent, as in [Suspend an agent](agents.md#suspend-an-agent). The docs have no step to give it a new secret.
+- The operator token, the Stalwart API key, a password, the database URL, `config.json`, or the `.env` file: the docs have no step to replace it. Tell the person plainly that the value is exposed.
+
+If you can run commands on the server yourself, do not read `config.json` or the stack's `.env`. Do not print the connect code, the operator token, an API key, a recovery password, or the database password. Do not run `inbai connect-code rotate` yourself: the person runs it and does not paste the output.
 
 ## Ask first
 
@@ -178,7 +191,6 @@ Guide the person through each row of the `Required` table:
 - `DKIM: not ready yet`: the keys are not made yet. Run the command again in a minute.
 - `mismatch`: another value is at that name. A name may have only one `v=spf1` record, so change the existing one.
 - The header names the wrong zone: see [Host and the DNS zone](domain-setup.md#host-and-the-dns-zone).
-- It exits 1 because `inbaid` does not answer: do step 7, then run it again.
 
 ## 7. Check inbaid
 
@@ -235,6 +247,8 @@ inbai doctor --wait 30m
 
 | Line | Go back to |
 | --- | --- |
+| `Address` | Step 2, the `mail.agents` record |
+| `API address` | Step 2, the `api.agents` record |
 | `DNS` | Step 6 |
 | `PTR` | Step 2, reverse DNS |
 | `Port 25` | Step 5 |
