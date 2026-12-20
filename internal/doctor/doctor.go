@@ -17,12 +17,17 @@ type Record struct {
 	Name  string
 	Type  string
 	Value string
+	// Optional marks a record that mail works without. It is checked and shown, but a
+	// missing or different record is a note and never fails.
+	Optional bool
 }
 
 // Line is one check the operator can read.
 type Line struct {
 	OK   bool
 	Text string
+	// Optional marks a line about an optional record.
+	Optional bool
 }
 
 // Probe is the network access doctor uses. Tests supply a fake.
@@ -149,9 +154,23 @@ func dnsLines(ctx context.Context, records []Record, probe Probe) []Line {
 			}
 			ok, status = matchTXT(record.Value, answer)
 		}
-		lines = append(lines, Line{OK: ok, Text: fmt.Sprintf("DNS %s %s: %s", record.Name, record.Type, status)})
+		if record.Optional && !ok {
+			ok, status = true, optionalStatus(record.Value, status)
+		}
+		lines = append(lines, Line{OK: ok, Optional: record.Optional, Text: fmt.Sprintf("DNS %s %s: %s", record.Name, record.Type, status)})
 	}
 	return lines
+}
+
+// optionalStatus words a failed match of an optional record as a note.
+func optionalStatus(want, status string) string {
+	switch {
+	case strings.HasPrefix(status, "fix: publish"):
+		return "optional, not published"
+	case strings.Contains(status, "does not match"):
+		return fmt.Sprintf("optional, the published record does not match %q", want)
+	}
+	return "optional, the lookup failed"
 }
 
 type mxAnswer struct {

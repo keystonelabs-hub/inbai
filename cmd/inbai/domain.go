@@ -75,10 +75,7 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 			return 2
 		}
 	}
-	mailHost := cfg.Hostname
-	if mailHost == "" {
-		mailHost = "mail." + strings.ToLower(strings.TrimSuffix(cfg.Domain, "."))
-	}
+	mailHost := mailHostName(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -326,6 +323,15 @@ func (m mailRecords) jsonChecks(domain, mailHost, zone string) []map[string]any 
 		checks[i] = check
 	}
 	return checks
+}
+
+// mailHostName is the mail server's host name: the configured one, or mail. before the
+// config domain.
+func mailHostName(cfg config.File) string {
+	if cfg.Hostname != "" {
+		return cfg.Hostname
+	}
+	return "mail." + strings.ToLower(strings.TrimSuffix(cfg.Domain, "."))
 }
 
 // recordNeed says whether a host that runs inbAI needs a record of the zone.

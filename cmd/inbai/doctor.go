@@ -30,6 +30,11 @@ var doctorProbe doctor.Probe = doctor.Live()
 // doctorRoundTimeout is how long one round of checks may take.
 const doctorRoundTimeout = 2 * time.Minute
 
+// doctorLastRoundTimeout is the least time the last round of doctor --wait gets. That round
+// starts at the deadline, so without a floor its context would be over before it began. A
+// wait can end this much late. Tests shorten it.
+var doctorLastRoundTimeout = 30 * time.Second
+
 // These are the clock and the pause between rounds of doctor --wait. Tests replace them, so
 // no test sleeps for real.
 var (
@@ -138,13 +143,23 @@ func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, 
 	if err != nil {
 		return nil, stalwartDownHint(err, cfg)
 	}
-	parsed, err := stalwart.ParseZone(zone)
+	entries, err := stalwart.Entries(zone)
 	if err != nil {
 		return nil, err
 	}
-	records := make([]doctor.Record, len(parsed))
-	for i, record := range parsed {
-		records[i] = doctor.Record{Name: record.Name, Type: record.Type, Value: record.Value}
+	// Required records are checked, optional ones are shown without failing, and records
+	// that inbAI does not need get no line.
+	mailHost := mailHostName(cfg)
+	var records []doctor.Record
+	for _, entry := range entries {
+		if entry.Type != "MX" && entry.Type != "TXT" {
+			continue
+		}
+		need := classifyRecord(name, mailHost, entry)
+		if need == needNotNeeded {
+			continue
+		}
+		records = append(records, doctor.Record{Name: entry.Name, Type: entry.Type, Value: entry.Value, Optional: need == needOptional})
 	}
 	lines := doctor.Run(ctx, records, cfg.Hostname, cfg.PublicURL, doctorProbe)
 	lines, err = withPlusInboxLine(ctx, client, cfg, lines)
@@ -260,7 +275,7 @@ func doctorWait(ctx context.Context, round func(context.Context) ([]doctor.Line,
 	for first := true; ; first = false {
 		timeout := doctorRoundTimeout
 		if remaining := deadline.Sub(doctorNow()); !first && remaining < timeout {
-			timeout = remaining
+			timeout = min(max(remaining, doctorLastRoundTimeout), doctorRoundTimeout)
 		}
 		rctx, cancel := context.WithTimeout(ctx, timeout)
 		got, err := round(rctx)
@@ -342,6 +357,9 @@ func printDoctor(stdout io.Writer, asJSON bool, lines []doctor.Line) {
 		checks := make([]map[string]any, len(lines))
 		for i, line := range lines {
 			checks[i] = map[string]any{"ok": line.OK, "text": line.Text}
+			if line.Optional {
+				checks[i]["optional"] = true
+			}
 		}
 		emit(stdout, true, "", map[string]any{"healthy": doctor.Healthy(lines), "checks": checks})
 	} else {

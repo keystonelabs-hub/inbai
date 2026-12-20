@@ -365,7 +365,7 @@ If Stalwart refuses the change, run `inbai init` again: a rerun adds any permiss
 
 ## doctor
 
-`inbai doctor` checks the same MX and TXT records, then checks:
+`inbai doctor` checks the MX and TXT records of the zone with the same split as `init`. A required record that is missing fails. An optional record is shown, as `optional, not published` when it is missing, and never fails. A record that inbAI does not need gets no line. Then it checks:
 
 - reverse DNS
 - port 25
@@ -375,8 +375,8 @@ If Stalwart refuses the change, run `inbai init` again: a rerun adds any permiss
 
 | Flag | What it does |
 | --- | --- |
-| `--json` | Prints each check and whether the report is healthy. |
-| `--wait 30m` | Keeps checking every 20 seconds until every check passes or the time runs out. After the first list, it prints only the lines that changed. It exits 1 when the time runs out, and `--json` then prints once at the end. |
+| `--json` | Prints each check and whether the report is healthy. A check on an optional record has `"optional": true`. |
+| `--wait 30m` | Keeps checking every 20 seconds until every check passes or the time runs out. After the first list, it prints only the lines that changed. It exits 1 when the time runs out, and `--json` then prints once at the end. The last round may end up to 30 seconds after the time. |
 
 | Exit code | When |
 | --- | --- |
