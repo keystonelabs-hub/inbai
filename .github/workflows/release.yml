@@ -1,19 +1,146 @@
 name: Release
 
+# A release starts in one of two ways:
+# - Actions > Release > Run workflow, on main, with a version. dry_run is on by
+#   default. The workflow creates the tag itself when it publishes.
+# - Pushing a v* tag.
+# The check job is read-only and refuses a release that is not ready. Only then
+# does the release job get the release environment and a write token. It builds
+# everything, and publishes only when dry_run is off. The checks are in
+# packaging/release/check.sh and docs/contributing/releasing.md.
+
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, such as v0.1.0-beta.2"
+        required: true
+        type: string
+      dry_run:
+        description: "Dry run: build and check everything, publish nothing"
+        required: false
+        type: boolean
+        default: true
+      commit:
+        description: "Optional full commit SHA. The run refuses unless main is at this commit."
+        required: false
+        type: string
+        default: ""
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: release
+  check:
+    name: check
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+      tag_state: ${{ steps.resolve.outputs.tag_state }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and commit
+        id: resolve
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if [ "$REF" != refs/heads/main ]; then
+              echo "::error::Run the release workflow on main, not on $REF."
+              exit 1
+            fi
+            TAG="$INPUT_VERSION"
+            bash packaging/release/check.sh version "$TAG"
+            SHA="$(git rev-parse HEAD)"
+            if [ -n "$INPUT_COMMIT" ] && [ "$INPUT_COMMIT" != "$SHA" ]; then
+              echo "::error::main is at $SHA, not at the commit input $INPUT_COMMIT."
+              exit 1
+            fi
+            DRY_RUN="$INPUT_DRY_RUN"
+            TAG_STATE=new
+          else
+            TAG="$REF_NAME"
+            bash packaging/release/check.sh version "$TAG"
+            SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+            DRY_RUN=false
+            TAG_STATE=pushed
+          fi
+          if [ "$DRY_RUN" != true ] && [ "$DRY_RUN" != false ]; then
+            echo "::error::dry_run is '$DRY_RUN', not true or false."
+            exit 1
+          fi
+          echo "Release $TAG from commit $SHA, dry run: $DRY_RUN"
+          {
+            echo "tag=$TAG"
+            echo "sha=$SHA"
+            echo "dry_run=$DRY_RUN"
+            echo "tag_state=$TAG_STATE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check the commit is on main
+        shell: bash
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: bash packaging/release/check.sh on-main "$SHA"
+
+      - name: Check the version is not released yet
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.resolve.outputs.tag }}
+          TAG_STATE: ${{ steps.resolve.outputs.tag_state }}
+        run: bash packaging/release/check.sh unreleased "$TAG" "$TAG_STATE"
+
+      - name: Check CHANGELOG.md has the version
+        shell: bash
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: bash packaging/release/check.sh notes "$TAG" CHANGELOG.md > /dev/null
+
+      - name: Wait for CI to pass on the commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: bash packaging/release/check.sh ci "$SHA"
+
+  release:
+    name: release
+    needs: check
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
@@ -27,7 +154,7 @@ jobs:
       - name: Build release archives
         shell: bash
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.check.outputs.tag }}
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
@@ -59,21 +186,80 @@ jobs:
           (cd dist && sha256sum inbai_* > checksums.txt)
           bash packaging/homebrew/render.sh "$VERSION" dist/checksums.txt > dist/inbai.rb
 
+      - name: Write release notes
+        shell: bash
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: bash packaging/release/check.sh notes "$TAG" CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+
+      - name: Show what is published
+        shell: bash
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          SHA: ${{ needs.check.outputs.sha }}
+          DRY_RUN: ${{ needs.check.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          PRERELEASE=no
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE=yes
+          fi
+          {
+            if [ "$DRY_RUN" != false ]; then
+              echo "## Dry run: nothing is published"
+              echo
+              echo "A real run would publish this."
+              echo
+            fi
+            echo "- Tag: \`$TAG\`"
+            echo "- Commit: \`$SHA\`"
+            echo "- Prerelease: $PRERELEASE"
+            echo
+            echo "### Files"
+            echo
+            echo '```text'
+            (cd dist && ls -l)
+            echo
+            cat dist/checksums.txt
+            echo '```'
+            echo
+            echo "### Homebrew formula"
+            echo
+            echo '```ruby'
+            cat dist/inbai.rb
+            echo '```'
+            echo
+            echo "### Release notes"
+            echo
+            cat "$RUNNER_TEMP/notes.md"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Publish GitHub Release
+        if: needs.check.outputs.dry_run == 'false'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.tag }}
+          SHA: ${{ needs.check.outputs.sha }}
+          TAG_STATE: ${{ needs.check.outputs.tag_state }}
         run: |
           set -euo pipefail
+          # Check again right before publishing: a tag or release made since
+          # the check job must not be published over.
+          bash packaging/release/check.sh unreleased "$TAG" "$TAG_STATE"
           VERSION="${TAG#v}"
           EXTRA=()
           if [[ "$VERSION" == *-* ]]; then
             EXTRA+=(--prerelease)
           fi
+          if [ "$TAG_STATE" = pushed ]; then
+            EXTRA+=(--verify-tag)
+          fi
           gh release create "$TAG" dist/* \
             --title "$TAG" \
-            --generate-notes \
+            --target "$SHA" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
             "${EXTRA[@]}"
 
       - name: Update Homebrew tap
@@ -81,11 +267,16 @@ jobs:
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP_REPO: keystonelabs-hub/homebrew-tap
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.check.outputs.tag }}
+          DRY_RUN: ${{ needs.check.outputs.dry_run }}
         run: |
           set -euo pipefail
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap update."
+            echo "::warning title=Homebrew tap not updated::HOMEBREW_TAP_TOKEN is not set, so Formula/inbai.rb is not pushed to ${TAP_REPO}."
+            exit 0
+          fi
+          if [ "$DRY_RUN" != false ]; then
+            echo "Dry run: Formula/inbai.rb is not pushed to ${TAP_REPO}."
             exit 0
           fi
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" tap
