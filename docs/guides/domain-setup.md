@@ -17,7 +17,7 @@ Two groups of records matter.
 
 `inbai domain add` prints only the last row. The first three depend on your server, so you set them yourself. The mail host name is `mail.<domain>` unless you gave `--hostname` to `inbai init`.
 
-Not every record that `inbai domain add` prints is needed on an inbAI host. `inbai init --public` sorts them:
+Not every record that Stalwart computes is needed on an inbAI host. `inbai domain add` and `inbai init --public` sort them:
 
 | Need | Records |
 | --- | --- |
@@ -25,11 +25,58 @@ Not every record that `inbai domain add` prints is needed on an inbAI host. `inb
 | Optional | The TLS report `TXT` record at `_smtp._tls`, and any record not named in this table. |
 | Not needed | The `SRV` records for mail clients (`_imaps`, `_pop3s`, `_submissions`, `_caldavs`, `_carddavs`, `_jmap`), the `CNAME` records `autoconfig`, `autodiscover`, `ua-auto-config`, and `mta-sts`, and the `TXT` records at `_mta-sts` and `_ua-auto-config`. Agents use the inbAI API, not a mail client, and MTA-STS needs Stalwart on port 443; see [Ports and MTA-STS](#ports-and-mta-sts). |
 
-`init --public` prints the required records in full with their status, names the optional ones, and counts the rest. With `--json`, each item of `mailDnsRecords` has `"required": true` or `false`.
+`inbai domain add` prints the required and the optional records as two tables and counts the rest. `init --public` prints the required records in the same table, names the optional ones, and counts the rest.
+
+With `--json`, each item of `checks` (`domain add`) and of `mailDnsRecords` (`init`) has `"required": true` or `false`.
 
 ## Print and check the records
 
-`inbai domain add` reads the zone file Stalwart computed for the domain. Copy those records into the domain's DNS zone, then run the command again. Each record gets one status:
+`inbai domain add` reads the zone file Stalwart computed for the domain and checks each MX and TXT record in public DNS. Add the records at your DNS provider, then run the command again.
+
+```sh
+inbai domain add
+```
+
+Expected, for the domain `example.com` with the mail host `mail.example.com`, before the records are published:
+
+```text
+DNS records for example.com
+Add them in the DNS zone example.com. Host is the name without the zone, and @ is the zone itself.
+
+Required
+  TYPE  HOST                            PRIORITY  STATUS         VALUE
+  MX    @                               10        not published  mail.example.com.
+  TXT   @                                         not published  v=spf1 mx -all
+  TXT   mail                                      not published  v=spf1 a -all
+  TXT   v1-ed25519-20261216._domainkey            not published  v=DKIM1; k=ed25519; h=sha256; p=MCow...
+  TXT   v1-rsa-20261216._domainkey                not published  v=DKIM1; k=rsa; h=sha256; p=MIIB...IDAQAB
+  TXT   _dmarc                                    not published  v=DMARC1; p=reject; rua=mailto:postmaster@example.com
+
+Optional
+  TXT   _smtp._tls                                not published  v=TLSRPTv1; rua=mailto:postmaster@example.com
+
+Type each value as one line, without quotes. Some panels keep MX in a separate mail section.
+Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain example.com --format zone prints every record as a zone file.
+
+6 required records are not published yet. Add them, wait 10 to 30 minutes, then run this command again. inbai doctor --domain example.com runs the full check.
+```
+
+The DKIM values are shortened here. The real RSA value is about 400 characters long. Type each value whole, as one value, even where the terminal wraps it.
+
+### Host and the DNS zone
+
+`Host` is the record name without the DNS zone, which is the form most DNS panels want. `@` is the zone itself. A name outside the zone, such as the mail host of another domain, is printed in full with a final dot.
+
+The command finds the zone with an NS lookup: it starts at the domain and goes up one label at a time, and the first name with NS records is the zone. It never asks for a top-level name such as `com`. The header line always names the zone it used.
+
+For `agents.example.com` in the zone `example.com`, `Host` is `agents`, `mail.agents`, `v1-rsa-20261216._domainkey.agents`, and `_dmarc.agents`.
+
+> [!NOTE]
+> For a domain that is not registered yet, the lookup can pick the wrong zone, and when no name answers, the command uses the domain itself and says so. `--dns-zone` sets the zone by hand.
+
+### Status and the closing lines
+
+Each record gets one status:
 
 | Status | Meaning |
 | --- | --- |
@@ -38,17 +85,27 @@ Not every record that `inbai domain add` prints is needed on an inbAI host. `inb
 | `mismatch` | A record exists at that name, but its value differs. |
 | `lookup failed` | The DNS query itself failed, so the record is unknown. |
 
-The command exits 0 for every status, because the first run happens before the records exist.
+The command exits 0 for every status, because the first run happens before the records exist. Below the tables it says what to do next:
 
-```sh
-inbai domain add
-```
+| Line | When |
+| --- | --- |
+| `<n> required records are not published yet.` | Some required records do not have the status `published`. |
+| `All required records are published.` | Every required record is published, and the zone has DKIM records. |
+| `DKIM: not ready yet.` | The zone has no DKIM record yet. Stalwart makes the keys in the background right after it creates a domain, so run the command again in a minute. |
+| A line about `v=spf1` | A record has the status `mismatch`. Keep unrelated records at that name, but a name may have only one SPF record, so change the existing one instead of adding a second. |
+
+### Flags
 
 | Flag | Effect |
 | --- | --- |
 | `--domain` | Selects a domain other than the one stored by `inbai init`. |
+| `--dns-zone` | Sets the DNS zone that `Host` is relative to, and skips the NS lookup. It must be the domain or a parent of it, or the command exits 2. |
+| `--format` | `table`, the default, prints the tables above. `zone` prints the zone file as Stalwart computed it, then one `<name> <type>: <status>` line per MX and TXT record, as earlier versions did. Any other value exits 2. |
+| `--json` | Prints JSON. It does not depend on `--format`. |
 | `--config` | Selects the config file. |
 | `--tls-insecure` | Skips certificate verification for a host that is not localhost. Localhost skips verification on its own, because the stack uses the certificate Stalwart generates. |
+
+With `--json`, the output has `zone` (the zone file), `created`, `checks`, `dnsZone` (the zone `Host` is relative to), and `domain` when `inbaid` listed the domain. Each item of `checks` has `name`, `type`, `status`, `host`, `value`, and `required`, and an MX item also has `priority` as a number.
 
 When the server does not have the domain, `inbai domain add` creates it in Stalwart and prints `Created domain <name> in Stalwart.` (`"created": true` with `--json`). It creates only the domain you named.
 
@@ -79,7 +136,7 @@ inbai domain add
 
 On a server that is already set up, skip `init` and run `inbai domain add --domain agents.example.com`.
 
-Every record in the printed zone file sits at or under the subdomain. None of them clash with the provider's records:
+Every record that `inbai domain add` prints sits at or under the subdomain. None of them clash with the provider's records:
 
 | Record | Name | Provider record it leaves alone |
 | --- | --- | --- |
@@ -88,7 +145,7 @@ Every record in the printed zone file sits at or under the subdomain. None of th
 | DKIM | TXT on `<selector>._domainkey.agents.example.com` | DKIM keys under `_domainkey.example.com` |
 | DMARC | TXT on `_dmarc.agents.example.com` | DMARC on `example.com`; the subdomain's own record takes precedence for subdomain mail |
 
-Many DNS providers add the zone name to each record name for you. In the `example.com` zone, enter `agents`, not `agents.example.com`. Before you save, check that no new record and no changed record is at `example.com` itself.
+Many DNS providers add the zone name to each record name for you. `inbai domain add` finds the `example.com` zone and prints `Host` in that form: enter `agents`, not `agents.example.com`. Before you save, check that no new record and no changed record is at `example.com` itself, which the table shows as `@`.
 
 Agent addresses then look like `support@agents.example.com`. The subdomain also keeps agent sending reputation apart from the domain people use.
 

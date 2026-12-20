@@ -144,7 +144,7 @@ func TestDomainAddPutsAnotherDomainOnTheServersList(t *testing.T) {
 	if code := run([]string{"domain", "add", "--domain", "Second.Example", "--config", path}, &stdout, &stderr, operatorEnv); code != 0 {
 		t.Fatalf("exit %d stderr %s", code, stderr.String())
 	}
-	for _, want := range []string{"Created domain second.example in Stalwart.", "MX 10 mail.example.com.", "second.example is operator-only"} {
+	for _, want := range []string{"Created domain second.example in Stalwart.", "\n  MX    @     10        not published  mail.example.com.\n", "second.example is operator-only"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("stdout lacks %q: %s", want, stdout.String())
 		}
@@ -211,7 +211,7 @@ func TestDomainAddSaysWhenInbaidDoesNotAnswer(t *testing.T) {
 		}
 	}
 	// The records are still printed: the domain is in Stalwart and DNS can be published.
-	if !strings.Contains(stdout.String(), "MX 10 mail.example.com.") || strings.Contains(stdout.String(), "operator-only") {
+	if !strings.Contains(stdout.String(), "\n  MX    @     10        not published  mail.example.com.\n") || strings.Contains(stdout.String(), "operator-only") {
 		t.Fatalf("stdout %s", stdout.String())
 	}
 

@@ -32,6 +32,10 @@ type initSummary struct {
 	reverseDNS bool
 	mail       mailRecords
 	mailOK     bool
+	// dnsZone is the DNS zone the table names hosts in. zoneFound is false when the NS
+	// lookup found none and dnsZone is the domain itself.
+	dnsZone   string
+	zoneFound bool
 
 	// switched is true when --local turned a public install back into a local one.
 	switched bool
@@ -150,70 +154,63 @@ func (s initSummary) renderPublic(w io.Writer) {
 	s.server(out)
 }
 
-// dnsRecords writes the records the operator must publish, then the optional ones and how
-// many are not needed.
+// dnsRecords writes the records the operator must publish as the table of domain add, then
+// the optional ones and how many are not needed.
 func (s initSummary) dnsRecords(out summaryWriter) {
 	out.group("Required DNS records")
-	out.line("%-13s  %s", "status", "record")
-	out.line("%-13s  %s IN %s %s", "not checked", s.apiRecord["name"], s.apiRecord["type"], s.apiRecord["value"])
-	addCommand := "inbai domain add --domain " + s.domain
-	var records []zoneRecord
+	t := dnsTable{domain: dnsName(s.domain), zone: s.dnsZone, zoneFound: s.zoneFound, dkim: true}
+	if t.zone == "" {
+		t.zone = t.domain
+	}
 	ok := s.mailOK
+	var records []zoneRecord
 	if ok {
 		var err error
 		records, err = s.mail.classify(s.domain, s.mailHost)
 		ok = err == nil
 	}
+	if ok {
+		t = newDNSTable(records, s.domain, s.mailHost, t.zone, t.zoneFound)
+	}
+	api := dnsRow{Type: s.apiRecord["type"], Host: zoneHost(s.apiRecord["name"], t.zone), Status: "not checked", Value: s.apiRecord["value"]}
+	rows := append([]dnsRow{api}, t.required...)
+	cols := columnsFor(rows)
+	out.line("%s", t.zoneLine("inbai domain add --dns-zone sets the zone."))
+	cols.write(out.w, dnsHeader)
+	for _, row := range rows {
+		cols.write(out.w, row)
+	}
+	addCommand := "inbai domain add --domain " + s.domain
 	if !ok {
 		writef(out.w, "The mail DNS records could not be read yet. Run %s to see them.\n", addCommand)
 		return
 	}
+	writef(out.w, "%s\n", valuesLine)
+	if !t.dkim {
+		writef(out.w, "%s\n", dkimLine("Run "+addCommand+" in a minute to see them."))
+	}
+	if t.mismatch {
+		writef(out.w, "%s\n", mismatchLine)
+	}
 	var optional []string
-	notNeeded := 0
 	for _, record := range records {
-		switch record.need {
-		case needRequired:
-			writeRequiredRecord(out, record)
-		case needNotNeeded:
-			notNeeded++
-		default:
-			item := record.entry.Name + ". " + record.entry.Type
-			if record.entry.Name == "_smtp._tls."+dnsName(s.domain) {
-				item += " (TLS reports only)"
-			}
-			optional = append(optional, item)
+		if record.need != needOptional {
+			continue
 		}
+		item := record.entry.Name + ". " + record.entry.Type
+		if record.entry.Name == "_smtp._tls."+dnsName(s.domain) {
+			item += " (TLS reports only)"
+		}
+		optional = append(optional, item)
 	}
 	if len(optional) > 0 {
 		writef(out.w, "Optional: %s.\n", strings.Join(optional, ", "))
 	}
-	switch notNeeded {
-	case 0:
-		writef(out.w, "%s prints the full zone.\n", addCommand)
-	case 1:
-		writef(out.w, "Not needed on this host: 1 record for mail clients and MTA-STS. %s prints the full zone.\n", addCommand)
-	default:
-		writef(out.w, "Not needed on this host: %d records for mail clients and MTA-STS. %s prints the full zone.\n", notNeeded, addCommand)
+	full := addCommand + " --format zone prints the full zone."
+	if text := notNeededText(t.notNeeded); text != "" {
+		full = text + " " + full
 	}
-}
-
-// writeRequiredRecord writes a record as a BIND line after its status. A record in
-// parentheses keeps its lines, indented under the first.
-func writeRequiredRecord(out summaryWriter, record zoneRecord) {
-	const indent = "                 " // the width of "  " + status column + "  "
-	entry := record.entry
-	first := entry.Name + ". IN " + entry.Type
-	if len(entry.Data) > 0 && entry.Data[0] != "" {
-		first += " " + entry.Data[0]
-	}
-	out.line("%-13s  %s", record.status, first)
-	for _, more := range entry.Data[1:] {
-		if strings.HasPrefix(more, ")") {
-			writef(out.w, "%s%s\n", indent, more)
-		} else {
-			writef(out.w, "%s    %s\n", indent, more)
-		}
-	}
+	writef(out.w, "%s\n", full)
 }
 
 // renderLocal writes the summary of an install on this computer.

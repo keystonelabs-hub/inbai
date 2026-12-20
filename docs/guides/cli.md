@@ -282,11 +282,15 @@ Environment variables (`INBAI_OPERATOR_TOKEN`, `INBAI_CLIENT_ID`/`INBAI_CLIENT_S
 
 ## domain add
 
-`inbai domain add` prints the DNS zone file for the domain in the config file and checks the MX and TXT records. The details are in [domain setup](domain-setup.md).
+`inbai domain add` prints the DNS records for the domain in the config file and checks the MX and TXT records. It prints a `Required` and an `Optional` table with the columns `TYPE`, `HOST`, `PRIORITY`, `STATUS`, and `VALUE`, and counts the records an inbAI host does not need.
+
+`HOST` is the name without the DNS zone, and `@` is the zone itself. The command finds the zone with an NS lookup and names it above the tables. The details are in [domain setup](domain-setup.md#print-and-check-the-records).
 
 | Flag | What it does |
 | --- | --- |
-| `--json` | Prints the zone and each check. |
+| `--dns-zone` | Sets the DNS zone that `HOST` is relative to, instead of the NS lookup. It must be the domain or a parent of it. |
+| `--format` | `table` (the default) or `zone`. `zone` prints the zone file and one status line per MX and TXT record, as earlier versions did. |
+| `--json` | Prints the zone, the DNS zone, and each check with its host, value, and whether it is required. It does not depend on `--format`. |
 | `--tls-insecure` | Skips certificate verification for a Stalwart URL that is not on localhost. `domain relay` and `doctor` take the same flag. |
 
 ### Add another mail domain

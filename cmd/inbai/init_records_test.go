@@ -64,6 +64,7 @@ func zoneMailRecords(t *testing.T, zone string) mailRecords {
 func TestInitPublicPrintsTheMailRecordsAndWhatToDoNext(t *testing.T) {
 	fakeCompose(t, "")
 	calls := useMailRecords(t, func(int) (mailRecords, error) { return zoneMailRecords(t, stalwartZone), nil })
+	useNS(t, "example.com")
 	code, stdout, stderr, _ := publicInit(t)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
@@ -73,26 +74,25 @@ func TestInitPublicPrintsTheMailRecordsAndWhatToDoNext(t *testing.T) {
 	}
 	want := `
 Required DNS records
-  status         record
-  not checked    api.example.com. IN A <this server's public IPv4 address>
-  published      example.com. IN MX 10 mail.example.com.
-  not published  example.com. IN TXT "v=spf1 mx -all"
-  not published  mail.example.com. IN TXT "v=spf1 a -all"
-  not published  v1-ed25519-20261216._domainkey.example.com. IN TXT "v=DKIM1; k=ed25519; h=sha256; p=MCowBQYDK2VwAyEAmadeupmadeupmadeup"
-  not published  v1-rsa-20261216._domainkey.example.com. IN TXT (
-                     "v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmadeup"
-                     "madeupmadeupmadeupIDAQAB"
-                 )
-  not published  _dmarc.example.com. IN TXT "v=DMARC1; p=reject; rua=mailto:postmaster@example.com; ruf=mailto:postmaster@example.com"
+  Add them in the DNS zone example.com. Host is the name without the zone, and @ is the zone itself.
+  TYPE  HOST                            PRIORITY  STATUS         VALUE
+  A     api                                       not checked    <this server's public IPv4 address>
+  MX    @                               10        published      mail.example.com.
+  TXT   @                                         not published  v=spf1 mx -all
+  TXT   mail                                      not published  v=spf1 a -all
+  TXT   v1-ed25519-20261216._domainkey            not published  v=DKIM1; k=ed25519; h=sha256; p=MCowBQYDK2VwAyEAmadeupmadeupmadeup
+  TXT   v1-rsa-20261216._domainkey                not published  v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmadeupmadeupmadeupmadeupIDAQAB
+  TXT   _dmarc                                    not published  v=DMARC1; p=reject; rua=mailto:postmaster@example.com; ruf=mailto:postmaster@example.com
+Type each value as one line, without quotes. Some panels keep MX in a separate mail section.
 Optional: _smtp._tls.example.com. TXT (TLS reports only).
-Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain example.com prints the full zone.
+Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain example.com --format zone prints the full zone.
 
 Server
 `
 	if !strings.Contains(stdout, want) {
 		t.Fatalf("stdout lacks the records:\n%s", stdout)
 	}
-	for _, unwanted := range []string{"SRV", "CNAME", "_imaps", "autodiscover", "_mta-sts", "$ORIGIN", ": not published"} {
+	for _, unwanted := range []string{"SRV", "CNAME", "_imaps", "autodiscover", "_mta-sts", "$ORIGIN", ": not published", "DKIM: not ready"} {
 		if strings.Contains(stdout, unwanted) {
 			t.Errorf("stdout has %q:\n%s", unwanted, stdout)
 		}
@@ -120,9 +120,13 @@ func TestInitPublicListsRecordsItDoesNotKnowAsOptional(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 	for _, want := range []string{
-		"  published      example.com. IN MX 10 mail.example.com.\n",
+		"\n  MX    @     10        published    mail.example.com.\n",
+		// The fake NS lookup of TestMain finds no zone, so init says so.
+		"\n  The DNS zone of example.com could not be found, so Host is relative to example.com. inbai domain add --dns-zone sets the zone. @ is the zone itself.\n",
 		"\nOptional: _custom.example.com. TXT, www.example.com. A.\n",
-		"\nNot needed on this host: 1 record for mail clients and MTA-STS. inbai domain add --domain example.com prints the full zone.\n",
+		"\nNot needed on this host: 1 record for mail clients and MTA-STS. inbai domain add --domain example.com --format zone prints the full zone.\n",
+		// The zone has no DKIM record yet: the server is still making the keys.
+		"\nDKIM: not ready yet. The server is still making the keys. Run inbai domain add --domain example.com in a minute to see them.\n",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, stdout)
@@ -142,7 +146,7 @@ func TestInitPublicReadsTheZoneAgainAndThenGivesUpWithoutFailing(t *testing.T) {
 		return fakeMailRecords(), nil
 	})
 	code, stdout, stderr, _ := publicInit(t)
-	if code != 0 || *calls != 3 || !strings.Contains(stdout, "  not published  example.com. IN MX 10 mail.example.com.\n") {
+	if code != 0 || *calls != 3 || !strings.Contains(stdout, "\n  MX    @     10        not published  mail.example.com.\n") {
 		t.Fatalf("exit %d, %d reads, stderr %s\n%s", code, *calls, stderr, stdout)
 	}
 
@@ -154,10 +158,10 @@ func TestInitPublicReadsTheZoneAgainAndThenGivesUpWithoutFailing(t *testing.T) {
 	if *calls != initMailRecordsAttempts {
 		t.Fatalf("zone read %d times", *calls)
 	}
-	want := "  not checked    api.example.com. IN A <this server's public IPv4 address>\n" +
+	want := "  A     api             not checked  <this server's public IPv4 address>\n" +
 		"The mail DNS records could not be read yet. Run inbai domain add --domain example.com to see them.\n" +
 		"\nServer\n"
-	if !strings.Contains(stdout, want) || strings.Contains(stdout, "$ORIGIN") || strings.Contains(stdout, "IN MX") {
+	if !strings.Contains(stdout, want) || strings.Contains(stdout, "$ORIGIN") || strings.Contains(stdout, "MX") {
 		t.Fatalf("stdout:\n%s", stdout)
 	}
 	if !strings.Contains(stdout, ". Run: inbai doctor --wait 30m\n") {
@@ -218,7 +222,7 @@ func TestInitPublicUsesTheAddressThePreflightFound(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit %d: %s", code, stderr)
 			}
-			if want := "  not checked    api.example.com. IN A " + tc.want + "\n"; !strings.Contains(stdout, want) {
+			if want := "\n  A     api             not checked    " + tc.want + "\n"; !strings.Contains(stdout, want) {
 				t.Fatalf("stdout lacks %q:\n%s", want, stdout)
 			}
 			code, stdout, stderr, _ = publicInit(t, append([]string{"--json"}, tc.extra...)...)

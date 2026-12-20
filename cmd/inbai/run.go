@@ -492,6 +492,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			summary.service = service
 			summary.reverseDNS = reverseDNSWarned(preflight)
 			summary.mail, summary.mailOK = mail, mailOK
+			summary.dnsZone, summary.zoneFound = findDNSZone(context.Background(), cfg.Domain)
 			summary.renderPublic(stdout)
 			return 0
 		}

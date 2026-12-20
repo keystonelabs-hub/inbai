@@ -39,6 +39,8 @@ func TestMain(m *testing.M) {
 		return fakeMailRecords(), nil
 	}
 	initMailRecordsPause = func(time.Duration) {}
+	// No test asks DNS for the zone of a domain. A test that checks the zone uses useNS.
+	lookupNS = failingNS{}
 	os.Exit(m.Run())
 }
 

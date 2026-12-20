@@ -63,7 +63,7 @@ func TestDomainAddPrintsZoneAndChecksDNS(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d stderr %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "MX 10 mail.example.com.") || !strings.Contains(stdout.String(), "not published") {
+	if !strings.Contains(stdout.String(), "\n  MX    @     10        not published  mail.example.com.\n") {
 		t.Fatalf("stdout %s", stdout.String())
 	}
 	stdout.Reset()

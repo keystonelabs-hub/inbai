@@ -91,13 +91,16 @@ var commands = []cli.Command{
 	{
 		Name:    "domain add",
 		Summary: "Add a domain, print its DNS records, and check them",
-		Usage:   []string{"inbai domain add [--domain name] [--open] [--config path] [--tls-insecure] [--json]"},
-		Description: "domain add creates the domain in Stalwart when it is missing, prints its DNS zone file, and checks the MX and TXT records.\n\n" +
+		Usage:   []string{"inbai domain add [--domain name] [--open] [--dns-zone zone] [--format table|zone] [--config path] [--tls-insecure] [--json]"},
+		Description: "domain add creates the domain in Stalwart when it is missing, prints its DNS records, and checks the MX and TXT records.\n\n" +
+			"It prints two tables, Required and Optional, with the columns Type, Host, Priority, Status and Value, and counts the records an inbAI host does not need. " +
+			"Host is the name without the DNS zone, and @ is the zone itself. The zone is found with an NS lookup and named above the tables; --dns-zone sets it by hand.\n\n" +
+			"--format zone prints the zone file and one status line per record instead, as earlier versions did. --json prints the same fields whatever --format says.\n\n" +
 			"With --domain for a domain other than the config domain, it also puts the domain on the list of the running inbaid. " +
 			"The domain is then operator-only: only the operator creates inboxes in it, with inbai inbox create --domain. " +
-			"--open lets agents create inboxes in it too, as inbai domain open does. " +
+			"--open lets agents create inboxes in it too, as inbai domain open does.\n\n" +
 			"When inbaid does not answer, the command says so and exits with 1. Running it again is safe, and it does not close a domain that is open.",
-		Examples: []string{"inbai domain add", "inbai domain add --domain example.org", "inbai domain add --json"},
+		Examples: []string{"inbai domain add", "inbai domain add --domain example.org", "inbai domain add --domain agents.example.com --dns-zone example.com", "inbai domain add --format zone", "inbai domain add --json"},
 		Run: func(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 			return domainAdd(append([]string{"add"}, args...), stdout, stderr, getenv)
 		},
