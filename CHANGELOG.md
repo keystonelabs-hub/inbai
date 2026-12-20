@@ -39,6 +39,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - **Upgrade:** `0` on one of those three limits no longer stops mail between inboxes on this server. If you use one as a stop switch, set `INBAI_QUOTA_INBOX_DAILY=0`, which stops all sending.
 - Docs and examples say Grok Build where they said Cursor. The product was renamed. The config folder `.cursor` and the paging and event cursors keep their names.
 - `examples/cursor/` moved to `examples/grok-build/`, so a link to the old folder no longer resolves.
+- The docs say that message list and search show the Inbox folder only, so mail filed as spam is not listed. The AI install guide says that `All <n> checks pass.` counts the `Registration` line too.
 - New example pages for Claude Code, Grok Bot and OpenBot.
 - The install script, the Homebrew formula and the help text now use the new GitHub organisation `keystonelabs-hub`. The documented brew command is now `brew install keystonelabs-hub/tap/inbai`. Existing installs need no step, and the old tap name keeps working through GitHub's redirect.
 - `inbai backup` and `inbai restore` read `databaseUrl` from the config file when `INBAI_DATABASE_URL` is not set, so after Docker-mode `inbai init` they need no variable. The variable still wins. Both take `--config`, and neither prints the database address, not in an error either. The [backup guide](docs/guides/backup.md) now starts with an install made by `inbai init` and has a section on rolling back an upgrade.

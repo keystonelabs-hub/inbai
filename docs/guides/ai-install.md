@@ -241,7 +241,7 @@ inbai doctor --wait 30m
 
 **Expected:** one line per check, such as `DNS agents.example.com MX: ok`, then a `Registration` line. It checks again every 20 seconds and prints only lines that changed. When every check passes, it prints `All <n> checks pass.`
 
-**Check:** no line has `fix:`. An optional DNS record that shows `optional, not published` does not fail, and the `Registration` line is not a check.
+**Check:** no line has `fix:`. An optional DNS record that shows `optional, not published` does not fail, and the `Registration` line is for information and never fails. The number in `All <n> checks pass.` counts every line, the `Registration` line too.
 
 **If it fails:** after 30 minutes it prints `Time ran out` and the open lines. Each `fix:` line says what to change. Fix it, then run the command again.
 
@@ -283,7 +283,9 @@ inbai message send --from support@agents.example.com --to you@example.net --subj
 
 **Check:** the mail arrived in their other account.
 
-**If it fails:** if the mail lands in spam or does not arrive, see [Deliverability](domain-setup.md#deliverability). A new server has no sending history.
+**If it fails:** if `message list` prints `No messages.`, wait a minute and run it again. inbAI lists only the Inbox folder. Mail that the mail server files as spam goes to its Junk folder and is not listed. Send the test from a normal account at a large mail provider, not from a script or a server without SPF and DKIM.
+
+If the mail you sent lands in spam or does not arrive, see [Deliverability](domain-setup.md#deliverability). A new server has no sending history.
 
 ## 10. Connect an agent
 
