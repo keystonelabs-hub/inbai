@@ -22,6 +22,7 @@ Install, the public host guide, domain setup, the CLI, agent credentials, troubl
 - [Quickstart](guides/quickstart.md)
 - [Install](guides/install.md)
 - [Run inbAI on a public host](guides/public-host.md)
+- [Install inbAI with an AI assistant](guides/ai-install.md)
 - [Domain setup](guides/domain-setup.md)
 - [CLI](guides/cli.md)
 - [Agent credentials](guides/agents.md)

@@ -5,7 +5,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +16,13 @@ import (
 )
 
 const forbidden = ".private"
+
+// aiInstallPage is the guide written for AI assistants. Its commands are not
+// its own: each one must also stand in a guide a person reads, so the two
+// cannot drift apart.
+const aiInstallPage = "docs/guides/ai-install.md"
+
+var aiInstallSources = []string{"public-host.md", "install.md", "domain-setup.md", "quickstart.md"}
 
 var linkRE = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)`)
 
@@ -69,7 +78,97 @@ func check(root string) []string {
 	if err != nil {
 		problems = append(problems, err.Error())
 	}
+	problems = append(problems, aiInstall(root)...)
 	return problems
+}
+
+// aiInstall checks that every command line in a sh block of the AI install
+// page also stands in a sh block of one of the source guides. It does nothing
+// while the page does not exist.
+func aiInstall(root string) []string {
+	body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(aiInstallPage)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return []string{aiInstallPage + ": " + err.Error()}
+	}
+	known := map[string]bool{}
+	for _, name := range aiInstallSources {
+		guide, err := os.ReadFile(filepath.Join(root, "docs", "guides", name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return []string{"docs/guides/" + name + ": " + err.Error()}
+		}
+		for _, cmd := range shCommands(string(guide)) {
+			known[cmd.text] = true
+		}
+	}
+	var problems []string
+	for _, cmd := range shCommands(string(body)) {
+		if !known[cmd.text] {
+			problems = append(problems, fmt.Sprintf("%s:%d: command not in a sh block of %s: %s",
+				aiInstallPage, cmd.line, strings.Join(aiInstallSources, ", "), cmd.text))
+		}
+	}
+	return problems
+}
+
+type command struct {
+	line int
+	text string
+}
+
+// shCommands returns the command lines of the sh fenced blocks in text. A
+// command line is one line with spaces trimmed. Blank lines and lines that
+// start with # are not commands. A line that ends in a backslash continues on
+// the next line; the parts are trimmed and joined with one space into one
+// command, and its line number is the first line. The text is compared as
+// written, so a placeholder such as example.com must match exactly.
+func shCommands(text string) []command {
+	var cmds []command
+	inSh, inOther := false, false
+	var parts []string
+	start := 0
+	flush := func() {
+		if len(parts) > 0 {
+			cmds = append(cmds, command{line: start, text: strings.Join(parts, " ")})
+			parts = nil
+		}
+	}
+	for i, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "```") {
+			flush()
+			if inSh || inOther {
+				inSh, inOther = false, false
+			} else if line == "```sh" {
+				inSh = true
+			} else {
+				inOther = true
+			}
+			continue
+		}
+		if !inSh {
+			continue
+		}
+		if len(parts) == 0 && (line == "" || strings.HasPrefix(line, "#")) {
+			continue
+		}
+		if len(parts) == 0 {
+			start = i + 1
+		}
+		if rest, ok := strings.CutSuffix(line, "\\"); ok {
+			parts = append(parts, strings.TrimSpace(rest))
+			continue
+		}
+		parts = append(parts, line)
+		flush()
+	}
+	flush()
+	return cmds
 }
 
 func links(path, rel, text string) []string {
