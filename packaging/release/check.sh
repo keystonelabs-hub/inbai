@@ -9,7 +9,7 @@
 #   packaging/release/check.sh version <tag>
 #   packaging/release/check.sh notes <tag> <CHANGELOG.md>
 #   packaging/release/check.sh on-main <commit> [<main ref>]
-#   packaging/release/check.sh unreleased <tag> new|pushed
+#   packaging/release/check.sh unreleased <tag> new|pushed [<commit>]
 #   packaging/release/check.sh ci <commit>
 #   packaging/release/check.sh tag-at <tag> <commit>
 #
@@ -17,7 +17,8 @@
 # notes     prints the CHANGELOG section of the tag, without its heading.
 # on-main   the commit is on the main branch (default ref origin/main).
 # unreleased  no GitHub Release has the tag as its tag or name. With "new",
-#           the tag must not exist on the remote either.
+#           the tag must not exist on the remote either, unless it points at
+#           <commit>: then an earlier run created it and failed to publish.
 # ci        the newest CI run for a push of the commit to main succeeded.
 #           It waits while that run is queued or running, up to
 #           CI_WAIT_SECONDS (default 1800), and asks every CI_POLL_SECONDS
@@ -88,12 +89,17 @@ on_main() {
 }
 
 unreleased() {
-  local tag=$1 mode=$2 refs names
+  local tag=$1 mode=$2 sha=${3:-} target names
   check_version "$tag"
+  [ -z "$sha" ] || check_sha "$sha"
   case "$mode" in
     new)
-      refs=$(git ls-remote --tags origin "refs/tags/${tag}")
-      [ -z "$refs" ] || fail "tag $tag already exists on the remote"
+      target=$(remote_tag_target "$tag")
+      if [ -n "$target" ]; then
+        [ -n "$sha" ] && [ "$target" = "$sha" ] ||
+          fail "tag $tag already exists on the remote"
+        echo "tag $tag exists at $sha already, so it is published as it is"
+      fi
       ;;
     pushed) ;;
     *) usage ;;
@@ -105,18 +111,26 @@ unreleased() {
   fi
 }
 
-# tag_at checks that the tag on the remote points at the commit. An annotated
-# tag is compared by the commit it points at.
-tag_at() {
-  local tag=$1 sha=$2 refs target
-  check_version "$tag"
-  check_sha "$sha"
+# remote_tag_target prints the commit the tag on the remote points at, or
+# nothing when the tag does not exist. An annotated tag is followed to its
+# commit.
+remote_tag_target() {
+  local tag=$1 refs target
   refs=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}") ||
     fail "could not list the tags on the remote"
   target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1 }')
   if [ -z "$target" ]; then
     target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}" '$2 == ref { print $1 }')
   fi
+  printf '%s' "$target"
+}
+
+# tag_at checks that the tag on the remote points at the commit.
+tag_at() {
+  local tag=$1 sha=$2 target
+  check_version "$tag"
+  check_sha "$sha"
+  target=$(remote_tag_target "$tag")
   [ -n "$target" ] || fail "tag $tag does not exist on the remote"
   [ "$target" = "$sha" ] || fail "tag $tag points at $target, not at the checked commit $sha"
   echo "tag $tag points at $sha"
@@ -154,7 +168,7 @@ case "$command" in
   version) [ "$#" -eq 1 ] || usage; check_version "$1" ;;
   notes) [ "$#" -eq 2 ] || usage; notes "$1" "$2" ;;
   on-main) [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; on_main "$@" ;;
-  unreleased) [ "$#" -eq 2 ] || usage; unreleased "$1" "$2" ;;
+  unreleased) [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage; unreleased "$@" ;;
   ci) [ "$#" -eq 1 ] || usage; ci "$1" ;;
   tag-at) [ "$#" -eq 2 ] || usage; tag_at "$1" "$2" ;;
   *) usage ;;

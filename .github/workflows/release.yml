@@ -113,8 +113,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.resolve.outputs.tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
           TAG_STATE: ${{ steps.resolve.outputs.tag_state }}
-        run: bash packaging/release/check.sh unreleased "$TAG" "$TAG_STATE"
+        run: bash packaging/release/check.sh unreleased "$TAG" "$TAG_STATE" "$SHA"
 
       - name: Check CHANGELOG.md has the version
         shell: bash
@@ -248,8 +249,10 @@ jobs:
           set -euo pipefail
           # Check again right before publishing: a tag or release made since
           # the check job must not be published over.
-          bash packaging/release/check.sh unreleased "$TAG" "$TAG_STATE"
-          if [ "$TAG_STATE" = new ]; then
+          bash packaging/release/check.sh unreleased "$TAG" "$TAG_STATE" "$SHA"
+          # A run that failed after it created the tag leaves the tag at $SHA.
+          # A new run then publishes at that tag instead of creating it again.
+          if [ "$TAG_STATE" = new ] && [ -z "$(git ls-remote origin "refs/tags/${TAG}")" ]; then
             # Creating the ref fails when the tag exists already.
             gh api --method POST "repos/${GH_REPO}/git/refs" \
               -f ref="refs/tags/${TAG}" -f sha="$SHA" > /dev/null

@@ -266,28 +266,46 @@ func TestCheckUnreleased(t *testing.T) {
 	git := gitIn(t, dir)
 	git("init", "-q", "-b", "main")
 	git("commit", "-q", "--allow-empty", "-m", "one")
+	first := git("rev-parse", "HEAD")
 	git("tag", "v0.1.0-beta.1")
+	git("commit", "-q", "--allow-empty", "-m", "two")
+	second := git("rev-parse", "HEAD")
+	git("tag", "-a", "-m", "beta 4", "v0.1.0-beta.4")
 	git("remote", "add", "origin", remote)
-	git("push", "-q", "origin", "main", "v0.1.0-beta.1")
+	git("push", "-q", "origin", "main", "v0.1.0-beta.1", "v0.1.0-beta.4")
 
 	releases := "v0.1.0-alpha.8\\nv0.1.0-alpha.8\\nv0.1.0-beta.3\\nSome title"
 	tests := []struct {
-		tag, mode, want string
-		wantErr         bool
+		name, tag, mode, sha, want string
+		wantErr                    bool
 	}{
-		{tag: "v0.1.0-beta.2", mode: "new"},
-		{tag: "v0.1.0-beta.2", mode: "pushed"},
-		{tag: "v0.1.0-beta.1", mode: "pushed"},
-		{tag: "v0.1.0-beta.1", mode: "new", want: "already exists on the remote", wantErr: true},
-		{tag: "v0.1.0-alpha.8", mode: "pushed", want: "GitHub Release named v0.1.0-alpha.8 already exists", wantErr: true},
-		{tag: "v0.1.0-beta.3", mode: "new", want: "GitHub Release named v0.1.0-beta.3 already exists", wantErr: true},
-		{tag: "v0.1", mode: "new", want: "is not vMAJOR", wantErr: true},
+		{name: "new tag", tag: "v0.1.0-beta.2", mode: "new"},
+		{name: "new tag with commit", tag: "v0.1.0-beta.2", mode: "new", sha: first},
+		{name: "pushed", tag: "v0.1.0-beta.2", mode: "pushed"},
+		{name: "pushed tag exists", tag: "v0.1.0-beta.1", mode: "pushed"},
+		{name: "tag exists, no commit", tag: "v0.1.0-beta.1", mode: "new", want: "already exists on the remote", wantErr: true},
+		{name: "retry at the same commit", tag: "v0.1.0-beta.1", mode: "new", sha: first, want: "exists at " + first + " already"},
+		{name: "retry, annotated tag", tag: "v0.1.0-beta.4", mode: "new", sha: second, want: "exists at " + second + " already"},
+		{name: "tag at another commit", tag: "v0.1.0-beta.1", mode: "new", sha: second, want: "already exists on the remote", wantErr: true},
+		{name: "annotated tag at another commit", tag: "v0.1.0-beta.4", mode: "new", sha: first, want: "already exists on the remote", wantErr: true},
+		{name: "short commit", tag: "v0.1.0-beta.1", mode: "new", sha: "abc123", want: "not a full 40-character SHA", wantErr: true},
+		{name: "release exists", tag: "v0.1.0-alpha.8", mode: "pushed", want: "GitHub Release named v0.1.0-alpha.8 already exists", wantErr: true},
+		{name: "release exists, new", tag: "v0.1.0-beta.3", mode: "new", want: "GitHub Release named v0.1.0-beta.3 already exists", wantErr: true},
+		{name: "bad version", tag: "v0.1", mode: "new", want: "is not vMAJOR", wantErr: true},
 	}
 	for _, tt := range tests {
-		out, err := runCheckEnv(t, dir, fakeGH(t, releases), "unreleased", tt.tag, tt.mode)
-		if (err != nil) != tt.wantErr || !strings.Contains(out, tt.want) {
-			t.Errorf("unreleased %s %s = %q, %v; want %q (error %v)", tt.tag, tt.mode, out, err, tt.want, tt.wantErr)
+		args := []string{"unreleased", tt.tag, tt.mode}
+		if tt.sha != "" {
+			args = append(args, tt.sha)
 		}
+		out, err := runCheckEnv(t, dir, fakeGH(t, releases), args...)
+		if (err != nil) != tt.wantErr || !strings.Contains(out, tt.want) {
+			t.Errorf("%s: unreleased %s %s %s = %q, %v; want %q (error %v)", tt.name, tt.tag, tt.mode, tt.sha, out, err, tt.want, tt.wantErr)
+		}
+	}
+	// A release left by an earlier run still stops a retry at the same commit.
+	if out, err := runCheckEnv(t, dir, fakeGH(t, "v0.1.0-beta.1"), "unreleased", "v0.1.0-beta.1", "new", first); err == nil {
+		t.Errorf("retry with a release accepted: %q", out)
 	}
 	if out, err := runCheckEnv(t, dir, fakeGH(t), "unreleased", "v0.1.0-beta.2", "pushed"); err == nil {
 		t.Errorf("gh failure accepted: %q", out)
