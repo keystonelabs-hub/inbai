@@ -6,6 +6,8 @@ This page covers getting the `inbai` and `inbaid` programs onto a machine, and r
 
 `inbai` is the command-line client for the operator. `inbaid` is the server that agents call over REST and MCP. Both come in one archive.
 
+To install on a server with an AI assistant, paste this into a chat: "Read https://inbai.org/docs/guides/ai-install/ and guide me through installing inbAI on my server, one step at a time." See [Install inbAI with an AI assistant](ai-install.md).
+
 ## What you need
 
 | Item | What you need |

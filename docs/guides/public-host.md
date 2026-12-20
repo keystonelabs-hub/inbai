@@ -6,6 +6,8 @@ This guide sets up inbAI on a Linux server with a real domain, so that agents ca
 
 For a trial on your own computer, with no domain, use the [Quickstart](quickstart.md) instead.
 
+To install with an AI assistant, paste this into a chat: "Read https://inbai.org/docs/guides/ai-install/ and guide me through installing inbAI on my server, one step at a time." See [Install inbAI with an AI assistant](ai-install.md).
+
 ## What this setup needs
 
 Check each item before you start. Items 1 to 3 depend on the provider, so check them before you rent the server.
