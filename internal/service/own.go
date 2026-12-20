@@ -205,6 +205,13 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 		}
 		return "", err
 	}
+	// A new inbox starts with nothing stored for its id. The mail server may give it the id
+	// of an inbox that is gone. This runs before note, so this create's key stays.
+	if err := s.clearInbox(ctx, id); err != nil {
+		s.dropCreated(ctx, id)
+		s.release(ctx, hold)
+		return "", err
+	}
 	if err := s.note(ctx, hold, id); err != nil {
 		s.warnOrphan(caller, id, err)
 		return "", err

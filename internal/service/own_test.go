@@ -32,7 +32,6 @@ type ownMail struct {
 	dropped  []string
 	entered  chan struct{}
 	gate     chan struct{}
-	onCreate func()
 }
 
 func (m *ownMail) CreateInbox(_ context.Context, spec mailbackend.InboxSpec) (string, error) {
@@ -50,9 +49,6 @@ func (m *ownMail) CreateInbox(_ context.Context, spec mailbackend.InboxSpec) (st
 		return "", mailbackend.ErrExists
 	}
 	m.accounts[id] = spec.Local
-	if m.onCreate != nil {
-		m.onCreate()
-	}
 	return id, nil
 }
 
@@ -910,21 +906,42 @@ func TestCreateWithoutAKeyLogsTheAccountItCouldNotOwn(t *testing.T) {
 	ctx := context.Background()
 	ada := env.agent("ada")
 	env.grant(t, ada, "*", PermCreate)
-	// The service loses its database after the mail server created the account.
-	broken, err := store.Open(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	// The owner grants cannot be written: another session holds the lock store.CreateOwned
+	// takes for ada, and the service's database gives up waiting for a lock after 200 ms.
+	// Clearing the new id takes no such lock, so the create gets that far.
+	dsn := os.Getenv("INBAI_TEST_DATABASE")
+	if strings.Contains(dsn, "?") {
+		dsn += "&lock_timeout=200"
+	} else {
+		dsn += "?lock_timeout=200"
+	}
+	broken, err := store.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(broken.Close)
+	holder, err := pgxpool.New(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holder.Close)
+	lock, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback(ctx) })
+	if _, err := lock.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('inbox_owner'), hashtext($1))`, ada.Agent); err != nil {
+		t.Fatal(err)
+	}
 	env.svc.SetDB(broken)
-	env.mail.onCreate = broken.Close
 	if _, err := env.svc.CreateInbox(ctx, ada, mailbackend.InboxSpec{Local: "ada-box"}, ""); err == nil || errors.Is(err, ErrQuota) {
 		t.Fatalf("create err %v", err)
 	}
+	_ = lock.Rollback(ctx)
 	id := env.mail.prefix + "ada-box"
 	if warned := env.warnings.String(); !strings.Contains(warned, "owner grants were not written") || !strings.Contains(warned, id) {
 		t.Fatalf("warnings %q", warned)
 	}
-	env.mail.onCreate = nil
 	env.svc.SetDB(db)
 	if held := env.held(t, ada); len(held) != 0 {
 		t.Fatalf("ada holds %v", held)

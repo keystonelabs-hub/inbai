@@ -390,6 +390,20 @@ func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, 
 		if len(ids) != end-start {
 			return nil, nil, fmt.Errorf("created %d addresses, want %d", len(ids), end-start)
 		}
+		// A new inbox starts with nothing stored for its id. The mail server may give it the
+		// id of an inbox that is gone. When that fails, every inbox of this batch is deleted.
+		var fresh []string
+		for _, id := range ids {
+			if id != "" {
+				fresh = append(fresh, id)
+			}
+		}
+		for _, id := range fresh {
+			if err := s.clearInbox(ctx, id); err != nil {
+				s.dropCreated(ctx, fresh...)
+				return nil, nil, err
+			}
+		}
 		for i, id := range ids {
 			address := specs[start+i].Local + "@" + domain
 			if id == "" {
