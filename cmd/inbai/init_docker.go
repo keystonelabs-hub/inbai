@@ -317,7 +317,7 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 		return err
 	}
 	if out, err := runCompose(ctx, s.dir, recoveryEnv, nil, append([]string{"-f", "compose.yaml"}, upArgs...)...); err != nil {
-		err = fmt.Errorf("docker compose up: %w\n%s", err, trimTail(string(out), 2000))
+		err = fmt.Errorf("docker compose up: %w\n%s\nSee why with: docker compose -f %q logs postgres stalwart", err, trimTail(string(out), 2000), filepath.Join(s.dir, "compose.yaml"))
 		// Cut short, Compose may have created Stalwart in recovery mode.
 		if ctx.Err() != nil {
 			return fail(err)
@@ -618,6 +618,9 @@ func writeStackFiles(dir, envContent, caddy string) error {
 	if err := os.MkdirAll(initdbDir, 0o755); err != nil {
 		return err
 	}
+	if err := os.Chmod(initdbDir, 0o755); err != nil {
+		return err
+	}
 	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), stackCompose, 0o644); err != nil {
 		return err
 	}
@@ -628,7 +631,13 @@ func writeStackFiles(dir, envContent, caddy string) error {
 	if err := os.Chmod(entryPath, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(initdbDir, "01-inbai.sql"), stackInitSQL, 0o644); err != nil {
+	sqlPath := filepath.Join(initdbDir, "01-inbai.sql")
+	if err := os.WriteFile(sqlPath, stackInitSQL, 0o644); err != nil {
+		return err
+	}
+	// The postgres container reads these as its own user, so a strict umask,
+	// or a directory left by an earlier run, must not narrow them.
+	if err := os.Chmod(sqlPath, 0o644); err != nil {
 		return err
 	}
 	if caddy != "" {

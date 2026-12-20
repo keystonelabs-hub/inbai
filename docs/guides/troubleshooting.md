@@ -118,6 +118,8 @@ Docker-mode `inbai init` pulls images first and prints Docker's progress. Stalwa
 - **Stalwart exited with neither:** read the Stalwart log above the hint.
 - **Anything else:** Stalwart did not answer in time; read both logs.
 
+If PostgreSQL is unhealthy with `Permission denied` on `/docker-entrypoint-initdb.d/`, the shell's umask (077 or 027) made the `initdb` directory unreadable to the container. Run `inbai init` again, which fixes the modes of the `initdb` directory. For the manual stack in `deploy/compose`, run `chmod 755 initdb` and `chmod 644 initdb/*.sql` there.
+
 A common cause of the password failure is a volume left by an earlier install with the same Compose project. Its PostgreSQL database keeps the password it was created with, so Stalwart cannot sign in with the new one. Init prints the exact command to remove those volumes only in this case. It has this form:
 
 ```sh
