@@ -243,6 +243,7 @@ What to do:
 1. Keep `config.json` private. Do not copy it to a machine or a user an agent can use.
 2. Run `inbai connect-code off` when your agents are connected. `inbai connect-code on` turns registration back on.
 3. Run `inbai connect-code rotate` if the code got out. The old code stops working at once.
+4. If the operator token or `config.json` got out, follow [Replace a leaked secret](leaked-secrets.md).
 
 `inbai doctor` prints a `Registration` line that says whether registration is on. The details are in [Agent credentials](agents.md#connect-code).
 

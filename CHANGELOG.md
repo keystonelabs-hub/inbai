@@ -10,6 +10,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 
 ### Added
 
+- A new guide, [Replace a leaked secret](docs/guides/leaked-secrets.md), shows how to replace the operator token, the operator password, the database password, the Stalwart API key, a client secret, or an agent key, and how to check that the old value is refused.
 - A new guide, [Install inbAI with an AI assistant](docs/guides/ai-install.md), lets a chat assistant such as Claude or ChatGPT guide a person through a public install one step at a time. It never asks for a secret. `make docs-check` fails when one of its commands is not in the public host, install, domain setup, or quickstart guide.
 - `inbai agent delete <name>`, or `DELETE /v1/agents/{name}`, removes an agent with its credentials, keys, registration, connections, grants, and webhooks. Its tokens stop on their next call and audit rows stay. An agent that owns an inbox is refused with `409` naming those inboxes. Operator only. See [Delete an agent](docs/guides/agents.md#delete-an-agent).
 - The `inbaid` request log has a `client` field with the caller's IP address: the peer address, or the right-most `X-Forwarded-For` entry when the peer is loopback, such as Caddy. The log now holds personal data. See [Request logs](docs/guides/troubleshooting.md#request-logs).
