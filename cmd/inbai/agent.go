@@ -194,3 +194,38 @@ func (c apiClient) resumeAgent(ctx context.Context, name string) error {
 	_, err := c.call(ctx, http.MethodPost, "/v1/agents/"+pathSegment(name)+"/resume", map[string]string{}, nil)
 	return err
 }
+
+func (c apiClient) revokeCredential(ctx context.Context, id string) error {
+	_, err := c.call(ctx, http.MethodDelete, "/v1/credentials/"+pathSegment(id), nil, nil)
+	return err
+}
+
+func agentCredentialRevoke(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("agent credential revoke", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "config file")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		writef(stderr, "usage: inbai agent credential revoke [--config path] [--json] <client-id>\n")
+		return 2
+	}
+	_, _, client, code := openAPI(configPath, stderr, getenv)
+	if code != 0 {
+		return code
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := client.revokeCredential(ctx, fs.Arg(0)); err != nil {
+		writef(stderr, "agent credential revoke: %s\n", err)
+		return 1
+	}
+	if *asJSON {
+		emit(stdout, true, "", map[string]string{"revoked": fs.Arg(0)})
+		return 0
+	}
+	writef(stdout, "Revoked client credential %s\n", fs.Arg(0))
+	return 0
+}

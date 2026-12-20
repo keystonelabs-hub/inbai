@@ -56,6 +56,8 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 | [`inbai agent key create`](#inbai-agent-key-create) | Issue a key for an agent and print it once |
 | [`inbai agent key list`](#inbai-agent-key-list) | List an agent's keys without the keys themselves |
 | [`inbai agent key revoke`](#inbai-agent-key-revoke) | Revoke a key by its id |
+| [`inbai agent credential`](#inbai-agent-credential) | Revoke one of an agent's client credentials |
+| [`inbai agent credential revoke`](#inbai-agent-credential-revoke) | Revoke a client credential by its client id |
 | [`inbai connect-code`](#inbai-connect-code) | Make, replace, and turn off the code agents register with |
 | [`inbai connect-code status`](#inbai-connect-code-status) | Print whether registration is on, the agent limit, and refused codes |
 | [`inbai connect-code rotate`](#inbai-connect-code-rotate) | Make a new connect code and print it once |
@@ -1223,6 +1225,41 @@ Examples:
 
 ```sh
 inbai agent key revoke <key-id>
+```
+
+### inbai agent credential
+
+Revoke one of an agent's client credentials.
+
+A client credential is the client id and secret agent create prints. agent create with the name of an existing agent adds another credential for that agent, with the same grants.
+
+Run `inbai help agent credential <command>` for one of its subcommands.
+
+### inbai agent credential revoke
+
+Revoke a client credential by its client id.
+
+```text
+inbai agent credential revoke [--config path] [--json] <client-id>
+```
+
+The secret no longer gets a token, and a token issued for it is refused on its next request. The agent, its grants, keys, inboxes, and other credentials stay. Revoking an agent's last credential is allowed.
+
+Flags:
+
+```text
+  -config string
+    	config file
+  -json
+    	print JSON
+```
+
+Flags go before arguments. Flag parsing stops at the first argument.
+
+Examples:
+
+```sh
+inbai agent credential revoke <client-id>
 ```
 
 ### inbai connect-code

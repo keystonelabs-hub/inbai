@@ -86,3 +86,44 @@ func TestAgentKeyCommandsTalkToTheAPI(t *testing.T) {
 		t.Fatalf("usage %d %s", code, stderr.String())
 	}
 }
+
+func TestAgentCredentialRevokeTalksToTheAPI(t *testing.T) {
+	var revoked string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer operator-token" {
+			t.Errorf("auth %s", r.Header.Get("Authorization"))
+		}
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/credentials/client-1":
+			revoked = "client-1"
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/credentials/unknown":
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"title":"Not found","status":404,"detail":"no client credential has id unknown"}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.Error(w, "no", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	path := writeOperatorConfig(t, srv.URL)
+	env := func(string) string { return "operator-token" }
+	var stdout, stderr bytes.Buffer
+
+	if code := run([]string{"agent", "credential", "revoke", "--config", path, "client-1"}, &stdout, &stderr, env); code != 0 || revoked != "client-1" || !strings.Contains(stdout.String(), "Revoked client credential client-1") {
+		t.Fatalf("revoke %d %q %s %s", code, revoked, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	if code := run([]string{"agent", "credential", "revoke", "--config", path, "--json", "client-1"}, &stdout, &stderr, env); code != 0 || !strings.Contains(stdout.String(), `"revoked":"client-1"`) {
+		t.Fatalf("revoke json %d %s", code, stdout.String())
+	}
+	stderr.Reset()
+	if code := run([]string{"agent", "credential", "revoke", "--config", path, "unknown"}, &stdout, &stderr, env); code != 1 || !strings.Contains(stderr.String(), "agent credential revoke: no client credential has id unknown") {
+		t.Fatalf("unknown %d %s", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := run([]string{"agent", "credential", "revoke", "--config", path}, &stdout, &stderr, env); code != 2 || !strings.Contains(stderr.String(), "usage: inbai agent credential revoke") {
+		t.Fatalf("usage %d %s", code, stderr.String())
+	}
+}

@@ -894,6 +894,33 @@ paths:
           $ref: "#/components/responses/Problem"
         "501":
           $ref: "#/components/responses/Problem"
+  /v1/credentials/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The client id POST /v1/agents returned.
+        schema:
+          type: string
+    delete:
+      operationId: revokeCredential
+      summary: Revoke one client credential. Its secret gets no token, and its tokens are 401 on their next request.
+      description: |
+        Operator only: an agent is 403, also for a credential of its own. The agent, its grants, keys, inboxes,
+        webhooks, and other credentials stay. Revoking an agent's last credential is allowed; POST /v1/agents with
+        the same name issues a new one. The audit log records agent.credential.revoke with the agent and the
+        client id.
+      responses:
+        "204":
+          description: Revoked
+        "400":
+          $ref: "#/components/responses/Problem"
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+        "429":
+          $ref: "#/components/responses/Problem"
   /v1/connections:
     get:
       operationId: listConnections

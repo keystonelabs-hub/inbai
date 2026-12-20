@@ -495,6 +495,7 @@ The message commands look the address up in the `inboxes` map of the config file
 | Command | What it does |
 | --- | --- |
 | `inbai agent create ada` | Asks `inbaid` for a client id and a secret. The secret is shown once. |
+| `inbai agent credential revoke <client-id>` | Revokes one client credential. Its secret gets no new token, and its access tokens are refused on their next request. |
 | `inbai agent grant ada <inbox-id> read` | Records one permission. |
 | `inbai agent grant ada '*' inbox:create` | Lets that agent create inboxes it owns, up to its limit. |
 | `inbai agent grant ada '*' inbox:provision` | Lets that agent create inboxes and generate them in bulk. |
@@ -510,7 +511,7 @@ After `inbai agent resume ada`:
 - Grants are unchanged.
 - A webhook the suspension disabled stays disabled, and the agent creates a new one.
 
-Resuming an agent that is not suspended succeeds. `--json` prints the result. All five commands use the operator token.
+Resuming an agent that is not suspended succeeds. `--json` prints the result. All six commands use the operator token. How to replace a secret is in [Agent credentials](agents.md#replace-a-client-secret).
 
 `inbai agent create` refuses the names `operator` and `anonymous`, and those that start with `agent-`, which registration uses.
 
