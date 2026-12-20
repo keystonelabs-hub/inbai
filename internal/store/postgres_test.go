@@ -159,3 +159,43 @@ func lockTestDB(t *testing.T, dsn string) {
 		_ = conn.Close(context.Background())
 	})
 }
+
+func TestPostgresPutDueTimeUsesTheStoreClock(t *testing.T) {
+	dsn := os.Getenv("INBAI_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("INBAI_TEST_DATABASE is not set")
+	}
+	ctx := context.Background()
+	lockTestDB(t, dsn)
+	db, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := reset(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	// A fixed time an hour back is behind the database clock on any machine.
+	at := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	db.now = func() time.Time { return at }
+	if err := db.Remember(ctx, "inbox-a", "ada@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Subscribe(ctx, Subscription{ID: "sub", Agent: "ada", Inbox: "inbox-a", URL: "http://127.0.0.1/hook", Secret: "s"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put(ctx, "inbox-a", "", "s1", []Record{{MessageID: "m", Kind: "created"}}); err != nil {
+		t.Fatal(err)
+	}
+	var next time.Time
+	if err := db.pool.QueryRow(ctx, `SELECT next_at FROM webhook_delivery`).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
+	if !next.Equal(at) {
+		t.Fatalf("next_at %s, want %s", next.UTC().Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	delivery, ok, err := db.Claim(ctx, at)
+	if err != nil || !ok || delivery.Event.MessageID != "m" {
+		t.Fatalf("claim at the due time: %+v ok %v err %v", delivery, ok, err)
+	}
+}
