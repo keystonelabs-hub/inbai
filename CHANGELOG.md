@@ -58,6 +58,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - A send that Stalwart does not queue is `502` with `mail server refused the request: notQueued:` and Stalwart's reply. Before, it was `202` and the mail was lost. `inbaid` removes the stored copy and gives the send back to the quota. See [A send fails with "mail server refused the request"](docs/guides/troubleshooting.md#a-send-fails-with-mail-server-refused-the-request).
 - `inbai init --public` no longer shows a carrier-grade NAT or reserved address (such as one in `100.64.0.0/10`) as the value of the API `A` record. It shows the placeholder, as it does for a private address.
 - inbAI refuses a grant or setting for an inbox that does not exist. A grant, a share, a sender allowlist with senders, an inbox retention setting, and a new webhook answer `404` with `not found: no inbox has id <id>` and store nothing. A grant for an agent name no credential has is `404` too. A caller without the permission still gets `403`. Before, these were stored.
+- The hourly retention sweep goes on with the next inbox when an inbox is deleted while it runs. Before, it stopped at that inbox with `inbox was not found`, and `POST /v1/retention/run` answered `404`. Any other error, such as a busy mail server, still ends the sweep.
 
 ## v0.1.0-alpha.8 (2026-12-18)
 
