@@ -645,3 +645,40 @@ func TestGenerateKeyStoredBeforeReservationStillAnswers(t *testing.T) {
 		}
 	})
 }
+
+// A retry of a plain create that changes the letter case or the spaces of the name is the same
+// request. It returns the first id and does not reach the mail server again.
+func TestCreateKeyIgnoresCaseAndSpacesOfTheName(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		ctx := context.Background()
+		mail := &fakeMail{created: "alice-id"}
+		svc := open(mail)
+		svc.ReserveAccounts([]string{"operator"}, nil)
+		if err := svc.Grant(ctx, operator, anyAgent{}, "idem-prov", provisionScope, PermProvision); err != nil {
+			t.Fatal(err)
+		}
+		for name, caller := range map[string]Caller{"operator": operator, "provision agent": {Agent: "idem-prov"}} {
+			before := mail.creates
+			first, err := svc.CreateInbox(ctx, caller, mailbackend.InboxSpec{Local: "Alice"}, "case-"+name)
+			if err != nil || first.ID != "alice-id" || mail.creates != before+1 {
+				t.Fatalf("%s: first create %+v err %v creates %d", name, first, err, mail.creates-before)
+			}
+			again, err := svc.CreateInbox(ctx, caller, mailbackend.InboxSpec{Local: " alice "}, "case-"+name)
+			if err != nil || !reflect.DeepEqual(again, first) || mail.creates != before+1 {
+				t.Fatalf("%s: retry %+v err %v creates %d, want %+v and 1", name, again, err, mail.creates-before, first)
+			}
+			// A changed quota is still another request for the same key.
+			if _, err := svc.CreateInbox(ctx, caller, mailbackend.InboxSpec{Local: "ALICE", QuotaBytes: 1}, "case-"+name); !errors.Is(err, ErrKeyReused) {
+				t.Fatalf("%s: other request err = %v, want ErrKeyReused", name, err)
+			}
+			// A reserved name is refused as before, in any case, and holds no key.
+			before = mail.creates
+			if _, err := svc.CreateInbox(ctx, caller, mailbackend.InboxSpec{Local: " Operator "}, "res-"+name); !errors.Is(err, ErrConflict) || mail.creates != before {
+				t.Fatalf("%s: reserved create err %v creates %d", name, err, mail.creates-before)
+			}
+			if got, err := svc.CreateInbox(ctx, caller, mailbackend.InboxSpec{Local: "carol"}, "res-"+name); err != nil || got.ID != "alice-id" {
+				t.Fatalf("%s: create after a refused key %+v err %v", name, got, err)
+			}
+		}
+	})
+}
