@@ -384,7 +384,7 @@ func TestInitDockerPublicBindsStandardPorts(t *testing.T) {
 	for _, want := range []string{
 		"  MCP URL:      https://api.mail.example.com/mcp\n",
 		"  Register URL: https://api.mail.example.com/v1/register\n",
-		"  not checked    api.mail.example.com. IN A ",
+		"\n  A     api             not checked  ",
 		". Open inbound TCP ports 25, 80 and 443.\n",
 	} {
 		if !strings.Contains(stdout.String(), want) {

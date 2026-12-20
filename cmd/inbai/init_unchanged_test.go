@@ -39,8 +39,9 @@ _pop3s._tcp.example.com. IN SRV 0 1 995 mail.example.com.
 _submissions._tcp.example.com. IN SRV 0 1 465 mail.example.com.
 `
 
-// TestDomainAddOutputIsUnchanged pins the whole text output of inbai domain add: the zone
-// as Stalwart wrote it, a blank line, then one status line per MX and TXT record.
+// TestDomainAddOutputIsUnchanged pins the whole text output of inbai domain add --format zone,
+// which is the output from before the table: the zone as Stalwart wrote it, a blank line, then
+// one status line per MX and TXT record.
 func TestDomainAddOutputIsUnchanged(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := methodName(t, r.Body)
@@ -67,7 +68,7 @@ func TestDomainAddOutputIsUnchanged(t *testing.T) {
 	t.Cleanup(func() { lookupDNS = previous })
 
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"domain", "add", "--config", path}, &stdout, &stderr, noEnv); code != 0 {
+	if code := run([]string{"domain", "add", "--config", path, "--format", "zone"}, &stdout, &stderr, noEnv); code != 0 {
 		t.Fatalf("exit %d stderr %s", code, stderr.String())
 	}
 	want := stalwartZone + "\n" +

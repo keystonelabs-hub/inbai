@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +23,9 @@ import (
 // lookupDNS is the resolver domain add uses. Tests replace it.
 var lookupDNS stalwart.Resolver = net.DefaultResolver
 
+// lookupNS finds the DNS zone of a domain for the table of domain add. Tests replace it.
+var lookupNS nsResolver = net.DefaultResolver
+
 func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("domain add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -30,10 +34,16 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	configPath := fs.String("config", "", "config file written by inbai init")
 	tlsInsecure := fs.Bool("tls-insecure", false, "skip TLS verification for a server that is not on localhost")
 	asJSON := fs.Bool("json", false, "print JSON")
+	format := fs.String("format", "table", "text output: table, or zone for the zone file")
+	dnsZone := fs.String("dns-zone", "", "DNS zone that holds the domain (default: found with an NS lookup)")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if *format != "table" && *format != "zone" {
+		writef(stderr, "domain add: --format must be table or zone, got %q\n", *format)
 		return 2
 	}
 	path, err := configFilePath(*configPath)
@@ -57,6 +67,17 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	if name == "" {
 		writef(stderr, "domain add needs --domain\n")
 		return 2
+	}
+	zone, zoneFound := "", true
+	if *dnsZone != "" {
+		if zone, err = checkDNSZone(*dnsZone, name); err != nil {
+			writef(stderr, "domain add: %s\n", err)
+			return 2
+		}
+	}
+	mailHost := cfg.Hostname
+	if mailHost == "" {
+		mailHost = "mail." + strings.ToLower(strings.TrimSuffix(cfg.Domain, "."))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -82,8 +103,12 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 			listed = &got
 		}
 	}
+	// The zone file needs no DNS zone, so --format zone skips the lookup unless JSON needs it.
+	if zone == "" && (*asJSON || *format == "table") {
+		zone, zoneFound = findDNSZone(ctx, name)
+	}
 	if *asJSON {
-		out := map[string]any{"zone": report.Zone, "created": created, "checks": report.jsonChecks()}
+		out := map[string]any{"zone": report.Zone, "created": created, "checks": report.jsonChecks(name, mailHost, zone), "dnsZone": zone}
 		if listed != nil {
 			out["domain"] = *listed
 		}
@@ -93,7 +118,16 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	if created {
 		writef(stdout, "Created domain %s in Stalwart.\n\n", name)
 	}
-	report.print(stdout)
+	if *format == "zone" {
+		report.print(stdout)
+	} else {
+		records, err := report.classify(name, mailHost)
+		if err != nil {
+			writef(stderr, "domain add: %s\n", err)
+			return 1
+		}
+		newDNSTable(records, name, mailHost, zone, zoneFound).print(stdout)
+	}
 	if listed != nil {
 		writef(stdout, "\n%s\n", domainLine(*listed))
 	}
@@ -274,11 +308,22 @@ func (m mailRecords) print(w io.Writer) {
 	}
 }
 
-// jsonChecks is the per-record array domain add --json prints as checks.
-func (m mailRecords) jsonChecks() []map[string]string {
-	checks := make([]map[string]string, len(m.Findings))
+// jsonChecks is the per-record array domain add --json prints as checks. Besides name, type
+// and status, each item has the host in zone, the value and whether it is required. An MX
+// item also has its priority.
+func (m mailRecords) jsonChecks(domain, mailHost, zone string) []map[string]any {
+	records := m.findingRecords(domain, mailHost)
+	checks := make([]map[string]any, len(m.Findings))
 	for i, finding := range m.Findings {
-		checks[i] = map[string]string{"name": finding.Name, "type": finding.Type, "status": finding.Status}
+		check := map[string]any{"name": finding.Name, "type": finding.Type, "status": finding.Status, "required": false}
+		if record := records[i]; record != nil {
+			row := dnsRowFor(record.entry, record.status, zone)
+			check["host"], check["value"], check["required"] = row.Host, row.Value, record.need == needRequired
+			if priority, err := strconv.Atoi(row.Priority); err == nil {
+				check["priority"] = priority
+			}
+		}
+		checks[i] = check
 	}
 	return checks
 }
@@ -366,20 +411,30 @@ func (m mailRecords) classify(domain, mailHost string) ([]zoneRecord, error) {
 	return records, nil
 }
 
-// initJSONChecks is jsonChecks with "required" on each record, for init --json.
-func (m mailRecords) initJSONChecks(domain, mailHost string) []map[string]any {
+// findingRecords is the zone record of each finding, or nil when the zone has none. Each
+// finding takes the first unused record with its name and type.
+func (m mailRecords) findingRecords(domain, mailHost string) []*zoneRecord {
 	records, _ := m.classify(domain, mailHost)
 	used := make([]bool, len(records))
-	checks := make([]map[string]any, len(m.Findings))
+	matched := make([]*zoneRecord, len(m.Findings))
 	for i, finding := range m.Findings {
-		required := false
-		for j, record := range records {
-			if !used[j] && record.entry.Type == finding.Type && dnsName(record.entry.Name) == dnsName(finding.Name) {
+		for j := range records {
+			if !used[j] && records[j].entry.Type == finding.Type && dnsName(records[j].entry.Name) == dnsName(finding.Name) {
 				used[j] = true
-				required = record.need == needRequired
+				matched[i] = &records[j]
 				break
 			}
 		}
+	}
+	return matched
+}
+
+// initJSONChecks is the name, type, status and "required" of each record, for init --json.
+func (m mailRecords) initJSONChecks(domain, mailHost string) []map[string]any {
+	records := m.findingRecords(domain, mailHost)
+	checks := make([]map[string]any, len(m.Findings))
+	for i, finding := range m.Findings {
+		required := records[i] != nil && records[i].need == needRequired
 		checks[i] = map[string]any{"name": finding.Name, "type": finding.Type, "status": finding.Status, "required": required}
 	}
 	return checks

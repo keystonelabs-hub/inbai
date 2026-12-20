@@ -173,7 +173,7 @@ IMAP mode is experimental. See [What beta promises](contributing/releasing.md#wh
 
 ### Domain setup, delivery, and send limits
 
-Domain setup prints the zone file Stalwart computes, including MX, SPF, DKIM, and DMARC. `inbai domain add` does that and checks the MX and TXT records.
+Domain setup prints the records of the zone file Stalwart computes, including MX, SPF, DKIM, and DMARC. `inbai domain add` prints them as tables with each host relative to the DNS zone, which it finds with an NS lookup, and checks the MX and TXT records. `--format zone` prints the zone file itself.
 
 `inbai doctor` also checks:
 

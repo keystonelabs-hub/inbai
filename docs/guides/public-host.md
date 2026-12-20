@@ -136,19 +136,18 @@ Do next
   3. Run: inbai doctor --wait 30m
 
 Required DNS records
-  status         record
-  not checked    api.agents.example.com. IN A 203.0.113.10
-  not published  agents.example.com. IN MX 10 mail.agents.example.com.
-  not published  agents.example.com. IN TXT "v=spf1 mx -all"
-  not published  mail.agents.example.com. IN TXT "v=spf1 a -all"
-  not published  v1-ed25519-20261216._domainkey.agents.example.com. IN TXT "v=DKIM1; k=ed25519; h=sha256; p=..."
-  not published  v1-rsa-20261216._domainkey.agents.example.com. IN TXT (
-                     "v=DKIM1; k=rsa; h=sha256; p=..."
-                     "..."
-                 )
-  not published  _dmarc.agents.example.com. IN TXT "v=DMARC1; p=reject; ..."
+  Add them in the DNS zone example.com. Host is the name without the zone, and @ is the zone itself.
+  TYPE  HOST                                   PRIORITY  STATUS         VALUE
+  A     api.agents                                       not checked    203.0.113.10
+  MX    agents                                 10        not published  mail.agents.example.com.
+  TXT   agents                                           not published  v=spf1 mx -all
+  TXT   mail.agents                                      not published  v=spf1 a -all
+  TXT   v1-ed25519-20261216._domainkey.agents            not published  v=DKIM1; k=ed25519; h=sha256; p=MCow...
+  TXT   v1-rsa-20261216._domainkey.agents                not published  v=DKIM1; k=rsa; h=sha256; p=MIIB...IDAQAB
+  TXT   _dmarc.agents                                    not published  v=DMARC1; p=reject; rua=mailto:postmaster@agents.example.com
+Type each value as one line, without quotes. Some panels keep MX in a separate mail section.
 Optional: _smtp._tls.agents.example.com. TXT (TLS reports only).
-Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain agents.example.com prints the full zone.
+Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain agents.example.com --format zone prints the full zone.
 
 Server
   inbaid: systemd service inbaid, healthy, starts at boot
@@ -179,6 +178,8 @@ The `A` record for the API host shows this server's address when `init` is sure 
 Otherwise it shows `<this server's public IPv4 address>`, as it does before DNS is published, on a server behind NAT, and with `--skip-preflight`. Its status is `not checked`: `init` does not look it up.
 
 If `init` could not read the mail records yet, `Required DNS records` has only that `A` record and a line that says to run `inbai domain add`.
+
+`Host` is the name without the DNS zone, which `init` finds with an NS lookup and names above the table. If it names the wrong zone, `inbai domain add --dns-zone <zone>` prints the table for the right one. If the zone has no DKIM records yet, a `DKIM: not ready yet` line says to run `inbai domain add` again in a minute.
 
 If it fails:
 
@@ -245,15 +246,19 @@ What to do:
 
 ## 5. Publish the mail DNS records
 
-Publish the records under `Required DNS records` that `inbai init` printed at the end of step 4. Mail does not work without them: the MX record, the two SPF records, the DKIM records, and DMARC. The `Optional` line names records that help but are not needed, such as the TLS report address. The records that are not needed on this host are for mail clients and MTA-STS. inbAI agents do not use them.
+Publish the records under `Required DNS records` that `inbai init` printed at the end of step 4. Mail does not work without them: the MX record, the two SPF records, the DKIM records, and DMARC. Type each `Host` and `Value` into your DNS provider's panel as printed, with the `MX` priority in its own field.
 
-To see the whole zone, or the current status of each record, run:
+The `Optional` line names records that help but are not needed, such as the TLS report address. The records that are not needed on this host are for mail clients and MTA-STS. inbAI agents do not use them.
+
+To see the current status of each record, run:
 
 ```sh
 inbai domain add
 ```
 
-Expected: the zone file, then one status line per MX and TXT record. Until you publish a record, its status is `not published`; after DNS has spread, it is `published`. The meaning of each record, which ones are required, and the other statuses are in [Domain setup](domain-setup.md#the-records).
+Expected: a `Required` table and an `Optional` table with the columns `TYPE`, `HOST`, `PRIORITY`, `STATUS`, and `VALUE`, then a line that says how many required records are not published yet.
+
+Until you publish a record, its status is `not published`; after DNS has spread, it is `published`. `inbai domain add --format zone` prints the whole zone file instead. The meaning of each record, which ones are required, and the other statuses are in [Domain setup](domain-setup.md#the-records).
 
 The `A` record for the API host is the first required record that `init` printed in step 4. Step 2 already created it.
 
@@ -392,9 +397,9 @@ One server can serve more than one mail domain. The domain you gave `inbai init`
    inbai domain add --domain example.org
    ```
 
-   Expected: `Created domain example.org in Stalwart.`, the zone file, one status line per MX and TXT record, and `example.org is operator-only: only the operator creates inboxes in it`.
+   Expected: `Created domain example.org in Stalwart.`, the `Required` and `Optional` tables of DNS records with their status, and `example.org is operator-only: only the operator creates inboxes in it`.
 
-2. Publish the records from the zone file at your DNS provider. Run the same command again to see each record's status, and `inbai doctor --domain example.org` for the full check. A rerun changes nothing on the server.
+2. Publish the records from the `Required` table at your DNS provider, with `Host` and `Value` as printed. Run the same command again to see each record's status, and `inbai doctor --domain example.org` for the full check. A rerun changes nothing on the server.
 
 3. Open the domain to agents.
 

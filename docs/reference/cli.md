@@ -195,20 +195,30 @@ Run `inbai help domain <command>` for one of its subcommands.
 Add a domain, print its DNS records, and check them.
 
 ```text
-inbai domain add [--domain name] [--open] [--config path] [--tls-insecure] [--json]
+inbai domain add [--domain name] [--open] [--dns-zone zone] [--format table|zone] [--config path] [--tls-insecure] [--json]
 ```
 
-domain add creates the domain in Stalwart when it is missing, prints its DNS zone file, and checks the MX and TXT records.
+domain add creates the domain in Stalwart when it is missing, prints its DNS records, and checks the MX and TXT records.
 
-With --domain for a domain other than the config domain, it also puts the domain on the list of the running inbaid. The domain is then operator-only: only the operator creates inboxes in it, with inbai inbox create --domain. --open lets agents create inboxes in it too, as inbai domain open does. When inbaid does not answer, the command says so and exits with 1. Running it again is safe, and it does not close a domain that is open.
+It prints two tables, Required and Optional, with the columns Type, Host, Priority, Status and Value, and counts the records an inbAI host does not need. Host is the name without the DNS zone, and @ is the zone itself. The zone is found with an NS lookup and named above the tables; --dns-zone sets it by hand.
+
+--format zone prints the zone file and one status line per record instead, as earlier versions did. --json prints the same fields whatever --format says.
+
+With --domain for a domain other than the config domain, it also puts the domain on the list of the running inbaid. The domain is then operator-only: only the operator creates inboxes in it, with inbai inbox create --domain. --open lets agents create inboxes in it too, as inbai domain open does.
+
+When inbaid does not answer, the command says so and exits with 1. Running it again is safe, and it does not close a domain that is open.
 
 Flags:
 
 ```text
   -config string
     	config file written by inbai init
+  -dns-zone string
+    	DNS zone that holds the domain (default: found with an NS lookup)
   -domain string
     	domain to publish (default is the domain in the config file)
+  -format string
+    	text output: table, or zone for the zone file (default "table")
   -json
     	print JSON
   -open
@@ -222,6 +232,8 @@ Examples:
 ```sh
 inbai domain add
 inbai domain add --domain example.org
+inbai domain add --domain agents.example.com --dns-zone example.com
+inbai domain add --format zone
 inbai domain add --json
 ```
 
