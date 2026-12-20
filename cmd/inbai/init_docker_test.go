@@ -30,6 +30,7 @@ type composeCall struct {
 func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 	var (
 		keys             int
+		destroyed        []string
 		recoveryPassword string
 		calls            []composeCall
 	)
@@ -45,7 +46,7 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		name := methodName(t, r.Body)
+		name, args := methodCall(t, r.Body)
 		switch name {
 		case "x:Domain/set":
 			writeInit(w, name, "d", map[string]any{"created": map[string]any{"d1": map[string]any{"id": "dom"}}})
@@ -76,12 +77,17 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 				"operator": map[string]any{"id": "op"},
 				"svc":      map[string]any{"id": "svc-id"},
 			}})
+		case "x:ApiKey/query":
+			answerAPIKeyList(w, args)
 		case "x:ApiKey/set":
+			if answerAPIKeyDestroy(w, args, &destroyed) {
+				return
+			}
 			keys++
 			if keys > 1 {
 				t.Errorf("second init created another API key")
 			}
-			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"secret": "shown-once"}}})
+			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": "shown-once"}}})
 		default:
 			t.Errorf("unexpected method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -241,6 +247,11 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 	if err := json.Unmarshal(cfgAgainRaw, &cfgAgain); err != nil {
 		t.Fatal(err)
 	}
+	// The first run removed the two earlier keys of the service account. The
+	// rerun kept the stored key, so it removed nothing more.
+	if strings.Join(destroyed, ",") != "key-old-1,key-old-2" {
+		t.Fatalf("destroyed keys %v, want the two earlier keys of the service account", destroyed)
+	}
 	if cfgAgain["apiKey"] != cfg["apiKey"] || cfgAgain["operatorToken"] != cfg["operatorToken"] {
 		t.Fatalf("secrets rotated across rerun: before=%s after=%s", cfgRaw, cfgAgainRaw)
 	}
@@ -282,8 +293,9 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 }
 
 func TestInitDockerPublicBindsStandardPorts(t *testing.T) {
+	var destroyed []string
 	recoverySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := methodName(t, r.Body)
+		name, args := methodCall(t, r.Body)
 		switch name {
 		case "x:Domain/set":
 			writeInit(w, name, "d", map[string]any{"created": map[string]any{"d1": map[string]any{"id": "dom"}}})
@@ -314,8 +326,13 @@ func TestInitDockerPublicBindsStandardPorts(t *testing.T) {
 				"operator": map[string]any{"id": "op"},
 				"svc":      map[string]any{"id": "svc-id"},
 			}})
+		case "x:ApiKey/query":
+			answerAPIKeyList(w, args)
 		case "x:ApiKey/set":
-			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"secret": "shown-once"}}})
+			if answerAPIKeyDestroy(w, args, &destroyed) {
+				return
+			}
+			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": "shown-once"}}})
 		}
 	}))
 	defer recoverySrv.Close()

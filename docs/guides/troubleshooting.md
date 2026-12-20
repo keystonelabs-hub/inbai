@@ -274,7 +274,7 @@ Raise the limit that you hit, or set it to `unlimited`, and restart `inbaid`. A 
 
 ## Requests fail with 401 after `docker compose down -v`
 
-The service API key in `config.json` belonged to the deleted Stalwart database. Run `inbai init` again with the same domain. It sees that Stalwart refuses the key, issues a new one, and saves it. Then restart `inbaid`.
+The service API key in `config.json` belonged to the deleted Stalwart database. Run `inbai init` again with the same domain. It sees that Stalwart refuses the key, issues a new one, and saves it. Init also removes the service account's earlier keys from Stalwart, so only the new key works. Then restart `inbaid`.
 
 ## Secret too short on startup
 

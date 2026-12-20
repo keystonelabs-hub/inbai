@@ -27,10 +27,13 @@ import (
 
 // recoveryState is what the fake recovery API saw and how it answers.
 type recoveryState struct {
-	mu             sync.Mutex
-	accountsExist  bool
-	keySecret      string
-	apiKeys        int
+	mu            sync.Mutex
+	accountsExist bool
+	keySecret     string
+	apiKeys       int
+	destroyed     []string
+	// destroyFails makes the fake refuse to destroy API keys.
+	destroyFails   bool
 	operatorCreate map[string]any
 	operatorUpdate map[string]any
 	// defaultHostname is the mail host name init last set in Stalwart's settings.
@@ -121,12 +124,21 @@ func fakeRecovery(t *testing.T, st *recoveryState) *httptest.Server {
 				"operator": map[string]any{"id": "op"},
 				"svc":      map[string]any{"id": "svc-id"},
 			}})
+		case "x:ApiKey/query":
+			answerAPIKeyList(w, args)
 		case "x:ApiKey/set":
+			if _, ok := args["destroy"]; ok && st.destroyFails {
+				writeInit(w, name, "d", map[string]any{"notDestroyed": map[string]any{"key-old-1": map[string]any{"type": "forbidden"}}})
+				return
+			}
+			if answerAPIKeyDestroy(w, args, &st.destroyed) {
+				return
+			}
 			st.apiKeys++
 			if args["accountId"] != "svc-id" {
 				t.Errorf("api key for %v", args["accountId"])
 			}
-			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"secret": st.keySecret}}})
+			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": st.keySecret}}})
 		default:
 			t.Errorf("unexpected method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -506,13 +518,40 @@ func TestInitDockerReplacesAPIKeyStalwartRejects(t *testing.T) {
 				t.Fatalf("init ended in recovery mode: %+v", *calls)
 			}
 			if tc.status == http.StatusUnauthorized {
+				if strings.Join(st.destroyed, ",") != "key-old-1,key-old-2" {
+					t.Fatalf("destroyed keys %v, want the earlier keys of the service account", st.destroyed)
+				}
 				if st.apiKeys != 1 || len(*calls) != 6 || !containsEnv((*calls)[4].env, "STALWART_RECOVERY_MODE=1") {
 					t.Fatalf("keys %d calls %+v", st.apiKeys, *calls)
 				}
-			} else if st.apiKeys != 0 {
-				t.Fatalf("issued a key without a rejection")
+			} else if st.apiKeys != 0 || len(st.destroyed) != 0 {
+				t.Fatalf("issued a key (%d) or removed keys (%v) without a rejection", st.apiKeys, st.destroyed)
 			}
 		})
+	}
+}
+
+func TestInitFailsWhenTheEarlierAPIKeysCannotBeRemoved(t *testing.T) {
+	st := &recoveryState{keySecret: "fresh-key", destroyFails: true}
+	recovery := fakeRecovery(t, st)
+	https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+	fakeCompose(t, "")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+
+	var stdout, stderr bytes.Buffer
+	if code := run(dockerInitArgs(cfgPath, recovery, https), &stdout, &stderr, noEnv); code == 0 {
+		t.Fatalf("init succeeded while earlier keys may still be valid: %s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "earlier keys of the service account could not be removed") ||
+		!strings.Contains(stderr.String(), "Run init again") {
+		t.Fatalf("stderr %s", stderr.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "fresh-key") {
+		t.Fatalf("output shows the new key")
+	}
+	if stored, err := readStoredConfig(cfgPath); err == nil && stored.APIKey != "" {
+		t.Fatalf("the new key was saved although the earlier keys were not removed")
 	}
 }
 
