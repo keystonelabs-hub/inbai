@@ -343,7 +343,7 @@ Expected: `Created support@agents.example.com`. Send a message to that address f
 inbai message list support@agents.example.com
 ```
 
-Expected: a line with the message's subject and a preview. Send one the other way too:
+Expected: a line with the message's subject and a preview. If it prints `No messages.`, wait a minute and run it again. inbAI lists only the Inbox folder, so mail that the mail server files as spam is not listed. Send the test from a normal account at a large mail provider. Then send one the other way too:
 
 ```sh
 inbai message send --from support@agents.example.com --to you@example.net --subject hello --body hello

@@ -174,7 +174,7 @@ A count from 51 to 10000 returns `202` and a job id. `GET /v1/jobs/{id}` reports
 
 ## Read and delete messages
 
-`GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too.
+`GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
 
 `limit` and `cursor` page the list, and each page continues with older messages. `next` is omitted on the last page.
 

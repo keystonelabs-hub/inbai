@@ -463,6 +463,8 @@ inbai message get alice@example.com <message-id>
 
 Delivery to another server still depends on the DNS records from `domain add` and on Stalwart accepting the message.
 
+`message list` and search show the Inbox folder only. Mail that the mail server files as spam is not shown.
+
 ### Which address you can use
 
 The message commands look the address up in the `inboxes` map of the config file, which `inbox create` and `inbox generate` fill.
