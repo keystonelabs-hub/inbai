@@ -365,7 +365,8 @@ func (s *Service) grantedInMemory(agent, after string, limit int) []store.Grante
 
 // Share grants perm on inbox to agent. An operator may do that, and so may an agent that holds
 // owner on that exact inbox. perm is read, send, reply, or delete: owner, manage, inbox:create,
-// and inbox:provision are ErrForbidden, and so is * as the inbox. The owner check comes first,
+// and inbox:provision are ErrForbidden. * or an empty string as the inbox is ErrInvalid, as the
+// share names one inbox id. The owner check comes first,
 // so a caller that does not own the inbox learns nothing about agent. agent must be another
 // agent that a credential names, and inbox an inbox the mail server has. An owner shares
 // only a permission it holds itself on that inbox, so an owner without send, as
