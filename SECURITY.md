@@ -8,7 +8,7 @@ Use a [GitHub private security advisory](https://github.com/keystonelabs-hub/inb
 
 If you cannot use GitHub, write to support@inbai.org and ask for a private channel. Put no details of the problem in that mail.
 
-Include what is affected, how to reproduce it, and the impact you expect. The maintainers listed in [GOVERNANCE.md](GOVERNANCE.md) will acknowledge the report and agree on a fix before anything is disclosed.
+In the advisory or the private channel, include what is affected, how to reproduce it, and the impact you expect. The maintainers listed in [GOVERNANCE.md](GOVERNANCE.md) will acknowledge the report and agree on a fix before anything is disclosed.
 
 A report about the mail design is welcome if it describes a concrete flaw.
 
