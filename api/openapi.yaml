@@ -5,6 +5,10 @@ info:
   license:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
+  contact:
+    name: inbAI support
+    url: https://inbai.org
+    email: support@inbai.org
   description: |
     Operator HTTP API served by inbaid. Routes live under /v1.
     Create, send, and reply accept an Idempotency-Key header. A repeat of a completed key with the
