@@ -30,6 +30,9 @@ func TestMain(m *testing.M) {
 		return nil, fmt.Errorf("a test ran docker compose %v without fakeCompose", args)
 	}
 	installPreflightFakes()
+	// No test sleeps while it waits for DKIM keys. A test that checks the wait replaces
+	// dkimWaitPause itself.
+	dkimWaitPause = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	// No test installs a service or runs a command on the host. A test that checks the
 	// service replaces serviceEnv with fakeServiceHost.
 	serviceEnv = fakeServiceHostValue("plan9", nil)
