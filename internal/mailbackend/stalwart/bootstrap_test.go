@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -876,10 +878,14 @@ func answerTracers(w http.ResponseWriter, name string, list []map[string]any) {
 }
 
 // tracerServer answers the tracer calls from list and records each set. A
-// created tracer joins the list, so a rerun finds it.
-func tracerServer(t *testing.T, list []map[string]any, sets *[]map[string]any) *httptest.Server {
+// created tracer joins the list and an update changes one, so a rerun finds
+// the result. A tracer named in refuse is not updated.
+func tracerServer(t *testing.T, list []map[string]any, sets *[]map[string]any, refuse ...string) *httptest.Server {
 	t.Helper()
 	list = append([]map[string]any{}, list...)
+	for i, one := range list {
+		list[i] = maps.Clone(one)
+	}
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, args := oneCall(t, r.Body)
 		switch name {
@@ -887,6 +893,24 @@ func tracerServer(t *testing.T, list []map[string]any, sets *[]map[string]any) *
 			answerTracers(w, name, list)
 		case "x:Tracer/set":
 			*sets = append(*sets, args)
+			if update, ok := args["update"].(map[string]any); ok {
+				updated := map[string]any{}
+				notUpdated := map[string]any{}
+				for id, change := range update {
+					if slices.Contains(refuse, id) {
+						notUpdated[id] = map[string]any{"type": "invalidProperties", "description": "enable"}
+						continue
+					}
+					updated[id] = nil
+					for _, one := range list {
+						if one["id"] == id {
+							maps.Copy(one, change.(map[string]any))
+						}
+					}
+				}
+				writeMethod(w, name, "lu", map[string]any{"updated": updated, "notUpdated": notUpdated})
+				return
+			}
 			created := map[string]any{"id": "l1"}
 			for key, value := range args["create"].(map[string]any)["stdout"].(map[string]any) {
 				created[key] = value
@@ -899,29 +923,102 @@ func tracerServer(t *testing.T, list []map[string]any, sets *[]map[string]any) *
 	}))
 }
 
+// fileTracerWith is the default file log with some properties changed.
+func fileTracerWith(change map[string]any) map[string]any {
+	one := fileTracer()
+	maps.Copy(one, change)
+	return one
+}
+
+const (
+	turnOffFile  = `{"update":{"file-l":{"enable":false}}}`
+	createStdout = `{"create":{"stdout":{"@type":"Stdout","ansi":false,"enable":true,"level":"info"}}}`
+)
+
 func TestBootstrapCreatesTheStdoutLog(t *testing.T) {
-	for name, list := range map[string][]map[string]any{
-		"no log target": nil,
-		"file log only": {fileTracer()},
+	for name, tc := range map[string]struct {
+		list []map[string]any
+		want []string
+	}{
+		"no log target": {nil, []string{createStdout}},
+		"file log only": {[]map[string]any{fileTracer()}, []string{turnOffFile, createStdout}},
 	} {
 		var sets []map[string]any
-		srv := tracerServer(t, list, &sets)
-		// The second run is a rerun of init: it finds the one it made.
+		srv := tracerServer(t, tc.list, &sets)
+		// The second run is a rerun of init: it finds what the first made.
 		for range 2 {
-			if err := ensureStdoutLog(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+			if err := ensureLogTargets(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}
 		srv.Close()
-		if len(sets) != 1 {
-			t.Errorf("%s: tracer sets %v, want one create", name, sets)
-			continue
+		var got []string
+		for _, set := range sets {
+			one, _ := json.Marshal(set)
+			got = append(got, string(one))
 		}
-		got, _ := json.Marshal(sets[0])
-		want := `{"create":{"stdout":{"@type":"Stdout","ansi":false,"enable":true,"level":"info"}}}`
-		if string(got) != want {
-			t.Errorf("%s: tracer set %s, want %s", name, got, want)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: tracer sets %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestBootstrapTurnsOffTheDefaultFileLogOnEveryRun(t *testing.T) {
+	for name, list := range map[string][]map[string]any{
+		"with stdout log": append([]map[string]any{fileTracer()}, currentTracers()...),
+		"trailing slash":  append([]map[string]any{fileTracerWith(map[string]any{"path": "/var/log/stalwart/"})}, currentTracers()...),
+	} {
+		var sets []map[string]any
+		srv := tracerServer(t, list, &sets)
+		for range 2 {
+			if err := ensureLogTargets(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		srv.Close()
+		var got []string
+		for _, set := range sets {
+			if _, ok := set["update"]; ok {
+				one, _ := json.Marshal(set)
+				got = append(got, string(one))
+			} else {
+				t.Errorf("%s: tracer set %v, want an update only", name, set)
+			}
+		}
+		if !slices.Equal(got, []string{turnOffFile}) {
+			t.Errorf("%s: tracer sets %v, want one update", name, got)
+		}
+	}
+}
+
+func TestBootstrapLeavesOtherFileLogsAlone(t *testing.T) {
+	for name, file := range map[string]map[string]any{
+		"other path":   fileTracerWith(map[string]any{"path": "/data/logs"}),
+		"other prefix": fileTracerWith(map[string]any{"prefix": "mail.log"}),
+		"already off":  fileTracerWith(map[string]any{"enable": false}),
+	} {
+		var sets []map[string]any
+		srv := tracerServer(t, append([]map[string]any{file}, currentTracers()...), &sets)
+		if err := ensureLogTargets(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		srv.Close()
+		if len(sets) != 0 {
+			t.Errorf("%s: tracer sets %v, want none", name, sets)
+		}
+	}
+}
+
+func TestBootstrapStopsWhenTheFileLogUpdateIsRefused(t *testing.T) {
+	var sets []map[string]any
+	srv := tracerServer(t, []map[string]any{fileTracer()}, &sets, "file-l")
+	defer srv.Close()
+	err := ensureLogTargets(context.Background(), &Client{BaseURL: srv.URL})
+	if err == nil || !strings.Contains(err.Error(), "invalidProperties") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(sets) != 1 {
+		t.Errorf("tracer sets %v, want only the refused update", sets)
 	}
 }
 
@@ -931,14 +1028,13 @@ func TestBootstrapLeavesAStdoutLogAlone(t *testing.T) {
 	disabled := currentTracers()
 	disabled[0]["enable"] = false
 	for name, list := range map[string][]map[string]any{
-		"rerun":         currentTracers(),
-		"other level":   debug,
-		"disabled":      disabled,
-		"with file log": append([]map[string]any{fileTracer()}, currentTracers()...),
+		"rerun":       currentTracers(),
+		"other level": debug,
+		"disabled":    disabled,
 	} {
 		var sets []map[string]any
 		srv := tracerServer(t, list, &sets)
-		if err := ensureStdoutLog(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
+		if err := ensureLogTargets(context.Background(), &Client{BaseURL: srv.URL}); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 		srv.Close()
