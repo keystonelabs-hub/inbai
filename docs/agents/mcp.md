@@ -153,6 +153,7 @@ A tool error has the same text as the REST problem `detail`:
 - A message id the inbox does not have is `message was not found: <messageId>`.
 - An inbox id the mail server reports it does not have is `inbox was not found`, on the quota and message tools and on `delete_inbox`.
 - On `share_inbox` and on `set_allowlist` with senders, such an id is `not found: no inbox has id <id>`, and nothing is stored.
+- A mail server with too many calls at the same moment is `the mail server is busy, try again`. It changed nothing, so a send was not sent or counted. Call the tool again.
 - Any other mail or database failure names a request id for the operator's log instead of the error.
 
 `delete_inbox`, `share_inbox`, and `unshare_inbox` answer `deleted`, `shared`, and `unshared`. The other inbox tools answer with JSON in one text block: the same fields as the REST route, and `inboxes` and `next` for `list_inboxes`.

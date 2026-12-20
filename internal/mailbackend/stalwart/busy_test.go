@@ -23,10 +23,12 @@ const (
 	otherLimitBody    = `{"type":"urn:ietf:params:jmap:error:limit","status":400,"limit":"maxSizeRequest","detail":"The request is too large."}`
 )
 
-// busyCall is one way a client call reaches Stalwart: a JMAP request or an upload.
+// busyCall is one way a client call reaches Stalwart: a JMAP request, an
+// upload or a download. minBody is the least a try must send.
 type busyCall struct {
 	name      string
 	limitBody string
+	minBody   int
 	success   func(w http.ResponseWriter)
 	call      func(ctx context.Context, client *Client) error
 	plainErr  string
@@ -36,6 +38,7 @@ var busyCalls = []busyCall{
 	{
 		name:      "jmap",
 		limitBody: requestsLimitBody,
+		minBody:   4096,
 		success: func(w http.ResponseWriter) {
 			writeMethods(w, []any{[]any{"Core/echo", map[string]any{"ok": true}, "e"}})
 		},
@@ -48,6 +51,7 @@ var busyCalls = []busyCall{
 	{
 		name:      "upload",
 		limitBody: uploadsLimitBody,
+		minBody:   4096,
 		success: func(w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -58,6 +62,22 @@ var busyCalls = []busyCall{
 			return err
 		},
 		plainErr: "stalwart upload returned HTTP 400",
+	},
+	{
+		name:      "download",
+		limitBody: requestsLimitBody,
+		success: func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("attachment"))
+		},
+		call: func(ctx context.Context, client *Client) error {
+			raw, err := client.download(ctx, "alice-id", "blob-1")
+			if err == nil && string(raw) != "attachment" {
+				return errors.New("download returned " + string(raw))
+			}
+			return err
+		},
+		plainErr: "download returned 400",
 	},
 }
 
@@ -80,7 +100,7 @@ type busyServer struct {
 func (s *busyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
-	s.bodies = append(s.bodies, string(raw))
+	s.bodies = append(s.bodies, r.Method+" "+r.URL.Path+"\n"+string(raw))
 	n := len(s.bodies)
 	s.mu.Unlock()
 	answer := s.answers[len(s.answers)-1]
@@ -119,7 +139,7 @@ func TestABusyAnswerIsSentAgainInFull(t *testing.T) {
 				t.Fatalf("%d requests, want 3", len(fake.bodies))
 			}
 			for i, body := range fake.bodies {
-				if len(body) < 4096 || body != fake.bodies[0] {
+				if len(body) < tc.minBody || body != fake.bodies[0] {
 					t.Errorf("try %d sent %d bytes, want the whole first body of %d", i+1, len(body), len(fake.bodies[0]))
 				}
 			}

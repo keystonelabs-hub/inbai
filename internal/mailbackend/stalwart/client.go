@@ -171,9 +171,18 @@ var busyLimits = map[string]bool{
 // bytes of the answer. A busy answer is sent again in full, up to busyTries
 // times. Then post returns mailbackend.ErrBusy with the server's reason.
 func (c *Client) post(ctx context.Context, label, endpoint, contentType string, payload []byte, limit int64) (int, []byte, error) {
+	return c.send(ctx, http.MethodPost, label, endpoint, contentType, payload, limit)
+}
+
+// get is post for a request without a body.
+func (c *Client) get(ctx context.Context, label, endpoint string, limit int64) (int, []byte, error) {
+	return c.send(ctx, http.MethodGet, label, endpoint, "", nil, limit)
+}
+
+func (c *Client) send(ctx context.Context, method, label, endpoint, contentType string, payload []byte, limit int64) (int, []byte, error) {
 	wait := busyWait
 	for try := 1; ; try++ {
-		status, body, err := c.postOnce(ctx, endpoint, contentType, payload, limit)
+		status, body, err := c.sendOnce(ctx, method, endpoint, contentType, payload, limit)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -197,12 +206,18 @@ func (c *Client) post(ctx context.Context, label, endpoint, contentType string, 
 	}
 }
 
-func (c *Client) postOnce(ctx context.Context, endpoint, contentType string, payload []byte, limit int64) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+func (c *Client) sendOnce(ctx context.Context, method, endpoint, contentType string, payload []byte, limit int64) (int, []byte, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Content-Type", contentType)
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
 	switch {
 	case c.APIKey != "":
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
@@ -218,11 +233,11 @@ func (c *Client) postOnce(ctx context.Context, endpoint, contentType string, pay
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return 0, nil, err
 	}
-	return resp.StatusCode, body, nil
+	return resp.StatusCode, answer, nil
 }
 
 // busyReason reports whether an answer is a refusal over a limit of requests
