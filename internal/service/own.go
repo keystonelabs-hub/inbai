@@ -235,8 +235,9 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 
 // own writes the owner grants for caller on inbox and marks key done, then records inbox.create.
 // When caller already owns the inbox nothing is written or recorded. See store.CreateOwned.
-// On PostgreSQL the agent must still exist when the grants are written, or nothing is
-// written and the result is ErrForbidden: a delete of the agent ran since it was let in.
+// The agent must still exist when the grants are written, or nothing is written and the result
+// is ErrForbidden: a delete of the agent ran since it was let in. Without a database that is
+// the agent still holding inbox:create on *, the grant that let it in. See ownInMemory.
 func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, limit int) error {
 	perms := s.ownerPermissions()
 	var wrote bool
@@ -265,16 +266,22 @@ func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, lim
 	return s.record(ctx, caller, "inbox.create", inbox)
 }
 
-// ownInMemory is store.CreateOwned for a service without a database.
+// ownInMemory is store.CreateOwned for a service without a database. A new owner must still
+// hold inbox:create on *. DeleteAgent removes that grant under the same lock, so an agent
+// deleted since createsOwned let it in gets ErrForbidden and no grant.
 func (s *Service) ownInMemory(agent, inbox, key string, perms []Permission, limit int) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held, owned := false, 0
+	held, owned, creates := false, 0, false
 	for _, item := range s.grants {
 		if item.agent == agent && item.perm == PermOwner {
 			owned++
 			held = held || item.inbox == inbox
 		}
+		creates = creates || item.agent == agent && item.inbox == provisionScope && item.perm == PermCreate
+	}
+	if !held && !creates {
+		return false, ErrForbidden
 	}
 	if !held {
 		if owned >= limit {
@@ -390,9 +397,9 @@ func (s *Service) grantedInMemory(agent, after string, limit int) []store.Grante
 // agent that a credential names, and inbox an inbox the mail server has. An owner shares
 // only a permission it holds itself on that inbox, so an owner without send, as
 // INBAI_OWNER_SENDS=false makes it, cannot give send away.
-// Both grants are checked again in the transaction that writes the share, so a share cannot
-// outlive a delete or a revoke that runs at the same time. On PostgreSQL so is agent, so a
-// share cannot outlive a delete of that agent either.
+// Both grants and agent are checked again where the share is written, in the transaction on
+// PostgreSQL and under the service lock without a database, so a share cannot outlive a
+// delete or a revoke that runs at the same time, nor a delete of agent.
 func (s *Service) Share(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
 	if err := s.permitShare(ctx, caller, inbox, agent, perm); err != nil {
 		return err
@@ -414,7 +421,7 @@ func (s *Service) Share(ctx context.Context, caller Caller, identities Identitie
 	if err := s.inboxExists(ctx, inbox); err != nil {
 		return err
 	}
-	if err := s.writeShare(ctx, caller, inbox, agent, perm); err != nil {
+	if err := s.writeShare(ctx, caller, identities, inbox, agent, perm); err != nil {
 		return err
 	}
 	return s.record(ctx, caller, "inbox.share", agent+" "+inbox+" "+string(perm))
@@ -463,7 +470,7 @@ func (s *Service) permitShare(ctx context.Context, caller Caller, inbox, agent s
 	return nil
 }
 
-func (s *Service) writeShare(ctx context.Context, caller Caller, inbox, agent string, perm Permission) error {
+func (s *Service) writeShare(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
 	owner := caller.Agent
 	if caller.Operator {
 		owner = ""
@@ -488,6 +495,14 @@ func (s *Service) writeShare(ctx context.Context, caller Caller, inbox, agent st
 	}
 	if !owns || !holds {
 		return ErrForbidden
+	}
+	// DeleteAgent holds the service lock while it removes an agent, so this sees it.
+	found, err := identities.Exists(agent)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
 	}
 	if !exists {
 		s.grants = append(s.grants, grant{agent: agent, inbox: inbox, perm: perm})

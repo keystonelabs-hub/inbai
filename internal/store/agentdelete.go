@@ -20,8 +20,8 @@ type AgentDelete struct {
 
 // DeleteAgent removes every row that names del.Agent, in one transaction: client credentials,
 // keys, the registration, sign-in connections with their codes and refresh tokens, reconnect
-// codes, grants, the agent's webhooks with their deliveries, bulk jobs, idempotency keys, and
-// the suspension. Audit rows stay. found is false when no credential, key, registration,
+// codes, grants, the agent's webhooks with their deliveries, bulk jobs with their job_queue
+// entries, idempotency keys, and the suspension. Audit rows stay. found is false when no credential, key, registration,
 // connection, grant, or suspension names the agent. When the agent holds del.Owner on any
 // inbox, owned lists those inboxes in order and nothing is deleted.
 //
@@ -35,6 +35,10 @@ type AgentDelete struct {
 // UseReconnectCode, RedeemCode, and RotateRefresh lock them in, so one of those that is
 // running is waited for, and each later statement here sees the key, connection, or token it
 // wrote.
+//
+// A queue entry that a worker already claimed is not locked, so it is deleted too. The
+// worker's AckJob, RetryJob, or FailJob then changes no row. The worker reads the bulk_job
+// row before each batch and stops when it is gone. See service.RunBulkJob.
 func (p *Postgres) DeleteAgent(ctx context.Context, del AgentDelete) (owned []string, found bool, err error) {
 	if del.Agent == "" || del.Owner == "" || del.KeyPrefix == "" {
 		return nil, false, errors.New("delete agent: agent, owner permission, and key prefix are required")
@@ -111,6 +115,7 @@ SELECT inbox FROM access_grant WHERE agent = $1 AND permission = $2 ORDER BY inb
 		{`DELETE FROM agent_credential WHERE agent = $1`, del.Agent},
 		{`DELETE FROM registered_agent WHERE agent = $1`, del.Agent},
 		{`DELETE FROM access_grant WHERE agent = $1`, del.Agent},
+		{`DELETE FROM job_queue WHERE kind = 'bulk.generate' AND unique_key IN (SELECT id FROM bulk_job WHERE agent = $1)`, del.Agent},
 		{`DELETE FROM bulk_job WHERE agent = $1`, del.Agent},
 		{`DELETE FROM idempotency WHERE starts_with(key, $1)`, del.KeyPrefix},
 		{`DELETE FROM agent_suspension WHERE agent = $1`, del.Agent},

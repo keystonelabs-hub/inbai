@@ -13,13 +13,16 @@ import (
 
 // DeleteAgent removes an agent and everything inbAI keeps for it: client credentials, keys,
 // its registration, sign-in connections and their tokens, reconnect codes, grants, its
-// webhooks and their queued deliveries, bulk jobs, idempotency keys, and its suspension.
-// Audit rows stay. Only an operator may do that, also for an agent's own name.
+// webhooks and their queued deliveries, bulk jobs with their queue entries, idempotency keys,
+// and its suspension. Audit rows stay. Only an operator may do that, also for an agent's own name.
+// A bulk job of the agent that is running creates no further batch of addresses and writes
+// no result. Inboxes from a batch it already made stay, with no grant for the agent.
 //
 // An agent that owns an inbox is ErrConflict, naming the inboxes, and nothing is deleted.
 // An unknown name is ErrNotFound. With a database the delete is one transaction,
 // store.DeleteAgent. Without one it is done under the service lock, which every grant
-// check takes, and the credentials are forgotten inside it. Either way a request sees the
+// check takes, and the credentials are forgotten inside it. Grant, Share, and the owner grants
+// of a new inbox check the agent again under that lock. Either way a request sees the
 // agent whole or not at all, and a token issued before is refused on its next call.
 // A new agent with the same name later starts with nothing.
 func (s *Service) DeleteAgent(ctx context.Context, caller Caller, identities Identities, agent string) error {

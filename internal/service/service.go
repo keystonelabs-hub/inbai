@@ -223,8 +223,9 @@ func (s *Service) Allow(agent, inbox string, perm Permission) {
 // agent must be an agent that a credential names, and inbox must be an inbox the mail
 // server has, else ErrNotFound and nothing is stored. * is not checked: it names no inbox.
 // The operator check comes first, so a caller that may not grant learns nothing about either.
-// On PostgreSQL the agent is checked again where the grant is written, so a grant cannot
-// outlive a delete of that agent that runs at the same time.
+// The agent is checked again where the grant is written, in the transaction on PostgreSQL and
+// under the service lock without a database, so a grant cannot outlive a delete of that agent
+// that runs at the same time.
 func (s *Service) Grant(ctx context.Context, caller Caller, identities Identities, agent, inbox string, perm Permission) error {
 	if !caller.Operator {
 		return ErrForbidden
@@ -258,10 +259,27 @@ func (s *Service) Grant(ctx context.Context, caller Caller, identities Identitie
 		if err != nil {
 			return err
 		}
-	} else {
-		s.Allow(agent, inbox, perm)
+	} else if err := s.allowKnown(identities, agent, inbox, perm); err != nil {
+		return err
 	}
 	return s.record(ctx, caller, "grant", agent+" "+inbox+" "+string(perm))
+}
+
+// allowKnown is Allow without a database, for an agent that must still exist. The agent is
+// looked up under the service lock, which DeleteAgent holds while it removes the agent, so the
+// grant is written before that delete or not at all.
+func (s *Service) allowKnown(identities Identities, agent, inbox string, perm Permission) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found, err := identities.Exists(agent)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+	}
+	s.grants = append(s.grants, grant{agent: agent, inbox: inbox, perm: perm})
+	return nil
 }
 
 // Revoke removes one permission. Only an operator may do that.
