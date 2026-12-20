@@ -32,27 +32,51 @@ Do these steps in order. From step 2 on, use the same commit for every step.
    SITE_URL=https://inbai.org npm run check
    ```
 
-   Open the sync pull request. It must be open and green before you tag. Merge it right after the release is published.
-5. Write the commit and both results where the release is tracked. Then create the tag.
+   Open the sync pull request. It must be open and green before you start the release. Merge it right after the release is published.
+5. Write the commit and both results where the release is tracked. Then start the release.
 
 ## Tag and publish
 
-A release is a tag, `vMAJOR.MINOR.PATCH`, plus an entry in [CHANGELOG.md](../../CHANGELOG.md). Pushing a `v*` tag runs `.github/workflows/release.yml`. The workflow:
+A release is a tag, `vMAJOR.MINOR.PATCH`, plus an entry in [CHANGELOG.md](../../CHANGELOG.md). A release starts from a merged release pull request. A maintainer, or automation acting for a maintainer, then starts `.github/workflows/release.yml` in one of two ways:
+
+- In GitHub, open Actions, then Release, then Run workflow, on `main`. Fill in `version`, such as `v0.1.0-beta.2`, and `dry_run`. `dry_run` is on by default. To pin the commit you tested, fill in `commit` with its full SHA. The run then stops if `main` has moved on. The workflow creates the tag itself, at the checked commit, right before it publishes. A run that stops at a check leaves no tag behind. If a run fails after it created the tag, run it again with the same version: it publishes at the tag that is there. If that run stops because a draft release with the version exists, delete the draft first.
+- Push a `v*` tag.
+
+A dry run builds and checks everything, the same as a real run, and publishes nothing: no tag, no GitHub Release, and no Homebrew formula. It prints the tag, the commit, the files with their checksums, the formula, and the release notes in the run log and the run summary. Use a dry run to rehearse a release. The files are not kept after the run.
+
+Before it builds, the workflow stops the release when:
+
+- the run was started on a branch other than `main`, or the tagged commit is not on `main`
+- `commit` is filled in and `main` is at another commit
+- the version is not `vMAJOR.MINOR.PATCH`, or `vMAJOR.MINOR.PATCH-alpha.N`, `-beta.N` or `-rc.N`
+- a GitHub Release with that version exists, or, for Run workflow, the tag exists already at another commit
+- `CHANGELOG.md` has no `## <version>` heading, or the section under it is empty
+- CI has not passed on a push of the commit to `main`. When that CI run is still queued or running, the workflow waits for it, for up to 30 minutes.
+
+Right before it publishes, and again after, the workflow checks that the tag points at the commit it built. It also checks this before it updates the Homebrew tap.
+
+Only one release runs at a time. A second one waits until the first is done. GitHub keeps one waiting run only, so starting a third cancels the second.
+
+The checks are in `packaging/release/check.sh`, and you can run them from a checkout. Then the workflow:
 
 1. Runs `go test ./...` and the reference and docs checks.
 2. Builds `inbai` and `inbaid` for macOS (`arm64` and `amd64`), Linux (`amd64` and `arm64`), and Windows (`amd64`) with `-ldflags "-X github.com/keystonelabs-hub/inbai/internal/version.Version=<version>"`.
-3. Publishes the archives, `checksums.txt`, and rendered `inbai.rb` formula on a GitHub Release.
-4. Marks tags containing `-` as prereleases.
+3. Publishes the archives, `checksums.txt`, and rendered `inbai.rb` formula on a GitHub Release. The release notes are the version's section of `CHANGELOG.md`.
+4. Marks versions containing `-` as prereleases.
 
-A maintainer creates the tag.
+### One-time setup
+
+The job that builds and publishes runs in a GitHub environment named `release`. A maintainer creates it once, in the repository settings under Environments. Its deployment branches and tags must allow `main` and tags matching `v*`, because a run started by a tag push runs on the tag. Required reviewers or a wait timer can be added there. They apply to dry runs too.
+
+Add a tag ruleset for `v*` tags in the repository settings under Rules. Block updates and deletions, so a published tag can't be moved or removed. Run workflow creates the tag with the workflow's own token, and that token can't be on a ruleset's bypass list. So if the ruleset also restricts creations, Run workflow can't publish, unless the bypass list has a GitHub App that creates the tag. A tag pushed on an older commit runs the release workflow of that commit, which may not have these checks. So keep the right to push `v*` tags to the people who release.
 
 ## Homebrew tap
 
-When the `HOMEBREW_TAP_TOKEN` repository secret is configured with write access to `keystonelabs-hub/homebrew-tap`, the release workflow commits the rendered `Formula/inbai.rb` to that tap automatically. To set up the tap once:
+When the `HOMEBREW_TAP_TOKEN` repository secret is configured with write access to `keystonelabs-hub/homebrew-tap`, the release workflow commits the rendered `Formula/inbai.rb` to that tap automatically. When the secret is missing, the release still publishes, and the run shows a warning that the tap was not updated. To set up the tap once:
 
 1. Create a public GitHub repository named `keystonelabs-hub/homebrew-tap`.
 2. Add a repository secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT with `Contents: Read and write` on `keystonelabs-hub/homebrew-tap`) to `keystonelabs-hub/inbai`.
-3. Push a release tag (for example `v0.1.0`). Users can then install both binaries with `brew install keystonelabs-hub/tap/inbai`.
+3. Publish a release (for example `v0.1.0`). Users can then install both binaries with `brew install keystonelabs-hub/tap/inbai`.
 
 `packaging/homebrew/render.sh` renders `Formula/inbai.rb` from a version and `checksums.txt`.
 
