@@ -272,6 +272,23 @@ Expected: after the example above, `inboxDailySends` is `2147483647` and `domain
 > [!WARNING]
 > With `unlimited` and an open [connect code](agents.md#connect-code), anyone who holds the code can register agents that send from your domain with no ceiling. Keep the limits, or run `inbai connect-code off` to turn registration off.
 
+## What 0 means for each limit
+
+`0` does not mean the same thing everywhere: for some settings it allows nothing, for others it means no limit or keeping everything. Set the variables as in [Set a value](#set-a-value).
+
+| Setting | What `0` does | How to say no limit |
+| --- | --- | --- |
+| The four send limits above | Refuses every send. | The word `unlimited`. |
+| `INBAI_AGENT_INBOX_LIMIT` | Stops agents from creating inboxes. Inboxes that an agent already owns stay. An agent that registered with the connect code keeps the limit in force when it registered, so a later `0` does not stop that agent. | No word for it. `unlimited` stops `inbaid` at start, so set a high number. |
+| `INBAI_STORAGE_QUOTA_BYTES` | New inboxes get no storage cap. | `0` itself. |
+| One inbox's storage quota: `inbai inbox quota set <inbox-id> <limit-bytes>`, or `limitBytes` over REST | Clears the cap on that inbox. An agent may clear it only when the server has no default cap. | `0` itself. |
+| How many agents may register: `inbai connect-code limit <n>`, or `limit` over REST | No limit on registrations. | `0` itself. |
+| `INBAI_RETENTION_DAYS` (IMAP mode) | Keeps mail. | Not a limit: `0` keeps all mail. |
+| Mail retention of the server or one inbox: `inbai retention --days <n>` | Keeps mail. | Not a limit: `0` keeps all mail. |
+| `INBAI_EVENT_RETENTION_DAYS`, `INBAI_DELIVERY_RETENTION_DAYS` | Keeps every event, or every webhook delivery. | Not a limit: `0` keeps them all. |
+
+`inbaid help serve` gives the same meaning next to each variable.
+
 ## Upgrade
 
 Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.

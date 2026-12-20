@@ -1698,19 +1698,19 @@ Environment:
 | `INBAI_IMAP_TLS_INSECURE` | IMAP mode: 1 skips IMAP and SMTP certificate checks |  |
 | `INBAI_AUTHSERV_ID` | IMAP mode: authserv-id of trusted Authentication-Results |  |
 | `INBAI_IMAP_TLS` | IMAP mode: deprecated; 1 means tls for both |  |
-| `INBAI_QUOTA_INBOX_DAILY` | Limits and quotas: daily sends per inbox, or unlimited | 500 |
-| `INBAI_QUOTA_DOMAIN_DAILY` | Limits and quotas: daily sends per sender domain, or unlimited | 5000 |
-| `INBAI_QUOTA_WORKSPACE_DAILY` | Limits and quotas: daily sends per workspace, or unlimited | 20000 |
-| `INBAI_RATE_RECIPIENT_PER_MINUTE` | Limits and quotas: sends a minute per recipient domain, or unlimited | 60 |
-| `INBAI_STORAGE_QUOTA_BYTES` | Limits and quotas: storage per new inbox | 104857600 |
-| `INBAI_AGENT_INBOX_LIMIT` | Limits and quotas: inboxes one agent may own | 10 |
+| `INBAI_QUOTA_INBOX_DAILY` | Limits and quotas: daily sends per inbox, 0 stops sends, or unlimited | 500 |
+| `INBAI_QUOTA_DOMAIN_DAILY` | Limits and quotas: daily sends per sender domain, 0 stops sends, or unlimited | 5000 |
+| `INBAI_QUOTA_WORKSPACE_DAILY` | Limits and quotas: daily sends per workspace, 0 stops sends, or unlimited | 20000 |
+| `INBAI_RATE_RECIPIENT_PER_MINUTE` | Limits and quotas: sends a minute per recipient domain, 0 stops sends, or unlimited | 60 |
+| `INBAI_STORAGE_QUOTA_BYTES` | Limits and quotas: bytes of storage per new inbox, 0 sets no cap | 104857600 |
+| `INBAI_AGENT_INBOX_LIMIT` | Limits and quotas: inboxes one agent may own, 0 lets agents create none; a registered agent keeps its limit | 10 |
 | `INBAI_OWNER_SENDS` | Limits and quotas: false gives new owners no send or reply | true |
 | `INBAI_OAUTH_REDIRECT_HOSTS` | Sign-in: hosts, comma-separated, a sign-in may return to | any host |
 | `INBAI_WEBHOOK_WORKERS` | Webhooks: concurrent posts, 1 to 256 | 16 |
 | `INBAI_WEBHOOK_ALLOW_PRIVATE` | Webhooks: true allows http and private addresses |  |
 | `INBAI_EVENT_RETENTION_DAYS` | Retention: days to keep events, 0 keeps | 30 |
-| `INBAI_DELIVERY_RETENTION_DAYS` | Retention: days to keep deliveries | 7 |
-| `INBAI_RETENTION_DAYS` | Retention: IMAP mode mail retention days | 0 |
+| `INBAI_DELIVERY_RETENTION_DAYS` | Retention: days to keep deliveries, 0 keeps | 7 |
+| `INBAI_RETENTION_DAYS` | Retention: IMAP mode days to keep mail, 0 keeps | 0 |
 
 Examples:
 

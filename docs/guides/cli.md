@@ -437,7 +437,7 @@ An operator can do this, and so can an agent with `manage` on that inbox.
 ### inbox quota
 
 - `inbai inbox quota get <inbox-id>` prints the disk storage quota and current usage in bytes.
-- `inbai inbox quota set <inbox-id> <limit-bytes>` sets the storage cap (`0` clears the cap).
+- `inbai inbox quota set <inbox-id> <limit-bytes>` sets the storage cap (`0` clears the cap; see [What 0 means for each limit](install.md#what-0-means-for-each-limit)).
 
 New inboxes receive the server's product default of 100 MiB unless `--quota-bytes` is passed to `inbai inbox create` or `INBAI_STORAGE_QUOTA_BYTES` is changed on `inbaid`. An operator or an agent with `manage` on that inbox may change the quota.
 
@@ -544,7 +544,7 @@ When to use it is in [Agent credentials](agents.md#reconnect-an-agent).
 | --- | --- |
 | `inbai connect-code rotate` | Makes a new connect code and prints it once. The earlier code stops working, and agents that registered with it keep working. |
 | `inbai connect-code off` | Refuses every code until `inbai connect-code on`. |
-| `inbai connect-code limit <n>` | Sets how many agents may register. `0` means no limit, and the default is 100. |
+| `inbai connect-code limit <n>` | Sets how many agents may register. `0` means no limit, and the default is 100. See [What 0 means for each limit](install.md#what-0-means-for-each-limit). |
 | `inbai connect-code status` | Prints whether registration is on, when the code was made, the number of registered agents and the limit, and how many codes were refused. It never prints a code. |
 
 `--json` prints the API response. Every connect-code command uses the operator token and needs `inbaid` to run with PostgreSQL and the Stalwart backend.
@@ -597,7 +597,7 @@ A secret is not written in the log. An actor or target with a control character 
 | Command | What it does |
 | --- | --- |
 | `inbai retention --days 14` | Changes the period and writes it into the config file. |
-| `inbai retention --days 0` | Keeps mail. |
+| `inbai retention --days 0` | Keeps mail. See [What 0 means for each limit](install.md#what-0-means-for-each-limit). |
 | `inbai retention --inbox <id> --days 7` | Sets one inbox and leaves the server period alone. |
 | `inbai retention run` | Deletes mail older than the period now. |
 
