@@ -136,7 +136,7 @@ The password belongs to the PostgreSQL role `stalwart`, which owns the `inbai` a
 
 ### What stops working
 
-From step 2 on, a new database connection with the old password is refused. `init` recreates PostgreSQL and Stalwart, and until `inbaid` restarts, calls that need the database fail with `internal error`. A shell that exports `INBAI_DATABASE_URL` needs the new address.
+From step 2 on, a new database connection with the old password is refused. Step 4 recreates PostgreSQL and Stalwart, and from then until `inbaid` restarts in step 5, calls that need the database fail with `internal error`. A shell that exports `INBAI_DATABASE_URL` needs the new address.
 
 ### Steps
 
@@ -183,8 +183,8 @@ From step 2 on, a new database connection with the old password is refused. `ini
 In the same shell:
 
 ```sh
-docker compose exec -T -e PGPASSWORD='<old password>' postgres psql -h postgres -U stalwart -d inbai -c 'SELECT 1'
-docker compose exec -T -e PGPASSWORD="$PG_NEW" postgres psql -h postgres -U stalwart -d inbai -c 'SELECT 1'
+docker compose exec -T -e PGPASSWORD='<old password>' postgres psql -h postgres -U stalwart -d inbai -c 'SELECT 1' </dev/null
+docker compose exec -T -e PGPASSWORD="$PG_NEW" postgres psql -h postgres -U stalwart -d inbai -c 'SELECT 1' </dev/null
 unset PG_NEW
 ```
 
