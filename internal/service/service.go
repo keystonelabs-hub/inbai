@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/keystonelabs-hub/inbai/internal/events"
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
@@ -318,12 +319,16 @@ func (s *Service) Revoke(caller Caller, agent, inbox string, perm Permission) er
 // ProvisionAgent creates a client credential for an agent. Only an operator may do that.
 // The name operator and names that start with agent- are ErrInvalid: the first is the
 // operator in the audit log, and the second is the prefix of the ids registration generates.
+// A name outside agentNameRule is ErrInvalid too.
 func (s *Service) ProvisionAgent(caller Caller, identities Identities, agent string) (string, string, error) {
 	if !caller.Operator {
 		return "", "", ErrForbidden
 	}
 	if identities == nil {
 		return "", "", fmt.Errorf("%w: credentials are not configured", ErrInvalid)
+	}
+	if err := agentNameRule(agent); err != nil {
+		return "", "", err
 	}
 	if err := reservedAgentName(agent); err != nil {
 		return "", "", err
@@ -516,7 +521,11 @@ func (s *Service) createPlain(ctx context.Context, caller Caller, spec mailbacke
 	if s.reservedLocals[local] {
 		return "", fmt.Errorf("%w: %s is reserved for an inbAI account and is not an inbox", ErrConflict, local)
 	}
-	hold, id, done, err := s.reserve(ctx, kindCreate, idempotencyKey(caller, local, idemKey), hash)
+	key, err := idempotencyKey(caller, local, idemKey)
+	if err != nil {
+		return "", err
+	}
+	hold, id, done, err := s.reserve(ctx, kindCreate, key, hash)
 	if err != nil {
 		return "", err
 	}
@@ -562,7 +571,11 @@ func (s *Service) Deliver(ctx context.Context, caller Caller, msg mailbackend.Ou
 		return err
 	}
 	msg.From = from
-	return s.submitOnce(ctx, kindSend, idempotencyKey(caller, msg.AccountID, idemKey), sendHash("send", "", msg), msg)
+	key, err := idempotencyKey(caller, msg.AccountID, idemKey)
+	if err != nil {
+		return err
+	}
+	return s.submitOnce(ctx, kindSend, key, sendHash("send", "", msg), msg)
 }
 
 // submitOnce submits msg unless the key already finished. The key is held while the message is
@@ -884,7 +897,11 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	}
 	msg.InReplyTo = original.MessageID
 	msg.References = append(append([]string{}, original.References...), original.MessageID...)
-	return s.submitOnce(ctx, kindReply, idempotencyKey(caller, accountID, idemKey), sendHash("reply", messageID, msg), msg)
+	key, err := idempotencyKey(caller, accountID, idemKey)
+	if err != nil {
+		return err
+	}
+	return s.submitOnce(ctx, kindReply, key, sendHash("reply", messageID, msg), msg)
 }
 
 // sender returns the address a message from the account is sent as.
@@ -978,16 +995,22 @@ func firstListItem(header string) string {
 	return header
 }
 
-func idempotencyKey(caller Caller, inbox, key string) string {
+// idempotencyKey is the stored key for an Idempotency-Key: the caller, the inbox, and the key,
+// one per line. An empty key is "", which turns idempotency off. A key with a control
+// character is ErrInvalid, so a line break in it cannot end the key's line early.
+func idempotencyKey(caller Caller, inbox, key string) (string, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
-		return ""
+		return "", nil
+	}
+	if strings.ContainsFunc(key, unicode.IsControl) {
+		return "", fmt.Errorf("%w: an idempotency key may not hold a control character", ErrInvalid)
 	}
 	who := caller.Agent
 	if caller.Operator {
 		who = "operator"
 	}
-	return who + "\n" + inbox + "\n" + key
+	return who + "\n" + inbox + "\n" + key, nil
 }
 
 // sendLimit is one send counter and the words a refusal by it uses.

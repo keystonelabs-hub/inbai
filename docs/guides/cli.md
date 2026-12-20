@@ -515,7 +515,7 @@ After `inbai agent resume ada`:
 
 Resuming an agent that is not suspended succeeds. `--json` prints the result. All six commands use the operator token. How to replace a secret is in [Agent credentials](agents.md#replace-a-client-secret).
 
-`inbai agent create` refuses the names `operator` and `anonymous`, and those that start with `agent-`, which registration uses.
+`inbai agent create` and `inbai agent key create` take a name of 1 to 64 characters of `a-z`, `0-9`, `.`, `-`, and `_` that starts and ends with a letter or digit. They refuse any other name and never change it. `inbai agent create` also refuses the names `operator` and `anonymous`, and those that start with `agent-`, which registration uses.
 
 ### Agent keys
 

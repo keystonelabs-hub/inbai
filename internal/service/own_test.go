@@ -793,7 +793,7 @@ func TestRepeatWithTheKeyFinishesTheGrants(t *testing.T) {
 		spec := mailbackend.InboxSpec{Local: "ada-box"}
 
 		// The first request created the account and stopped before it wrote the grants.
-		hold, _, _, err := env.svc.reserve(ctx, kindCreate, idempotencyKey(ada, spec.Local, "k1"), createHash(env.mail, spec, true))
+		hold, _, _, err := env.svc.reserve(ctx, kindCreate, storedKey(t, ada, spec.Local, "k1"), createHash(env.mail, spec, true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -880,7 +880,7 @@ func TestDeletingAnUnownedAccountForgetsItsKey(t *testing.T) {
 		ada := env.agent("ada")
 		env.grant(t, ada, "*", PermCreate)
 		spec := mailbackend.InboxSpec{Local: "ada-box"}
-		hold, _, _, err := env.svc.reserve(ctx, kindCreate, idempotencyKey(ada, spec.Local, "k1"), createHash(env.mail, spec, true))
+		hold, _, _, err := env.svc.reserve(ctx, kindCreate, storedKey(t, ada, spec.Local, "k1"), createHash(env.mail, spec, true))
 		if err != nil {
 			t.Fatal(err)
 		}

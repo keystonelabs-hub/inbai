@@ -176,7 +176,10 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 	if err != nil {
 		return "", err
 	}
-	key := idempotencyKey(caller, spec.Local, idemKey)
+	key, err := idempotencyKey(caller, spec.Local, idemKey)
+	if err != nil {
+		return "", err
+	}
 	hold, id, done, err := s.reserve(ctx, kindCreate, key, hash)
 	if errors.Is(err, ErrInProgress) && id != "" {
 		// An earlier request with this key created the account. Write its grants now.

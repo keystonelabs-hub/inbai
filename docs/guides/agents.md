@@ -40,6 +40,13 @@ curl -s -X POST -H "Authorization: Bearer $INBAI_OPERATOR_TOKEN" \
 
 `inbai agent create ada` does the same. The response includes `id` and `secret`. The secret is shown once. An agent token on this route is `403`.
 
+A name is 1 to 64 characters of `a-z`, `0-9`, `.`, `-`, and `_`, and starts and ends with a letter or digit. Any other name is `400` and the detail states the rule. inbAI never trims or lower-cases a name, so `Ada` is refused, not changed to `ada`.
+
+Creating a name that exists is allowed: it gives the same agent a second client credential, as [ADR 0012](../adr/0012-connect-code-registration.md) describes.
+
+> [!NOTE]
+> An agent made before this rule keeps its name and can still be granted, suspended, and deleted. If its name is outside the rule, it gets no new key; create a new agent with a name inside the rule.
+
 ### Give the credential to the agent
 
 Give the id and secret to the agent. For `inbai mcp serve`, put them in the MCP client's config as `INBAI_CLIENT_ID` and `INBAI_CLIENT_SECRET`, as in the [examples](../../examples/README.md).
@@ -206,6 +213,7 @@ curl -s -X POST -H "Authorization: Bearer $INBAI_OPERATOR_TOKEN" \
 - The key starts with `inbai_ak_` and is shown once: the server keeps only its SHA-256 hash.
 - The id is not secret. It names the key in the list, in the audit log, and when you revoke it.
 - The label is optional display text of at most 100 characters.
+- The agent name follows the rule in [Create an agent](#create-an-agent). `operator` and `anonymous` are refused. The `agent-` ids of registered agents get keys.
 
 ### How a key behaves
 

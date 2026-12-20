@@ -66,7 +66,8 @@ func usableKeys(keys AgentKeys) error {
 // IssueAgentKey creates a key for agent and returns its record and the key, once.
 // Only an operator may do that. The agent need not have a client credential: a key alone
 // makes an agent, with no grants until the operator adds them. The audit row names the
-// agent and the key id, never the key.
+// agent and the key id, never the key. The name follows agentNameRule, because a key can
+// make the agent. An agent with an older name outside the rule gets no new key.
 func (s *Service) IssueAgentKey(caller Caller, keys AgentKeys, agent, label string) (store.AgentKey, string, error) {
 	if !caller.Operator {
 		return store.AgentKey{}, "", ErrForbidden
@@ -77,10 +78,14 @@ func (s *Service) IssueAgentKey(caller Caller, keys AgentKeys, agent, label stri
 	if strings.TrimSpace(agent) == "" {
 		return store.AgentKey{}, "", fmt.Errorf("%w: agent name is empty", ErrInvalid)
 	}
+	if err := agentNameRule(agent); err != nil {
+		return store.AgentKey{}, "", err
+	}
 	// The audit log and idempotency keys name the operator "operator", so an agent of that
-	// name would share both with the operator.
-	if agent == operatorActor {
-		return store.AgentKey{}, "", fmt.Errorf("%w: %s is reserved and cannot hold a key", ErrInvalid, operatorActor)
+	// name would share both with the operator. The audit log names a refused connect code
+	// "anonymous". Generated agent- ids stay allowed: registered agents get keys here.
+	if agent == operatorActor || agent == refusedActor {
+		return store.AgentKey{}, "", fmt.Errorf("%w: %s is reserved and cannot hold a key", ErrInvalid, agent)
 	}
 	label = strings.TrimSpace(label)
 	if utf8.RuneCountInString(label) > maxKeyLabel || strings.ContainsFunc(label, unicode.IsControl) {

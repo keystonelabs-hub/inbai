@@ -41,7 +41,7 @@ func TestCreateKeyStoredWithSpecPlacementStillMatches(t *testing.T) {
 		if got := createHash(mail, mailbackend.InboxSpec{Local: "alice"}, false); got != stored {
 			t.Fatalf("create hash %s, want the stored %s", got, stored)
 		}
-		hold, _, _, err := svc.reserve(ctx, kindCreate, idempotencyKey(operator, "alice", "old"), stored)
+		hold, _, _, err := svc.reserve(ctx, kindCreate, storedKey(t, operator, "alice", "old"), stored)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -94,7 +94,7 @@ func TestKeyReusedForADifferentDomain(t *testing.T) {
 		}
 
 		stored := "2adf43291fba8a1eb59a2459a5907742bb8cf6f5bf0034609c30a4146ee43364"
-		hold, _, _, err := svc.reserve(ctx, kindCreate, idempotencyKey(operator, "alice", "old"), stored)
+		hold, _, _, err := svc.reserve(ctx, kindCreate, storedKey(t, operator, "alice", "old"), stored)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,7 +378,7 @@ func TestStaleReservationIsTakenOver(t *testing.T) {
 		svc.now = func() time.Time { return now }
 		msg := outbound("hi")
 		msg.From = "inbox-a@example.com"
-		key := idempotencyKey(operator, "inbox-a", "k")
+		key := storedKey(t, operator, "inbox-a", "k")
 		// A process reserved the key and stopped before the send finished.
 		if _, _, _, err := svc.reserve(ctx, kindSend, key, sendHash("send", "", msg)); err != nil {
 			t.Fatal(err)

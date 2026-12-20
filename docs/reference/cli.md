@@ -929,7 +929,7 @@ Create an agent and print its secret once.
 inbai agent create <name>
 ```
 
-The names operator and anonymous, and names that start with agent-, are refused: the audit log uses operator and anonymous, and agent- is the prefix of the ids the server gives agents that register.
+A name is 1 to 64 of a-z, 0-9, '.', '-', and '_', and starts and ends with a letter or digit. The names operator and anonymous, and names that start with agent-, are refused: the audit log uses operator and anonymous, and agent- is the prefix of the ids the server gives agents that register.
 
 Flags:
 
@@ -1153,7 +1153,7 @@ Issue a key for an agent and print it once.
 inbai agent key create [--label text] [--config path] [--json] <agent>
 ```
 
-The server keeps only a hash of the key. The agent need not exist yet: a key alone makes an agent, with no grants until agent grant adds them.
+The server keeps only a hash of the key. The agent need not exist yet: a key alone makes an agent, with no grants until agent grant adds them. The name follows the agent create rule: 1 to 64 of a-z, 0-9, '.', '-', and '_'. An agent with an older name outside the rule gets no new key.
 
 Flags:
 

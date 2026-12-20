@@ -56,7 +56,7 @@ func checkDeleteAgent(t *testing.T, e deleteEnv) {
 	e.fill(t, inbox)
 	var adaKey string
 	for _, agent := range []string{ada, cy} {
-		key := "create\n" + idempotencyKey(Caller{Agent: agent}, inbox, "k1")
+		key := "create\n" + storedKey(t, Caller{Agent: agent}, inbox, "k1")
 		job := &Job{ID: e.name("job-" + agent), Status: "running", Total: 1, agent: agent}
 		if db == nil {
 			e.svc.idem[key] = idemEntry{done: true, payload: "{}"}
@@ -82,7 +82,7 @@ func checkDeleteAgent(t *testing.T, e deleteEnv) {
 	}
 	state := func(agent string) agentState {
 		t.Helper()
-		key := "create\n" + idempotencyKey(Caller{Agent: agent}, inbox, "k1")
+		key := "create\n" + storedKey(t, Caller{Agent: agent}, inbox, "k1")
 		jobID := e.name("job-" + agent)
 		got := agentState{reads: e.svc.permit(ctx, Caller{Agent: agent}, inbox, PermRead) == nil}
 		if db == nil {
