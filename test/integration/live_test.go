@@ -74,6 +74,11 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	initAgainLiftsTheLimit(t, cfg, password, func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) })
 	oneStdoutLog(t, recoveryAdmin)
 
+	// The limit on mail from the internet: 100 an hour on a new install,
+	// raised from the old 25 by a rerun, and an operator's own value stays.
+	initAgain := func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) }
+	senderRateIsRaisedByInit(t, stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}, initAgain)
+
 	env[1] = "STALWART_RECOVERY_MODE=0"
 	must(t, compose, env, "docker", "compose", "-p", "inbai-live", "up", "-d", "--force-recreate", "stalwart")
 	waitURL(t, "https://127.0.0.1:8443/jmap/", true)
@@ -1013,4 +1018,72 @@ func serviceRoleHolds(t *testing.T, admin stalwartCall) {
 	if !role.perms["unlimitedRequests"] || role.perms["unlimitedUploads"] {
 		t.Fatalf("service role after init: unlimitedRequests %v, unlimitedUploads %v", role.perms["unlimitedRequests"], role.perms["unlimitedUploads"])
 	}
+}
+
+// senderThrottle reads the stored throttle for one sender domain and one
+// recipient, as Stalwart returns it.
+func senderThrottle(t *testing.T, admin stalwartCall) (id string, rate struct{ Count, Period float64 }, match string) {
+	t.Helper()
+	query := admin.methods(t, []any{"x:MtaInboundThrottle/query", map[string]any{}, "q"})
+	var ids struct {
+		IDs []string `json:"ids"`
+	}
+	_ = json.Unmarshal(query[0], &ids)
+	got := admin.methods(t, []any{"x:MtaInboundThrottle/get", map[string]any{"ids": ids.IDs}, "g"})
+	t.Logf("stored inbound throttles: %s", got[0])
+	var list struct {
+		List []struct {
+			ID    string          `json:"id"`
+			Key   map[string]bool `json:"key"`
+			Match struct {
+				Match map[string]any `json:"match"`
+				Else  string         `json:"else"`
+			} `json:"match"`
+			Rate struct{ Count, Period float64 } `json:"rate"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(got[0], &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, one := range list.List {
+		if len(one.Key) == 2 && one.Key["senderDomain"] && one.Key["rcpt"] {
+			if len(one.Match.Match) != 0 {
+				return one.ID, one.Rate, "other"
+			}
+			return one.ID, one.Rate, one.Match.Else
+		}
+	}
+	t.Fatalf("no sender to recipient throttle in %s", got[0])
+	return "", rate, ""
+}
+
+// senderRateIsRaisedByInit checks the stored rate after init, after the rate
+// is set back to 25 and init runs again, and after an operator sets 50.
+func senderRateIsRaisedByInit(t *testing.T, admin stalwartCall, initAgain func()) {
+	t.Helper()
+	expect := func(step string, count float64) {
+		t.Helper()
+		_, rate, match := senderThrottle(t, admin)
+		if rate.Count != count || rate.Period != 3600000 || match != "is_empty(authenticated_as)" {
+			t.Fatalf("%s: stored rate %v per %v ms, match %q, want %v per 3600000 ms and the signed-out match", step, rate.Count, rate.Period, match, count)
+		}
+	}
+	setRate := func(count int) {
+		t.Helper()
+		id, _, _ := senderThrottle(t, admin)
+		set := admin.methods(t, []any{"x:MtaInboundThrottle/set", map[string]any{"update": map[string]any{
+			id: map[string]any{"rate": map[string]any{"count": count, "period": 3600000}},
+		}}, "s"})
+		if !strings.Contains(string(set[0]), `"updated"`) || strings.Contains(string(set[0]), "notUpdated\":{\"") {
+			t.Fatalf("throttle update %s", set[0])
+		}
+	}
+	expect("after init", 100)
+	setRate(25)
+	initAgain()
+	expect("25 set back, init again", 100)
+	setRate(50)
+	initAgain()
+	expect("50 set by the operator, init again", 50)
+	setRate(100)
 }

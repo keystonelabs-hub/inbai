@@ -240,7 +240,7 @@ A send is `502` with `mail server refused the request: notQueued:` when Stalwart
 
 | Stalwart's reply | Cause | Fix |
 | --- | --- | --- |
-| `452 4.4.5 Rate limit exceeded, try again later.` | Stalwart allows 25 messages per clock hour per sender domain and recipient address. An install set up before this fix counts sends through inbAI too. | Run `inbai init` again with the same domain and flags. The limit then applies only to mail from the internet. |
+| `452 4.4.5 Rate limit exceeded, try again later.` | Stalwart allows 100 messages per clock hour per sender domain and recipient address (25 on an install that has not run `inbai init` since the change). An install set up before this fix counts sends through inbAI too. | Run `inbai init` again with the same domain and flags. The limit then applies only to mail from the internet. |
 | `550 5.1.1 Mailbox does not exist.` | The recipient is on a domain this server hosts, and no inbox has that address. | Check the address. |
 
 The [mail server's log](#read-the-mail-servers-log) has a line for a recipient that does not exist.

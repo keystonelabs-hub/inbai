@@ -289,6 +289,19 @@ Expected: after the example above, `inboxDailySends` is `2147483647` and `domain
 
 `inbaid help serve` gives the same meaning next to each variable.
 
+## Limits on mail from the internet
+
+Stalwart also limits mail that arrives from the internet. These limits protect your server from a sender that floods it. They are not the send limits above.
+
+| Limit | Default |
+| --- | --- |
+| Messages from one sender domain to one recipient address | 100 an hour |
+| One remote IP address | 5 a second |
+
+A sender that goes over a limit gets a temporary "try again later" answer. A mail server tries again, so the mail is delayed, not lost. Mail that you send through inbAI is not counted against the first limit.
+
+Both limits are settings in Stalwart, its inbound throttles, and you change them there. `inbai init` writes the defaults on a new install. On an install from before this change, the next `inbai init` raises the first limit from 25 to 100 an hour. It does that when the stored value is 25 an hour and the rest of that throttle is unchanged, also when you set 25 yourself. Any other value stays. To keep a lower limit, set a number other than 25.
+
 ## Upgrade
 
 Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.
