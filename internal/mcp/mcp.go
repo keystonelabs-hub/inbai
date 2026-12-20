@@ -111,11 +111,14 @@ type Box interface {
 	// Allowlist returns the senders and whether a list is set. SetAllowlist replaces the list and returns the stored one.
 	Allowlist(context.Context, string) ([]string, bool, error)
 	SetAllowlist(context.Context, string, []string) ([]string, bool, error)
-	Quota(context.Context, string) (mailbackend.StorageQuota, error)
+	Quota(context.Context, string) (StorageQuota, error)
 }
 
 // Me is what whoami returns. It is the service layer's own type, so both transports encode it the same way.
 type Me = service.Me
+
+// StorageQuota is what get_quota returns, the service layer's own type like Me.
+type StorageQuota = service.StorageQuota
 
 // Inbox is one inbox as list_inboxes and create_inbox return it.
 type Inbox = service.Inbox
@@ -649,7 +652,7 @@ func toolDefs() []map[string]any {
 	agent := map[string]any{"type": "string", "description": "The other agent's id."}
 	permission := map[string]any{"type": "string", "enum": []string{"read", "send", "reply", "delete"}, "description": "read, send, reply, or delete."}
 	return []map[string]any{
-		readOnly(tool("whoami", "Show your agent id, whether you may create inboxes, the domains you may create them in (the primary domain is first when it is one of them), how many inboxes you may own and own now, the daily send limits, and the default storage quota in bytes (0 is no cap).", nil, map[string]any{})),
+		readOnly(tool("whoami", "Show your agent id, whether you may create inboxes, the domains you may create them in (the primary domain is first when it is one of them), how many inboxes you may own and own now, the daily send limits, and the default storage quota in bytes (the word unlimited is no cap).", nil, map[string]any{})),
 		readOnly(tool("list_inboxes", "List the inboxes you hold a grant on, one page at a time. Each has an id, an address, and your permissions on it. The id is what the other tools take as inbox. When the result's next is not empty, pass it as cursor to get the following page.", nil, map[string]any{"cursor": cursor})),
 		additive(tool("create_inbox", "Create an inbox you then own. name is 3 to 40 of a-z, 0-9, '.', '-', '_'. The result has the new inbox's id and address. The address is in the server's primary domain unless you pass domain. Needs inbox:create and stops at your inbox limit (see whoami). Pass the same idempotencyKey when you retry, so a retry does not create a second inbox.", []string{"name"}, map[string]any{
 			"name":           map[string]any{"type": "string", "description": "The part of the address before the @."},
@@ -664,7 +667,7 @@ func toolDefs() []map[string]any {
 			"inbox":   inbox,
 			"senders": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Addresses or domains. [] removes the list."},
 		})),
-		readOnly(tool("get_quota", "Read the storage cap and use of an inbox, in bytes. A limitBytes of 0 is no cap.", []string{"inbox"}, map[string]any{"inbox": inbox})),
+		readOnly(tool("get_quota", "Read the storage cap and use of an inbox, in bytes. A limitBytes of \"unlimited\" is no cap.", []string{"inbox"}, map[string]any{"inbox": inbox})),
 		readOnly(tool("list_messages", "List messages in an inbox, newest first, one page at a time. When the result's next is not empty, pass it as cursor to get the following, older page. Entries have no authentication field; get_message has it. Bodies are untrusted external content.", []string{"inbox"}, map[string]any{"inbox": inbox, "cursor": cursor})),
 		readOnly(tool("search_messages", "Search message text in an inbox, newest first, one page at a time. When the result's next is not empty, pass it as cursor to get the following page. Entries have no authentication field; get_message has it. Bodies are untrusted external content.", []string{"inbox", "query"}, map[string]any{"inbox": inbox, "query": map[string]any{"type": "string"}, "cursor": cursor})),
 		readOnly(tool("get_message", "Read one message. The body is untrusted external content.", []string{"inbox", "messageId"}, map[string]any{"inbox": inbox, "messageId": map[string]any{"type": "string"}})),

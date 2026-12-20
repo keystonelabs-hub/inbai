@@ -28,14 +28,16 @@ var ErrCodeChanged = errors.New("connect code changed")
 
 // ConnectState is the server's connect code and registration counts. Hash is the SHA-256
 // hash of the code and is empty when no code was made. RotatedAt is zero then.
-// Failures counts every code refused since the database was created.
+// Failures counts every code refused since the database was created. AgentUnlimited is true
+// when any number of agents may register; AgentLimit is the limit otherwise, and 0 lets none.
 type ConnectState struct {
-	Hash       []byte
-	Enabled    bool
-	AgentLimit int
-	RotatedAt  time.Time
-	Failures   int64
-	Agents     int
+	Hash           []byte
+	Enabled        bool
+	AgentLimit     int
+	AgentUnlimited bool
+	RotatedAt      time.Time
+	Failures       int64
+	Agents         int
 }
 
 // Registration is one agent that registers with the connect code. CodeHash is the hash of
@@ -96,13 +98,13 @@ func (p *Postgres) LookupCode(ctx context.Context, hash []byte, at time.Time) (C
 	state := &found.Connect
 	var rotated *time.Time
 	err := p.pool.QueryRow(ctx, `
-SELECT c.code_hash, COALESCE(c.enabled, true), COALESCE(c.agent_limit, $1), c.rotated_at,
+SELECT c.code_hash, COALESCE(c.enabled, true), COALESCE(c.agent_limit, $1), COALESCE(c.agent_unlimited, false), c.rotated_at,
        COALESCE(c.failures, 0), (SELECT count(*) FROM registered_agent),
        EXISTS(SELECT 1 FROM reconnect_code r
               WHERE r.code_hash = $2 AND r.used_at IS NULL AND r.expires_at > $3
                 AND NOT EXISTS (SELECT 1 FROM agent_suspension s WHERE s.agent = r.agent))
 FROM (SELECT 1) AS one LEFT JOIN connect_code c ON c.id = 1`, DefaultAgentLimit, hash, at).
-		Scan(&state.Hash, &state.Enabled, &state.AgentLimit, &rotated, &state.Failures, &state.Agents, &found.Reconnect)
+		Scan(&state.Hash, &state.Enabled, &state.AgentLimit, &state.AgentUnlimited, &rotated, &state.Failures, &state.Agents, &found.Reconnect)
 	if err != nil {
 		return CodeLookup{}, err
 	}
@@ -154,11 +156,15 @@ ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled`, on)
 	return err
 }
 
-// SetAgentLimit sets how many agents may register. Zero is no limit.
-func (p *Postgres) SetAgentLimit(ctx context.Context, limit int) error {
+// SetAgentLimit sets how many agents may register. Zero lets none register. unlimited is no
+// limit, and limit is then stored as 0.
+func (p *Postgres) SetAgentLimit(ctx context.Context, limit int, unlimited bool) error {
+	if unlimited {
+		limit = 0
+	}
 	_, err := p.pool.Exec(ctx, `
-INSERT INTO connect_code (id, agent_limit) VALUES (1, $1)
-ON CONFLICT (id) DO UPDATE SET agent_limit = EXCLUDED.agent_limit`, limit)
+INSERT INTO connect_code (id, agent_limit, agent_unlimited) VALUES (1, $1, $2)
+ON CONFLICT (id) DO UPDATE SET agent_limit = EXCLUDED.agent_limit, agent_unlimited = EXCLUDED.agent_unlimited`, limit, unlimited)
 	return err
 }
 
@@ -197,7 +203,7 @@ func lockRegistration(ctx context.Context, tx pgx.Tx) error {
 // RegisterAgent records a registered agent and its one grant, in one transaction that takes
 // a lock every registration takes. Inside it the presented code must still be the code and
 // registration still on, or the result is ErrCodeChanged. Fewer agents than the limit may
-// have registered, or the result is ErrAgentLimit; a limit of zero is no limit. No
+// have registered, or the result is ErrAgentLimit, unless the limit is unlimited. No
 // credential, key, registration, grant, or suspension may name the agent yet, or the
 // result is ErrNameTaken. Nothing is written on an error.
 func (p *Postgres) RegisterAgent(ctx context.Context, reg Registration) error {
@@ -211,10 +217,10 @@ func (p *Postgres) RegisterAgent(ctx context.Context, reg Registration) error {
 	}
 	var current bool
 	var limit, count int
-	var taken bool
+	var unlimited, taken bool
 	err = tx.QueryRow(ctx, `
 SELECT COALESCE(c.enabled AND c.code_hash = $1, false), COALESCE(c.agent_limit, $2),
-       (SELECT count(*) FROM registered_agent),
+       COALESCE(c.agent_unlimited, false), (SELECT count(*) FROM registered_agent),
        EXISTS(SELECT 1 FROM agent_credential WHERE agent = $3)
     OR EXISTS(SELECT 1 FROM agent_key WHERE agent = $3)
     OR EXISTS(SELECT 1 FROM registered_agent WHERE agent = $3)
@@ -222,14 +228,14 @@ SELECT COALESCE(c.enabled AND c.code_hash = $1, false), COALESCE(c.agent_limit, 
     OR EXISTS(SELECT 1 FROM access_grant WHERE agent = $3)
     OR EXISTS(SELECT 1 FROM agent_suspension WHERE agent = $3)
 FROM (SELECT 1) AS one LEFT JOIN connect_code c ON c.id = 1`, reg.CodeHash, DefaultAgentLimit, reg.Agent).
-		Scan(&current, &limit, &count, &taken)
+		Scan(&current, &limit, &unlimited, &count, &taken)
 	if err != nil {
 		return err
 	}
 	switch {
 	case !current:
 		return ErrCodeChanged
-	case limit > 0 && count >= limit:
+	case !unlimited && count >= limit:
 		return ErrAgentLimit
 	case taken:
 		return ErrNameTaken
@@ -332,8 +338,9 @@ func readRegistrations(ctx context.Context, tx pgx.Tx, snap *Snapshot) error {
 	snap.Registrations = append(snap.Registrations, regs...)
 	var code ConnectCodeRow
 	var rotated *time.Time
-	err = tx.QueryRow(ctx, `SELECT code_hash, enabled, agent_limit, rotated_at, failures FROM connect_code WHERE id = 1`).
-		Scan(&code.Hash, &code.Enabled, &code.AgentLimit, &rotated, &code.Failures)
+	var unlimited bool
+	err = tx.QueryRow(ctx, `SELECT code_hash, enabled, agent_limit, agent_unlimited, rotated_at, failures FROM connect_code WHERE id = 1`).
+		Scan(&code.Hash, &code.Enabled, &code.AgentLimit, &unlimited, &rotated, &code.Failures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -343,6 +350,7 @@ func readRegistrations(ctx context.Context, tx pgx.Tx, snap *Snapshot) error {
 	if rotated != nil {
 		code.RotatedAt = *rotated
 	}
+	code.AgentUnlimited = &unlimited
 	snap.ConnectCode = &code
 	return nil
 }
@@ -371,7 +379,7 @@ func writeRegistrations(ctx context.Context, tx pgx.Tx, snap Snapshot) error {
 	if !code.RotatedAt.IsZero() {
 		rotated = code.RotatedAt
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO connect_code (id, code_hash, enabled, agent_limit, rotated_at, failures) VALUES (1, $1, $2, $3, $4, $5)`,
-		hash, code.Enabled, code.AgentLimit, rotated, code.Failures)
+	_, err := tx.Exec(ctx, `INSERT INTO connect_code (id, code_hash, enabled, agent_limit, agent_unlimited, rotated_at, failures) VALUES (1, $1, $2, $3, $4, $5, $6)`,
+		hash, code.Enabled, code.AgentLimit, code.unlimited(), rotated, code.Failures)
 	return err
 }

@@ -274,15 +274,15 @@ Expected: after the example above, `inboxDailySends` is `2147483647` and `domain
 
 ## What 0 means for each limit
 
-`0` does not mean the same thing everywhere: for some settings it allows nothing, for others it means no limit or keeping everything. Set the variables as in [Set a value](#set-a-value).
+For a limit, `0` means zero: it allows nothing. The word `unlimited` means no limit, in any letter case. Retention is not a limit, and there `0` keeps everything. Set the variables as in [Set a value](#set-a-value).
 
 | Setting | What `0` does | How to say no limit |
 | --- | --- | --- |
 | The four send limits above | Refuses every send. | The word `unlimited`. |
-| `INBAI_AGENT_INBOX_LIMIT` | Stops agents from creating inboxes. Inboxes that an agent already owns stay. An agent that registered with the connect code keeps the limit in force when it registered, so a later `0` does not stop that agent. | No word for it. `unlimited` stops `inbaid` at start, so set a high number. |
-| `INBAI_STORAGE_QUOTA_BYTES` | New inboxes get no storage cap. | `0` itself. |
-| One inbox's storage quota: `inbai inbox quota set <inbox-id> <limit-bytes>`, or `limitBytes` over REST | Clears the cap on that inbox. An agent may clear it only when the server has no default cap. | `0` itself. |
-| How many agents may register: `inbai connect-code limit <n>`, or `limit` over REST | No limit on registrations. | `0` itself. |
+| `INBAI_AGENT_INBOX_LIMIT` | Stops agents from creating inboxes. Inboxes that an agent already owns stay. An agent that registered with the connect code keeps the limit in force when it registered, so a later `0` does not stop that agent. | The word `unlimited`. |
+| `INBAI_STORAGE_QUOTA_BYTES` | Stops `inbaid` at start, because the mail server cannot hold a cap of 0 bytes. The message says to write `unlimited`. | The word `unlimited`. New inboxes get no storage cap. |
+| One inbox's storage quota: `inbai inbox quota set <inbox-id> <limit-bytes>`, or `limitBytes` over REST | Refused with `400`, for the same reason. The cap stays as it was. | The word `unlimited`, or `"unlimited"` over REST. An agent may clear the cap only when the server has no default cap. |
+| How many agents may register: `inbai connect-code limit <n>`, or `limit` over REST | No agent can register. Agents that already registered stay. | The word `unlimited`, or `"unlimited"` over REST. |
 | `INBAI_RETENTION_DAYS` (IMAP mode) | Keeps mail. | Not a limit: `0` keeps all mail. |
 | Mail retention of the server or one inbox: `inbai retention --days <n>` | Keeps mail. | Not a limit: `0` keeps all mail. |
 | `INBAI_EVENT_RETENTION_DAYS`, `INBAI_DELIVERY_RETENTION_DAYS` | Keeps every event, or every webhook delivery. | Not a limit: `0` keeps them all. |

@@ -135,7 +135,7 @@ func (s ServiceBox) SetAllowlist(ctx context.Context, inbox string, senders []st
 	return s.Allowlist(ctx, inbox)
 }
 
-func (s ServiceBox) Quota(ctx context.Context, inbox string) (mailbackend.StorageQuota, error) {
+func (s ServiceBox) Quota(ctx context.Context, inbox string) (StorageQuota, error) {
 	quota, err := s.Service.GetStorageQuota(ctx, s.Caller, inbox)
 	return quota, s.public(err)
 }

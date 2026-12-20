@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS connect_code (
     code_hash bytea,
     enabled boolean NOT NULL DEFAULT true,
     agent_limit int NOT NULL DEFAULT 100,
+    agent_unlimited boolean NOT NULL DEFAULT false,
     rotated_at timestamptz,
     failures bigint NOT NULL DEFAULT 0,
     failure_minute timestamptz,
@@ -308,6 +309,9 @@ func ensureWorkspace(ctx context.Context, pool *pgxpool.Pool) error {
 // webhook_subscription.operator is added empty and filled only where it is empty, so a later
 // Open does not change a row. A subscription stored before then counts as an operator's when
 // its agent is legacyOperatorAgent, the name the server stored for operator subscriptions.
+//
+// connect_code.agent_unlimited is added the same way. Before it existed an agent_limit of 0
+// meant no limit, so that row is marked unlimited once. After that 0 lets no agent register.
 var addedColumns = []string{
 	`ALTER TABLE bulk_job ADD COLUMN IF NOT EXISTS agent text NOT NULL DEFAULT ''`,
 	`ALTER TABLE webhook_subscription ADD COLUMN IF NOT EXISTS operator boolean`,
@@ -316,6 +320,10 @@ var addedColumns = []string{
 	`ALTER TABLE webhook_subscription ALTER COLUMN operator SET NOT NULL`,
 	`ALTER TABLE webhook_subscription ADD COLUMN IF NOT EXISTS disabled text NOT NULL DEFAULT ''`,
 	`ALTER TABLE webhook_delivery ADD COLUMN IF NOT EXISTS fail_reason text NOT NULL DEFAULT ''`,
+	`ALTER TABLE connect_code ADD COLUMN IF NOT EXISTS agent_unlimited boolean`,
+	`UPDATE connect_code SET agent_unlimited = (agent_limit = 0) WHERE agent_unlimited IS NULL`,
+	`ALTER TABLE connect_code ALTER COLUMN agent_unlimited SET DEFAULT false`,
+	`ALTER TABLE connect_code ALTER COLUMN agent_unlimited SET NOT NULL`,
 	`ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT 'done'`,
 	`ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS request_hash text NOT NULL DEFAULT ''`,
 	`ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS reserved_at timestamptz NOT NULL DEFAULT now()`,

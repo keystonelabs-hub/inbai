@@ -140,13 +140,23 @@ type ClientRow struct {
 }
 
 // ConnectCodeRow is the connect code in a backup: the hash, never the code. Hash is empty
-// when no code was made, and RotatedAt is zero then.
+// when no code was made, and RotatedAt is zero then. AgentUnlimited is nil in a file written
+// before the column existed; an AgentLimit of 0 meant no limit then.
 type ConnectCodeRow struct {
-	Hash       []byte    `json:"hash,omitempty"`
-	Enabled    bool      `json:"enabled"`
-	AgentLimit int       `json:"agentLimit"`
-	RotatedAt  time.Time `json:"rotatedAt,omitzero"`
-	Failures   int64     `json:"failures"`
+	Hash           []byte    `json:"hash,omitempty"`
+	Enabled        bool      `json:"enabled"`
+	AgentLimit     int       `json:"agentLimit"`
+	AgentUnlimited *bool     `json:"agentUnlimited,omitempty"`
+	RotatedAt      time.Time `json:"rotatedAt,omitzero"`
+	Failures       int64     `json:"failures"`
+}
+
+// unlimited reports whether any number of agents may register, for a file of either age.
+func (c ConnectCodeRow) unlimited() bool {
+	if c.AgentUnlimited == nil {
+		return c.AgentLimit == 0
+	}
+	return *c.AgentUnlimited
 }
 
 // Snapshot is the inbAI database. Message bodies are not in it.

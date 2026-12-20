@@ -225,7 +225,8 @@ func TestDoctorReportsRegistration(t *testing.T) {
 		return ""
 	}
 	on := answer(http.StatusOK, `{"enabled":true,"codeSet":true,"agentLimit":100,"agents":3,"refusedCodes":0}`)
-	noLimit := answer(http.StatusOK, `{"enabled":true,"codeSet":true,"agentLimit":0,"agents":3,"refusedCodes":0}`)
+	noLimit := answer(http.StatusOK, `{"enabled":true,"codeSet":true,"agentLimit":"unlimited","agents":3,"refusedCodes":0}`)
+	zero := answer(http.StatusOK, `{"enabled":true,"codeSet":true,"agentLimit":0,"agents":3,"refusedCodes":0}`)
 	off := answer(http.StatusOK, `{"enabled":false,"codeSet":true,"agentLimit":100,"agents":3,"refusedCodes":0}`)
 	refused := answer(http.StatusUnauthorized, `{"detail":"bad token"}`)
 	unavailable := answer(http.StatusServiceUnavailable, `{"detail":"registration needs PostgreSQL"}`)
@@ -236,6 +237,7 @@ func TestDoctorReportsRegistration(t *testing.T) {
 	}{
 		{"on", on, token, "Registration: on. Anyone with the connect code can register an agent (3 of 100 registered). Turn it off with: inbai connect-code off"},
 		{"on without limit", noLimit, token, "Registration: on. Anyone with the connect code can register an agent (3 registered, no limit). Turn it off with: inbai connect-code off"},
+		{"on with limit 0", zero, token, "Registration: on. Anyone with the connect code can register an agent (3 of 0 registered). Turn it off with: inbai connect-code off"},
 		{"off", off, token, "Registration: off"},
 		{"401", refused, token, "Registration: not checked (inbaid at " + refused + " refused the token)"},
 		{"503", unavailable, token, "Registration: not checked (inbaid at " + unavailable + " answered 503)"},

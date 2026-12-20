@@ -99,7 +99,8 @@ func TestOwnerCreatesSharesAndDeletesOverREST(t *testing.T) {
 	expectStatus(t, agentJSON(t, s.URL, ada, http.MethodDelete, "/v1/inboxes/box-id/shares/bob/read", ""), http.StatusNoContent, "unshare")
 	expectStatus(t, agentGet(t, s.URL, bob, "/v1/inboxes/box-id/messages"), http.StatusForbidden, "bob reads after the unshare")
 
-	expectStatus(t, agentJSON(t, s.URL, ada, http.MethodPut, "/v1/inboxes/box-id/quota", `{"limitBytes":0}`), http.StatusForbidden, "owner clears the quota")
+	expectStatus(t, agentJSON(t, s.URL, ada, http.MethodPut, "/v1/inboxes/box-id/quota", `{"limitBytes":"unlimited"}`), http.StatusForbidden, "owner clears the quota")
+	expectStatus(t, agentJSON(t, s.URL, ada, http.MethodPut, "/v1/inboxes/box-id/quota", `{"limitBytes":0}`), http.StatusBadRequest, "owner sets a quota of 0")
 	expectStatus(t, agentJSON(t, s.URL, ada, http.MethodDelete, "/v1/inboxes/box-id", ""), http.StatusNoContent, "owner deletes")
 	if got := listedInboxes(t, s.URL, ada); len(got) != 0 {
 		t.Fatalf("ada lists %v after the delete", got)

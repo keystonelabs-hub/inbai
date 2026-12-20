@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 
@@ -16,6 +17,11 @@ import (
 
 // DefaultInboxLimit is how many inboxes one agent may own unless the operator sets another limit.
 const DefaultInboxLimit = 10
+
+// UnlimitedInboxes is the inbox limit for no limit, as INBAI_AGENT_INBOX_LIMIT=unlimited sets it.
+// A registered agent keeps its limit in a 32-bit column, so this is the largest number it holds,
+// as for the send limits.
+const UnlimitedInboxes = math.MaxInt32
 
 // errInboxLimit maps to ErrQuota, which transports answer with 429.
 type errInboxLimit struct{ limit int }
@@ -38,7 +44,7 @@ var roleLocals = map[string]bool{
 var sharePerms = map[Permission]bool{PermRead: true, PermSend: true, PermReply: true, PermDelete: true}
 
 // SetInboxLimit sets how many inboxes one agent may own. Zero lets no agent create one through
-// inbox:create. A negative value is zero.
+// inbox:create, and UnlimitedInboxes is no limit. A negative value is zero.
 func (s *Service) SetInboxLimit(n int) {
 	if n < 0 {
 		n = 0
@@ -485,8 +491,8 @@ type Me struct {
 	// InboxDaily and DomainDaily are the daily send limits per inbox and per sender domain.
 	InboxDaily  int `json:"inboxDailySends"`
 	DomainDaily int `json:"domainDailySends"`
-	// StorageQuotaBytes is the server default storage cap for a new inbox. Zero is no cap.
-	StorageQuotaBytes int64 `json:"storageQuotaBytes"`
+	// StorageQuotaBytes is the server default storage cap for a new inbox, or Unlimited for no cap.
+	StorageQuotaBytes Limit `json:"storageQuotaBytes"`
 	// Domains are the domains the caller may create inboxes in, the primary domain first.
 	// An agent sees the domains that are open to agents, and none when it may not create inboxes.
 	Domains []string `json:"domains"`
@@ -496,7 +502,7 @@ type Me struct {
 func (s *Service) WhoAmI(ctx context.Context, caller Caller) (Me, error) {
 	me := Me{
 		Agent: caller.Agent, Operator: caller.Operator,
-		InboxDaily: s.inboxDaily, DomainDaily: s.domainDaily, StorageQuotaBytes: s.storageQuota,
+		InboxDaily: s.inboxDaily, DomainDaily: s.domainDaily, StorageQuotaBytes: s.defaultStorage(),
 	}
 	if caller.Operator {
 		domains, err := s.usableDomains(ctx, caller, true)

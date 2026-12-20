@@ -77,7 +77,8 @@ Each inbox it creates gets `owner`, `read`, `send`, `reply`, `delete`, and `mana
 
 ### Rules for created inboxes
 
-- An agent owns at most 10 inboxes. `INBAI_AGENT_INBOX_LIMIT` sets another limit for every agent. Zero stops agents from creating any, and there is no word for no limit: see [What 0 means for each limit](install.md#what-0-means-for-each-limit). A later change to that setting does not change the limit of an agent that already registered with the connect code. The existing send limits apply to these inboxes too.
+- An agent owns at most 10 inboxes. `INBAI_AGENT_INBOX_LIMIT` sets another limit for every agent. `0` stops agents from creating any, and `unlimited` is no limit ([What 0 means for each limit](install.md#what-0-means-for-each-limit)). A later change to that setting does not change the limit of an agent that already registered with the connect code.
+- The existing send limits apply to these inboxes too.
 - `INBAI_OWNER_SENDS=false` gives new owners no `send` and no `reply`. Inboxes created before the change keep their grants.
 - The agent's inbox name is 3 to 40 characters of lowercase letters, digits, `.`, `-`, and `_`, and starts and ends with a letter or a digit. The name is lower-cased before the check, so `Alice` becomes `alice`. A name with `..` is refused. Role names such as `postmaster`, `abuse`, `admin`, and `security` are refused.
 - The operator can create names that skip those rules, but not one over 64 bytes, and the mail server's own rules still apply.
@@ -106,7 +107,7 @@ The mail server creates the account before inbAI writes the owner's grants. If i
 
 An agent with `manage` can set an inbox's storage quota from 1 byte up to the server default for new inboxes (`INBAI_STORAGE_QUOTA_BYTES`, 100 MiB unless set). It cannot clear the quota or raise it above that default. [What 0 means for each limit](install.md#what-0-means-for-each-limit) says what `0` does here.
 
-Only the operator sets a larger quota or none. When the server default is `0`, no default cap applies, and neither does this limit.
+Only the operator sets a larger quota or none. When the server default is `unlimited`, no default cap applies, and neither does this limit.
 
 ## Revoke a grant
 
@@ -222,7 +223,7 @@ The routes are `POST /v1/connect-code/rotate`, `POST /v1/connect-code/off`, `POS
 
 ### Agent limit
 
-At most 100 agents register unless you set another limit. `inbai connect-code limit 500` sets it, and `inbai connect-code limit 0` removes it. At the limit, registration answers `403`. A lower limit removes no agent that already registered. [What 0 means for each limit](install.md#what-0-means-for-each-limit) lists the other settings.
+At most 100 agents register unless you set another limit. `inbai connect-code limit 500` sets it, and `inbai connect-code limit unlimited` removes it. `inbai connect-code limit 0` lets no agent register. At the limit, registration answers `403`. A lower limit removes no agent that already registered. [What 0 means for each limit](install.md#what-0-means-for-each-limit) lists the other settings.
 
 ### Wrong codes
 

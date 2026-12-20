@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -153,11 +154,33 @@ func TestPostgresRegisterAgent(t *testing.T) {
 	if err := db.SetConnectEnabled(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAgentLimit(ctx, 1); err != nil {
+	if err := db.SetAgentLimit(ctx, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := reg("agent-b", keyHash("code")); !errors.Is(err, ErrAgentLimit) {
 		t.Fatalf("limit: %v", err)
+	}
+	// 0 lets no agent register; unlimited lets any number register.
+	if err := db.SetAgentLimit(ctx, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg("agent-b", keyHash("code")); !errors.Is(err, ErrAgentLimit) {
+		t.Fatalf("limit 0: %v", err)
+	}
+	if err := db.SetAgentLimit(ctx, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := db.ConnectState(ctx); err != nil || !state.AgentUnlimited {
+		t.Fatalf("state %+v err %v", state, err)
+	}
+	if err := reg("agent-u", keyHash("code")); err != nil {
+		t.Fatalf("unlimited: %v", err)
+	}
+	if err := db.SetAgentLimit(ctx, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ForgetRegistration(ctx, "agent-u"); err != nil {
+		t.Fatal(err)
 	}
 	if err := db.ForgetRegistration(ctx, "agent-a"); err != nil {
 		t.Fatal(err)
@@ -177,7 +200,7 @@ func TestPostgresBackupKeepsRegistrations(t *testing.T) {
 	if err := db.RotateConnectCode(ctx, keyHash("code"), at); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SetAgentLimit(ctx, 5); err != nil {
+	if err := db.SetAgentLimit(ctx, 5, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ConnectFailure(ctx, at, "anonymous", "connect-code.refused"); err != nil {
@@ -235,6 +258,109 @@ func TestSnapshotChecksRegistrations(t *testing.T) {
 		}
 		if err == nil {
 			t.Fatalf("%s: accepted", name)
+		}
+	}
+}
+
+// An install from before the agent_unlimited column stored 0 for no limit. The upgrade reads
+// that 0 as unlimited once; a 0 written after the upgrade is zero.
+func TestStoredZeroAgentLimitBecomesUnlimitedOnce(t *testing.T) {
+	db := openKeyDB(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`ALTER TABLE connect_code DROP COLUMN agent_unlimited`,
+		`INSERT INTO connect_code (id, enabled, agent_limit) VALUES (1, true, 0)`,
+	} {
+		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	upgraded, err := Open(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	if state, err := upgraded.ConnectState(ctx); err != nil || !state.AgentUnlimited || state.AgentLimit != 0 {
+		t.Fatalf("after the upgrade %+v err %v", state, err)
+	}
+	if err := upgraded.SetAgentLimit(ctx, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if state, err := again.ConnectState(ctx); err != nil || state.AgentUnlimited || state.AgentLimit != 0 {
+		t.Fatalf("a second start loosened limit 0: %+v err %v", state, err)
+	}
+}
+
+// An upgrade with a stored limit other than 0 keeps that limit.
+func TestStoredAgentLimitStaysOnUpgrade(t *testing.T) {
+	db := openKeyDB(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`ALTER TABLE connect_code DROP COLUMN agent_unlimited`,
+		`INSERT INTO connect_code (id, enabled, agent_limit) VALUES (1, true, 4)`,
+	} {
+		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	upgraded, err := Open(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	if state, err := upgraded.ConnectState(ctx); err != nil || state.AgentUnlimited || state.AgentLimit != 4 {
+		t.Fatalf("after the upgrade %+v err %v", state, err)
+	}
+}
+
+// A backup file from before agentUnlimited stored 0 for no limit, and restores as unlimited.
+// A new backup keeps 0 and unlimited apart.
+func TestBackupKeepsZeroAndUnlimitedApart(t *testing.T) {
+	db := openKeyDB(t)
+	ctx := context.Background()
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	no, yes := false, true
+	for _, tc := range []struct {
+		name      string
+		row       ConnectCodeRow
+		unlimited bool
+	}{
+		{"old file with 0", ConnectCodeRow{Hash: keyHash("code"), Enabled: true, RotatedAt: at}, true},
+		{"old file with 3", ConnectCodeRow{Hash: keyHash("code"), Enabled: true, AgentLimit: 3, RotatedAt: at}, false},
+		{"new file with 0", ConnectCodeRow{Hash: keyHash("code"), Enabled: true, AgentUnlimited: &no, RotatedAt: at}, false},
+		{"new file unlimited", ConnectCodeRow{Hash: keyHash("code"), Enabled: true, AgentUnlimited: &yes, RotatedAt: at}, true},
+	} {
+		if err := reset(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		snap := emptySnapshot()
+		row := tc.row
+		snap.ConnectCode = &row
+		raw, err := Encode(snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Import(ctx, decoded); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		state, err := db.ConnectState(ctx)
+		if err != nil || state.AgentUnlimited != tc.unlimited || state.AgentLimit != tc.row.AgentLimit {
+			t.Fatalf("%s: state %+v err %v", tc.name, state, err)
+		}
+		exported, err := db.Export(ctx)
+		if err != nil || exported.ConnectCode == nil || exported.ConnectCode.unlimited() != tc.unlimited {
+			t.Fatalf("%s: export %+v err %v", tc.name, exported.ConnectCode, err)
 		}
 	}
 }

@@ -282,12 +282,13 @@ var commands = []cli.Command{
 		Run:        inboxQuotaGet,
 	},
 	{
-		Name:       "inbox quota set",
-		Summary:    "Set an inbox's storage quota in bytes, or 0 for none",
-		Usage:      []string{"inbai inbox quota set [--config path] [--json] <inbox-id> <limit-bytes>"},
-		Examples:   []string{"inbai inbox quota set alice@example.com 52428800"},
-		Positional: true,
-		Run:        inboxQuotaSet,
+		Name:        "inbox quota set",
+		Summary:     "Set an inbox's storage quota in bytes, or unlimited for none",
+		Usage:       []string{"inbai inbox quota set [--config path] [--json] <inbox-id> <limit-bytes|unlimited>"},
+		Description: "<limit-bytes> is 1 or more. unlimited removes the cap. 0 is refused, because the mail server cannot hold a cap of 0 bytes.",
+		Examples:    []string{"inbai inbox quota set alice@example.com 52428800", "inbai inbox quota set alice@example.com unlimited"},
+		Positional:  true,
+		Run:         inboxQuotaSet,
 	},
 	{
 		Name:        "message",
@@ -501,9 +502,9 @@ var commands = []cli.Command{
 	{
 		Name:        "connect-code limit",
 		Summary:     "Set how many agents may register",
-		Usage:       []string{"inbai connect-code limit [--config path] [--json] <n>"},
-		Description: "The default is 100. 0 is no limit. A limit below the number already registered stops new registrations and removes no agent.",
-		Examples:    []string{"inbai connect-code limit 25", "inbai connect-code limit 0"},
+		Usage:       []string{"inbai connect-code limit [--config path] [--json] <n|unlimited>"},
+		Description: "The default is 100. 0 lets no agent register, and unlimited is no limit. A limit below the number already registered stops new registrations and removes no agent.",
+		Examples:    []string{"inbai connect-code limit 25", "inbai connect-code limit unlimited"},
 		Positional:  true,
 		Run: func(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 			return connectCodeCmd("limit", args, stdout, stderr, getenv)

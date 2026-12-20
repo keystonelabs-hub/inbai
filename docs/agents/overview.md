@@ -116,7 +116,7 @@ A grant is one permission on one inbox. A grant for one inbox does not apply to 
 - `reply` answers a message in the inbox. The reply goes to that message's `Reply-To` address, or to its `From` when it has no `Reply-To`. Replying to any other address also needs `send`. `reply` does not include `read`.
 - `delete` removes a message.
 - `manage` sets the sender allowlist and the storage quota. An agent may set a quota from 1 byte up to the server's default for new inboxes, and may not clear it.
-  Only the operator sets a larger quota or none. When the server default is `0`, this limit does not apply.
+  Only the operator sets a larger quota or none. When the server default is `unlimited`, this limit does not apply.
 - `owner` lets you delete that inbox and share it. It allows nothing else by itself: reading, sending, and the rest each need their own grant.
 
 ### Inbox grants on `*`

@@ -8,11 +8,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
+	"github.com/keystonelabs-hub/inbai/internal/service"
 )
 
 func inboxQuotaGet(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -55,12 +55,13 @@ func inboxQuotaSet(args []string, stdout, stderr io.Writer, getenv func(string) 
 		return 2
 	}
 	if fs.NArg() != 2 {
-		writef(stderr, "usage: inbai inbox quota set [--config path] [--json] <inbox-id> <limit-bytes>\n")
+		writef(stderr, "usage: inbai inbox quota set [--config path] [--json] <inbox-id> <limit-bytes|unlimited>\n")
 		return 2
 	}
-	limitBytes, err := strconv.ParseInt(fs.Arg(1), 10, 64)
-	if err != nil || limitBytes < 0 {
-		writef(stderr, "inbox quota: limit-bytes must be zero or greater\n")
+	// 0 is passed on: the server refuses it and says why.
+	limit, err := service.ParseLimit(fs.Arg(1))
+	if err != nil {
+		writef(stderr, "inbox quota: <limit-bytes> is a whole number of bytes, or unlimited for no cap\n")
 		return 2
 	}
 	cfg, _, client, code := openAPI(configPath, stderr, getenv)
@@ -73,7 +74,7 @@ func inboxQuotaSet(args []string, stdout, stderr io.Writer, getenv func(string) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	q, err := client.setStorageQuota(ctx, inbox, limitBytes)
+	q, err := client.setStorageQuota(ctx, inbox, limit)
 	if err != nil {
 		writef(stderr, "inbox quota: %s\n", err)
 		return 1
@@ -99,8 +100,8 @@ func quotaInboxID(cfg config.File, arg string, stderr io.Writer) (string, int) {
 }
 
 func formatStorageQuota(q apiStorageQuota) string {
-	if q.LimitBytes == 0 {
+	if q.LimitBytes.IsUnlimited() {
 		return fmt.Sprintf("Storage quota: unlimited (%d bytes used)\n", q.UsedBytes)
 	}
-	return fmt.Sprintf("Storage quota: %d / %d bytes\n", q.UsedBytes, q.LimitBytes)
+	return fmt.Sprintf("Storage quota: %d / %d bytes\n", q.UsedBytes, q.LimitBytes.N())
 }

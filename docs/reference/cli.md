@@ -35,7 +35,7 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 | [`inbai inbox allowlist clear`](#inbai-inbox-allowlist-clear) | Remove an inbox's sender allowlist |
 | [`inbai inbox quota`](#inbai-inbox-quota) | Get or set an inbox's storage quota |
 | [`inbai inbox quota get`](#inbai-inbox-quota-get) | Print an inbox's storage quota and usage |
-| [`inbai inbox quota set`](#inbai-inbox-quota-set) | Set an inbox's storage quota in bytes, or 0 for none |
+| [`inbai inbox quota set`](#inbai-inbox-quota-set) | Set an inbox's storage quota in bytes, or unlimited for none |
 | [`inbai message`](#inbai-message) | Send and read mail as an inbox in the config file |
 | [`inbai message send`](#inbai-message-send) | Send a plain-text message |
 | [`inbai message list`](#inbai-message-list) | List or search an inbox's messages |
@@ -699,11 +699,13 @@ inbai inbox quota get alice@example.com
 
 ### inbai inbox quota set
 
-Set an inbox's storage quota in bytes, or 0 for none.
+Set an inbox's storage quota in bytes, or unlimited for none.
 
 ```text
-inbai inbox quota set [--config path] [--json] <inbox-id> <limit-bytes>
+inbai inbox quota set [--config path] [--json] <inbox-id> <limit-bytes|unlimited>
 ```
+
+&lt;limit-bytes&gt; is 1 or more. unlimited removes the cap. 0 is refused, because the mail server cannot hold a cap of 0 bytes.
 
 Flags:
 
@@ -720,6 +722,7 @@ Examples:
 
 ```sh
 inbai inbox quota set alice@example.com 52428800
+inbai inbox quota set alice@example.com unlimited
 ```
 
 ### inbai message
@@ -1302,10 +1305,10 @@ inbai connect-code on
 Set how many agents may register.
 
 ```text
-inbai connect-code limit [--config path] [--json] <n>
+inbai connect-code limit [--config path] [--json] <n|unlimited>
 ```
 
-The default is 100. 0 is no limit. A limit below the number already registered stops new registrations and removes no agent.
+The default is 100. 0 lets no agent register, and unlimited is no limit. A limit below the number already registered stops new registrations and removes no agent.
 
 Flags:
 
@@ -1322,7 +1325,7 @@ Examples:
 
 ```sh
 inbai connect-code limit 25
-inbai connect-code limit 0
+inbai connect-code limit unlimited
 ```
 
 ### inbai connection
@@ -1714,8 +1717,8 @@ Environment:
 | `INBAI_QUOTA_DOMAIN_DAILY` | Limits and quotas: daily sends per sender domain, 0 stops sends, or unlimited | 5000 |
 | `INBAI_QUOTA_WORKSPACE_DAILY` | Limits and quotas: daily sends per workspace, 0 stops sends, or unlimited | 20000 |
 | `INBAI_RATE_RECIPIENT_PER_MINUTE` | Limits and quotas: sends a minute per recipient domain, 0 stops sends, or unlimited | 60 |
-| `INBAI_STORAGE_QUOTA_BYTES` | Limits and quotas: bytes of storage per new inbox, 0 sets no cap | 104857600 |
-| `INBAI_AGENT_INBOX_LIMIT` | Limits and quotas: inboxes one agent may own, 0 lets agents create none; a registered agent keeps its limit | 10 |
+| `INBAI_STORAGE_QUOTA_BYTES` | Limits and quotas: bytes of storage per new inbox from 1, or unlimited; 0 stops inbaid at start | 104857600 |
+| `INBAI_AGENT_INBOX_LIMIT` | Limits and quotas: inboxes one agent may own, 0 lets agents create none, or unlimited; a registered agent keeps its limit | 10 |
 | `INBAI_OWNER_SENDS` | Limits and quotas: false gives new owners no send or reply | true |
 | `INBAI_OAUTH_REDIRECT_HOSTS` | Sign-in: hosts, comma-separated, a sign-in may return to | any host |
 | `INBAI_WEBHOOK_WORKERS` | Webhooks: concurrent posts, 1 to 256 | 16 |

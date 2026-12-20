@@ -671,10 +671,10 @@ func (s *Server) getQuota(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putQuota(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		LimitBytes *int64 `json:"limitBytes"`
+		LimitBytes *service.Limit `json:"limitBytes"`
 	}
 	if err := readJSON(r, &body); err != nil {
-		writeBodyError(w, err)
+		writeLimitBodyError(w, err)
 		return
 	}
 	if body.LimitBytes == nil {
@@ -1094,6 +1094,16 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+// writeLimitBodyError is writeBodyError for a body with a service.Limit, whose own error says
+// what a limit may be.
+func writeLimitBodyError(w http.ResponseWriter, err error) {
+	if errors.Is(err, service.ErrInvalid) {
+		writeServiceError(w, err)
+		return
+	}
+	writeBodyError(w, err)
 }
 
 // serviceProblems maps the service sentinels, and the mail backend sentinels a

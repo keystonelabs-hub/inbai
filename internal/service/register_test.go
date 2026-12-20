@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"strings"
 	"sync"
@@ -320,17 +321,19 @@ func TestRotationRefusesTheOldCodeAndKeepsOldAgents(t *testing.T) {
 	}
 }
 
-func TestAgentLimitAndZeroAsNoLimit(t *testing.T) {
+func TestAgentLimitZeroAndUnlimited(t *testing.T) {
 	env := openRegisterEnv(t)
 	ctx := context.Background()
 	code := env.rotate(t)
-	if state := env.state(t); state.AgentLimit != DefaultAgentLimit || DefaultAgentLimit != 100 {
-		t.Fatalf("default limit %d", state.AgentLimit)
+	if state := env.state(t); state.AgentLimit != LimitOf(DefaultAgentLimit) || DefaultAgentLimit != 100 {
+		t.Fatalf("default limit %v", state.AgentLimit)
 	}
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, -1); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("negative limit: %v", err)
+	for _, limit := range []Limit{LimitOf(-1), LimitOf(math.MaxInt32 + 1)} {
+		if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, limit); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("limit %v: %v", limit, err)
+		}
 	}
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, 2); err != nil {
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, LimitOf(2)); err != nil {
 		t.Fatal(err)
 	}
 	env.register(t, code, "")
@@ -343,17 +346,45 @@ func TestAgentLimitAndZeroAsNoLimit(t *testing.T) {
 	if _, err := env.svc.Register(ctx, env.dir, otherCode(code), ""); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("wrong code at the limit: %v", err)
 	}
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, 0); err != nil {
+	// Unlimited lets any number register.
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, Unlimited); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
 		env.register(t, code, "")
 	}
-	if state := env.state(t); state.Agents != 5 || state.AgentLimit != 0 {
+	if state := env.state(t); state.Agents != 5 || !state.AgentLimit.IsUnlimited() {
 		t.Fatalf("state %+v", state)
 	}
-	if rows := env.audits(t, "connect-code.limit"); len(rows) != 2 || rows[0].Target != "2" || rows[1].Target != "0" {
+	// 0 lets no agent register, also when none is registered yet.
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, LimitOf(0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.Register(ctx, env.dir, code, ""); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("limit 0: %v", err)
+	}
+	if state := env.state(t); state.Agents != 5 || state.AgentLimit != LimitOf(0) {
+		t.Fatalf("state %+v", state)
+	}
+	rows := env.audits(t, "connect-code.limit")
+	if len(rows) != 3 || rows[0].Target != "2" || rows[1].Target != "unlimited" || rows[2].Target != "0" {
 		t.Fatalf("limit audit %+v", rows)
+	}
+}
+
+// Limit 0 refuses the first agent on a fresh code.
+func TestAgentLimitZeroRefusesTheFirstAgent(t *testing.T) {
+	env := openRegisterEnv(t)
+	ctx := context.Background()
+	code := env.rotate(t)
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, LimitOf(0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.Register(ctx, env.dir, code, ""); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("first agent at limit 0: %v", err)
+	}
+	if state := env.state(t); state.Agents != 0 {
+		t.Fatalf("state %+v", state)
 	}
 }
 
@@ -361,7 +392,7 @@ func TestConcurrentRegistrationsStayWithinTheLimit(t *testing.T) {
 	env := openRegisterEnv(t)
 	ctx := context.Background()
 	code := env.rotate(t)
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, 3); err != nil {
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, LimitOf(3)); err != nil {
 		t.Fatal(err)
 	}
 	env.register(t, code, "")
@@ -461,7 +492,7 @@ func TestOnlyTheOperatorManagesTheConnectCode(t *testing.T) {
 	if _, err := svc.SetConnectCodeEnabled(ctx, ada, dir, true); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("on: %v", err)
 	}
-	if _, err := svc.SetAgentLimit(ctx, ada, dir, 0); !errors.Is(err, ErrForbidden) {
+	if _, err := svc.SetAgentLimit(ctx, ada, dir, Unlimited); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("limit: %v", err)
 	}
 	if _, _, err := svc.ListAgents(ctx, ada, mailbackend.Page{}); !errors.Is(err, ErrForbidden) {
