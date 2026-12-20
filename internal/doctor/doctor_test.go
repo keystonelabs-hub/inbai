@@ -286,3 +286,52 @@ func TestIPv4Addresses(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalRecordThatIsNotPublishedNeverFails(t *testing.T) {
+	probe := healthyProbe()
+	lines := Run(context.Background(), []Record{
+		{Name: "example.com", Type: "MX", Value: "10 mail.example.com"},
+		{Name: "_smtp._tls.example.com", Type: "TXT", Value: "v=TLSRPTv1; rua=mailto:a@example.com", Optional: true},
+	}, "mail.example.com", "", probe)
+	var found *Line
+	for i := range lines {
+		if strings.Contains(lines[i].Text, "_smtp._tls") {
+			found = &lines[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("no line for the optional record:\n%s", join(lines))
+	}
+	if !found.OK || !found.Optional || !strings.Contains(found.Text, "optional, not published") || strings.Contains(found.Text, "fix:") {
+		t.Fatalf("line %+v", *found)
+	}
+	if !Healthy(lines) {
+		t.Fatalf("an optional record made the host unhealthy:\n%s", join(lines))
+	}
+}
+
+func TestOptionalRecordThatDiffersIsANote(t *testing.T) {
+	probe := healthyProbe()
+	probe.txt["_smtp._tls.example.com"] = []string{"v=TLSRPTv1; rua=mailto:other@example.com"}
+	lines := Run(context.Background(), []Record{
+		{Name: "_smtp._tls.example.com", Type: "TXT", Value: "v=TLSRPTv1; rua=mailto:a@example.com", Optional: true},
+	}, "mail.example.com", "", probe)
+	text := join(lines)
+	if !strings.Contains(text, `DNS _smtp._tls.example.com TXT: optional, the published record does not match "v=TLSRPTv1; rua=mailto:a@example.com"`) {
+		t.Fatalf("lines:\n%s", text)
+	}
+	if strings.Contains(text, "fix: the published") || !Healthy(lines) {
+		t.Fatalf("lines:\n%s", text)
+	}
+}
+
+func TestOptionalRecordThatIsPublishedIsOK(t *testing.T) {
+	probe := healthyProbe()
+	probe.txt["_smtp._tls.example.com"] = []string{"v=TLSRPTv1; rua=mailto:a@example.com"}
+	lines := Run(context.Background(), []Record{
+		{Name: "_smtp._tls.example.com", Type: "TXT", Value: "v=TLSRPTv1; rua=mailto:a@example.com", Optional: true},
+	}, "mail.example.com", "", probe)
+	if !strings.Contains(join(lines), "DNS _smtp._tls.example.com TXT: ok") || !Healthy(lines) {
+		t.Fatalf("lines:\n%s", join(lines))
+	}
+}

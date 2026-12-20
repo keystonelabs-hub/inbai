@@ -301,7 +301,7 @@ Expected, when everything is right. The IP addresses and the number of `DNS` lin
 ```text
 DNS agents.example.com MX: ok
 DNS agents.example.com TXT: ok
-(more DNS lines, one for each MX and TXT record)
+(more DNS lines: one for each required record, and one for each optional record)
 PTR <server IPv4 address>: ok
 Blocklist <server IPv4 address> zen.spamhaus.org: ok
 Blocklist <server IPv4 address> bl.spamcop.net: ok
@@ -313,13 +313,15 @@ Registration: on. Anyone with the connect code can register an agent (0 of 100 r
 
 The `Registration` line says whether agents can register with the connect code. It is not a check: it is neither `ok` nor `fix:`, and it changes neither the exit code nor what `--wait` waits for. When `doctor` cannot ask `inbaid`, it says `Registration: not checked` and why.
 
+A `DNS` line for an optional record, such as `_smtp._tls`, says `optional, not published` when you did not publish it. It never fails. `doctor` leaves out the records that inbAI does not need, such as `_mta-sts`.
+
 The command exits 0 when no check line is a `fix`. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. A check line that fails has `fix:` and then says what to change. [Troubleshooting](troubleshooting.md#inbai-doctor) explains each kind of line.
 
 DNS and reverse DNS changes can take a while to spread, so `--wait 30m` keeps checking:
 
 - It prints every line once, then checks again every 20 seconds and prints only the lines that changed, for example a `fix:` line that turns `ok`.
 - When no check line is a `fix` it prints one summary line and exits 0.
-- If 30 minutes pass first, it prints the lines that are still open and exits 1.
+- If 30 minutes pass first, it prints the lines that are still open and exits 1. The last check may start after the 30 minutes, so the command can end up to 30 seconds late.
 - Press Ctrl-C to stop earlier.
 
 `doctor` runs on the machine where you start it, so run it on the server. Its port 25 check does not prove that the internet can reach the port. Use the `nc` test from step 4 for that.

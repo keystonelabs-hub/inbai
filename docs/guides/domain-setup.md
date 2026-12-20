@@ -111,7 +111,11 @@ When the server does not have the domain, `inbai domain add` creates it in Stalw
 
 It then asks the running `inbaid` to put the domain on its list. It exits 1 when `inbaid` does not answer, after it printed the records. How agents get to use the domain is in [More mail domains](public-host.md#more-mail-domains).
 
-The check covers MX and TXT records, which is where SPF, DKIM, and DMARC are published. Reverse DNS, port 25, TLS, and blocklists are checked by [`inbai doctor`](troubleshooting.md#inbai-doctor). `inbai doctor` only reads. For a domain Stalwart does not have, it reports `domain is not configured in Stalwart` with the fix `inbai domain add --domain <name>` and exits 1.
+The check covers MX and TXT records, which is where SPF, DKIM, and DMARC are published.
+
+`inbai doctor` fails on a required record that is missing. It shows an optional record without failing, and leaves out the ones inbAI does not need.
+
+Reverse DNS, port 25, TLS, and blocklists are checked by [`inbai doctor`](troubleshooting.md#inbai-doctor). `inbai doctor` only reads. For a domain Stalwart does not have, it reports `domain is not configured in Stalwart` with the fix `inbai domain add --domain <name>` and exits 1.
 
 ## Deliverability
 

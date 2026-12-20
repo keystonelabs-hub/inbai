@@ -10,7 +10,7 @@ Status: current — `inbai doctor` reports DNS, reverse DNS, port 25, TLS, block
 inbai doctor
 ```
 
-Each check line is `ok` or `fix`, apart from one `Blocklist` case. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. The command exits 0 when no check line is a `fix`.
+Each check line is `ok` or `fix`, apart from one `Blocklist` case and the `optional` DNS lines. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. The command exits 0 when no check line is a `fix`.
 
 The last line, `Registration`, is not a check: it is neither `ok` nor `fix`, and it does not change the exit code.
 
@@ -20,7 +20,7 @@ After you publish DNS records, run `inbai doctor --wait 30m` to keep checking un
 | --- | --- |
 | `Domain` | Run `inbai domain add --domain <domain>`. Stalwart does not have the domain configured. |
 | `Address` | Publish an `A` or `AAAA` record for the mail host. `the lookup failed` means the DNS query itself failed, not that the record is missing. |
-| `DNS` | Publish the quoted MX or TXT record. TXT is where SPF, DKIM, and DMARC live. `inbai domain add --domain <domain>` prints the `Host` and `Value` to type into your DNS provider's panel. |
+| `DNS` | Publish the quoted MX or TXT record. TXT is where SPF, DKIM, and DMARC live. An `optional` DNS line is a note, not a fix. `inbai domain add --domain <domain>` prints the `Host` and `Value` to type into your DNS provider's panel. |
 | `PTR` | Ask the host's IP provider to set reverse DNS to the mail hostname. |
 | `Port 25` | Allow inbound TCP 25 from the internet to the mail host. |
 | `API address` | Shown when `config.json` has an `https` `publicUrl`. Publish an `A` record for the API host name with the server's public IPv4 address. Remote MCP clients need IPv4. |

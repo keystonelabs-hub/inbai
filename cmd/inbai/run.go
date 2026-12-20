@@ -414,10 +414,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	registerURL := strings.TrimRight(registerBase, "/") + "/v1/register"
 	// Only a public Docker install runs the service, and --no-service turns that off.
 	installing := usedDockerMode && apiHost != ""
-	mailHost := cfg.Hostname
-	if mailHost == "" {
-		mailHost = "mail." + strings.ToLower(strings.TrimSuffix(cfg.Domain, "."))
-	}
+	mailHost := mailHostName(cfg)
 	// The service step and the read of the mail records come before the connect code. sudo
 	// may prompt and the health wait may take 30 seconds, and a Ctrl-C there must not leave
 	// a code that nobody saw. Init makes the code last, then holds Ctrl-C and SIGTERM until

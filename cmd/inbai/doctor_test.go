@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/keystonelabs-hub/inbai/internal/doctor"
 )
 
 func TestDoctorRequiresConfig(t *testing.T) {
@@ -473,5 +475,153 @@ func TestDoctorSaysNothingAboutInboxNamesWithoutAPlus(t *testing.T) {
 	code, out := runDoctorJSON(t, srv)
 	if code != 0 || strings.Contains(out, "Inbox names") || !strings.Contains(out, `"healthy":true`) {
 		t.Fatalf("exit %d\n%s", code, out)
+	}
+}
+
+// zoneProbe publishes the DNS records in its maps. Everything else passes, so only the DNS rows
+// decide a doctor run.
+type zoneProbe struct {
+	refusedProbe
+	mx  map[string][]*net.MX
+	txt map[string][]string
+}
+
+func (p zoneProbe) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
+	if hosts, ok := p.mx[name]; ok {
+		return hosts, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+func (p zoneProbe) LookupTXT(_ context.Context, name string) ([]string, error) {
+	if values, ok := p.txt[name]; ok {
+		return values, nil
+	}
+	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+func (zoneProbe) Dial(context.Context, string) error { return nil }
+
+// The six required rows, then the three that are optional or not needed.
+const doctorZone = `example.com. MX 10 mail.example.com.
+example.com. TXT "v=spf1 mx -all"
+mail.example.com. TXT "v=spf1 a -all"
+rsa._domainkey.example.com. TXT "v=DKIM1; k=rsa; p=abc"
+ed._domainkey.example.com. TXT "v=DKIM1; k=ed25519; p=abc"
+_dmarc.example.com. TXT "v=DMARC1; p=reject"
+_mta-sts.example.com. TXT "v=STSv1; id=1"
+_smtp._tls.example.com. TXT "v=TLSRPTv1; rua=mailto:a@example.com"
+_ua-auto-config.example.com. TXT "v=UAAC1; a=b"
+`
+
+// requiredZone is the DNS the six required rows publish.
+func requiredZone() zoneProbe {
+	return zoneProbe{
+		mx: map[string][]*net.MX{"example.com": {{Host: "mail.example.com.", Pref: 10}}},
+		txt: map[string][]string{
+			"example.com":                {"v=spf1 mx -all"},
+			"mail.example.com":           {"v=spf1 a -all"},
+			"rsa._domainkey.example.com": {"v=DKIM1; k=rsa; p=abc"},
+			"ed._domainkey.example.com":  {"v=DKIM1; k=ed25519; p=abc"},
+			"_dmarc.example.com":         {"v=DMARC1; p=reject"},
+		},
+	}
+}
+
+// doctorWithZone runs inbai doctor --json against a Stalwart that serves zone.
+func doctorWithZone(t *testing.T, zone, hostname string, probe doctor.Probe) (int, string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := methodName(t, r.Body)
+		switch name {
+		case "x:Domain/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{}})
+		case "x:Domain/get":
+			writeInit(w, name, "g", map[string]any{"list": []any{
+				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},
+			}})
+		}
+	}))
+	defer srv.Close()
+	host := ""
+	if hostname != "" {
+		host = `"hostname":"` + hostname + `",`
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := []byte(`{"domain":"example.com",` + host + `"stalwartUrl":"` + srv.URL + `","apiKey":"k"}` + "\n")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := doctorProbe
+	doctorProbe = probe
+	t.Cleanup(func() { doctorProbe = previous })
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"doctor", "--json", "--config", path}, &stdout, &stderr, noEnv)
+	return code, stdout.String()
+}
+
+func TestDoctorChecksOnlyTheRequiredRows(t *testing.T) {
+	for _, hostname := range []string{"mail.example.com", ""} {
+		code, out := doctorWithZone(t, doctorZone, hostname, requiredZone())
+		var printed struct {
+			Healthy bool `json:"healthy"`
+			Checks  []struct {
+				OK       bool   `json:"ok"`
+				Optional bool   `json:"optional"`
+				Text     string `json:"text"`
+			} `json:"checks"`
+		}
+		if err := json.Unmarshal([]byte(out), &printed); err != nil {
+			t.Fatalf("json %s", out)
+		}
+		if code != 0 || !printed.Healthy {
+			t.Fatalf("hostname %q: exit %d\n%s", hostname, code, out)
+		}
+		if strings.Contains(out, "_mta-sts") || strings.Contains(out, "_ua-auto-config") {
+			t.Fatalf("a not-needed row got a line:\n%s", out)
+		}
+		optional := 0
+		for _, check := range printed.Checks {
+			if check.Optional {
+				optional++
+				if !check.OK || !strings.Contains(check.Text, "_smtp._tls.example.com TXT: optional, not published") || strings.Contains(check.Text, "fix:") {
+					t.Fatalf("optional check %+v", check)
+				}
+			}
+		}
+		if optional != 1 {
+			t.Fatalf("%d optional lines:\n%s", optional, out)
+		}
+	}
+}
+
+func TestDoctorStillFailsWhenARequiredRowIsMissing(t *testing.T) {
+	cases := []struct {
+		name string
+		drop string
+		mx   bool
+	}{
+		{"MX", "example.com", true},
+		{"SPF of the domain", "example.com", false},
+		{"SPF of the mail host", "mail.example.com", false},
+		{"DKIM rsa", "rsa._domainkey.example.com", false},
+		{"DKIM ed25519", "ed._domainkey.example.com", false},
+		{"DMARC", "_dmarc.example.com", false},
+	}
+	for _, hostname := range []string{"mail.example.com", ""} {
+		for _, tc := range cases {
+			probe := requiredZone()
+			if tc.mx {
+				delete(probe.mx, tc.drop)
+			} else {
+				delete(probe.txt, tc.drop)
+			}
+			code, out := doctorWithZone(t, doctorZone, hostname, probe)
+			if code != 1 || !strings.Contains(out, `"healthy":false`) || !strings.Contains(out, "fix: publish") {
+				t.Errorf("%s, hostname %q: exit %d\n%s", tc.name, hostname, code, out)
+			}
+		}
 	}
 }

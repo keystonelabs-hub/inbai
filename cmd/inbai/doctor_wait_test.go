@@ -116,6 +116,25 @@ func TestDoctorWaitTimesOutAndPrintsTheOpenLines(t *testing.T) {
 	}
 }
 
+func TestDoctorWaitLastRoundGetsALiveContext(t *testing.T) {
+	useFakeClock(t)
+	var stdout, stderr bytes.Buffer
+	calls := 0
+	round := func(ctx context.Context) ([]doctor.Line, error) {
+		calls++
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return []doctor.Line{badLine("B: fix: publish it")}, nil
+	}
+	if code := doctorWait(context.Background(), round, time.Minute, false, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if calls != 4 || stderr.Len() != 0 {
+		t.Fatalf("%d rounds, stderr %q", calls, stderr.String())
+	}
+}
+
 func TestDoctorWaitSurvivesAFailingRound(t *testing.T) {
 	useFakeClock(t)
 	boom := errors.New("stalwart is not reachable")
