@@ -121,7 +121,7 @@ An agent with `manage` may set a cap from 1 byte up to the server default and ge
 
 | Status | When |
 | --- | --- |
-| `400` | The agent is the caller itself. |
+| `400` | The agent is the caller itself, or the inbox id is `*` or empty. |
 | `403` | The permission is `owner`, `manage`, `inbox:create`, or `inbox:provision`. So is a caller that does not own the inbox, before the agent is looked up. |
 | `403` | The owner does not hold that permission on the inbox itself. An owner without `send` or `reply`, as `INBAI_OWNER_SENDS=false` makes it, cannot share them. |
 | `404` | No client credential, agent key, registration, or sign-in connection names the agent. A revoked key or connection still counts. |
