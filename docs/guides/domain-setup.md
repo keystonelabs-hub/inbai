@@ -34,35 +34,34 @@ With `--json`, each item of `checks` (`domain add`) and of `mailDnsRecords` (`in
 `inbai domain add` reads the zone file Stalwart computed for the domain and checks each MX and TXT record in public DNS. Add the records at your DNS provider, then run the command again.
 
 ```sh
-inbai domain add --domain example.org
+inbai domain add
 ```
 
-Expected, on a domain whose records are not published yet:
+Expected, for the domain `example.com` with the mail host `mail.example.com`, before the records are published:
 
 ```text
-DNS records for example.org
-Add them in the DNS zone example.org. Host is the name without the zone, and @ is the zone itself.
+DNS records for example.com
+Add them in the DNS zone example.com. Host is the name without the zone, and @ is the zone itself.
 
 Required
   TYPE  HOST                            PRIORITY  STATUS         VALUE
   MX    @                               10        not published  mail.example.com.
   TXT   @                                         not published  v=spf1 mx -all
+  TXT   mail                                      not published  v=spf1 a -all
   TXT   v1-ed25519-20261216._domainkey            not published  v=DKIM1; k=ed25519; h=sha256; p=MCow...
   TXT   v1-rsa-20261216._domainkey                not published  v=DKIM1; k=rsa; h=sha256; p=MIIB...IDAQAB
-  TXT   _dmarc                                    not published  v=DMARC1; p=reject; rua=mailto:postmaster@example.org
+  TXT   _dmarc                                    not published  v=DMARC1; p=reject; rua=mailto:postmaster@example.com
 
 Optional
-  TXT   _smtp._tls                                not published  v=TLSRPTv1; rua=mailto:postmaster@example.org
+  TXT   _smtp._tls                                not published  v=TLSRPTv1; rua=mailto:postmaster@example.com
 
 Type each value as one line, without quotes. Some panels keep MX in a separate mail section.
-Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain example.org --format zone prints every record as a zone file.
+Not needed on this host: 12 records for mail clients and MTA-STS. inbai domain add --domain example.com --format zone prints every record as a zone file.
 
-5 required records are not published yet. Add them, wait 10 to 30 minutes, then run this command again. inbai doctor --domain example.org runs the full check.
-
-example.org is operator-only: only the operator creates inboxes in it
+6 required records are not published yet. Add them, wait 10 to 30 minutes, then run this command again. inbai doctor --domain example.com runs the full check.
 ```
 
-The real DKIM values are about 400 characters long. Type each one whole, as one value, even where the terminal wraps it.
+The DKIM values are shortened here. The real RSA value is about 400 characters long. Type each value whole, as one value, even where the terminal wraps it.
 
 ### Host and the DNS zone
 
