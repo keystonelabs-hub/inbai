@@ -23,6 +23,7 @@ import (
 
 // ownMail is fakeMail with accounts: CreateInbox makes prefix+local and refuses a repeat,
 // and DeleteInbox removes it. entered and gate, when set, hold each create in CreateInbox.
+// onCreate, when set, runs after each account is made.
 type ownMail struct {
 	*fakeMail
 	mu       sync.Mutex
@@ -32,6 +33,7 @@ type ownMail struct {
 	dropped  []string
 	entered  chan struct{}
 	gate     chan struct{}
+	onCreate func()
 }
 
 func (m *ownMail) CreateInbox(_ context.Context, spec mailbackend.InboxSpec) (string, error) {
@@ -49,6 +51,9 @@ func (m *ownMail) CreateInbox(_ context.Context, spec mailbackend.InboxSpec) (st
 		return "", mailbackend.ErrExists
 	}
 	m.accounts[id] = spec.Local
+	if m.onCreate != nil {
+		m.onCreate()
+	}
 	return id, nil
 }
 
