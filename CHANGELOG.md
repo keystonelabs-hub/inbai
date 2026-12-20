@@ -4,7 +4,13 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
-## Unreleased
+## v0.1.0-beta.2 (2026-12-20)
+
+Beta release. Changes since `v0.1.0-beta.1`.
+
+### Changed
+
+- The notes of a GitHub Release are now the version's section of `CHANGELOG.md`. A maintainer starts a release from the Release workflow on `main`, and a dry run rehearses it without publishing anything. See [Tag and publish](docs/contributing/releasing.md#tag-and-publish).
 
 ### Fixed
 
