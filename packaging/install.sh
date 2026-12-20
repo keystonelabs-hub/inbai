@@ -30,8 +30,9 @@ Installs inbai and inbaid from the project's GitHub Releases.
                      (default: /usr/local/bin; or set INBAI_PREFIX).
   --docker           On Linux, install Docker Engine with Docker's official
                      convenience script if Docker is missing.
-  --dry-run          Print every action without downloading, writing, or
-                     running anything privileged.
+  --dry-run          Print every action without downloading the release,
+                     writing, or running anything privileged. It looks up
+                     the newest version unless --version is given.
   -h, --help         Show this help.
 USAGE
 }
@@ -43,6 +44,22 @@ check_version() {
   case "$VERSION" in
     *[!0-9A-Za-z.+-]*) fail "invalid version: $VERSION" ;;
   esac
+}
+
+# latest_version prints the newest release tag, without a leading v, from the
+# releases list at API_URL. It writes no file. It prints nothing and returns
+# non-zero when the lookup fails. The releases list includes prereleases, which
+# the /releases/latest endpoint skips.
+latest_version() {
+  case "$API_URL" in
+    https://*) api_proto='=https' ;;
+    file://*) api_proto='=file' ;;
+    *) printf 'install.sh: error: %s\n' "INBAI_API_URL must start with https:// (or file:// for tests)" >&2
+       return 1 ;;
+  esac
+  curl --fail --location --proto "$api_proto" --tlsv1.2 --silent --show-error "$API_URL" |
+    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' |
+    head -n 1
 }
 
 cleanup() {
@@ -118,28 +135,28 @@ main() {
   }
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    say "dry run: nothing is downloaded, written, or run"
+    say "dry run: the release is not downloaded, and nothing is written or run"
   fi
   say "platform: ${OS}/${ARCH}"
 
-  # Resolve the version. The releases list includes prereleases, which the
-  # /releases/latest endpoint skips.
+  # Resolve the version.
   if [ -z "$VERSION" ]; then
     if [ "$DRY_RUN" -eq 1 ]; then
-      say "would look up the newest release at ${API_URL}"
-      VERSION="<latest>"
+      # A dry run looks the version up when it can and falls back to a
+      # placeholder when it cannot. The lookup writes nothing.
+      if command -v curl >/dev/null 2>&1; then
+        VERSION="$(latest_version 2>/dev/null)" || VERSION=""
+      fi
+      if [ -n "$VERSION" ]; then
+        check_version
+        say "newest release: ${VERSION}"
+      else
+        say "could not look up the newest release; the real run needs network access or --version"
+        VERSION="<latest>"
+      fi
     else
       command -v curl >/dev/null 2>&1 || fail "curl is required"
-      TMP="$(mktemp -d)"
-      case "$API_URL" in
-        https://*) api_proto='=https' ;;
-        file://*) api_proto='=file' ;;
-        *) fail "INBAI_API_URL must start with https:// (or file:// for tests)" ;;
-      esac
-      curl --fail --location --proto "$api_proto" --tlsv1.2 --silent --show-error \
-        --output "$TMP/releases.json" "$API_URL"
-      VERSION="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' \
-        "$TMP/releases.json" | head -n 1)"
+      VERSION="$(latest_version)" || VERSION=""
       [ -n "$VERSION" ] || fail "could not determine the newest release; pass --version"
       check_version
     fi
