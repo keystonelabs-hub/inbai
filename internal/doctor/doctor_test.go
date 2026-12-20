@@ -16,13 +16,14 @@ func TestRunReportsAReachableHost(t *testing.T) {
 		{Name: "example.com", Type: "TXT", Value: "v=spf1 mx -all"},
 		{Name: "selector._domainkey.example.com", Type: "TXT", Value: "v=DKIM1; k=ed25519; p=abc"},
 		{Name: "_dmarc.example.com", Type: "TXT", Value: "v=DMARC1; p=reject"},
-	}, "mail.example.com", "", healthyProbe())
+	}, "mail.example.com", "", own, healthyProbe())
 	text := join(lines)
 	for _, want := range []string{
 		"DNS example.com MX: ok",
 		"DNS example.com TXT: ok",
 		"DNS selector._domainkey.example.com TXT: ok",
 		"DNS _dmarc.example.com TXT: ok",
+		"Address mail.example.com: ok",
 		"PTR 203.0.113.10: ok",
 		"Port 25 mail.example.com: ok",
 		"TLS mail.example.com:443: ok",
@@ -49,7 +50,7 @@ func TestRunTellsTheOperatorWhatToFix(t *testing.T) {
 	lines := Run(context.Background(), []Record{
 		{Name: "example.com", Type: "MX", Value: "10 mail.example.com"},
 		{Name: "example.com", Type: "TXT", Value: "v=spf1 mx -all"},
-	}, "mail.example.com", "", probe)
+	}, "mail.example.com", "", own, probe)
 	text := join(lines)
 	for _, want := range []string{
 		`DNS example.com TXT: fix: publish "v=spf1 mx -all"`,
@@ -83,6 +84,9 @@ const (
 	errDial errString = "connection refused"
 	errTLS  errString = "certificate signed by unknown authority"
 )
+
+// own is this server's address in healthyProbe.
+var own = Server{IPs: []net.IP{net.ParseIP("203.0.113.10")}}
 
 func healthyProbe() *fakeProbe {
 	return &fakeProbe{
@@ -158,7 +162,7 @@ func TestIPv6AddressIsNotCheckedAndDoesNotFail(t *testing.T) {
 	probe := healthyProbe()
 	probe.ip["mail.example.com"] = append(probe.ip["mail.example.com"], net.ParseIP("2001:db8::10"))
 	probe.ptr["2001:db8::10"] = []string{"mail.example.com."}
-	lines := Run(context.Background(), []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}, "", "", probe)
+	lines := Run(context.Background(), []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}, "", "", own, probe)
 	text := join(lines)
 	if !strings.Contains(text, "Blocklist 2001:db8::10: not checked") {
 		t.Fatalf("missing IPv6 line in\n%s", text)
@@ -175,7 +179,7 @@ func TestRunChecksThePublicURLInsteadOfTheMailHostOn443(t *testing.T) {
 	probe.tlsErr = map[string]error{"mail.example.com:443": errTLS}
 	probe.ip["api.example.com"] = []net.IP{net.ParseIP("203.0.113.10")}
 
-	lines := Run(context.Background(), records, "", "https://api.example.com", probe)
+	lines := Run(context.Background(), records, "", "https://api.example.com", own, probe)
 	text := join(lines)
 	for _, want := range []string{"Port 25 mail.example.com: ok", "API address api.example.com: ok", "TLS api.example.com:443: ok"} {
 		if !strings.Contains(text, want) {
@@ -225,7 +229,7 @@ func TestRunTellsTheOperatorHowToFixThePublicURL(t *testing.T) {
 				probe.ip["api.example.com"] = tc.ips
 			}
 			probe.tlsErr = map[string]error{tc.tlsAddr: errTLS}
-			lines := Run(context.Background(), records, "", tc.url, probe)
+			lines := Run(context.Background(), records, "", tc.url, own, probe)
 			text := join(lines)
 			for _, want := range tc.want {
 				if !strings.Contains(text, want) {
@@ -242,7 +246,7 @@ func TestRunTellsTheOperatorHowToFixThePublicURL(t *testing.T) {
 func TestRunKeepsTheMailHostTLSCheckWithoutAnHTTPSPublicURL(t *testing.T) {
 	records := []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}
 	for _, publicURL := range []string{"", "http://127.0.0.1:8787"} {
-		lines := Run(context.Background(), records, "", publicURL, healthyProbe())
+		lines := Run(context.Background(), records, "", publicURL, own, healthyProbe())
 		text := join(lines)
 		if !strings.Contains(text, "TLS mail.example.com:443: ok") || strings.Contains(text, "API address") {
 			t.Fatalf("%q:\n%s", publicURL, text)
@@ -292,7 +296,7 @@ func TestOptionalRecordThatIsNotPublishedNeverFails(t *testing.T) {
 	lines := Run(context.Background(), []Record{
 		{Name: "example.com", Type: "MX", Value: "10 mail.example.com"},
 		{Name: "_smtp._tls.example.com", Type: "TXT", Value: "v=TLSRPTv1; rua=mailto:a@example.com", Optional: true},
-	}, "mail.example.com", "", probe)
+	}, "mail.example.com", "", own, probe)
 	var found *Line
 	for i := range lines {
 		if strings.Contains(lines[i].Text, "_smtp._tls") {
@@ -315,7 +319,7 @@ func TestOptionalRecordThatDiffersIsANote(t *testing.T) {
 	probe.txt["_smtp._tls.example.com"] = []string{"v=TLSRPTv1; rua=mailto:other@example.com"}
 	lines := Run(context.Background(), []Record{
 		{Name: "_smtp._tls.example.com", Type: "TXT", Value: "v=TLSRPTv1; rua=mailto:a@example.com", Optional: true},
-	}, "mail.example.com", "", probe)
+	}, "mail.example.com", "", own, probe)
 	text := join(lines)
 	if !strings.Contains(text, `DNS _smtp._tls.example.com TXT: optional, the published record does not match "v=TLSRPTv1; rua=mailto:a@example.com"`) {
 		t.Fatalf("lines:\n%s", text)
@@ -330,8 +334,116 @@ func TestOptionalRecordThatIsPublishedIsOK(t *testing.T) {
 	probe.txt["_smtp._tls.example.com"] = []string{"v=TLSRPTv1; rua=mailto:a@example.com"}
 	lines := Run(context.Background(), []Record{
 		{Name: "_smtp._tls.example.com", Type: "TXT", Value: "v=TLSRPTv1; rua=mailto:a@example.com", Optional: true},
-	}, "mail.example.com", "", probe)
+	}, "mail.example.com", "", own, probe)
 	if !strings.Contains(join(lines), "DNS _smtp._tls.example.com TXT: ok") || !Healthy(lines) {
 		t.Fatalf("lines:\n%s", join(lines))
+	}
+}
+
+func TestAddressThatPointsToAnotherServerIsAFix(t *testing.T) {
+	records := []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}
+	for _, tc := range []struct {
+		name   string
+		mail   []net.IP
+		api    []net.IP
+		server Server
+		want   []string
+	}{
+		{
+			name:   "another address",
+			mail:   []net.IP{net.ParseIP("198.51.100.9")},
+			api:    []net.IP{net.ParseIP("198.51.100.9")},
+			server: own,
+			want: []string{
+				"Address mail.example.com: fix: the A record points to 198.51.100.9, and this server's address is 203.0.113.10; change the A record to this server's address",
+				"API address api.example.com: fix: the A record points to 198.51.100.9, and this server's address is 203.0.113.10; change the A record to this server's address",
+			},
+		},
+		{
+			name:   "one right and one stray",
+			mail:   []net.IP{net.ParseIP("203.0.113.10"), net.ParseIP("198.51.100.9")},
+			api:    []net.IP{net.ParseIP("198.51.100.9"), net.ParseIP("203.0.113.10")},
+			server: own,
+			want: []string{
+				"Address mail.example.com: fix: the A record points to 198.51.100.9, and this server's address is 203.0.113.10;",
+				"API address api.example.com: fix: the A record points to 198.51.100.9, and this server's address is 203.0.113.10;",
+			},
+		},
+		{
+			name:   "two server addresses",
+			mail:   []net.IP{net.ParseIP("198.51.100.9")},
+			api:    []net.IP{net.ParseIP("203.0.113.11")},
+			server: Server{IPs: []net.IP{net.ParseIP("203.0.113.10"), net.ParseIP("203.0.113.11")}},
+			want: []string{
+				"Address mail.example.com: fix: the A record points to 198.51.100.9, and this server's addresses are 203.0.113.10, 203.0.113.11;",
+				"API address api.example.com: ok",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := healthyProbe()
+			probe.ip["mail.example.com"] = tc.mail
+			probe.ip["api.example.com"] = tc.api
+			lines := Run(context.Background(), records, "", "https://api.example.com", tc.server, probe)
+			text := join(lines)
+			for _, want := range tc.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("missing %q in\n%s", want, text)
+				}
+			}
+			if Healthy(lines) {
+				t.Fatalf("reported healthy:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestAddressThatPointsToThisServerIsOK(t *testing.T) {
+	probe := healthyProbe()
+	probe.ip["api.example.com"] = []net.IP{net.ParseIP("203.0.113.10"), net.ParseIP("2001:db8::10")}
+	// An AAAA answer is not compared.
+	probe.ip["mail.example.com"] = append(probe.ip["mail.example.com"], net.ParseIP("2001:db8::10"))
+	probe.ptr["2001:db8::10"] = []string{"mail.example.com."}
+	lines := Run(context.Background(), []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}, "", "https://api.example.com", own, probe)
+	text := join(lines)
+	for _, want := range []string{"Address mail.example.com: ok", "API address api.example.com: ok"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if !Healthy(lines) {
+		t.Fatalf("expected a healthy report:\n%s", text)
+	}
+}
+
+func TestAddressIsNotCheckedWhenTheServerAddressIsUnknown(t *testing.T) {
+	probe := healthyProbe()
+	probe.ip["mail.example.com"] = []net.IP{net.ParseIP("198.51.100.9")}
+	probe.ip["api.example.com"] = []net.IP{net.ParseIP("198.51.100.9")}
+	probe.ptr["198.51.100.9"] = []string{"mail.example.com."}
+	server := Server{Unknown: "no public address here"}
+	lines := Run(context.Background(), []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}, "", "https://api.example.com", server, probe)
+	text := join(lines)
+	for _, want := range []string{
+		"Address mail.example.com: not checked (no public address here)",
+		"API address api.example.com: not checked (no public address here)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if !Healthy(lines) {
+		t.Fatalf("a not checked address failed the report:\n%s", text)
+	}
+}
+
+func TestAddressWithOnlyAnAAAARecordIsNotChecked(t *testing.T) {
+	probe := healthyProbe()
+	probe.ip["mail.example.com"] = []net.IP{net.ParseIP("2001:db8::10")}
+	probe.ptr["2001:db8::10"] = []string{"mail.example.com."}
+	lines := Run(context.Background(), []Record{{Name: "example.com", Type: "MX", Value: "10 mail.example.com"}}, "", "", own, probe)
+	text := join(lines)
+	if !strings.Contains(text, "Address mail.example.com: not checked (no A record; IPv6 addresses are not compared)") || !Healthy(lines) {
+		t.Fatalf("lines:\n%s", text)
 	}
 }

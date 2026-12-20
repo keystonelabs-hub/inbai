@@ -367,6 +367,7 @@ If Stalwart refuses the change, run `inbai init` again: a rerun adds any permiss
 
 `inbai doctor` checks the MX and TXT records of the zone with the same split as `init`. A required record that is missing fails. An optional record is shown, as `optional, not published` when it is missing, and never fails. A record that inbAI does not need gets no line. Then it checks:
 
+- that the `A` records of the mail host and the API host point to this server's public IPv4 address
 - reverse DNS
 - port 25
 - TLS on port 443
@@ -375,6 +376,7 @@ If Stalwart refuses the change, run `inbai init` again: a rerun adds any permiss
 
 | Flag | What it does |
 | --- | --- |
+| `--address 203.0.113.7` | This server's public IPv4 address, for the `Address` and `API address` lines. Without it, `doctor` takes the public IPv4 addresses of this machine's interfaces. Those lines say `not checked`, and count as passed, when there is none, or when the Stalwart URL is not on loopback, so `doctor` runs on another machine. A value that is not an IPv4 address exits 2. |
 | `--json` | Prints each check and whether the report is healthy. A check on an optional record has `"optional": true`. |
 | `--wait 30m` | Keeps checking every 20 seconds until every check passes or the time runs out. After the first list, it prints only the lines that changed. It exits 1 when the time runs out, and `--json` then prints once at the end. The last round may end up to 30 seconds after the time. |
 

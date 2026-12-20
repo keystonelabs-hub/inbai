@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keystonelabs-hub/inbai/internal/config"
 	"github.com/keystonelabs-hub/inbai/internal/doctor"
 )
 
@@ -622,6 +623,131 @@ func TestDoctorStillFailsWhenARequiredRowIsMissing(t *testing.T) {
 			if code != 1 || !strings.Contains(out, `"healthy":false`) || !strings.Contains(out, "fix: publish") {
 				t.Errorf("%s, hostname %q: exit %d\n%s", tc.name, hostname, code, out)
 			}
+		}
+	}
+}
+
+// doctorAddress runs inbai doctor with args against a healthy fake host whose mail host
+// resolves to 203.0.113.10. hostIPs are the addresses on this machine's interfaces.
+func doctorAddress(t *testing.T, hostIPs []net.IP, args ...string) (int, string, string) {
+	t.Helper()
+	srv := plusInboxServer(t, nil)
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := []byte(`{"domain":"example.com","hostname":"mail.example.com","stalwartUrl":"` + srv.URL + `","apiKey":"k"}` + "\n")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous, previousIPs := doctorProbe, preflightHostIPs
+	doctorProbe = openProbe{}
+	preflightHostIPs = func() ([]net.IP, error) { return hostIPs, nil }
+	t.Cleanup(func() { doctorProbe, preflightHostIPs = previous, previousIPs })
+	var stdout, stderr bytes.Buffer
+	code := run(append([]string{"doctor", "--config", path}, args...), &stdout, &stderr, noEnv)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestDoctorComparesTheMailHostWithThisServer(t *testing.T) {
+	const stray = "Address mail.example.com: fix: the A record points to 203.0.113.10, and this server's address is 198.51.100.7; change the A record to this server's address\n"
+	cases := []struct {
+		name     string
+		hostIPs  []net.IP
+		args     []string
+		wantCode int
+		want     string
+	}{
+		{"on an interface", []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("203.0.113.10"), net.ParseIP("2001:db8::10")}, nil, 0, "Address mail.example.com: ok\n"},
+		{"another public address on the interface", []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("198.51.100.7")}, nil, 1, stray},
+		{"no public address on an interface", []net.IP{net.ParseIP("10.0.0.5"), net.ParseIP("100.64.0.9")}, nil, 0,
+			"Address mail.example.com: not checked (this machine has no public IPv4 address on an interface; name this server's public IPv4 address with --address)\n"},
+		{"--address matches", nil, []string{"--address", "203.0.113.10"}, 0, "Address mail.example.com: ok\n"},
+		{"--address differs", nil, []string{"--address", "198.51.100.7"}, 1, stray},
+		{"--address wins over the interfaces", []net.IP{net.ParseIP("203.0.113.10")}, []string{"--address", "198.51.100.7"}, 1, stray},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out, errOut := doctorAddress(t, tc.hostIPs, tc.args...)
+			if code != tc.wantCode || !strings.Contains(out, tc.want) {
+				t.Fatalf("exit %d stderr %s\nstdout:\n%s\nwant %q", code, errOut, out, tc.want)
+			}
+		})
+	}
+}
+
+func TestDoctorAddressIsNotCheckedOffTheServer(t *testing.T) {
+	cfg := configFile(t, "https://stalwart.example.net")
+	// The interfaces of another machine say nothing about the server.
+	previous := preflightHostIPs
+	preflightHostIPs = func() ([]net.IP, error) { return []net.IP{net.ParseIP("203.0.113.10")}, nil }
+	t.Cleanup(func() { preflightHostIPs = previous })
+	server := doctorServer(nil, cfg)
+	if len(server.IPs) != 0 || server.Unknown != "doctor is not running on the server; name this server's public IPv4 address with --address" {
+		t.Fatalf("server %+v", server)
+	}
+	server = doctorServer(net.ParseIP("198.51.100.7"), cfg)
+	if len(server.IPs) != 1 || !server.IPs[0].Equal(net.ParseIP("198.51.100.7")) {
+		t.Fatalf("--address off the server: %+v", server)
+	}
+	probe := requiredZone()
+	lines := doctor.Run(context.Background(), nil, "mail.example.com", "", server, probe)
+	if !strings.Contains(joinLines(lines), "Address mail.example.com: fix: the A record points to 203.0.113.10") || doctor.Healthy(lines) {
+		t.Fatalf("lines:\n%s", joinLines(lines))
+	}
+}
+
+func configFile(t *testing.T, stalwartURL string) config.File {
+	t.Helper()
+	return config.File{Domain: "example.com", Hostname: "mail.example.com", StalwartURL: stalwartURL, APIKey: "k"}
+}
+
+func joinLines(lines []doctor.Line) string {
+	var b strings.Builder
+	for _, line := range lines {
+		b.WriteString(line.Text + "\n")
+	}
+	return b.String()
+}
+
+func TestDoctorRefusesAnAddressThatIsNotIPv4(t *testing.T) {
+	for _, value := range []string{"mail.example.com", "2001:db8::10", "::ffff:203.0.113.10", "203.0.113.300", "203.0.113.10/32"} {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"doctor", "--address", value, "--config", filepath.Join(t.TempDir(), "missing.json")}, &stdout, &stderr, noEnv)
+		if code != 2 || !strings.Contains(stderr.String(), "--address must be an IPv4 address") {
+			t.Fatalf("%s: exit %d stderr %s", value, code, stderr.String())
+		}
+	}
+}
+
+func TestDoctorWaitIsNotHeldByAnAddressThatIsNotChecked(t *testing.T) {
+	pauses := useFakeClock(t)
+	code, out, errOut := doctorAddress(t, nil, "--wait", "30m")
+	if code != 0 || *pauses != 0 || !strings.Contains(out, "Address mail.example.com: not checked (") || !strings.Contains(out, "checks pass.\n") {
+		t.Fatalf("exit %d after %d pauses, stderr %s\n%s", code, *pauses, errOut, out)
+	}
+}
+
+func TestDoctorJSONHasTheAddressCheck(t *testing.T) {
+	for _, args := range [][]string{{"--json", "--address", "203.0.113.10"}, {"--json", "--wait", "1m", "--address", "198.51.100.7"}} {
+		useFakeClock(t)
+		_, out, _ := doctorAddress(t, nil, args...)
+		var printed struct {
+			Healthy bool `json:"healthy"`
+			Checks  []struct {
+				OK   bool   `json:"ok"`
+				Text string `json:"text"`
+			} `json:"checks"`
+		}
+		if err := json.Unmarshal([]byte(out), &printed); err != nil {
+			t.Fatalf("json %s", out)
+		}
+		want := args[len(args)-1] == "203.0.113.10"
+		found := false
+		for _, check := range printed.Checks {
+			if strings.HasPrefix(check.Text, "Address mail.example.com: ") {
+				found = check.OK == want
+			}
+		}
+		if !found || printed.Healthy != want {
+			t.Fatalf("%v: %s", args, out)
 		}
 	}
 }

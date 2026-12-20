@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -42,13 +43,55 @@ type Probe interface {
 
 var blocklists = []string{"zen.spamhaus.org", "bl.spamcop.net"}
 
+// Server is this server's own public IPv4 addresses. The A records of the mail
+// host and the API host must point to one of them. When IPs is empty, doctor
+// cannot tell where they should point, and Unknown says why in plain words.
+type Server struct {
+	IPs     []net.IP
+	Unknown string
+}
+
+// addressStatus compares the IPv4 answers for a host with this server's
+// addresses. ok is false only when an answer is another machine's address.
+// AAAA answers are not compared.
+func (s Server) addressStatus(ips []net.IP) (ok bool, status string) {
+	if len(s.IPs) == 0 {
+		return true, "not checked (" + s.Unknown + ")"
+	}
+	var stray []string
+	for _, ip := range ips {
+		if ip.To4() == nil {
+			continue
+		}
+		if !slices.ContainsFunc(s.IPs, ip.Equal) {
+			stray = append(stray, ip.String())
+		}
+	}
+	if len(stray) == 0 {
+		return true, "ok"
+	}
+	own := make([]string, len(s.IPs))
+	for i, ip := range s.IPs {
+		own[i] = ip.String()
+	}
+	is := "address is"
+	if len(own) > 1 {
+		is = "addresses are"
+	}
+	return false, fmt.Sprintf("fix: the A record points to %s, and this server's %s %s; change the A record to this server's address",
+		strings.Join(stray, ", "), is, strings.Join(own, ", "))
+}
+
 // Run checks the zone records and the mail hosts they name.
 // fallbackHost is checked when the zone has no MX record.
 //
 // publicURL is the https URL remote clients use for the API, or empty. When
 // it is set, TLS is checked on its host and port instead of on port 443 of the
 // mail hosts, and its host must resolve to an IPv4 address.
-func Run(ctx context.Context, records []Record, fallbackHost, publicURL string, probe Probe) []Line {
+//
+// server is this server's own addresses. The IPv4 answers for the mail hosts and
+// the API host are compared with them.
+func Run(ctx context.Context, records []Record, fallbackHost, publicURL string, server Server, probe Probe) []Line {
 	var lines []Line
 	lines = append(lines, dnsLines(ctx, records, probe)...)
 	hosts := mxHosts(records)
@@ -57,10 +100,10 @@ func Run(ctx context.Context, records []Record, fallbackHost, publicURL string, 
 	}
 	apiHost, apiAddr, public := httpsEndpoint(publicURL)
 	for _, host := range hosts {
-		lines = append(lines, hostLines(ctx, host, !public, probe)...)
+		lines = append(lines, hostLines(ctx, host, !public, server, probe)...)
 	}
 	if public {
-		lines = append(lines, apiLines(ctx, apiHost, apiAddr, probe)...)
+		lines = append(lines, apiLines(ctx, apiHost, apiAddr, server, probe)...)
 	}
 	return lines
 }
@@ -82,7 +125,7 @@ func httpsEndpoint(raw string) (host, addr string, ok bool) {
 
 // apiLines checks the public API endpoint. Remote MCP clients reach it over
 // IPv4 and require a certificate they trust.
-func apiLines(ctx context.Context, host, addr string, probe Probe) []Line {
+func apiLines(ctx context.Context, host, addr string, server Server, probe Probe) []Line {
 	var lines []Line
 	ips, err := probe.LookupIP(ctx, host)
 	switch {
@@ -93,7 +136,8 @@ func apiLines(ctx context.Context, host, addr string, probe Probe) []Line {
 	case !hasIPv4(ips):
 		lines = append(lines, Line{Text: fmt.Sprintf("API address %s: fix: add an A record; remote clients need an IPv4 address", host)})
 	default:
-		lines = append(lines, Line{OK: true, Text: fmt.Sprintf("API address %s: ok", host)})
+		ok, status := server.addressStatus(ips)
+		lines = append(lines, Line{OK: ok, Text: fmt.Sprintf("API address %s: %s", host, status)})
 	}
 	if err := probe.TLS(ctx, addr, host); err != nil {
 		lines = append(lines, Line{Text: "TLS " + addr + ": fix: present a certificate that public clients trust; with inbai init --public, " +
@@ -215,7 +259,7 @@ func matchTXT(want string, answer txtAnswer) (bool, string) {
 }
 
 // hostLines checks one mail host. checkTLS adds TLS on its port 443.
-func hostLines(ctx context.Context, host string, checkTLS bool, probe Probe) []Line {
+func hostLines(ctx context.Context, host string, checkTLS bool, server Server, probe Probe) []Line {
 	var lines []Line
 	ips, err := probe.LookupIP(ctx, host)
 	if notFound(err) || (err == nil && len(ips) == 0) {
@@ -223,6 +267,7 @@ func hostLines(ctx context.Context, host string, checkTLS bool, probe Probe) []L
 	} else if err != nil {
 		lines = append(lines, Line{Text: fmt.Sprintf("Address %s: fix: the lookup failed", host)})
 	} else {
+		lines = append(lines, addressLine(host, ips, server))
 		for _, ip := range ips {
 			lines = append(lines, ptrLine(ctx, host, ip, probe))
 			lines = append(lines, blocklistLines(ctx, ip, probe)...)
@@ -244,6 +289,16 @@ func hostLines(ctx context.Context, host string, checkTLS bool, probe Probe) []L
 		lines = append(lines, Line{OK: true, Text: "TLS " + tlsAddr + ": ok"})
 	}
 	return lines
+}
+
+// addressLine checks that the mail host's A records point to this server. A
+// host with only AAAA records has nothing to compare, since IPv6 is not checked.
+func addressLine(host string, ips []net.IP, server Server) Line {
+	if !hasIPv4(ips) {
+		return Line{OK: true, Text: fmt.Sprintf("Address %s: not checked (no A record; IPv6 addresses are not compared)", host)}
+	}
+	ok, status := server.addressStatus(ips)
+	return Line{OK: ok, Text: fmt.Sprintf("Address %s: %s", host, status)}
 }
 
 func ptrLine(ctx context.Context, host string, ip net.IP, probe Probe) Line {

@@ -302,6 +302,7 @@ Expected, when everything is right. The IP addresses and the number of `DNS` lin
 DNS agents.example.com MX: ok
 DNS agents.example.com TXT: ok
 (more DNS lines: one for each required record, and one for each optional record)
+Address mail.agents.example.com: ok
 PTR <server IPv4 address>: ok
 Blocklist <server IPv4 address> zen.spamhaus.org: ok
 Blocklist <server IPv4 address> bl.spamcop.net: ok
@@ -325,6 +326,8 @@ DNS and reverse DNS changes can take a while to spread, so `--wait 30m` keeps ch
 - Press Ctrl-C to stop earlier.
 
 `doctor` runs on the machine where you start it, so run it on the server. Its port 25 check does not prove that the internet can reach the port. Use the `nc` test from step 4 for that.
+
+The `Address` and `API address` lines check that the `A` records point to one of the public IPv4 addresses on the server's interfaces. When the public address is not on an interface, as behind NAT or with a floating address, name it: `inbai doctor --wait 30m --address 203.0.113.7`. Without it, those lines say `not checked`.
 
 ## 8. Send and receive a first message
 
