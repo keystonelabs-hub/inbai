@@ -61,7 +61,7 @@ Read the script before you run it. It installs the newest release of `inbai` and
 | `--version X.Y.Z` | `INBAI_VERSION` | Install that release instead of the newest. |
 | `--prefix DIR` | `INBAI_PREFIX` | Install into `DIR` instead of `/usr/local/bin`. |
 | `--docker` | | On Linux, install Docker Engine with Docker's official convenience script when Docker is missing. |
-| `--dry-run` | | Print every action without downloading, writing, or running anything privileged. |
+| `--dry-run` | | Print every action without downloading the release, writing, or running anything privileged. It looks up the newest version unless `--version` is given. |
 
 To see the plan first, run `sh install.sh --dry-run`.
 

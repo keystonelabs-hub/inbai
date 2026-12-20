@@ -272,3 +272,100 @@ func TestInstallResolvedVersionIsValidated(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallDryRunNamesNewestRelease(t *testing.T) {
+	requireSh(t)
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl not found")
+	}
+	const fallback = "could not look up the newest release; the real run needs network access or --version"
+	setup := func(t *testing.T, body string) (env []string, prefix string) {
+		t.Helper()
+		dir := t.TempDir()
+		api := filepath.Join(dir, "releases.json")
+		if body != "" {
+			if err := os.WriteFile(api, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prefix = filepath.Join(dir, "bin")
+		return []string{
+			"INBAI_OS=Linux", "INBAI_ARCH=x86_64",
+			"INBAI_API_URL=file://" + api,
+			"INBAI_BASE_URL=file://" + filepath.Join(dir, "missing"),
+			"INBAI_PREFIX=" + prefix,
+		}, prefix
+	}
+
+	t.Run("names the version", func(t *testing.T) {
+		env, prefix := setup(t, `[{"tag_name": "v1.2.3"}]`)
+		out, err := runInstall(t, env, "--dry-run")
+		if err != nil {
+			t.Fatalf("dry run failed: %v\n%s", err, out)
+		}
+		for _, want := range []string{"newest release: 1.2.3", "inbai_1.2.3_linux_amd64.tar.gz"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("output lacks %q:\n%s", want, out)
+			}
+		}
+		if strings.Contains(out, "<latest>") || strings.Contains(out, fallback) {
+			t.Errorf("output has a placeholder or fallback:\n%s", out)
+		}
+		if _, statErr := os.Stat(prefix); statErr == nil {
+			t.Errorf("dry run created %s", prefix)
+		}
+	})
+
+	t.Run("bad tag", func(t *testing.T) {
+		env, _ := setup(t, `[{"tag_name": "v1.2.3/../x"}]`)
+		out, err := runInstall(t, env, "--dry-run")
+		if err == nil {
+			t.Fatalf("want failure, got success:\n%s", out)
+		}
+		if !strings.Contains(out, "invalid version") {
+			t.Errorf("output lacks %q:\n%s", "invalid version", out)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "1.2.3/../x") && strings.Contains(line, "://") {
+				t.Errorf("bad tag reached a URL: %s", line)
+			}
+		}
+	})
+
+	t.Run("lookup fails", func(t *testing.T) {
+		env, _ := setup(t, "")
+		out, err := runInstall(t, env, "--dry-run")
+		if err != nil {
+			t.Fatalf("dry run failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, fallback) || !strings.Contains(out, "<latest>") {
+			t.Errorf("output lacks the fallback:\n%s", out)
+		}
+	})
+
+	t.Run("bad scheme falls back", func(t *testing.T) {
+		env, _ := setup(t, "")
+		env = append(env, "INBAI_API_URL=http://127.0.0.1:1/releases")
+		out, err := runInstall(t, env, "--dry-run")
+		if err != nil {
+			t.Fatalf("dry run failed: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, fallback) {
+			t.Errorf("output lacks the fallback:\n%s", out)
+		}
+	})
+
+	t.Run("explicit version skips the lookup", func(t *testing.T) {
+		env, _ := setup(t, "")
+		out, err := runInstall(t, env, "--dry-run", "--version", "9.9.9")
+		if err != nil {
+			t.Fatalf("dry run failed: %v\n%s", err, out)
+		}
+		if strings.Contains(out, fallback) || strings.Contains(out, "newest release") {
+			t.Errorf("dry run looked up the version:\n%s", out)
+		}
+		if !strings.Contains(out, "inbai_9.9.9_linux_amd64.tar.gz") {
+			t.Errorf("output lacks the archive name:\n%s", out)
+		}
+	})
+}
