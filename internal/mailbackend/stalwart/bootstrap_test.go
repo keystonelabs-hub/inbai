@@ -104,6 +104,8 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 					"svc":      map[string]any{"id": "svc-id"},
 				},
 			})
+		case "x:ApiKey/query":
+			writeMethod(w, name, "q", map[string]any{"accountId": "svc-id", "ids": []string{"key"}})
 		case "x:ApiKey/set":
 			if args["accountId"] != "svc-id" {
 				t.Errorf("api key account %v", args["accountId"])
@@ -148,6 +150,7 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 		"x:Role/set",
 		"x:Account/set",
 		"x:ApiKey/set",
+		"x:ApiKey/query",
 	}
 	if strings.Join(methods, ",") != strings.Join(want, ",") {
 		t.Fatalf("methods %v", methods)
@@ -233,8 +236,8 @@ func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
 					"svc":      map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "svc-id"}},
 				},
 			})
-		case "x:ApiKey/set":
-			t.Error("api key created on a rerun that asked not to")
+		case "x:ApiKey/set", "x:ApiKey/query":
+			t.Errorf("%s on a rerun that asked for no new key", name)
 		default:
 			t.Errorf("unexpected method %s", name)
 		}
@@ -574,6 +577,75 @@ func TestCheckAPIKeyTellsRejectedFromUnchecked(t *testing.T) {
 	err := CheckAPIKey(context.Background(), &Client{BaseURL: url, APIKey: "the-key"})
 	if err == nil || errors.Is(err, ErrAPIKeyRejected) {
 		t.Fatalf("unreachable server: err %v", err)
+	}
+}
+
+// apiKeyServer is Stalwart's API key calls. The service account svc-id has two
+// earlier keys and the new key key-new. Another account has key-other, which
+// Stalwart does not list for svc-id. It records the account and ids of each
+// destroy call. With destroyFails it refuses them.
+func apiKeyServer(t *testing.T, destroyFails bool) (*httptest.Server, *[]string, *[]string) {
+	t.Helper()
+	var methods, destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name, args := oneCall(t, r.Body)
+		methods = append(methods, name)
+		switch name {
+		case "x:ApiKey/query":
+			ids := []string{"key-other"}
+			if args["accountId"] == "svc-id" {
+				ids = []string{"key-old-1", "key-new", "key-old-2"}
+			}
+			writeMethod(w, name, "q", map[string]any{"accountId": args["accountId"], "ids": ids})
+		case "x:ApiKey/set":
+			if _, ok := args["create"]; ok {
+				writeMethod(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": "key-new", "secret": "shown-once"}}})
+				return
+			}
+			if args["accountId"] != "svc-id" {
+				t.Errorf("destroy for account %v", args["accountId"])
+			}
+			ids, _ := args["destroy"].([]any)
+			for _, id := range ids {
+				destroyed = append(destroyed, id.(string))
+			}
+			if destroyFails {
+				writeMethod(w, name, "d", map[string]any{"notDestroyed": map[string]any{"key-old-1": map[string]any{"type": "forbidden"}}})
+				return
+			}
+			writeMethod(w, name, "d", map[string]any{"destroyed": ids})
+		default:
+			t.Errorf("unexpected method %s", name)
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &destroyed, &methods
+}
+
+func TestCreateAPIKeyRemovesTheServiceAccountsEarlierKeys(t *testing.T) {
+	srv, destroyed, methods := apiKeyServer(t, false)
+	secret, err := CreateAPIKey(context.Background(), &Client{BaseURL: srv.URL, User: "admin", Password: "pw"}, "svc-id")
+	if err != nil || secret != "shown-once" {
+		t.Fatalf("secret %q, err %v", secret, err)
+	}
+	if got := strings.Join(*destroyed, ","); got != "key-old-1,key-old-2" {
+		t.Fatalf("destroyed %q, want the two earlier keys of the service account only", got)
+	}
+	if got := strings.Join(*methods, ","); got != "x:ApiKey/set,x:ApiKey/query,x:ApiKey/set" {
+		t.Fatalf("methods %s: the new key is created before the others are removed", got)
+	}
+}
+
+func TestCreateAPIKeyFailsWhenAnEarlierKeyStaysAndGivesNoSecret(t *testing.T) {
+	srv, _, _ := apiKeyServer(t, true)
+	secret, err := CreateAPIKey(context.Background(), &Client{BaseURL: srv.URL, User: "admin", Password: "pw"}, "svc-id")
+	if err == nil || !strings.Contains(err.Error(), "earlier keys of the service account could not be removed") ||
+		!strings.Contains(err.Error(), "Run init again") {
+		t.Fatalf("err = %v", err)
+	}
+	if secret != "" {
+		t.Fatal("a secret came back with the error")
 	}
 }
 

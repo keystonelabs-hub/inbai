@@ -191,7 +191,7 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 
 | Stalwart's answer | What init does |
 | --- | --- |
-| 401 or 403, as after `docker compose down -v` | Issues a new key and saves it. |
+| 401 or 403, as after `docker compose down -v` | Issues a new key, saves it, and removes the service account's earlier keys from Stalwart. |
 | The check fails any other way | Keeps the key and says so. |
 
 ## service

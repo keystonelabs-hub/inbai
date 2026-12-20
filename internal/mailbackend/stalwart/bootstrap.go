@@ -446,8 +446,11 @@ func isSignedOutOnly(match throttleMatch) bool {
 	return len(match.Match) == 0 && match.Else == "is_empty(authenticated_as)"
 }
 
-// CreateAPIKey issues a new API key for the service account and returns its secret.
+// CreateAPIKey issues a new API key for the service account, removes the
+// account's earlier keys, and returns the new secret.
 // Stalwart shows the secret once. The client must be the recovery administrator.
+// When the removal fails the new key is not returned, so the caller does not
+// store it. The next run issues a key again and removes every other one.
 func CreateAPIKey(ctx context.Context, client *Client, serviceAccountID string) (string, error) {
 	if client == nil {
 		return "", fmt.Errorf("missing stalwart client")
@@ -468,7 +471,63 @@ func CreateAPIKey(ctx context.Context, client *Client, serviceAccountID string) 
 	if err != nil {
 		return "", err
 	}
-	return createdSecret(raw, "k1")
+	keyID, err := createdID(raw, "k1")
+	if err != nil {
+		return "", err
+	}
+	secret, err := createdSecret(raw, "k1")
+	if err != nil {
+		return "", err
+	}
+	if err := removeOtherAPIKeys(ctx, client, serviceAccountID, keyID); err != nil {
+		return "", fmt.Errorf("a new API key was issued but the earlier keys of the service account could not be removed, so it was not saved: %w. Run init again", err)
+	}
+	return secret, nil
+}
+
+// removeOtherAPIKeys destroys every API key of the service account except keepID.
+// Stalwart scopes the calls to the account in accountId, so keys of other
+// accounts are not in the answer. The answer names its account, and a mismatch
+// stops the removal.
+func removeOtherAPIKeys(ctx context.Context, client *Client, serviceAccountID, keepID string) error {
+	raw, err := client.invoke(ctx, "q", "x:ApiKey/query", map[string]any{"accountId": serviceAccountID})
+	if err != nil {
+		return err
+	}
+	var query struct {
+		AccountID string   `json:"accountId"`
+		IDs       []string `json:"ids"`
+	}
+	if err := json.Unmarshal(raw, &query); err != nil {
+		return err
+	}
+	if query.AccountID != serviceAccountID {
+		return fmt.Errorf("stalwart answered for account %q, not the service account", query.AccountID)
+	}
+	var doomed []string
+	for _, id := range query.IDs {
+		if id != keepID {
+			doomed = append(doomed, id)
+		}
+	}
+	if len(doomed) == 0 {
+		return nil
+	}
+	raw, err = client.invoke(ctx, "d", "x:ApiKey/set", map[string]any{"accountId": serviceAccountID, "destroy": doomed})
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Destroyed    []string                   `json:"destroyed"`
+		NotDestroyed map[string]json.RawMessage `json:"notDestroyed"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return err
+	}
+	if len(result.NotDestroyed) > 0 || len(result.Destroyed) != len(doomed) {
+		return fmt.Errorf("stalwart refused to destroy %d of %d API keys", len(doomed)-len(result.Destroyed), len(doomed))
+	}
+	return nil
 }
 
 // CheckAPIKey makes one authenticated JMAP call with client.APIKey.

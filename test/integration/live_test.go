@@ -82,6 +82,11 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	initAgain := func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) }
 	senderRateIsRaisedByInit(t, stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}, initAgain)
 
+	// A new service key replaces the earlier one on the server too.
+	initRemovesTheEarlierKey(t, cfg, "http://127.0.0.1:8080", initAgain)
+	// inbaid reads the key when it starts, so it restarts to use the new one.
+	must(t, compose, env, "docker", "compose", "-p", "inbai-live", "restart", "inbaid")
+
 	env[1] = "STALWART_RECOVERY_MODE=0"
 	must(t, compose, env, "docker", "compose", "-p", "inbai-live", "up", "-d", "--force-recreate", "stalwart")
 	waitURL(t, "https://127.0.0.1:8443/jmap/", true)
@@ -1136,6 +1141,49 @@ func senderRateIsRaisedByInit(t *testing.T, admin stalwartCall, initAgain func()
 	initAgain()
 	expect("50 set by the operator, init again", 50)
 	setRate(100)
+}
+
+// initRemovesTheEarlierKey removes the API key from the test's own config
+// file, runs init again, and expects a different key in the file, the real
+// server to refuse a call with the earlier key, and the same call with the
+// new key to work. Stalwart is in recovery mode here, as for a rerun of init.
+func initRemovesTheEarlierKey(t *testing.T, cfgPath, base string, initAgain func()) {
+	t.Helper()
+	earlier := serviceKey(t, cfgPath)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file map[string]any
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	delete(file, "apiKey")
+	raw, err = json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initAgain()
+	current := serviceKey(t, cfgPath)
+	if current == earlier {
+		t.Fatal("init kept the earlier key, so it issued no new one")
+	}
+	echo := []byte(`{"using":["urn:ietf:params:jmap:core"],"methodCalls":[["Core/echo",{},"e"]]}`)
+	code, _, err := stalwartCall{base: base, apiKey: earlier}.post(stalwartHTTP(), echo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusUnauthorized && code != http.StatusForbidden {
+		t.Fatalf("a call with the earlier key got HTTP %d, want 401 or 403", code)
+	}
+	code, _, err = stalwartCall{base: base, apiKey: current}.post(stalwartHTTP(), echo)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("a call with the new key got HTTP %d, %v", code, err)
+	}
+	t.Logf("earlier key refused, new key accepted")
 }
 
 // defaultFileLogIsTurnedOff stores a file log target shaped like Stalwart's

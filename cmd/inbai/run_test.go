@@ -47,8 +47,9 @@ func TestInitRequiresRecoveryPassword(t *testing.T) {
 
 func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 	var keys int
+	var destroyed []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := methodName(t, r.Body)
+		name, args := methodCall(t, r.Body)
 		switch name {
 		case "x:Domain/set":
 			writeInit(w, name, "d", map[string]any{"created": map[string]any{"d1": map[string]any{"id": "dom"}}})
@@ -79,12 +80,17 @@ func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 				"operator": map[string]any{"id": "op"},
 				"svc":      map[string]any{"id": "svc-id"},
 			}})
+		case "x:ApiKey/query":
+			answerAPIKeyList(w, args)
 		case "x:ApiKey/set":
+			if answerAPIKeyDestroy(w, args, &destroyed) {
+				return
+			}
 			keys++
 			if keys > 1 {
 				t.Errorf("second init created another API key")
 			}
-			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"secret": "shown-once"}}})
+			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": "shown-once"}}})
 		default:
 			t.Errorf("method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -120,6 +126,9 @@ func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 	}
 	if cfg["domain"] != "example.com" || cfg["apiKey"] == "" || cfg["retentionDays"] != float64(30) {
 		t.Fatalf("config %s", raw)
+	}
+	if strings.Join(destroyed, ",") != "key-old-1,key-old-2" {
+		t.Fatalf("destroyed keys %v, want the two earlier keys of the service account", destroyed)
 	}
 	opToken, _ := cfg["operatorToken"].(string)
 	if !strings.HasPrefix(opToken, "inb_") || config.CheckOperatorToken(opToken) != nil {
@@ -183,7 +192,8 @@ func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 	}
 }
 
-func methodName(t *testing.T, body io.Reader) string {
+// methodCall is the name and the arguments of the first JMAP call in body.
+func methodCall(t *testing.T, body io.Reader) (string, map[string]any) {
 	t.Helper()
 	var req struct {
 		MethodCalls [][]json.RawMessage `json:"methodCalls"`
@@ -195,7 +205,44 @@ func methodName(t *testing.T, body io.Reader) string {
 	if err := json.Unmarshal(req.MethodCalls[0][0], &name); err != nil {
 		t.Fatal(err)
 	}
+	var args map[string]any
+	_ = json.Unmarshal(req.MethodCalls[0][1], &args)
+	return name, args
+}
+
+func methodName(t *testing.T, body io.Reader) string {
+	t.Helper()
+	name, _ := methodCall(t, body)
 	return name
+}
+
+// newAPIKeyID is the id the fake recovery API gives the key init issues.
+const newAPIKeyID = "key-new"
+
+// answerAPIKeyList answers the query for one account's keys. The service
+// account has two earlier keys and the new one. Another account has one key,
+// which Stalwart does not list for the service account.
+func answerAPIKeyList(w http.ResponseWriter, args map[string]any) {
+	account, _ := args["accountId"].(string)
+	ids := []string{"key-other"}
+	if account == "svc-id" {
+		ids = []string{"key-old-1", newAPIKeyID, "key-old-2"}
+	}
+	writeInit(w, "x:ApiKey/query", "q", map[string]any{"accountId": account, "ids": ids})
+}
+
+// answerAPIKeyDestroy records a destroy call in destroyed and answers it.
+// It reports whether args was a destroy call.
+func answerAPIKeyDestroy(w http.ResponseWriter, args map[string]any, destroyed *[]string) bool {
+	ids, ok := args["destroy"].([]any)
+	if !ok {
+		return false
+	}
+	for _, id := range ids {
+		*destroyed = append(*destroyed, id.(string))
+	}
+	writeInit(w, "x:ApiKey/set", "d", map[string]any{"destroyed": ids})
+	return true
 }
 
 func writeInit(w http.ResponseWriter, name, id string, payload any) {
