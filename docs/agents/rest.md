@@ -51,6 +51,7 @@ See [the overview](overview.md#status-codes) for the statuses. Discovery metadat
 | `POST /v1/agents/{name}/suspend`, `POST /v1/agents/{name}/resume`, `POST /v1/agents/{name}/reconnect` | Operator only. An agent gets `403`. |
 | `DELETE /v1/agents/{name}` | Operator only. An agent gets `403`, also for its own name. |
 | `POST /v1/agents/{name}/keys`, `GET /v1/agents/{name}/keys` | Operator only. An agent gets `403`. |
+| `DELETE /v1/credentials/{id}` | Operator only. An agent gets `403`, also for its own credential. |
 | `POST /v1/grants`, `DELETE /v1/grants/{agent}/{inbox}/{permission}` | Operator only. An agent gets `403`. |
 | `GET /v1/audit` | Operator only. An agent gets `403`. |
 | `GET /v1/domains`, `PUT /v1/domains/{name}` | Operator only. An agent gets `403`. |

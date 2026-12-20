@@ -284,6 +284,15 @@ func (c *credentialStore) Client(_ context.Context, id string) (string, []byte, 
 	return agent, c.hashes[id], false, ok, nil
 }
 
+func (c *credentialStore) DeleteClient(_ context.Context, id string) (string, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	agent, ok := c.clients[id]
+	delete(c.clients, id)
+	delete(c.hashes, id)
+	return agent, ok, nil
+}
+
 func (c *credentialStore) AgentExists(_ context.Context, agent string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

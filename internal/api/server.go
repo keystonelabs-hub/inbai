@@ -87,6 +87,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/agents/{name}/keys", s.createAgentKey)
 	mux.HandleFunc("GET /v1/agents/{name}/keys", s.listAgentKeys)
 	mux.HandleFunc("DELETE /v1/keys/{id}", s.revokeAgentKey)
+	mux.HandleFunc("DELETE /v1/credentials/{id}", s.revokeCredential)
 	mux.HandleFunc("GET /v1/connections", s.listConnections)
 	mux.HandleFunc("DELETE /v1/connections/{id}", s.revokeConnection)
 	mux.HandleFunc("POST /v1/grants", s.createGrant)
@@ -411,6 +412,22 @@ func (s *Server) listAgentKeys(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) revokeAgentKey(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.Service.RevokeAgentKey(s.requestCaller(r), s.keys(), r.PathValue("id")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// credentials is the directory as the service's view of client credentials, or nil without one.
+func (s *Server) credentials() service.ClientCredentials {
+	if s.Directory == nil {
+		return nil
+	}
+	return s.Directory
+}
+
+func (s *Server) revokeCredential(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.Service.RevokeClientCredential(s.requestCaller(r), s.credentials(), r.PathValue("id")); err != nil {
 		writeServiceError(w, err)
 		return
 	}

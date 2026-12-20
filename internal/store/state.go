@@ -283,6 +283,16 @@ SELECT agent, secret_hash, operator FROM agent_credential WHERE id = $1`, id).Sc
 	return agent, hash, operator, err == nil, err
 }
 
+// DeleteClient removes one credential and returns the agent it named. ok is false when the id
+// is unknown. The agent's other credentials, keys, grants, and suspension are not touched.
+func (p *Postgres) DeleteClient(ctx context.Context, id string) (agent string, ok bool, err error) {
+	err = p.pool.QueryRow(ctx, `DELETE FROM agent_credential WHERE id = $1 RETURNING agent`, id).Scan(&agent)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return agent, err == nil, err
+}
+
 // AgentExists reports whether a stored client credential, agent key, registration, or sign-in
 // connection names the agent. A revoked key or connection still counts, so an agent whose
 // keys and connections are all revoked can be resumed.

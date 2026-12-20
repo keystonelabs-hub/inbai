@@ -225,3 +225,43 @@ func TestPostgresConsumeNamesTheBucketThatRefused(t *testing.T) {
 		t.Fatalf("a zero limit changed a counter: %v", got)
 	}
 }
+
+func TestDeleteClientRemovesOnlyThatCredential(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	for _, row := range []struct{ id, agent string }{{"ada-1", "ada"}, {"ada-2", "ada"}, {"bob-1", "bob"}} {
+		if err := db.SaveClient(ctx, row.id, row.agent, []byte("hash-"+row.id), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SaveGrant(ctx, "ada", "inbox-a", "read"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SuspendAgent(ctx, "ada"); err != nil {
+		t.Fatal(err)
+	}
+	agent, ok, err := db.DeleteClient(ctx, "ada-1")
+	if err != nil || !ok || agent != "ada" {
+		t.Fatalf("delete agent %q ok %v err %v", agent, ok, err)
+	}
+	if _, _, _, found, err := db.Client(ctx, "ada-1"); err != nil || found {
+		t.Fatalf("the row is still there: found %v err %v", found, err)
+	}
+	for _, id := range []string{"ada-2", "bob-1"} {
+		if _, _, _, found, err := db.Client(ctx, id); err != nil || !found {
+			t.Fatalf("%s is gone: found %v err %v", id, found, err)
+		}
+	}
+	if granted, err := db.HasGrant(ctx, "ada", "inbox-a", "read"); err != nil || !granted {
+		t.Fatalf("grant %v err %v", granted, err)
+	}
+	if suspended, err := db.AgentSuspended(ctx, "ada"); err != nil || !suspended {
+		t.Fatalf("suspension %v err %v", suspended, err)
+	}
+	if agent, ok, err := db.DeleteClient(ctx, "ada-1"); err != nil || ok || agent != "" {
+		t.Fatalf("second delete agent %q ok %v err %v", agent, ok, err)
+	}
+	if _, ok, err := db.DeleteClient(ctx, "unknown"); err != nil || ok {
+		t.Fatalf("unknown ok %v err %v", ok, err)
+	}
+}

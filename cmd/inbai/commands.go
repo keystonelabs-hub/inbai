@@ -20,7 +20,7 @@ var program = &cli.Program{
 		{Title: "Setup", Names: []string{"init", "doctor", "domain", "service"}},
 		{Title: "Inboxes", Names: []string{"inbox create", "inbox list", "inbox delete", "inbox generate", "inbox allowlist", "inbox quota"}},
 		{Title: "Mail", Names: []string{"message send", "message list", "message get", "message reply", "message delete", "message attachment"}},
-		{Title: "Agents and access", Names: []string{"agent create", "agent list", "agent grant", "agent revoke", "agent suspend", "agent resume", "agent delete", "agent reconnect", "agent key", "connect-code", "connection", "login", "mcp serve"}},
+		{Title: "Agents and access", Names: []string{"agent create", "agent list", "agent grant", "agent revoke", "agent suspend", "agent resume", "agent delete", "agent reconnect", "agent key", "agent credential", "connect-code", "connection", "login", "mcp serve"}},
 		{Title: "Server data", Names: []string{"retention", "backup", "restore", "audit"}},
 		{Title: "Other", Names: []string{"version", "help"}},
 	},
@@ -464,6 +464,22 @@ var commands = []cli.Command{
 		Examples:    []string{"inbai agent key revoke <key-id>"},
 		Positional:  true,
 		Run:         agentKeyRevoke,
+	},
+	{
+		Name:    "agent credential",
+		Summary: "Revoke one of an agent's client credentials",
+		Description: "A client credential is the client id and secret agent create prints. " +
+			"agent create with the name of an existing agent adds another credential for that agent, with the same grants.",
+	},
+	{
+		Name:    "agent credential revoke",
+		Summary: "Revoke a client credential by its client id",
+		Usage:   []string{"inbai agent credential revoke [--config path] [--json] <client-id>"},
+		Description: "The secret no longer gets a token, and a token issued for it is refused on its next request. " +
+			"The agent, its grants, keys, inboxes, and other credentials stay. Revoking an agent's last credential is allowed.",
+		Examples:   []string{"inbai agent credential revoke <client-id>"},
+		Positional: true,
+		Run:        agentCredentialRevoke,
 	},
 	{
 		Name:    "connect-code",

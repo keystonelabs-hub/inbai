@@ -302,6 +302,7 @@ type fakeStore struct {
 	suspendErr error
 	resumeErr  error
 	readErr    error
+	clientErr  error
 	keyErr     error
 	touchErr   error
 }
@@ -325,8 +326,19 @@ func (f *fakeStore) SaveClient(_ context.Context, id, agent string, hash []byte,
 func (f *fakeStore) Client(_ context.Context, id string) (string, []byte, bool, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.clientErr != nil {
+		return "", nil, false, false, f.clientErr
+	}
 	c, ok := f.clients[id]
 	return c.agent, c.hash, c.operator, ok, nil
+}
+
+func (f *fakeStore) DeleteClient(_ context.Context, id string) (string, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.clients[id]
+	delete(f.clients, id)
+	return c.agent, ok, nil
 }
 
 func (f *fakeStore) AgentExists(_ context.Context, agent string) (bool, error) {

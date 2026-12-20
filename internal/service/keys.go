@@ -149,3 +149,35 @@ func (s *Service) RevokeAgentKey(caller Caller, keys AgentKeys, id string) (stor
 	}
 	return record, nil
 }
+
+// ClientCredentials revokes client credentials. auth.Directory implements it.
+type ClientCredentials interface {
+	RevokeClient(id string) (agent string, found bool, err error)
+}
+
+// RevokeClientCredential deletes one client credential by its client id and returns the agent
+// it named. Only an operator may do that: an agent is ErrForbidden, also for a credential of its
+// own. An unknown id is ErrNotFound. The agent's grants, keys, inboxes, webhooks, and other
+// credentials are unchanged. The audit row is written after the credential is gone.
+func (s *Service) RevokeClientCredential(caller Caller, credentials ClientCredentials, id string) (string, error) {
+	if !caller.Operator {
+		return "", ErrForbidden
+	}
+	if credentials == nil {
+		return "", fmt.Errorf("%w: credentials are not configured", ErrInvalid)
+	}
+	if id == "" {
+		return "", fmt.Errorf("%w: client id is empty", ErrInvalid)
+	}
+	agent, found, err := credentials.RevokeClient(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("%w: no client credential has id %s", ErrNotFound, id)
+	}
+	if err := s.record(context.Background(), caller, "agent.credential.revoke", agent+" "+id); err != nil {
+		return agent, err
+	}
+	return agent, nil
+}

@@ -142,6 +142,31 @@ These cases answer differently:
 
 `inbai agent create`, `grant`, `revoke`, `suspend`, and `resume` call these routes. `--json` prints the result. See [CLI](cli.md#agent).
 
+## Replace a client secret
+
+An agent can hold more than one client credential. Revoke one to stop its secret and its tokens without suspending the agent.
+
+1. Run `inbai agent create ada` again. Expected: a new `id` and `secret` for the same agent, with the same grants.
+2. Give the new id and secret to the agent, and check that it works with them.
+3. Run `inbai agent credential revoke OLD_CLIENT_ID`, or send `DELETE /v1/credentials/OLD_CLIENT_ID`. Expected: `Revoked client credential OLD_CLIENT_ID`, and `204` from the route.
+
+### What a revoke does
+
+- `POST /oauth/token` refuses the old id and secret with `401`.
+- An access token from that credential is `401` on its next request, on `/v1/*` and on `/mcp`. A token issued before this version names no credential, and works until its ten minutes run out.
+- The agent's other credentials, keys, connections, grants, and any suspension stay as they were.
+- The audit log records `agent.credential.revoke` with the agent and the client id, never the secret.
+
+| Case | Result |
+| --- | --- |
+| An agent token or key calls the route, also for its own credential | `403` |
+| An id that no credential has, or one already revoked | `404` |
+
+> [!NOTE]
+> No command lists an agent's client ids. Keep the id that `inbai agent create` printed.
+
+You can revoke an agent's last credential, and its grants stay. If it has no key, registration, or sign-in connection either, `inbai agent list` leaves it out, and suspend, resume, and grant answer `404`. `inbai agent create ada` gives it a new credential with the same grants.
+
 ## Delete an agent
 
 `DELETE /v1/agents/ada`, or `inbai agent delete ada`, removes the agent and everything inbAI keeps for it, and answers `204`. It removes:
