@@ -251,11 +251,19 @@ A call is `503` with `the mail server is busy, try again` and a `Retry-After` he
 
 Run `inbai init` again once with the same domain and flags after you upgrade. It lifts that limit for the inbAI accounts, and Stalwart needs no restart. Then retry the call.
 
-## A send fails with 429 send quota exceeded
+## A send fails with 429 send limit reached
 
-A send is `429` with `send quota exceeded` when one of four limits is used up: sends per inbox per day, per sender domain per day, per workspace per day, or per recipient domain per minute. The response does not say which one.
+A send is `429` when one of four limits is used up. The `detail` names the limit, its value, and when it resets. With the default limits:
 
-The daily counters reset at 00:00 UTC and the per-minute counter at the start of each UTC minute. A failed send is given back.
+| Limit | `detail` |
+| --- | --- |
+| Sends per inbox per UTC day | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC` |
+| Sends per sender domain per UTC day | `send limit reached: 5000 sends a day for this sender domain; resets at 00:00 UTC` |
+| Sends per workspace per UTC day | `send limit reached: 20000 sends a day for this server; resets at 00:00 UTC` |
+| Sends per recipient domain per UTC minute | `send limit reached: 60 sends a minute to example.com; try again in a minute` |
+| Any of the four set to `0` | `sending is turned off on this server` |
+
+The `Retry-After` header gives the whole seconds until the limit resets: to the next 00:00 UTC for a daily limit, or to the next UTC minute. A limit of `0` has no `Retry-After`. A refused send is not counted, and a failed send is given back.
 
 Raise the limit that you hit, or set it to `unlimited`, and restart `inbaid`. A limit of `0` refuses every send, so check that nobody set it as a stop switch. The steps are in [Change the send limits](install.md#change-the-send-limits).
 

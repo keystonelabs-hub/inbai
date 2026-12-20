@@ -1137,11 +1137,20 @@ func busyDetail(w http.ResponseWriter, err error) (string, bool) {
 	return mailbackend.ErrBusy.Error(), true
 }
 
+// retryAfterSeconds is a Retry-After value in whole seconds, rounded up so a
+// caller that waits it out finds the limit counting again. It is at least 1.
+func retryAfterSeconds(wait time.Duration) string {
+	return strconv.FormatInt(max(1, int64((wait+time.Second-1)/time.Second)), 10)
+}
+
 func writeServiceError(w http.ResponseWriter, err error) {
 	if detail, ok := busyDetail(w, err); ok {
 		w.Header().Set("Retry-After", busyRetryAfter)
 		writeProblem(w, http.StatusServiceUnavailable, "Mail server busy", detail)
 		return
+	}
+	if wait, ok := service.RetryAfter(err); ok {
+		w.Header().Set("Retry-After", retryAfterSeconds(wait))
 	}
 	for _, known := range serviceProblems {
 		if errors.Is(err, known.err) {

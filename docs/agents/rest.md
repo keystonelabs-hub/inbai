@@ -238,7 +238,7 @@ The server's product defaults allow these submitted messages:
 | Per workspace per UTC day | 20000 | `INBAI_QUOTA_WORKSPACE_DAILY` |
 | Per recipient domain per UTC minute | 60 | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
 
-An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send. Once a limit is reached, the next send is `429`. A failed submit does not consume the quota. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
+An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send. Once a limit is reached, the next send is `429`, and the `detail` names the limit. A failed submit does not consume the quota. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
 
 With a database, the counters are in PostgreSQL and stay there after `inbaid` restarts. Without one they stay in the process.
 
@@ -284,6 +284,9 @@ A JSON body may hold only the fields its route documents.
 | `404` | The inbox does not have that message id, on get, attachment, and reply, after the grant check. | `message was not found: <messageId>` |
 | `404` | The mail server reports that it has no inbox with that id, on the quota and message routes and on inbox delete, after the grant check. | `inbox was not found` |
 | `404` | The mail server has no inbox with that id, on a grant, a share, a sender allowlist that is not empty, an inbox retention setting, or a new webhook, after the permission check. Nothing is stored. | `not found: no inbox has id <id>` |
+| `429` | A send is over a daily send limit. `Retry-After` is the seconds to the next 00:00 UTC. | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC`, or the same for `this sender domain` or `this server` |
+| `429` | A send is over the per-minute limit for its recipient domain. `Retry-After` is the seconds to the next UTC minute. | `send limit reached: 60 sends a minute to <domain>; try again in a minute` |
+| `429` | A send limit is `0`. There is no `Retry-After`. | `sending is turned off on this server` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |
 | `502` | Any other failure. | `internal error, see the server log for request id <id>` |
 | `503` | The mail server had too many calls at the same moment. It changed nothing, so a send was not sent or counted. Send the call again after `Retry-After: 2` seconds. | `the mail server is busy, try again` |
