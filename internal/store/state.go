@@ -42,35 +42,41 @@ type BucketLimit struct {
 // Consume adds one to both counters when each is still under its limit.
 // A rejected consume leaves both counters unchanged.
 func (p *Postgres) Consume(ctx context.Context, inboxKey, domainKey string, inboxLimit, domainLimit int) (bool, error) {
-	return p.ConsumeBuckets(ctx, []BucketLimit{
+	refused, err := p.ConsumeBuckets(ctx, []BucketLimit{
 		{Key: inboxKey, Limit: inboxLimit},
 		{Key: domainKey, Limit: domainLimit},
 	})
+	return err == nil && refused < 0, err
 }
 
 // ConsumeBuckets atomically adds one to every bucket when all are under their limits.
-// If any bucket is at or over its limit, none of the buckets change.
-func (p *Postgres) ConsumeBuckets(ctx context.Context, buckets []BucketLimit) (bool, error) {
-	for _, b := range buckets {
+// If any bucket is at or over its limit, none of the buckets change. It returns -1 when
+// every bucket was counted, or else the index of the bucket that refused, so the caller
+// can say which limit was hit. A bucket with a limit of 0 or less refuses before any other.
+func (p *Postgres) ConsumeBuckets(ctx context.Context, buckets []BucketLimit) (int, error) {
+	for i, b := range buckets {
 		if b.Limit <= 0 {
-			return false, nil
+			return i, nil
 		}
 	}
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return false, err
+		return -1, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, b := range buckets {
+	for i, b := range buckets {
 		ok, err := bump(ctx, tx, b.Key, b.Limit)
-		if err != nil || !ok {
-			return false, err
+		if err != nil {
+			return -1, err
+		}
+		if !ok {
+			return i, nil
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, err
+		return -1, err
 	}
-	return true, nil
+	return -1, nil
 }
 
 func bump(ctx context.Context, tx pgx.Tx, key string, limit int) (bool, error) {

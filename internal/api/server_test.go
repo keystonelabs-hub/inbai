@@ -6,11 +6,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 	"github.com/keystonelabs-hub/inbai/internal/service"
@@ -135,8 +139,40 @@ func TestQuotaIsAProblem(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/v1/inboxes/alice-id/messages", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer operator-token")
 	handler.ServeHTTP(second, req)
-	if second.Code != http.StatusTooManyRequests || !strings.Contains(second.Body.String(), "send quota exceeded") {
+	want := "send limit reached: 1 send a day for this inbox; resets at 00:00 UTC"
+	if second.Code != http.StatusTooManyRequests || !strings.Contains(second.Body.String(), want) {
 		t.Fatalf("quota %d %s", second.Code, second.Body.String())
+	}
+	// The service clock is the real one here, so the header is checked against the next UTC midnight.
+	after := time.Now().UTC()
+	midnight := time.Date(after.Year(), after.Month(), after.Day()+1, 0, 0, 0, 0, time.UTC)
+	wait, err := strconv.Atoi(second.Header().Get("Retry-After"))
+	if err != nil || wait < 1 || wait > 86400 || math.Abs(float64(wait)-midnight.Sub(after).Seconds()) > 2 {
+		t.Fatalf("Retry-After %q, next midnight in %v", second.Header().Get("Retry-After"), midnight.Sub(after))
+	}
+
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"inbox":"alice-id","from":"alice@example.com","to":"bob@example.com","subject":"hi","text":"x"}}}`
+	rec := serveOnce(t, handler, http.MethodPost, "/mcp", call, "mcp-quota")
+	if !strings.Contains(rec.Body.String(), `"isError":true`) || !strings.Contains(rec.Body.String(), want) {
+		t.Fatalf("mcp %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOtherLimitsHaveNoRetryAfter(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeServiceError(rec, fmt.Errorf("%w: webhook limit", service.ErrQuota))
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "" {
+		t.Fatalf("status %d Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+}
+
+func TestRetryAfterSecondsRoundsUp(t *testing.T) {
+	for wait, want := range map[time.Duration]string{
+		0: "1", time.Millisecond: "1", time.Second: "1", 1500 * time.Millisecond: "2", 30 * time.Second: "30", 24 * time.Hour: "86400",
+	} {
+		if got := retryAfterSeconds(wait); got != want {
+			t.Fatalf("retryAfterSeconds(%v) = %s, want %s", wait, got, want)
+		}
 	}
 }
 

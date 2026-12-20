@@ -199,8 +199,8 @@ func TestPostgresPrunesSpentSendCounters(t *testing.T) {
 		"custom\nno-window": true,
 	}
 	for key := range keys {
-		if ok, err := db.ConsumeBuckets(ctx, []BucketLimit{{Key: key, Limit: 10}}); err != nil || !ok {
-			t.Fatalf("consume %q ok %v err %v", key, ok, err)
+		if refused, err := db.ConsumeBuckets(ctx, []BucketLimit{{Key: key, Limit: 10}}); err != nil || refused != -1 {
+			t.Fatalf("consume %q refused %d err %v", key, refused, err)
 		}
 	}
 	got, err := db.Prune(ctx, now, Retention{})

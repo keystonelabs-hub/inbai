@@ -27,6 +27,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - `inbai init --public` prints its `Required DNS records` in the same table, and its last line names `inbai domain add --format zone` for the full zone. `init --json` is unchanged.
 - The install guide has a table, [What 0 means for each limit](docs/guides/install.md#what-0-means-for-each-limit), and `inbaid help serve` says what `0` does for each limit and retention variable. `0` refuses every send for a send limit and stops agents from creating inboxes for `INBAI_AGENT_INBOX_LIMIT`. It means no limit on registrations for the connect-code limit, and no cap or keep everything for the others. Behaviour is unchanged.
 - The release doc now says what beta promises: what stays stable, what can change in any release, what is experimental, and which version gets security fixes.
+- A `429` from a send limit names the limit, its value, and when it resets, in place of `send quota exceeded`, and has a `Retry-After` header. MCP tool errors show the same text. See [A send fails with 429 send limit reached](docs/guides/troubleshooting.md#a-send-fails-with-429-send-limit-reached).
 - Docs and examples say Grok Build where they said Cursor. The product was renamed. The config folder `.cursor` and the paging and event cursors keep their names.
 - `examples/cursor/` moved to `examples/grok-build/`, so a link to the old folder no longer resolves.
 - New example pages for Claude Code, Grok Bot and OpenBot.

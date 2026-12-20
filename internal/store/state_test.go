@@ -7,6 +7,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"reflect"
 	"testing"
 )
 
@@ -177,8 +178,8 @@ func TestPostgresConsumeAtTheLargestLimit(t *testing.T) {
 	ctx := context.Background()
 	buckets := []BucketLimit{{Key: "inbox\nbig\n2026-12-19", Limit: math.MaxInt32}}
 	for want := 1; want <= 2; want++ {
-		if ok, err := db.ConsumeBuckets(ctx, buckets); err != nil || !ok {
-			t.Fatalf("consume %d ok %v err %v", want, ok, err)
+		if refused, err := db.ConsumeBuckets(ctx, buckets); err != nil || refused != -1 {
+			t.Fatalf("consume %d refused %d err %v", want, refused, err)
 		}
 		snap, err := db.Export(ctx)
 		if err != nil {
@@ -187,5 +188,40 @@ func TestPostgresConsumeAtTheLargestLimit(t *testing.T) {
 		if len(snap.Quotas) != 1 || snap.Quotas[0].Used != want {
 			t.Fatalf("after consume %d quotas %+v", want, snap.Quotas)
 		}
+	}
+}
+
+func TestPostgresConsumeNamesTheBucketThatRefused(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	buckets := []BucketLimit{{Key: "a", Limit: 5}, {Key: "b", Limit: 1}, {Key: "c", Limit: 5}}
+	used := func() map[string]int {
+		snap, err := db.Export(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, row := range snap.Quotas {
+			got[row.Bucket] = row.Used
+		}
+		return got
+	}
+	want := map[string]int{"a": 1, "b": 1, "c": 1}
+	if refused, err := db.ConsumeBuckets(ctx, buckets); err != nil || refused != -1 {
+		t.Fatalf("first consume refused %d err %v", refused, err)
+	}
+	if refused, err := db.ConsumeBuckets(ctx, buckets); err != nil || refused != 1 {
+		t.Fatalf("full bucket refused %d err %v", refused, err)
+	}
+	if got := used(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("a refusal changed a counter: %v", got)
+	}
+	// A limit of 0 refuses before a full bucket earlier in the list is read.
+	buckets[2].Limit = 0
+	if refused, err := db.ConsumeBuckets(ctx, buckets); err != nil || refused != 2 {
+		t.Fatalf("zero limit refused %d err %v", refused, err)
+	}
+	if got := used(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("a zero limit changed a counter: %v", got)
 	}
 }

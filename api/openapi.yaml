@@ -1618,7 +1618,7 @@ paths:
         "422":
           $ref: "#/components/responses/Problem"
         "429":
-          $ref: "#/components/responses/Problem"
+          $ref: "#/components/responses/SendLimit"
         "502":
           $ref: "#/components/responses/Problem"
         "503":
@@ -1755,7 +1755,7 @@ paths:
         "422":
           $ref: "#/components/responses/Problem"
         "429":
-          $ref: "#/components/responses/Problem"
+          $ref: "#/components/responses/SendLimit"
         "502":
           $ref: "#/components/responses/Problem"
         "503":
@@ -2006,6 +2006,22 @@ components:
   responses:
     Problem:
       description: Problem details
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    SendLimit:
+      description: |
+        A send limit is used up. The detail names the limit, its value, and when it resets, such as
+        send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC. A limit of 0 is
+        sending is turned off on this server, with no Retry-After. The refused send is not counted.
+        The same status, with Retry-After 60, answers an address with 10 failed credentials in a minute.
+      headers:
+        Retry-After:
+          description: Whole seconds until the limit resets, to the next 00:00 UTC for a daily limit or to the next UTC minute for the per-minute limit.
+          schema:
+            type: integer
+            minimum: 1
       content:
         application/problem+json:
           schema:

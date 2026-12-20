@@ -932,58 +932,117 @@ func idempotencyKey(caller Caller, inbox, key string) string {
 	return who + "\n" + inbox + "\n" + key
 }
 
-func (s *Service) sendBuckets(msg mailbackend.Outbound) []store.BucketLimit {
+// sendLimit is one send counter and the words a refusal by it uses.
+type sendLimit struct {
+	bucket store.BucketLimit
+	// per is "day" or "minute", and scope names what is counted, such as "for this inbox".
+	per, scope string
+	// retryAfter is the time from now until the counter starts again.
+	retryAfter time.Duration
+}
+
+// errSendLimit maps to ErrQuota, which transports answer with 429.
+type errSendLimit struct{ sendLimit }
+
+func (e errSendLimit) Error() string {
+	limit := e.bucket.Limit
+	if limit <= 0 {
+		return "sending is turned off on this server"
+	}
+	sends := "sends"
+	if limit == 1 {
+		sends = "send"
+	}
+	if e.per == "minute" {
+		return fmt.Sprintf("send limit reached: %d %s a minute %s; try again in a minute", limit, sends, e.scope)
+	}
+	return fmt.Sprintf("send limit reached: %d %s a day %s; resets at 00:00 UTC", limit, sends, e.scope)
+}
+
+func (errSendLimit) Is(target error) bool { return target == ErrQuota }
+
+// RetryAfter returns how long a caller refused by a send limit waits before that limit
+// counts again. ok is false for any other error, and for a limit of 0, which does not reset.
+func RetryAfter(err error) (wait time.Duration, ok bool) {
+	var limit errSendLimit
+	if !errors.As(err, &limit) || limit.bucket.Limit <= 0 {
+		return 0, false
+	}
+	return limit.retryAfter, true
+}
+
+func (s *Service) sendBuckets(msg mailbackend.Outbound) []sendLimit {
 	now := s.now().UTC()
 	day := now.Format("2006-01-02")
 	minute := now.Format("2006-01-02T15:04")
-	return []store.BucketLimit{
-		{Key: "inbox\n" + msg.AccountID + "\n" + day, Limit: s.inboxDaily},
-		{Key: "domain\n" + domainOf(msg.From) + "\n" + day, Limit: s.domainDaily},
-		{Key: "workspace\n" + store.WorkspaceID + "\n" + day, Limit: s.workspaceDaily},
-		{Key: "rcpt\n" + domainOf(msg.To) + "\n" + minute, Limit: s.recipientPerMinute},
+	toDay := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC).Sub(now)
+	toMinute := now.Truncate(time.Minute).Add(time.Minute).Sub(now)
+	rcpt := domainOf(msg.To)
+	return []sendLimit{
+		{store.BucketLimit{Key: "inbox\n" + msg.AccountID + "\n" + day, Limit: s.inboxDaily}, "day", "for this inbox", toDay},
+		{store.BucketLimit{Key: "domain\n" + domainOf(msg.From) + "\n" + day, Limit: s.domainDaily}, "day", "for this sender domain", toDay},
+		{store.BucketLimit{Key: "workspace\n" + store.WorkspaceID + "\n" + day, Limit: s.workspaceDaily}, "day", "for this server", toDay},
+		{store.BucketLimit{Key: "rcpt\n" + rcpt + "\n" + minute, Limit: s.recipientPerMinute}, "minute", "to " + rcpt, toMinute},
 	}
 }
 
+// consume counts one send in every bucket, or in none. A refusal names the limit that was hit.
 func (s *Service) consume(ctx context.Context, msg mailbackend.Outbound) error {
-	buckets := s.sendBuckets(msg)
+	limits := s.sendBuckets(msg)
+	buckets := make([]store.BucketLimit, len(limits))
+	for i, l := range limits {
+		buckets[i] = l.bucket
+	}
+	var refused int
 	if s.db != nil {
-		ok, err := s.db.ConsumeBuckets(ctx, buckets)
-		if err != nil {
+		var err error
+		if refused, err = s.db.ConsumeBuckets(ctx, buckets); err != nil {
 			return err
 		}
-		if !ok {
-			return ErrQuota
-		}
-		return nil
+	} else {
+		refused = s.consumeMemory(buckets)
 	}
+	if refused >= 0 {
+		return errSendLimit{limits[refused]}
+	}
+	return nil
+}
+
+// consumeMemory is ConsumeBuckets for a service without a database: the same order and result.
+func (s *Service) consumeMemory(buckets []store.BucketLimit) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, b := range buckets {
-		if b.Limit <= 0 || s.sent[b.Key] >= b.Limit {
-			return ErrQuota
+	for i, b := range buckets {
+		if b.Limit <= 0 {
+			return i
+		}
+	}
+	for i, b := range buckets {
+		if s.sent[b.Key] >= b.Limit {
+			return i
 		}
 	}
 	for _, b := range buckets {
 		s.sent[b.Key]++
 	}
-	return nil
+	return -1
 }
 
 func (s *Service) refund(ctx context.Context, msg mailbackend.Outbound) {
-	buckets := s.sendBuckets(msg)
+	limits := s.sendBuckets(msg)
 	if s.db != nil {
-		keys := make([]string, len(buckets))
-		for i, b := range buckets {
-			keys[i] = b.Key
+		keys := make([]string, len(limits))
+		for i, l := range limits {
+			keys[i] = l.bucket.Key
 		}
 		_ = s.db.RefundBuckets(ctx, keys)
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, b := range buckets {
-		if s.sent[b.Key] > 0 {
-			s.sent[b.Key]--
+	for _, l := range limits {
+		if s.sent[l.bucket.Key] > 0 {
+			s.sent[l.bucket.Key]--
 		}
 	}
 }
