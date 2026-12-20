@@ -294,7 +294,7 @@ Expected: `401`.
 - **Reconnect code:** make a new one for the same agent, or let it expire. See [Rules for a reconnect code](agents.md#rules-for-a-reconnect-code).
 - **Sign-in connection:** run `inbai connection revoke`. See [List and revoke connections](agents.md#list-and-revoke-connections).
 - **Relay password:** change it with your relay provider, then run `inbai domain relay` again. See [domain relay](cli.md#domain-relay).
-- **Signing key:** follow the three steps in [Secret too short on startup](troubleshooting.md#secret-too-short-on-startup). They replace a leaked key too, and every access token issued before stops working.
+- **Signing key:** do the four steps in step 5 of [If everything leaked](#if-everything-leaked), also when nothing else leaked. Every access token issued before stops working.
 - **Webhook secret:** delete the webhook with `DELETE /v1/webhooks/{id}` and create it again. The new create returns a new secret. See [Webhooks](../agents/events.md#webhooks).
 
 ## If everything leaked
@@ -307,12 +307,18 @@ Replace them in this order. One `init` run replaces the API key, the operator pa
 2. Do steps 1 to 3 of the [database password](#database-password): a new password, `ALTER ROLE`, and `.env`.
 3. In `config.json`, set `apiKey` and `operatorPassword` to `""`.
 4. Run `inbai init` again with the same domain and the same flags.
-5. Stop `inbaid`. If a backup or the `inbai` database leaked, delete the signing key as in [Secret too short on startup](troubleshooting.md#secret-too-short-on-startup). Start `inbaid` again.
-6. If a backup or the `inbai` database leaked, delete each webhook and create it again, as in [Other secrets](#other-secrets). The old secrets keep signing until then.
+5. If a backup, the `inbai` database, the whole server, or the signing key itself leaked, or someone had a shell on the server, replace the signing key in this order:
+   1. Stop every `inbaid` process.
+   2. Run `DELETE FROM signing_key;` in the `inbai` database, as in [Secret too short on startup](troubleshooting.md#secret-too-short-on-startup).
+   3. If you set `INBAI_SIGNING_KEY`, set it to a new value of at least 32 bytes, such as the output of `openssl rand -hex 32`, on every `inbaid` process. `inbaid` stores that value as the new key, so the old value would come back.
+   4. Start `inbaid` again.
+
+   In any other case, leave the signing key and `INBAI_SIGNING_KEY` as they are, and restart `inbaid`.
+6. If a backup, the `inbai` database, or the whole server leaked, or someone had a shell on the server, delete each webhook and create it again, as in [Other secrets](#other-secrets). The old secrets keep signing until then.
 7. Do step 4 of the [operator token](#operator-token) on every other machine.
 8. Run the check of each section.
 
-If someone had a shell on the server, treat the `inbai` database as leaked and do step 6. Also rotate the connect code and replace the client secrets and keys of agents whose settings were on that server.
+If someone had a shell on the server, or the whole server leaked, also rotate the connect code and replace the client secrets and keys of agents whose settings were on that server.
 
 ## External mode
 
