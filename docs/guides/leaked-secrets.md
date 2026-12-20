@@ -53,7 +53,7 @@ Every machine and script that holds the old token gets `401` until it has the ne
    "operatorToken": "<new token>",
    ```
 
-   If you start `inbaid` with `INBAI_OPERATOR_TOKEN`, change that value instead: it comes before the file.
+   Always change the file, also when you start `inbaid` with `INBAI_OPERATOR_TOKEN`. That variable comes before the file, so set it to the new token too, wherever it is set. If the file keeps the old token, the old token works again as soon as the variable is unset.
 3. Restart `inbaid`. The old token works until this restart.
 
    ```sh
@@ -74,10 +74,11 @@ Every machine and script that holds the old token gets `401` until it has the ne
 
 ```sh
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer <old token>' "$API/v1/agents"
+unset INBAI_OPERATOR_TOKEN
 inbai agent list
 ```
 
-Expected: `401` for the old token, then your agents. `inbai` on the server reads the new token from `config.json`.
+Expected: `401` for the old token, then your agents. `inbai` reads `INBAI_OPERATOR_TOKEN` before `config.json`, so `unset` makes this check read the new token from the file.
 
 ## Operator password
 
@@ -125,10 +126,10 @@ None. If `init` was interrupted, run it again, as in [Init was interrupted](trou
 
 ```sh
 cd "$CONFIG_DIR/stack"
-docker compose exec -T stalwart printenv STALWART_RECOVERY_ADMIN
+docker compose exec -T stalwart sh -c 'test -z "$STALWART_RECOVERY_ADMIN" && echo empty || echo set'
 ```
 
-Expected: an empty line. Stalwart runs with no recovery administrator.
+Expected: `empty`. Stalwart runs with no recovery administrator. The check never prints the value. If it prints `set`, run `init` again as above.
 
 ## Database password
 
@@ -307,10 +308,11 @@ Replace them in this order. One `init` run replaces the API key, the operator pa
 3. In `config.json`, set `apiKey` and `operatorPassword` to `""`.
 4. Run `inbai init` again with the same domain and the same flags.
 5. Stop `inbaid`. If a backup or the `inbai` database leaked, delete the signing key as in [Secret too short on startup](troubleshooting.md#secret-too-short-on-startup). Start `inbaid` again.
-6. Do step 4 of the [operator token](#operator-token) on every other machine.
-7. Run the check of each section.
+6. If a backup or the `inbai` database leaked, delete each webhook and create it again, as in [Other secrets](#other-secrets). The old secrets keep signing until then.
+7. Do step 4 of the [operator token](#operator-token) on every other machine.
+8. Run the check of each section.
 
-If someone had a shell on the server, also rotate the connect code, replace the client secrets and keys of agents whose settings were on that server, and have each agent create its webhooks again.
+If someone had a shell on the server, treat the `inbai` database as leaked and do step 6. Also rotate the connect code and replace the client secrets and keys of agents whose settings were on that server.
 
 ## External mode
 
