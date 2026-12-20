@@ -91,7 +91,7 @@ The command exits 0 for every status, because the first run happens before the r
 | --- | --- |
 | `<n> required records are not published yet.` | Some required records do not have the status `published`. |
 | `All required records are published.` | Every required record is published, and the zone has DKIM records. |
-| `DKIM: not ready yet.` | The zone has no DKIM record yet. Stalwart makes the keys in the background right after it creates a domain, so run the command again in a minute. |
+| `DKIM: not ready yet.` | The zone has no DKIM record yet. Stalwart makes the keys in the background right after it creates a domain. The run that creates the domain checks every second for up to 30 seconds before it prints this line. Run the command again in a minute. |
 | A line about `v=spf1` | A record has the status `mismatch`. Keep unrelated records at that name, but a name may have only one SPF record, so change the existing one instead of adding a second. |
 
 ### Flags
@@ -100,14 +100,16 @@ The command exits 0 for every status, because the first run happens before the r
 | --- | --- |
 | `--domain` | Selects a domain other than the one stored by `inbai init`. |
 | `--dns-zone` | Sets the DNS zone that `Host` is relative to, and skips the NS lookup. It must be the domain or a parent of it, or the command exits 2. |
-| `--format` | `table`, the default, prints the tables above. `zone` prints the zone file as Stalwart computed it, then one `<name> <type>: <status>` line per MX and TXT record, as earlier versions did. Any other value exits 2. |
+| `--format` | `table`, the default, prints the tables above. `zone` prints the zone file as Stalwart computed it, then one `<name> <type>: <status>` line per MX and TXT record, as earlier versions did. Any other value exits 2. With `zone`, a zone without DKIM records also prints the `DKIM: not ready yet` line on standard error, so standard output stays as it was. |
 | `--json` | Prints JSON. It does not depend on `--format`. |
 | `--config` | Selects the config file. |
 | `--tls-insecure` | Skips certificate verification for a host that is not localhost. Localhost skips verification on its own, because the stack uses the certificate Stalwart generates. |
 
-With `--json`, the output has `zone` (the zone file), `created`, `checks`, `dnsZone` (the zone `Host` is relative to), and `domain` when `inbaid` listed the domain. Each item of `checks` has `name`, `type`, `status`, `host`, `value`, and `required`, and an MX item also has `priority` as a number.
+With `--json`, the output has `zone` (the zone file), `created`, `checks`, `dnsZone` (the zone `Host` is relative to), `dkimReady` (`true` when the zone has a DKIM record), and `domain` when `inbaid` listed the domain. Each item of `checks` has `name`, `type`, `status`, `host`, `value`, and `required`, and an MX item also has `priority` as a number.
 
 When the server does not have the domain, `inbai domain add` creates it in Stalwart and prints `Created domain <name> in Stalwart.` (`"created": true` with `--json`). It creates only the domain you named.
+
+On that run it waits up to 30 seconds for the DKIM keys, because Stalwart makes them a moment after the domain exists, and prints `Waiting for the DKIM keys...` on standard error. A domain that already exists gets no wait.
 
 It then asks the running `inbaid` to put the domain on its list. It exits 1 when `inbaid` does not answer, after it printed the records. How agents get to use the domain is in [More mail domains](public-host.md#more-mail-domains).
 

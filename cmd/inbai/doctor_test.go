@@ -193,7 +193,7 @@ type openProbe struct{ refusedProbe }
 func (openProbe) Dial(context.Context, string) error { return nil }
 
 func TestDoctorReportsRegistration(t *testing.T) {
-	const zone = "example.com. MX 10 mail.example.com.\nexample.com. TXT \"v=spf1 mx -all\"\n"
+	const zone = "example.com. MX 10 mail.example.com.\nexample.com. TXT \"v=spf1 mx -all\"\nrsa._domainkey.example.com. TXT \"v=spf1 mx -all\"\n"
 	stalwartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := methodName(t, r.Body)
 		switch name {
@@ -301,7 +301,7 @@ func TestDoctorReportsRegistration(t *testing.T) {
 // A token exchange that hangs must end with the registration timeout, not with the longer
 // timeout a normal command gives the exchange.
 func TestDoctorRegistrationTimeoutBoundsTokenExchange(t *testing.T) {
-	const zone = "example.com. MX 10 mail.example.com.\nexample.com. TXT \"v=spf1 mx -all\"\n"
+	const zone = "example.com. MX 10 mail.example.com.\nexample.com. TXT \"v=spf1 mx -all\"\nrsa._domainkey.example.com. TXT \"v=spf1 mx -all\"\n"
 	stalwartSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := methodName(t, r.Body)
 		switch name {
@@ -396,7 +396,10 @@ func TestDoctorRegistrationTimeoutBoundsTokenExchange(t *testing.T) {
 // plusInboxServer is a Stalwart fake with the given accounts, a name and a domain id each.
 func plusInboxServer(t *testing.T, accounts []map[string]any) *httptest.Server {
 	t.Helper()
-	const zone = "example.com. MX 10 mail.example.com.\n"
+	// A DKIM record is there, with the TXT value refusedProbe answers, so only the inbox
+	// names decide the plus line.
+	const zone = "example.com. MX 10 mail.example.com.\n" +
+		"rsa._domainkey.example.com. TXT \"v=spf1 mx -all\"\n"
 	ids := make([]string, len(accounts))
 	for i, account := range accounts {
 		ids[i] = account["id"].(string)
@@ -749,5 +752,23 @@ func TestDoctorJSONHasTheAddressCheck(t *testing.T) {
 		if !found || printed.Healthy != want {
 			t.Fatalf("%v: %s", args, out)
 		}
+	}
+}
+
+func TestDoctorFailsWithoutADKIMRecordInTheZone(t *testing.T) {
+	const dkimLineText = "DKIM example.com: fix: the server has no DKIM key for this domain yet; run inbai doctor again in a minute"
+	code, out := doctorWithZone(t, doctorZone, "mail.example.com", requiredZone())
+	if code != 0 || strings.Contains(out, "DKIM example.com") {
+		t.Fatalf("with DKIM: exit %d\n%s", code, out)
+	}
+	var kept []string
+	for _, line := range strings.SplitAfter(doctorZone, "\n") {
+		if !strings.Contains(line, "_domainkey") {
+			kept = append(kept, line)
+		}
+	}
+	code, out = doctorWithZone(t, strings.Join(kept, ""), "mail.example.com", requiredZone())
+	if code != 1 || !strings.Contains(out, dkimLineText) || !strings.Contains(out, `"healthy":false`) {
+		t.Fatalf("without DKIM: exit %d\n%s", code, out)
 	}
 }

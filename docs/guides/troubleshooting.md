@@ -19,6 +19,7 @@ After you publish DNS records, run `inbai doctor --wait 30m` to keep checking un
 | Line | A fix means |
 | --- | --- |
 | `Domain` | Run `inbai domain add --domain <domain>`. Stalwart does not have the domain configured. |
+| `DKIM` | The zone has no DKIM record yet, because Stalwart makes the keys in the background after it creates a domain. Run `inbai doctor` again in a minute. If the line stays, run `inbai domain add --domain <domain>` and check the output. |
 | `Address` | Publish an `A` or `AAAA` record for the mail host. `the A record points to` names an address that is not this server's: change the `A` record to this server's address. `the lookup failed` means the DNS query itself failed, not that the record is missing. `not checked` says why `doctor` cannot know this server's address. Name it with `--address`. |
 | `DNS` | Publish the quoted MX or TXT record. TXT is where SPF, DKIM, and DMARC live. An `optional` DNS line is a note, not a fix. `inbai domain add --domain <domain>` prints the `Host` and `Value` to type into your DNS provider's panel. |
 | `PTR` | Ask the host's IP provider to set reverse DNS to the mail hostname. |

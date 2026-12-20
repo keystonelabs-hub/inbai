@@ -173,6 +173,9 @@ func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, 
 		records = append(records, doctor.Record{Name: entry.Name, Type: entry.Type, Value: entry.Value, Optional: need == needOptional})
 	}
 	lines := doctor.Run(ctx, records, cfg.Hostname, cfg.PublicURL, server, doctorProbe)
+	if !hasDKIM(entries, name) {
+		lines = append(lines, doctor.Line{Text: fmt.Sprintf("DKIM %s: fix: the server has no DKIM key for this domain yet; run inbai doctor again in a minute", name)})
+	}
 	lines, err = withPlusInboxLine(ctx, client, cfg, lines)
 	if err != nil {
 		return nil, err
