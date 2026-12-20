@@ -6,11 +6,15 @@ package service
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/store"
 )
 
 // usedCounters returns every send counter above zero, from memory or from PostgreSQL.
@@ -134,5 +138,204 @@ func TestRetryAfterIsOnlyForSendLimits(t *testing.T) {
 		if _, ok := RetryAfter(err); ok {
 			t.Fatalf("%v has a retry time", err)
 		}
+	}
+}
+
+// grown returns the send counters that send raised, with how much each grew.
+func grown(t *testing.T, svc *Service, send func()) map[string]int {
+	t.Helper()
+	before := usedCounters(t, svc)
+	send()
+	got := map[string]int{}
+	for key, used := range usedCounters(t, svc) {
+		if used > before[key] {
+			got[key] = used - before[key]
+		}
+	}
+	return got
+}
+
+// addListedDomain puts name on the domain list of svc: in memory, or in PostgreSQL until the test ends.
+func addListedDomain(t *testing.T, svc *Service, name string) {
+	t.Helper()
+	ctx := context.Background()
+	if svc.db == nil {
+		svc.domainList = &memDomains{}
+	} else {
+		pool, err := pgxpool.New(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(), `DELETE FROM mail_domain WHERE name = $1`, name)
+			pool.Close()
+		})
+	}
+	if err := svc.domainList.AddDomain(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// inboxOnly is the one counter a send from inbox-a to this server's own domains uses on day.
+func inboxOnly(day string) map[string]int {
+	return map[string]int{"inbox\ninbox-a\n" + day: 1}
+}
+
+func TestMailToOwnDomainCountsOnlyForTheInbox(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		svc := open(&fakeMail{})
+		now := time.Date(2026, 9, 1, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(100, 1, 1, 1)
+		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@example.com", Subject: "hi"}
+		for n := range 2 {
+			got := grown(t, svc, func() {
+				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+					t.Fatalf("send %d to the own domain: %v", n+1, err)
+				}
+			})
+			if want := inboxOnly("2026-09-01"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("send %d counted %v, want %v", n+1, got, want)
+			}
+		}
+	})
+}
+
+func TestMailToOwnDomainStopsAtTheInboxLimit(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		svc := open(&fakeMail{})
+		now := time.Date(2026, 9, 2, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(1, 100, 100, 100)
+		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@example.com", Subject: "hi"}
+		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+			t.Fatal(err)
+		}
+		err := svc.Deliver(context.Background(), operator, msg, "")
+		if want := "send limit reached: 1 send a day for this inbox; resets at 00:00 UTC"; !errors.Is(err, ErrQuota) || err.Error() != want {
+			t.Fatalf("err %v, want %q", err, want)
+		}
+	})
+}
+
+func TestMailToOutsideDomainCountsInEveryLimit(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		svc := open(&fakeMail{})
+		now := time.Date(2026, 9, 3, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(100, 100, 100, 100)
+		addListedDomain(t, svc, "second.test")
+		// A subdomain, a name that only ends with an own domain, and a trailing dot are outside.
+		for i, to := range []string{
+			"bob@two.test",
+			"bob@mail.example.com",
+			"bob@notexample.com",
+			"bob@example.com.",
+			"bob@example.com.two.test",
+			"bob@mail.second.test",
+			"bob@xsecond.test",
+		} {
+			now = now.Add(time.Duration(i) * time.Minute)
+			msg := mailbackend.Outbound{AccountID: "inbox-a", From: "inbox-a@example.com", To: to, Subject: "hi"}
+			got := grown(t, svc, func() {
+				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+					t.Fatalf("send to %s: %v", to, err)
+				}
+			})
+			want := map[string]int{
+				"inbox\ninbox-a\n2026-09-03":                                    1,
+				"domain\nexample.com\n2026-09-03":                               1,
+				"workspace\n" + store.WorkspaceID + "\n2026-09-03":              1,
+				"rcpt\n" + domainOf(to) + "\n" + now.Format("2006-01-02T15:04"): 1,
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("send to %s counted %v, want %v", to, got, want)
+			}
+		}
+	})
+}
+
+func TestListedDomainAndCaseCountAsOwn(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		svc := open(&fakeMail{})
+		now := time.Date(2026, 9, 4, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(100, 1, 1, 1)
+		addListedDomain(t, svc, "second.test")
+		for _, to := range []string{"bob@second.test", "bob@SECOND.Test", "bob@Example.COM", "bob@second.test"} {
+			msg := mailbackend.Outbound{AccountID: "inbox-a", To: to, Subject: "hi"}
+			got := grown(t, svc, func() {
+				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+					t.Fatalf("send to %s: %v", to, err)
+				}
+			})
+			if want := inboxOnly("2026-09-04"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("send to %s counted %v, want %v", to, got, want)
+			}
+		}
+	})
+}
+
+func TestFailedSendToOwnDomainGivesBackTheInboxCounter(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		mail := &fakeMail{}
+		svc := open(mail)
+		now := time.Date(2026, 9, 5, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(3, 1, 1, 1)
+		local := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@example.com", Subject: "hi"}
+		outside := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
+		// The outside send fills the sender domain, server, and recipient limits.
+		if err := svc.Deliver(context.Background(), operator, outside, ""); err != nil {
+			t.Fatal(err)
+		}
+		before := usedCounters(t, svc)
+		mail.sendErr = errors.New("down")
+		if err := svc.Deliver(context.Background(), operator, local, ""); err == nil || errors.Is(err, ErrQuota) {
+			t.Fatalf("err %v, want the backend error", err)
+		}
+		if after := usedCounters(t, svc); !reflect.DeepEqual(after, before) {
+			t.Fatalf("a failed send to the own domain changed the counters from %v to %v", before, after)
+		}
+		mail.sendErr = nil
+		// The refund gave back no outside counter: they are still full.
+		if err := svc.Deliver(context.Background(), operator, outside, ""); !errors.Is(err, ErrQuota) {
+			t.Fatalf("outside send after the refund: %v, want a send limit", err)
+		}
+		for n := range 2 {
+			if err := svc.Deliver(context.Background(), operator, local, ""); err != nil {
+				t.Fatalf("own domain send %d: %v", n+1, err)
+			}
+		}
+		if err := svc.Deliver(context.Background(), operator, local, ""); !errors.Is(err, ErrQuota) {
+			t.Fatalf("fourth send: %v, want the inbox limit", err)
+		}
+	})
+}
+
+// failingDomains is a domain list whose lookup fails.
+type failingDomains struct{ memDomains }
+
+var errDomainLookup = errors.New("domain list unreachable")
+
+func (*failingDomains) Domain(context.Context, string) (bool, bool, error) {
+	return false, false, errDomainLookup
+}
+
+func TestDomainLookupErrorSkipsNoLimit(t *testing.T) {
+	mail := &fakeMail{}
+	svc := New(mail)
+	svc.SetPrimaryDomain("example.com")
+	svc.domainList = &failingDomains{}
+	svc.SetSendLimits(100, 100, 100, 100)
+	msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@second.test", Subject: "hi"}
+	if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, errDomainLookup) {
+		t.Fatalf("err %v, want the lookup error", err)
+	}
+	if mail.sent != 0 {
+		t.Fatal("a send went out without being counted")
+	}
+	if got := usedCounters(t, svc); len(got) != 0 {
+		t.Fatalf("counters %v", got)
 	}
 }

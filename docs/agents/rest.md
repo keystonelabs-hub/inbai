@@ -238,7 +238,9 @@ The server's product defaults allow these submitted messages:
 | Per workspace per UTC day | 20000 | `INBAI_QUOTA_WORKSPACE_DAILY` |
 | Per recipient domain per UTC minute | 60 | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
 
-An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send. Once a limit is reached, the next send is `429`, and the `detail` names the limit. A failed submit does not consume the quota. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
+Mail between inboxes on this server counts only toward the limit per inbox. That is mail to the server's primary domain or to another domain the server has, with the same name in any letter case.
+
+An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send that the limit counts. Once a limit is reached, the next send is `429`, and the `detail` names the limit. A failed submit does not consume the quota. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
 
 With a database, the counters are in PostgreSQL and stay there after `inbaid` restarts. Without one they stay in the process.
 

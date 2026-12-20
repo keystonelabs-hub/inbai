@@ -268,7 +268,9 @@ A send is `429` when one of four limits is used up. The `detail` names the limit
 
 The `Retry-After` header gives the whole seconds until the limit resets: to the next 00:00 UTC for a daily limit, or to the next UTC minute. A limit of `0` has no `Retry-After`. A refused send is not counted, and a failed send is given back.
 
-Raise the limit that you hit, or set it to `unlimited`, and restart `inbaid`. A limit of `0` refuses every send, so check that nobody set it as a stop switch. The steps are in [Change the send limits](install.md#change-the-send-limits).
+Mail between inboxes on this server counts only toward the limit per inbox, so only that limit can refuse it. That is mail to the primary domain or to a domain on `inbai domain list`.
+
+Raise the limit that you hit, or set it to `unlimited`, and restart `inbaid`. A limit of `0` refuses every send it counts, so check that nobody set it as a stop switch. The steps are in [Change the send limits](install.md#change-the-send-limits).
 
 ## Requests fail with 401 after `docker compose down -v`
 
