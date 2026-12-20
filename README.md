@@ -89,3 +89,4 @@ For a Linux server with a real domain, follow [Run inbAI on a public host](docs/
 - Conduct: [Contributor Covenant](CODE_OF_CONDUCT.md)
 - Security: [how to report a vulnerability](SECURITY.md)
 - Governance: [who maintains the project](GOVERNANCE.md)
+- Questions and support: [support@inbai.org](mailto:support@inbai.org)
