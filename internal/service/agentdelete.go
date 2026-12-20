@@ -103,6 +103,10 @@ func (s *Service) deleteAgentInMemory(identities Identities, agent, prefix strin
 		}
 	}
 	s.grants = kept
+	if s.deletes == nil {
+		s.deletes = map[string]uint64{}
+	}
+	s.deletes[agent]++
 	for id := range s.idem {
 		// An entry is stored under its kind, a newline, and the key.
 		if _, key, _ := strings.Cut(id, "\n"); strings.HasPrefix(key, prefix) {
@@ -135,4 +139,12 @@ func (s *Service) forgetAgentWebhooks(ctx context.Context, agent string, inboxes
 		}
 	}
 	return nil
+}
+
+// deletesOf is how many times DeleteAgent removed agent without a database. An owned create
+// notes it before the agent is let in. See ownInMemory.
+func (s *Service) deletesOf(agent string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.deletes[agent]
 }

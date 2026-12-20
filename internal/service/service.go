@@ -101,10 +101,12 @@ type Service struct {
 	// registers is true when this process registers agents with the connect code. See SetRegistration.
 	registers bool
 
-	mu        sync.Mutex
-	sent      map[string]int
-	idem      map[string]idemEntry
-	jobs      map[string]*Job
+	mu   sync.Mutex
+	sent map[string]int
+	idem map[string]idemEntry
+	jobs map[string]*Job
+	// deletes counts, per agent name, the deletes DeleteAgent ran without a database.
+	deletes   map[string]uint64
 	keep      map[string]int
 	allow     map[string][]string
 	feed      *events.Feed
@@ -471,12 +473,14 @@ func (s *Service) Audit(ctx context.Context, caller Caller, after int64, limit i
 // idemKey is the Idempotency-Key. A repeat of a completed key returns the same account id.
 // See reserve for a repeat that is still running or names a different request.
 func (s *Service) CreateInbox(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string) (Inbox, error) {
+	// Noted before the agent is let in, so a delete of it from here on is seen. See ownInMemory.
+	since := s.deletesOf(caller.Agent)
 	owned, err := s.createsOwned(ctx, caller)
 	if err != nil {
 		return Inbox{}, err
 	}
 	if owned {
-		return s.createOwned(ctx, caller, spec, idemKey)
+		return s.createOwned(ctx, caller, spec, idemKey, since)
 	}
 	if err := s.permitProvision(ctx, caller); err != nil {
 		return Inbox{}, err

@@ -193,6 +193,30 @@ func TestCreateInMemoryByAnAgentDeletedMeanwhileLeavesNoGrant(t *testing.T) {
 	}
 }
 
+func TestCreateInMemoryKeepsItsGrantsWhenInboxCreateIsRevokedMeanwhile(t *testing.T) {
+	env := newOwnEnv(nil, "")
+	ctx := context.Background()
+	ada := env.agent("ada")
+	env.grant(t, ada, "*", PermCreate)
+	// The operator revokes inbox:create after the create was let in and the account was made.
+	// The agent still exists, so the create ends as on PostgreSQL: ada owns the inbox.
+	var revokeErr error
+	env.mail.onCreate = func() { revokeErr = env.svc.Revoke(operator, ada.Agent, "*", PermCreate) }
+	got, err := env.svc.CreateInbox(ctx, ada, mailbackend.InboxSpec{Local: "ada-box"}, "k1")
+	if revokeErr != nil {
+		t.Fatalf("revoke err %v", revokeErr)
+	}
+	if err != nil {
+		t.Fatalf("create err %v", err)
+	}
+	if _, accounts, dropped := env.mail.state(); accounts != 1 || len(dropped) != 0 {
+		t.Fatalf("accounts %d deleted %v", accounts, dropped)
+	}
+	if ok, err := env.svc.allowed(ctx, ada, got.ID, PermOwner); err != nil || !ok {
+		t.Fatalf("ada owns %s: %v %v", got.ID, ok, err)
+	}
+}
+
 // batchMail is fakeMail that calls afterBatch once each batch of addresses is created.
 type batchMail struct {
 	*fakeMail
