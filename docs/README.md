@@ -17,7 +17,7 @@ Pages marked `Status: planned` name the work that will fill them in. Pages marke
 
 ## Operators
 
-Install, the public host guide, domain setup, the CLI, agent credentials, troubleshooting, backup, and the quickstart describe the commands that exist. Scaling describes how to measure a host and what a second `inbaid` process shares. It does not publish a measured result.
+Install, the public host guide, domain setup, the CLI, agent credentials, troubleshooting, backup, leaked secrets, and the quickstart describe the commands that exist. Scaling describes how to measure a host and what a second `inbaid` process shares. It does not publish a measured result.
 
 - [Quickstart](guides/quickstart.md)
 - [Install](guides/install.md)
@@ -27,6 +27,7 @@ Install, the public host guide, domain setup, the CLI, agent credentials, troubl
 - [CLI](guides/cli.md)
 - [Agent credentials](guides/agents.md)
 - [Backup](guides/backup.md)
+- [Replace a leaked secret](guides/leaked-secrets.md)
 - [Troubleshooting](guides/troubleshooting.md)
 - [Scaling](guides/scaling.md)
 

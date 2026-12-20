@@ -14,6 +14,8 @@ The operator token is `operatorToken` in the config file, which `inbai init` gen
 
 That bearer token acts as the operator. It is a fixed value, not an OAuth credential. The decision is in [ADR 0011](../adr/0011-static-operator-token.md).
 
+If the token leaked, replace it as in [Replace a leaked secret](leaked-secrets.md#operator-token).
+
 ### Use the token
 
 The `inbai agent` commands read the token from the file, with nothing to export. To use it with `curl`, copy `operatorToken` from the config file into `INBAI_OPERATOR_TOKEN`. The examples below do that.

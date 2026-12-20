@@ -281,6 +281,8 @@ The inbAI database holds:
 
 Stalwart holds messages and attachments in its own database. inbAI does not read Stalwart's tables.
 
+If a backup leaked, replace its secrets as in [If everything leaked](leaked-secrets.md#if-everything-leaked).
+
 `inbai backup` and `inbai restore` use `INBAI_DATABASE_URL` when it is set, and else `databaseUrl` in `config.json`. `--config` chooses another file. They never print the address. After Docker-mode `inbai init`, that address points at `127.0.0.1:5433`, so run the commands on the host.
 
 ## What a restore keeps
@@ -326,5 +328,6 @@ Start `inbaid` against the second database only after that comparison, so it doe
 ## Next steps
 
 - [Upgrade](install.md#upgrade)
+- [Replace a leaked secret](leaked-secrets.md)
 - [Run inbAI on a public host](public-host.md)
 - [Troubleshooting](troubleshooting.md)
