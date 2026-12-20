@@ -10,7 +10,7 @@ Status: current — `inbai doctor` reports DNS, reverse DNS, port 25, TLS, block
 inbai doctor
 ```
 
-Each check line is `ok` or `fix`, apart from one `Blocklist` case and the `optional` DNS lines. A `Blocklist` line for an IPv6 address says `not checked` and counts as passed. The command exits 0 when no check line is a `fix`.
+Each check line is `ok` or `fix`, apart from the `not checked` lines and the `optional` DNS lines. A `not checked` line counts as passed: a `Blocklist` line for an IPv6 address, and an `Address` or `API address` line when `doctor` cannot know this server's address. The command exits 0 when no check line is a `fix`.
 
 The last line, `Registration`, is not a check: it is neither `ok` nor `fix`, and it does not change the exit code.
 
@@ -19,11 +19,11 @@ After you publish DNS records, run `inbai doctor --wait 30m` to keep checking un
 | Line | A fix means |
 | --- | --- |
 | `Domain` | Run `inbai domain add --domain <domain>`. Stalwart does not have the domain configured. |
-| `Address` | Publish an `A` or `AAAA` record for the mail host. `the lookup failed` means the DNS query itself failed, not that the record is missing. |
+| `Address` | Publish an `A` or `AAAA` record for the mail host. `the A record points to` names an address that is not this server's: change the `A` record to this server's address. `the lookup failed` means the DNS query itself failed, not that the record is missing. `not checked` says why `doctor` cannot know this server's address. Name it with `--address`. |
 | `DNS` | Publish the quoted MX or TXT record. TXT is where SPF, DKIM, and DMARC live. An `optional` DNS line is a note, not a fix. `inbai domain add --domain <domain>` prints the `Host` and `Value` to type into your DNS provider's panel. |
 | `PTR` | Ask the host's IP provider to set reverse DNS to the mail hostname. |
 | `Port 25` | Allow inbound TCP 25 from the internet to the mail host. |
-| `API address` | Shown when `config.json` has an `https` `publicUrl`. Publish an `A` record for the API host name with the server's public IPv4 address. Remote MCP clients need IPv4. |
+| `API address` | Shown when `config.json` has an `https` `publicUrl`. Publish an `A` record for the API host name with the server's public IPv4 address. Remote MCP clients need IPv4. `the A record points to` and `not checked` mean the same as on the `Address` line. |
 | `TLS`, with an `https` `publicUrl` | The API host name must present a certificate public clients trust. After `inbai init --public`, Caddy obtains one once the `A` record resolves and inbound TCP 80 and 443 reach the host. `docker compose -f <config-dir>/stack/compose.yaml logs caddy` shows why it has not. |
 | `TLS`, without an `https` `publicUrl` | The check is on port 443 of the mail host, and the certificate Stalwart generates does not pass. A local trial keeps this line as a fix. |
 | `Blocklist` | The address is listed: request removal before sending mail. The list refused the query: check that list from a public resolver. `the lookup failed`: the DNS query to the list itself failed. It does not say the address is listed. |

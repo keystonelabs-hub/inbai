@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -56,7 +57,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		writef(stderr, "usage: inbai doctor [--domain name] [--config path] [--tls-insecure] [--wait duration] [--json]\n")
+		writef(stderr, "usage: inbai doctor [--domain name] [--config path] [--tls-insecure] [--address ipv4] [--wait duration] [--json]\n")
 		fs.PrintDefaults()
 	}
 	domain := fs.String("domain", "", "domain to check (default is the domain in the config file)")
@@ -64,6 +65,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	tlsInsecure := fs.Bool("tls-insecure", false, "skip TLS verification for a server that is not on localhost")
 	wait := fs.Duration("wait", 0, "keep checking every 20 seconds until every check is ok or this long has passed, such as 30m (0 checks once)")
 	asJSON := fs.Bool("json", false, "print JSON")
+	address := fs.String("address", "", "this server's public IPv4 address, such as 203.0.113.7, for the Address checks (default is the public IPv4 addresses of this machine's interfaces)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -73,6 +75,15 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	if *wait < 0 {
 		writef(stderr, "doctor: --wait must not be negative\n")
 		return 2
+	}
+	var given net.IP
+	if *address != "" {
+		addr, err := netip.ParseAddr(*address)
+		if err != nil || !addr.Is4() {
+			writef(stderr, "doctor: --address must be an IPv4 address, such as 203.0.113.7\n")
+			return 2
+		}
+		given = net.IP(addr.AsSlice())
 	}
 	path, err := configFilePath(*configPath)
 	if err != nil {
@@ -102,7 +113,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	}
 	api := doctorAPI{base: apiBaseURL(cfg.APIURL, stderr), getenv: getenv}
 	round := func(ctx context.Context) ([]doctor.Line, error) {
-		return doctorRound(ctx, client, cfg, name, api)
+		return doctorRound(ctx, client, cfg, name, doctorServer(given, cfg), api)
 	}
 	if *wait > 0 {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -135,7 +146,7 @@ type doctorAPI struct {
 var doctorRegistrationTimeout = 10 * time.Second
 
 // doctorRound runs every check once. An error means the checks could not run at all.
-func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, name string, api doctorAPI) ([]doctor.Line, error) {
+func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, name string, server doctor.Server, api doctorAPI) ([]doctor.Line, error) {
 	zone, err := stalwart.ZoneFile(ctx, client, name)
 	if errors.Is(err, stalwart.ErrDomainNotConfigured) {
 		return []doctor.Line{{Text: fmt.Sprintf("Domain %s: domain is not configured in Stalwart; fix: run inbai domain add --domain %s", name, name)}}, nil
@@ -161,12 +172,41 @@ func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, 
 		}
 		records = append(records, doctor.Record{Name: entry.Name, Type: entry.Type, Value: entry.Value, Optional: need == needOptional})
 	}
-	lines := doctor.Run(ctx, records, cfg.Hostname, cfg.PublicURL, doctorProbe)
+	lines := doctor.Run(ctx, records, cfg.Hostname, cfg.PublicURL, server, doctorProbe)
 	lines, err = withPlusInboxLine(ctx, client, cfg, lines)
 	if err != nil {
 		return nil, err
 	}
 	return append(lines, registrationLine(ctx, cfg, api)), nil
+}
+
+// doctorServer returns the addresses the A records must point to: the --address
+// value when it is set, else the public IPv4 addresses on this machine's
+// interfaces. Those say nothing when doctor runs on another machine, or when the
+// public address is not on an interface, as behind NAT. Then the address is not
+// checked, so doctor --wait is not held by a fix that can never clear.
+func doctorServer(given net.IP, cfg config.File) doctor.Server {
+	if given != nil {
+		return doctor.Server{IPs: []net.IP{given}}
+	}
+	const hint = "; name this server's public IPv4 address with --address"
+	if !loopback(cfg.StalwartURL) {
+		return doctor.Server{Unknown: "doctor is not running on the server" + hint}
+	}
+	ips, err := preflightHostIPs()
+	if err != nil {
+		return doctor.Server{Unknown: "the addresses of this machine cannot be listed" + hint}
+	}
+	var own []net.IP
+	for _, ip := range ips {
+		if publicIPv4(ip) && !slices.ContainsFunc(own, ip.Equal) {
+			own = append(own, ip.To4())
+		}
+	}
+	if len(own) == 0 {
+		return doctor.Server{Unknown: "this machine has no public IPv4 address on an interface" + hint}
+	}
+	return doctor.Server{IPs: own}
 }
 
 // withPlusInboxLine adds one failing line that names every inbox, on any domain,

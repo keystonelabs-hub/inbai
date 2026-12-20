@@ -237,6 +237,25 @@ var notPublicIPv4 = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),   // reserved, includes broadcast
 }
 
+// publicIPv4 reports whether ip is a public IPv4 address. A private, carrier-grade
+// NAT, or reserved address is not public.
+func publicIPv4(ip net.IP) bool {
+	ip = ip.To4()
+	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	for _, prefix := range notPublicIPv4 {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
 // ownPublicIPv4 returns the address when ips holds exactly one, it is a public
 // IPv4 address, and an interface of this host has it. Otherwise it returns "".
 // A private, carrier-grade NAT, or reserved address is not public.
@@ -248,17 +267,8 @@ func ownPublicIPv4(ips []net.IP) string {
 		return ""
 	}
 	ip := ips[0].To4()
-	if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
+	if !publicIPv4(ip) {
 		return ""
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return ""
-	}
-	for _, prefix := range notPublicIPv4 {
-		if prefix.Contains(addr) {
-			return ""
-		}
 	}
 	own, err := preflightHostIPs()
 	if err != nil {

@@ -156,14 +156,16 @@ INBAI_RECOVERY_PASSWORD=... inbai init --url http://127.0.0.1:8080 --domain exam
 Check DNS, reverse DNS, port 25, TLS, and blocklists.
 
 ```text
-inbai doctor [--domain name] [--config path] [--tls-insecure] [--wait duration] [--json]
+inbai doctor [--domain name] [--config path] [--tls-insecure] [--address ipv4] [--wait duration] [--json]
 ```
 
-doctor checks the MX and TXT records Stalwart publishes, reverse DNS, port 25, TLS on port 443, and the Spamhaus ZEN and SpamCop blocklists. With publicUrl in the config, the TLS check is on the public URL's host, which must also resolve to an IPv4 address, instead of on the mail host. A last Registration line asks inbaid at the API URL whether agents can register with the connect code. That line is for your information and never changes the exit code. doctor exits 0 when every check passes and 1 when one needs a fix. With --wait 30m it checks again every 20 seconds until every check passes or the time runs out, and prints only the lines that changed.
+doctor checks the MX and TXT records Stalwart publishes, reverse DNS, port 25, TLS on port 443, and the Spamhaus ZEN and SpamCop blocklists. With publicUrl in the config, the TLS check is on the public URL's host, which must also resolve to an IPv4 address, instead of on the mail host. The A records of the mail host and the API host must point to this server's public IPv4 address: --address names it, and without it doctor takes the public IPv4 addresses of this machine's interfaces. When it cannot know the address, because the address is not on an interface or doctor runs on another machine, those lines say not checked and count as passed. A last Registration line asks inbaid at the API URL whether agents can register with the connect code. That line is for your information and never changes the exit code. doctor exits 0 when every check passes and 1 when one needs a fix. With --wait 30m it checks again every 20 seconds until every check passes or the time runs out, and prints only the lines that changed.
 
 Flags:
 
 ```text
+  -address string
+    	this server's public IPv4 address, such as 203.0.113.7, for the Address checks (default is the public IPv4 addresses of this machine's interfaces)
   -config string
     	config file written by inbai init
   -domain string
@@ -181,6 +183,7 @@ Examples:
 ```sh
 inbai doctor
 inbai doctor --wait 30m
+inbai doctor --address 203.0.113.7
 inbai doctor --json
 ```
 
