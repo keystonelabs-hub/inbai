@@ -181,7 +181,7 @@ Otherwise it shows `<this server's public IPv4 address>`, as it does before DNS 
 
 If `init` could not read the mail records yet, `Required DNS records` has only that `A` record and a line that says to run `inbai domain add`.
 
-`Host` is the name without the DNS zone, which `init` finds with an NS lookup and names above the table. If it names the wrong zone, `inbai domain add --dns-zone <zone>` prints the table for the right one. If the zone has no DKIM records yet, a `DKIM: not ready yet` line says to run `inbai domain add` again in a minute.
+`Host` is the name without the DNS zone, which `init` finds with an NS lookup and names above the table. If it names the wrong zone, `inbai domain add --dns-zone <zone>` prints the table for the right one. If the zone has no DKIM records yet, a `DKIM: not ready yet` line says to run `inbai domain add` again in a minute. `inbai doctor` has a `DKIM` fix for the same case.
 
 If it fails:
 

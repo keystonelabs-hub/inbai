@@ -246,7 +246,7 @@ func TestDomainAddJSONOnlyAddsFields(t *testing.T) {
 		if err := json.Unmarshal([]byte(stdout), &printed); err != nil {
 			t.Fatalf("json %s", stdout)
 		}
-		if printed["zone"] != stalwartZone || printed["created"] != false || printed["dnsZone"] != "example.com" || len(printed) != 4 {
+		if printed["zone"] != stalwartZone || printed["created"] != false || printed["dnsZone"] != "example.com" || printed["dkimReady"] != true || len(printed) != 5 {
 			t.Fatalf("printed %v", printed)
 		}
 		checks, _ := printed["checks"].([]any)

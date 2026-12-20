@@ -99,7 +99,9 @@ type dnsTable struct {
 func newDNSTable(records []zoneRecord, domain, mailHost, zone string, zoneFound bool) dnsTable {
 	t := dnsTable{domain: dnsName(domain), zone: dnsName(zone), zoneFound: zoneFound}
 	var required []zoneRecord
-	for _, record := range records {
+	entries := make([]stalwart.Entry, len(records))
+	for i, record := range records {
+		entries[i] = record.entry
 		switch record.need {
 		case needRequired:
 			required = append(required, record)
@@ -115,9 +117,21 @@ func newDNSTable(records []zoneRecord, domain, mailHost, zone string, zoneFound 
 	})
 	for _, record := range required {
 		t.required = append(t.required, dnsRowFor(record.entry, record.status, t.zone))
-		t.dkim = t.dkim || strings.Contains(dnsName(record.entry.Name), "._domainkey.")
 	}
+	t.dkim = hasDKIM(entries, domain)
 	return t
+}
+
+// hasDKIM is true when entries hold a TXT record under ._domainkey.<domain>. It is the one
+// test for "the server has made the DKIM keys".
+func hasDKIM(entries []stalwart.Entry, domain string) bool {
+	suffix := "._domainkey." + dnsName(domain)
+	for _, entry := range entries {
+		if entry.Type == "TXT" && strings.HasSuffix(dnsName(entry.Name), suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // requiredRank is the place of a required record: MX, SPF at the domain, SPF at the mail

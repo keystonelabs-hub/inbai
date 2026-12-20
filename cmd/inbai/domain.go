@@ -83,7 +83,7 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	if *tlsInsecure || loopback(cfg.StalwartURL) {
 		client.HTTP = insecureHTTP()
 	}
-	report, created, err := loadMailRecords(ctx, client, name, true)
+	report, created, err := loadMailRecords(ctx, client, name, true, stderr)
 	if err != nil {
 		writef(stderr, "domain add: %s\n", err)
 		return 1
@@ -105,7 +105,7 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		zone, zoneFound = findDNSZone(ctx, name)
 	}
 	if *asJSON {
-		out := map[string]any{"zone": report.Zone, "created": created, "checks": report.jsonChecks(name, mailHost, zone), "dnsZone": zone}
+		out := map[string]any{"zone": report.Zone, "created": created, "checks": report.jsonChecks(name, mailHost, zone), "dnsZone": zone, "dkimReady": report.dkimReady(name)}
 		if listed != nil {
 			out["domain"] = *listed
 		}
@@ -117,6 +117,10 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	}
 	if *format == "zone" {
 		report.print(stdout)
+		// The hint goes to stderr, so the zone on stdout stays as it was.
+		if !report.dkimReady(name) {
+			writef(stderr, "%s\n", dkimLine("Run this command again in a minute."))
+		}
 	} else {
 		records, err := report.classify(name, mailHost)
 		if err != nil {
@@ -273,15 +277,39 @@ type mailRecords struct {
 	Findings []stalwart.Finding
 }
 
+// These are the pause and the number of reads of the wait for the DKIM keys after domain add
+// creates a domain. Tests replace them, so no test sleeps for real.
+var (
+	dkimWaitPause    = sleepContext
+	dkimWaitInterval = time.Second
+	dkimWaitReads    = 30
+)
+
+// sleepContext waits for d, or until ctx is over.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // loadMailRecords reads the zone and compares its records with public DNS. With create it
 // first creates the domain in Stalwart when Stalwart has none, and says so in created. Without
-// create it only reads.
-func loadMailRecords(ctx context.Context, client *stalwart.Client, name string, create bool) (report mailRecords, created bool, err error) {
+// create it only reads. Stalwart makes the DKIM keys a moment after it creates a domain, so
+// on the run that created it this waits for them, and says so on waiting.
+func loadMailRecords(ctx context.Context, client *stalwart.Client, name string, create bool, waiting io.Writer) (report mailRecords, created bool, err error) {
 	zone, err := stalwart.ZoneFile(ctx, client, name)
 	if create && errors.Is(err, stalwart.ErrDomainNotConfigured) {
 		if err = stalwart.CreateDomain(ctx, client, name); err == nil {
 			created = true
 			zone, err = stalwart.ZoneFile(ctx, client, name)
+			if err == nil && !zoneHasDKIM(zone, name) {
+				zone = waitForDKIM(ctx, client, name, zone, waiting)
+			}
 		}
 	}
 	if err != nil {
@@ -295,6 +323,39 @@ func loadMailRecords(ctx context.Context, client *stalwart.Client, name string, 
 		zone += "\n"
 	}
 	return mailRecords{Zone: zone, Findings: stalwart.Check(ctx, records, lookupDNS)}, created, nil
+}
+
+// waitForDKIM reads the zone again until it has a DKIM record, up to dkimWaitReads times. It
+// returns the last zone it read. A failed read ends the wait: the caller goes on with the zone
+// it has, and the table says the keys are not ready.
+func waitForDKIM(ctx context.Context, client *stalwart.Client, name, zone string, waiting io.Writer) string {
+	writef(waiting, "Waiting for the DKIM keys...\n")
+	for range dkimWaitReads {
+		if dkimWaitPause(ctx, dkimWaitInterval) != nil {
+			break
+		}
+		next, err := stalwart.ZoneFile(ctx, client, name)
+		if err != nil {
+			break
+		}
+		zone = next
+		if zoneHasDKIM(zone, name) {
+			break
+		}
+	}
+	return zone
+}
+
+// zoneHasDKIM is true when the zone text has a DKIM record for domain. A zone that does not
+// parse has none.
+func zoneHasDKIM(zone, domain string) bool {
+	entries, err := stalwart.Entries(zone)
+	return err == nil && hasDKIM(entries, domain)
+}
+
+// dkimReady is true when the zone has a DKIM record for domain.
+func (m mailRecords) dkimReady(domain string) bool {
+	return zoneHasDKIM(m.Zone, domain)
 }
 
 // print writes the zone, then one status line per record.

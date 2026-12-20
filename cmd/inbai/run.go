@@ -516,7 +516,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 // initMailRecordsRead reads the mail DNS records of the domain init just set up. Tests replace
 // it. It only reads: unlike inbai domain add, it never creates the domain.
 var initMailRecordsRead = func(ctx context.Context, client *stalwart.Client, name string) (mailRecords, error) {
-	report, _, err := loadMailRecords(ctx, client, name, false)
+	report, _, err := loadMailRecords(ctx, client, name, false, io.Discard)
 	return report, err
 }
 
