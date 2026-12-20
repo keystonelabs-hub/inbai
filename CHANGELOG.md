@@ -55,6 +55,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 
 ### Fixed
 
+- `inbai init` works when the shell's umask is 077 or 027. It sets the modes of the `initdb` directory and its SQL file, which the PostgreSQL container must read, and repairs ones an earlier failed run left. A failed `docker compose up` now also prints the `docker compose logs` command for the stack.
 - `inbai init` now removes the service account's earlier API keys from the mail server when it issues a new one. If the removal fails, init stops with an error and saves nothing, and a rerun tries again.
 - `inbai doctor` now reports an `A` record of the mail host or the API host that points to another address, as a `fix` line that names both addresses. A passing report gets an `Address <mail host>: ok` line. The new flag `--address` names this server's public IPv4 address. When `doctor` cannot know it, the line says `not checked`. See [Troubleshooting](docs/guides/troubleshooting.md#inbai-doctor).
 - A retry of `POST /v1/inboxes` or the MCP tool `create_inbox` with the same `Idempotency-Key` returns the first inbox when only the letter case or the surrounding spaces of the name changed, for an operator and for an agent with `inbox:provision`. Before, it was `409`. A key stored before the upgrade under a mixed-case name gets that `409` once more on a retry.
