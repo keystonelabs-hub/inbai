@@ -202,6 +202,8 @@ A `429` is fixed in a minute by raising a number. A blocklisted domain or IP add
 | Sends per workspace, per UTC day | 20000 | `INBAI_QUOTA_WORKSPACE_DAILY` | The IP address that all your domains share. |
 | Sends per recipient domain, per minute | 60 | `INBAI_RATE_RECIPIENT_PER_MINUTE` | Pacing toward one mail provider. Counted for the whole server together, not per inbox. |
 
+Mail between inboxes on this server counts only toward the limit per inbox. That is mail to the primary domain or to a domain on `inbai domain list`, with the same name in any letter case. A subdomain of one of them counts as mail to another server. The limit per inbox still stops two agents that answer each other without end.
+
 ### Values
 
 Each variable takes one of three kinds of value:
@@ -210,7 +212,7 @@ Each variable takes one of three kinds of value:
 | --- | --- |
 | A whole number | The limit. |
 | `unlimited` | No limit. Any letter case works. |
-| `0` | Every send is refused. Use it as a stop switch. |
+| `0` | Every send that the limit counts is refused. Use `INBAI_QUOTA_INBOX_DAILY=0` as a stop switch: the other three do not count mail between inboxes on this server. |
 
 Anything else, such as a negative number or text, stops `inbaid` at start and names the variable.
 
@@ -280,7 +282,7 @@ For a limit, `0` means zero: it allows nothing. The word `unlimited` means no li
 
 | Setting | What `0` does | How to say no limit |
 | --- | --- | --- |
-| The four send limits above | Refuses every send. | The word `unlimited`. |
+| The four send limits above | Refuses every send that the limit counts. `INBAI_QUOTA_INBOX_DAILY` counts every send. The other three do not count mail between inboxes on this server. | The word `unlimited`. |
 | `INBAI_AGENT_INBOX_LIMIT` | Stops agents from creating inboxes. Inboxes that an agent already owns stay. An agent that registered with the connect code keeps the limit in force when it registered, so a later `0` does not stop that agent. | The word `unlimited`. |
 | `INBAI_STORAGE_QUOTA_BYTES` | Stops `inbaid` at start, because the mail server cannot hold a cap of 0 bytes. The message says to write `unlimited`. | The word `unlimited`. New inboxes get no storage cap. |
 | One inbox's storage quota: `inbai inbox quota set <inbox-id> <limit-bytes>`, or `limitBytes` over REST | Refused with `400`, for the same reason. The cap stays as it was. | The word `unlimited`, or `"unlimited"` over REST. An agent may clear the cap only when the server has no default cap. |

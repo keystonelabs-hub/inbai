@@ -33,6 +33,8 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - The install guide has a table, [What 0 means for each limit](docs/guides/install.md#what-0-means-for-each-limit), and `inbaid help serve` says what `0` does for each limit and retention variable. For a limit `0` now means zero and `unlimited` means no limit, as the **Upgrade** lines above say. For retention `0` still keeps everything.
 - The release doc now says what beta promises: what stays stable, what can change in any release, what is experimental, and which version gets security fixes.
 - A `429` from a send limit names the limit, its value, and when it resets, in place of `send quota exceeded`, and has a `Retry-After` header. MCP tool errors show the same text. See [A send fails with 429 send limit reached](docs/guides/troubleshooting.md#a-send-fails-with-429-send-limit-reached).
+- Mail between inboxes on this server counts only toward the limit per inbox. The daily limits per sender domain and per workspace, and the per-minute limit per recipient domain, now count only mail to other servers. A subdomain of this server's domains counts as another server. See [Change the send limits](docs/guides/install.md#change-the-send-limits).
+- **Upgrade:** `0` on one of those three limits no longer stops mail between inboxes on this server. If you use one as a stop switch, set `INBAI_QUOTA_INBOX_DAILY=0`, which stops all sending.
 - Docs and examples say Grok Build where they said Cursor. The product was renamed. The config folder `.cursor` and the paging and event cursors keep their names.
 - `examples/cursor/` moved to `examples/grok-build/`, so a link to the old folder no longer resolves.
 - New example pages for Claude Code, Grok Bot and OpenBot.

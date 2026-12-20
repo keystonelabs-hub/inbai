@@ -559,11 +559,16 @@ func (s *Service) submit(ctx context.Context, msg mailbackend.Outbound) error {
 			return fmt.Errorf("%w: %s", ErrSuppressed, reason)
 		}
 	}
-	if err := s.consume(ctx, msg); err != nil {
+	// Decided once, so the refund gives back exactly the counters consume counted.
+	local, err := s.ownDomain(ctx, msg.To)
+	if err != nil {
+		return err
+	}
+	if err := s.consume(ctx, msg, local); err != nil {
 		return err
 	}
 	if err := s.mail.Deliver(ctx, msg); err != nil {
-		s.refund(ctx, msg)
+		s.refund(ctx, msg, local)
 		return err
 	}
 	return nil
@@ -994,15 +999,23 @@ func RetryAfter(err error) (wait time.Duration, ok bool) {
 	return limit.retryAfter, true
 }
 
-func (s *Service) sendBuckets(msg mailbackend.Outbound) []sendLimit {
+// sendBuckets lists the counters one send uses. local is the answer of ownDomain for the
+// recipient. Mail that stays on this server counts only for the inbox: the other three limits
+// protect the server's name with outside mail providers, and the inbox limit still stops two
+// inboxes that answer each other without end.
+func (s *Service) sendBuckets(msg mailbackend.Outbound, local bool) []sendLimit {
 	now := s.now().UTC()
 	day := now.Format("2006-01-02")
 	minute := now.Format("2006-01-02T15:04")
 	toDay := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC).Sub(now)
 	toMinute := now.Truncate(time.Minute).Add(time.Minute).Sub(now)
 	rcpt := domainOf(msg.To)
+	inbox := sendLimit{store.BucketLimit{Key: "inbox\n" + msg.AccountID + "\n" + day, Limit: s.inboxDaily}, "day", "for this inbox", toDay}
+	if local {
+		return []sendLimit{inbox}
+	}
 	return []sendLimit{
-		{store.BucketLimit{Key: "inbox\n" + msg.AccountID + "\n" + day, Limit: s.inboxDaily}, "day", "for this inbox", toDay},
+		inbox,
 		{store.BucketLimit{Key: "domain\n" + domainOf(msg.From) + "\n" + day, Limit: s.domainDaily}, "day", "for this sender domain", toDay},
 		{store.BucketLimit{Key: "workspace\n" + store.WorkspaceID + "\n" + day, Limit: s.workspaceDaily}, "day", "for this server", toDay},
 		{store.BucketLimit{Key: "rcpt\n" + rcpt + "\n" + minute, Limit: s.recipientPerMinute}, "minute", "to " + rcpt, toMinute},
@@ -1010,8 +1023,8 @@ func (s *Service) sendBuckets(msg mailbackend.Outbound) []sendLimit {
 }
 
 // consume counts one send in every bucket, or in none. A refusal names the limit that was hit.
-func (s *Service) consume(ctx context.Context, msg mailbackend.Outbound) error {
-	limits := s.sendBuckets(msg)
+func (s *Service) consume(ctx context.Context, msg mailbackend.Outbound, local bool) error {
+	limits := s.sendBuckets(msg, local)
 	buckets := make([]store.BucketLimit, len(limits))
 	for i, l := range limits {
 		buckets[i] = l.bucket
@@ -1051,8 +1064,10 @@ func (s *Service) consumeMemory(buckets []store.BucketLimit) int {
 	return -1
 }
 
-func (s *Service) refund(ctx context.Context, msg mailbackend.Outbound) {
-	limits := s.sendBuckets(msg)
+// refund gives back one use of every counter consume counted. local must be the value
+// consume was given.
+func (s *Service) refund(ctx context.Context, msg mailbackend.Outbound, local bool) {
+	limits := s.sendBuckets(msg, local)
 	if s.db != nil {
 		keys := make([]string, len(limits))
 		for i, l := range limits {
@@ -1076,6 +1091,25 @@ func domainOf(address string) string {
 		return "unknown"
 	}
 	return strings.ToLower(domain)
+}
+
+// ownDomain reports whether mail to address stays on this server: the domain domainOf gives
+// is the primary domain or a domain on the list, letter for letter. A subdomain of one of them,
+// or a name that only ends with one, goes out. A failed lookup is an error, never local, so
+// an error cannot skip a limit. Outbound has one recipient, so a send has one domain.
+func (s *Service) ownDomain(ctx context.Context, address string) (bool, error) {
+	if !strings.Contains(address, "@") {
+		return false, nil
+	}
+	domain := domainOf(address)
+	if s.primary != "" && domain == s.primary {
+		return true, nil
+	}
+	_, listed, err := s.listedDomain(ctx, domain)
+	if err != nil {
+		return false, err
+	}
+	return listed, nil
 }
 
 func (s *Service) permit(ctx context.Context, caller Caller, inbox string, perm Permission) error {
