@@ -14,10 +14,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
 	"github.com/keystonelabs-hub/inbai/internal/doctor"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend/stalwart"
 )
 
@@ -144,7 +147,42 @@ func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, 
 		records[i] = doctor.Record{Name: record.Name, Type: record.Type, Value: record.Value}
 	}
 	lines := doctor.Run(ctx, records, cfg.Hostname, cfg.PublicURL, doctorProbe)
+	lines, err = withPlusInboxLine(ctx, client, cfg, lines)
+	if err != nil {
+		return nil, err
+	}
 	return append(lines, registrationLine(ctx, cfg, api)), nil
+}
+
+// withPlusInboxLine adds one failing line that names every inbox, on any domain,
+// with a + before the @. Such an inbox was created before + was refused in names.
+// Mail for name+tag is delivered to name, so it never gets its own mail. Nothing
+// is deleted. With no such inbox it adds nothing.
+func withPlusInboxLine(ctx context.Context, client *stalwart.Client, cfg config.File, lines []doctor.Line) ([]doctor.Line, error) {
+	mail := stalwart.Mail{Client: client}
+	var found []string
+	page := mailbackend.Page{Limit: mailbackend.MaxLimit}
+	for {
+		accounts, next, err := mail.ListInboxes(ctx, page)
+		if err != nil {
+			return nil, stalwartDownHint(err, cfg)
+		}
+		for _, account := range accounts {
+			local, _, _ := strings.Cut(account.Local, "@")
+			if strings.Contains(local, "+") {
+				found = append(found, account.Local)
+			}
+		}
+		if next == "" {
+			break
+		}
+		page.After = next
+	}
+	if len(found) == 0 {
+		return lines, nil
+	}
+	slices.Sort(found)
+	return append(lines, doctor.Line{Text: fmt.Sprintf(`Inbox names: fix: these inboxes have "+" in the name and never get their own mail: %s; delete each one and create it under another name`, strings.Join(found, ", "))}), nil
 }
 
 // registrationLine says whether agents can register with the connect code. It is always

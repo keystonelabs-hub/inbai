@@ -520,7 +520,9 @@ func ensureDomain(ctx context.Context, client *Client, name string) (string, err
 				"certificateManagement": map[string]any{"@type": "Manual"},
 				"dkimManagement":        map[string]any{"@type": "Automatic"},
 				"dnsManagement":         map[string]any{"@type": "Manual"},
-				"subAddressing":         map[string]any{"@type": "Enabled"},
+				// Mail for name+tag is delivered to name. Inbox names may not hold a +
+				// for that reason (see localSymbols).
+				"subAddressing": map[string]any{"@type": "Enabled"},
 			},
 		},
 	})

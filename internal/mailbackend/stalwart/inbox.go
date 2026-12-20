@@ -66,8 +66,9 @@ type Attachment struct {
 const maxLocalBytes = 64
 
 // localSymbols are the symbols besides letters, digits and dots that the mail
-// server accepts in a name. It has no @ or /.
-const localSymbols = "!#$%&'*+-=?^_{|}~`"
+// server accepts in a name. It has no @, / or +: the mail server delivers mail
+// for name+tag to name, so a name with a + could never get its own mail.
+const localSymbols = "!#$%&'*-=?^_{|}~`"
 
 // notLocalChar reports whether r may not be in an inbox name: it is not a
 // letter or digit of any script, a dot, or one of localSymbols.

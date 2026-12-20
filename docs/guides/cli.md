@@ -395,7 +395,9 @@ inbai inbox create alice
 
 That creates `alice@example.com` when the config domain is `example.com`. The argument is the name before the `@` only. The address and account id are written into the config file.
 
-A name that is empty, holds `@`, `/`, or a space, or starts or ends with a dot, or holds two dots in a row, or is longer than 64 bytes, stops with `400` and the reason. So does a name with any other character that is not a letter, a digit, a dot, or one of the symbols ``!#$%&'*+-=?^_{|}~` ``. An invisible character such as a zero-width space is one of those.
+A name that is empty, holds `@`, `/`, or a space, or starts or ends with a dot, or holds two dots in a row, or is longer than 64 bytes, stops with `400` and the reason. So does a name with any other character that is not a letter, a digit, a dot, or one of the symbols ``!#$%&'*-=?^_{|}~` ``. An invisible character such as a zero-width space is one of those.
+
+A name may not hold `+`, because mail to `alice+anything@example.com` is delivered to `alice`.
 
 | Flag | What it does |
 | --- | --- |

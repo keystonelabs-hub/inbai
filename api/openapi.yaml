@@ -1127,7 +1127,7 @@ paths:
             The localPart does not follow the inbox-name rule for an agent with inbox:create, or domain is not
             a domain name, or the operator named a domain that was not added. For any caller the localPart may
             not be empty, hold @, /, a space, a control character, or any other character that is not a letter,
-            a digit, a dot, or one of !#$%&'*+-=?^_{|}~ and the backtick (an invisible zero-width space is one),
+            a digit, a dot, or one of !#$%&'*-=?^_{|}~ and the backtick (an invisible zero-width space is one),
             start or end with a dot, or hold two dots in a row, or be longer than 64 bytes. The detail names the
             reason.
         "401":

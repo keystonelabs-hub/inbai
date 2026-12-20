@@ -27,6 +27,7 @@ After you publish DNS records, run `inbai doctor --wait 30m` to keep checking un
 | `TLS`, with an `https` `publicUrl` | The API host name must present a certificate public clients trust. After `inbai init --public`, Caddy obtains one once the `A` record resolves and inbound TCP 80 and 443 reach the host. `docker compose -f <config-dir>/stack/compose.yaml logs caddy` shows why it has not. |
 | `TLS`, without an `https` `publicUrl` | The check is on port 443 of the mail host, and the certificate Stalwart generates does not pass. A local trial keeps this line as a fix. |
 | `Blocklist` | The address is listed: request removal before sending mail. The list refused the query: check that list from a public resolver. `the lookup failed`: the DNS query to the list itself failed. It does not say the address is listed. |
+| `Inbox names` | An inbox has `+` in the part of its address before the `@`. It was created before `+` was refused in names, and it never gets its own mail: mail for `name+tag@` is delivered to `name`. Delete it with `inbai inbox delete <address>` and create it under another name. `doctor` deletes nothing. |
 | `Registration` | Not a check: never a fix, and it does not change the exit code or what `--wait` waits for. It says whether anyone with the connect code can register an agent. Run `inbai connect-code off` once your agents are connected. `not checked` says why, for example no token, or no answer from `inbaid` at the API URL. |
 
 `doctor` checks Spamhaus ZEN and SpamCop. It does not send a message.

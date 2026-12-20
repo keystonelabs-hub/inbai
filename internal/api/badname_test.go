@@ -31,7 +31,7 @@ func badName(local string) error {
 		return fmt.Errorf("%w: inbox name %q may not start or end with a dot or hold two dots in a row", mailbackend.ErrInvalid, local)
 	}
 	if strings.ContainsRune(local, '\u200b') {
-		return fmt.Errorf("%w: inbox name %q may hold only letters, digits, dots, and the symbols !#$%%&'*+-=?^_{|}~`, not U+200B", mailbackend.ErrInvalid, local)
+		return fmt.Errorf("%w: inbox name %q may hold only letters, digits, dots, and the symbols !#$%%&'*-=?^_{|}~`, not U+200B", mailbackend.ErrInvalid, local)
 	}
 	return nil
 }

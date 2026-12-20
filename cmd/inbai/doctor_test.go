@@ -32,6 +32,8 @@ func TestDoctorPrintsFixesAndExitsUnhealthy(t *testing.T) {
 		switch name {
 		case "x:Domain/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Domain/get":
 			writeInit(w, name, "g", map[string]any{"list": []any{
 				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},
@@ -95,6 +97,8 @@ func TestDoctorChecksThePublicURLFromTheConfig(t *testing.T) {
 		switch name {
 		case "x:Domain/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Domain/get":
 			writeInit(w, name, "g", map[string]any{"list": []any{
 				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},
@@ -192,6 +196,8 @@ func TestDoctorReportsRegistration(t *testing.T) {
 		switch name {
 		case "x:Domain/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Domain/get":
 			writeInit(w, name, "g", map[string]any{"list": []any{
 				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},
@@ -296,6 +302,8 @@ func TestDoctorRegistrationTimeoutBoundsTokenExchange(t *testing.T) {
 		switch name {
 		case "x:Domain/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Domain/get":
 			writeInit(w, name, "g", map[string]any{"list": []any{
 				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},
@@ -377,5 +385,91 @@ func TestDoctorRegistrationTimeoutBoundsTokenExchange(t *testing.T) {
 				t.Fatalf("stderr %q", stderr.String())
 			}
 		})
+	}
+}
+
+// plusInboxServer is a Stalwart fake with the given accounts, a name and a domain id each.
+func plusInboxServer(t *testing.T, accounts []map[string]any) *httptest.Server {
+	t.Helper()
+	const zone = "example.com. MX 10 mail.example.com.\n"
+	ids := make([]string, len(accounts))
+	for i, account := range accounts {
+		ids[i] = account["id"].(string)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := methodName(t, r.Body)
+		switch name {
+		case "x:Domain/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": ids})
+		case "x:Account/get":
+			writeInit(w, name, "g", map[string]any{"list": accounts})
+		case "x:Domain/get":
+			writeInit(w, name, "g", map[string]any{"list": []any{
+				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},
+				map[string]any{"id": "dom2", "name": "other.test"},
+			}})
+		default:
+			t.Errorf("method %s", name)
+			http.Error(w, "unexpected", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func runDoctorJSON(t *testing.T, srv *httptest.Server) (int, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw := []byte(`{"domain":"example.com","hostname":"mail.example.com","stalwartUrl":"` + srv.URL + `","apiKey":"shown-once"}` + "\n")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := doctorProbe
+	doctorProbe = openProbe{}
+	t.Cleanup(func() { doctorProbe = previous })
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"doctor", "--json", "--config", path}, &stdout, &stderr, func(string) string { return "" })
+	return code, stdout.String()
+}
+
+func TestDoctorNamesInboxesWithAPlus(t *testing.T) {
+	srv := plusInboxServer(t, []map[string]any{
+		{"id": "u1", "name": "fine", "domainId": "dom"},
+		{"id": "u2", "name": "c+d", "domainId": "dom2"},
+		{"id": "u3", "name": "a+b", "domainId": "dom"},
+	})
+	code, out := runDoctorJSON(t, srv)
+	if code != 1 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	var printed struct {
+		Healthy bool `json:"healthy"`
+		Checks  []struct {
+			OK   bool   `json:"ok"`
+			Text string `json:"text"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(out), &printed); err != nil {
+		t.Fatalf("json %s", out)
+	}
+	const want = `Inbox names: fix: these inboxes have "+" in the name and never get their own mail: a+b@example.com, c+d@other.test; delete each one and create it under another name`
+	found := false
+	for _, check := range printed.Checks {
+		if check.Text == want && !check.OK {
+			found = true
+		}
+	}
+	if !found || printed.Healthy {
+		t.Fatalf("want the line %q in %s", want, out)
+	}
+}
+
+func TestDoctorSaysNothingAboutInboxNamesWithoutAPlus(t *testing.T) {
+	srv := plusInboxServer(t, []map[string]any{{"id": "u1", "name": "fine", "domainId": "dom"}})
+	code, out := runDoctorJSON(t, srv)
+	if code != 0 || strings.Contains(out, "Inbox names") || !strings.Contains(out, `"healthy":true`) {
+		t.Fatalf("exit %d\n%s", code, out)
 	}
 }
