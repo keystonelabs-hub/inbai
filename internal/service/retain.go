@@ -5,6 +5,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -55,7 +56,8 @@ func (s *Service) RetentionDays(caller Caller, inbox string) (int, bool, error) 
 }
 
 // Sweep deletes mail older than the retention period. fallback is the server period when none is stored.
-// Zero keeps mail. A message with no received time is kept. Only an operator may run it.
+// Zero keeps mail. A message with no received time is kept. An inbox deleted during the sweep is skipped.
+// Only an operator may run it.
 func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, error) {
 	if !caller.Operator {
 		return 0, ErrForbidden
@@ -92,6 +94,10 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 				continue
 			}
 			n, err := s.expire(ctx, account.ID, s.now().UTC().AddDate(0, 0, -days))
+			if errors.Is(err, mailbackend.ErrNoInbox) {
+				// The inbox was deleted after the list was read. Nothing is left to sweep there.
+				continue
+			}
 			if err != nil {
 				return deleted, err
 			}
