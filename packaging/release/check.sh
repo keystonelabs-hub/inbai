@@ -11,6 +11,7 @@
 #   packaging/release/check.sh on-main <commit> [<main ref>]
 #   packaging/release/check.sh unreleased <tag> new|pushed
 #   packaging/release/check.sh ci <commit>
+#   packaging/release/check.sh tag-at <tag> <commit>
 #
 # version   the tag is vMAJOR.MINOR.PATCH, optionally -alpha.N, -beta.N or -rc.N.
 # notes     prints the CHANGELOG section of the tag, without its heading.
@@ -21,6 +22,7 @@
 #           It waits while that run is queued or running, up to
 #           CI_WAIT_SECONDS (default 1800), and asks every CI_POLL_SECONDS
 #           (default 30).
+# tag-at    the tag on the remote points at the commit.
 #
 # unreleased and ci call gh, which needs GH_TOKEN and GH_REPO.
 
@@ -35,7 +37,7 @@ fail() {
 }
 
 usage() {
-  sed -n '8,13p' "$0" | sed 's/^# *//' >&2
+  sed -n '8,14p' "$0" | sed 's/^# *//' >&2
   exit 2
 }
 
@@ -96,10 +98,28 @@ unreleased() {
     pushed) ;;
     *) usage ;;
   esac
-  names=$(gh release list --limit 1000 --json tagName,name --jq '.[] | .tagName, .name')
+  : "${GH_REPO:?GH_REPO must name the repository}"
+  names=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" --jq '.[] | .tag_name, .name')
   if printf '%s\n' "$names" | grep -Fxq -- "$tag"; then
     fail "a GitHub Release named $tag already exists"
   fi
+}
+
+# tag_at checks that the tag on the remote points at the commit. An annotated
+# tag is compared by the commit it points at.
+tag_at() {
+  local tag=$1 sha=$2 refs target
+  check_version "$tag"
+  check_sha "$sha"
+  refs=$(git ls-remote origin "refs/tags/${tag}" "refs/tags/${tag}^{}") ||
+    fail "could not list the tags on the remote"
+  target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1 }')
+  if [ -z "$target" ]; then
+    target=$(printf '%s\n' "$refs" | awk -v ref="refs/tags/${tag}" '$2 == ref { print $1 }')
+  fi
+  [ -n "$target" ] || fail "tag $tag does not exist on the remote"
+  [ "$target" = "$sha" ] || fail "tag $tag points at $target, not at the checked commit $sha"
+  echo "tag $tag points at $sha"
 }
 
 ci() {
@@ -136,5 +156,6 @@ case "$command" in
   on-main) [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage; on_main "$@" ;;
   unreleased) [ "$#" -eq 2 ] || usage; unreleased "$1" "$2" ;;
   ci) [ "$#" -eq 1 ] || usage; ci "$1" ;;
+  tag-at) [ "$#" -eq 2 ] || usage; tag_at "$1" "$2" ;;
   *) usage ;;
 esac

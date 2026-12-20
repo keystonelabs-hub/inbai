@@ -294,6 +294,49 @@ func TestCheckUnreleased(t *testing.T) {
 	}
 }
 
+func TestCheckTagAt(t *testing.T) {
+	requireBash(t)
+	remote := t.TempDir()
+	gitIn(t, remote)("init", "-q", "--bare")
+	dir := t.TempDir()
+	git := gitIn(t, dir)
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	first := git("rev-parse", "HEAD")
+	git("commit", "-q", "--allow-empty", "-m", "two")
+	second := git("rev-parse", "HEAD")
+	git("tag", "v0.1.0-beta.1", first)
+	git("tag", "-a", "-m", "annotated", "v0.1.0-beta.2", second)
+	git("remote", "add", "origin", remote)
+	git("push", "-q", "origin", "main", "v0.1.0-beta.1", "v0.1.0-beta.2")
+
+	tests := []struct {
+		name, tag, sha, want string
+		wantErr              bool
+	}{
+		{name: "lightweight tag", tag: "v0.1.0-beta.1", sha: first, want: "points at " + first},
+		{name: "annotated tag", tag: "v0.1.0-beta.2", sha: second, want: "points at " + second},
+		{name: "tag on another commit", tag: "v0.1.0-beta.1", sha: second, want: "not at the checked commit", wantErr: true},
+		{name: "annotated tag on another commit", tag: "v0.1.0-beta.2", sha: first, want: "not at the checked commit", wantErr: true},
+		{name: "no such tag", tag: "v0.1.0-beta.3", sha: first, want: "does not exist on the remote", wantErr: true},
+		{name: "short SHA", tag: "v0.1.0-beta.1", sha: first[:12], want: "full 40-character SHA", wantErr: true},
+		{name: "bad version", tag: "v0.1", sha: first, want: "is not vMAJOR", wantErr: true},
+	}
+	for _, tt := range tests {
+		out, err := runCheck(t, dir, "tag-at", tt.tag, tt.sha)
+		if (err != nil) != tt.wantErr || !strings.Contains(out, tt.want) {
+			t.Errorf("%s: tag-at = %q, %v; want %q (error %v)", tt.name, out, err, tt.want, tt.wantErr)
+		}
+	}
+
+	// A tag moved after the check is refused.
+	git("tag", "-f", "v0.1.0-beta.1", second)
+	git("push", "-q", "-f", "origin", "v0.1.0-beta.1")
+	if out, err := runCheck(t, dir, "tag-at", "v0.1.0-beta.1", first); err == nil {
+		t.Errorf("moved tag accepted: %q", out)
+	}
+}
+
 func firstLine(s string) string {
 	line, _, _ := strings.Cut(s, "\n")
 	return line

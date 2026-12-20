@@ -39,7 +39,7 @@ Do these steps in order. From step 2 on, use the same commit for every step.
 
 A release is a tag, `vMAJOR.MINOR.PATCH`, plus an entry in [CHANGELOG.md](../../CHANGELOG.md). A release starts from a merged release pull request. A maintainer, or automation acting for a maintainer, then starts `.github/workflows/release.yml` in one of two ways:
 
-- In GitHub, open Actions, then Release, then Run workflow, on `main`. Fill in `version`, such as `v0.1.0-beta.2`, and `dry_run`. `dry_run` is on by default. To pin the commit you tested, fill in `commit` with its full SHA. The run then stops if `main` has moved on. The workflow creates the tag itself when it publishes, so a run that stops leaves no tag behind.
+- In GitHub, open Actions, then Release, then Run workflow, on `main`. Fill in `version`, such as `v0.1.0-beta.2`, and `dry_run`. `dry_run` is on by default. To pin the commit you tested, fill in `commit` with its full SHA. The run then stops if `main` has moved on. The workflow creates the tag itself, at the checked commit, right before it publishes. A run that stops at a check leaves no tag behind.
 - Push a `v*` tag.
 
 A dry run builds and checks everything, the same as a real run, and publishes nothing: no tag, no GitHub Release, and no Homebrew formula. It prints the tag, the commit, the files with their checksums, the formula, and the release notes in the run log and the run summary. Use a dry run to rehearse a release. The files are not kept after the run.
@@ -53,6 +53,8 @@ Before it builds, the workflow stops the release when:
 - `CHANGELOG.md` has no `## <version>` heading, or the section under it is empty
 - CI has not passed on a push of the commit to `main`. When that CI run is still queued or running, the workflow waits for it, for up to 30 minutes.
 
+Right before it publishes, and again after, the workflow checks that the tag points at the commit it built. It also checks this before it updates the Homebrew tap.
+
 Only one release runs at a time. A second one waits until the first is done. GitHub keeps one waiting run only, so starting a third cancels the second.
 
 The checks are in `packaging/release/check.sh`, and you can run them from a checkout. Then the workflow:
@@ -65,6 +67,8 @@ The checks are in `packaging/release/check.sh`, and you can run them from a chec
 ### One-time setup
 
 The job that builds and publishes runs in a GitHub environment named `release`. A maintainer creates it once, in the repository settings under Environments. Its deployment branches and tags must allow `main` and tags matching `v*`, because a run started by a tag push runs on the tag. Required reviewers or a wait timer can be added there. They apply to dry runs too.
+
+Add a tag ruleset for `v*` tags in the repository settings under Rules. Block updates and deletions, so a published tag can't be moved or removed. A tag pushed on an older commit runs the release workflow of that commit, which may not have these checks. So keep the right to create `v*` tags to the people who release.
 
 ## Homebrew tap
 
