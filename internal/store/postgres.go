@@ -235,6 +235,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS job_queue_unique_open ON job_queue (kind, uniq
 // Postgres is the event log that survives an inbaid restart.
 type Postgres struct {
 	pool *pgxpool.Pool
+	// now is the clock for a new delivery's due time. A test sets it.
+	now func() time.Time
 }
 
 // Open connects to PostgreSQL and creates the event tables.
@@ -259,7 +261,7 @@ func Open(ctx context.Context, dsn string) (*Postgres, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Postgres{pool: pool}, nil
+	return &Postgres{pool: pool, now: time.Now}, nil
 }
 
 var workspaceTables = []string{
@@ -488,6 +490,9 @@ ON CONFLICT (inbox) DO UPDATE SET
     address = CASE WHEN EXCLUDED.address = '' THEN inbox_cursor.address ELSE EXCLUDED.address END`, inbox, address, state); err != nil {
 		return err
 	}
+	// The due time comes from the Go clock, which Claim compares it with. The column
+	// default would use the database clock, and a database clock that runs ahead hides the row.
+	due := p.now().UTC()
 	for _, record := range records {
 		var id int64
 		if err := tx.QueryRow(ctx, `INSERT INTO mail_event (inbox, message_id, kind) VALUES ($1, $2, $3) RETURNING id`, inbox, record.MessageID, record.Kind).Scan(&id); err != nil {
@@ -496,8 +501,8 @@ ON CONFLICT (inbox) DO UPDATE SET
 		// FOR SHARE waits for an Unsubscribe or Disable of the same row and then skips it,
 		// so no delivery is queued for a subscription that was just removed or stopped.
 		if _, err := tx.Exec(ctx, `
-INSERT INTO webhook_delivery (subscription_id, event_id)
-SELECT id, $2 FROM webhook_subscription WHERE inbox = $1 AND disabled = '' FOR SHARE`, inbox, id); err != nil {
+INSERT INTO webhook_delivery (subscription_id, event_id, next_at)
+SELECT id, $2, $3 FROM webhook_subscription WHERE inbox = $1 AND disabled = '' FOR SHARE`, inbox, id, due); err != nil {
 			return err
 		}
 	}
