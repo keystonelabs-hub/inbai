@@ -16,7 +16,7 @@ const connectState = `"codeSet":true,"rotatedAt":"2026-12-07T12:00:00Z","agentLi
 
 func TestConnectCodeCommandsTalkToTheAPI(t *testing.T) {
 	var calls []string
-	var limit int
+	var limits []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer operator-token" {
 			t.Errorf("auth %s", r.Header.Get("Authorization"))
@@ -31,11 +31,11 @@ func TestConnectCodeCommandsTalkToTheAPI(t *testing.T) {
 			_, _ = w.Write([]byte(`{"enabled":false,` + connectState + `}`))
 		case "PUT /v1/connect-code/limit":
 			var body struct {
-				Limit int `json:"limit"`
+				Limit json.RawMessage `json:"limit"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			limit = body.Limit
-			_, _ = w.Write([]byte(`{"enabled":true,"codeSet":true,"agentLimit":0,"agents":3,"refusedCodes":7}`))
+			limits = append(limits, string(body.Limit))
+			_, _ = w.Write([]byte(`{"enabled":true,"codeSet":true,"agentLimit":` + string(body.Limit) + `,"agents":3,"refusedCodes":7}`))
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			http.Error(w, "no", http.StatusNotFound)
@@ -54,7 +54,8 @@ func TestConnectCodeCommandsTalkToTheAPI(t *testing.T) {
 		{[]string{"rotate"}, []string{"Connect code, shown once: ABCD-EFGH-JKMN-PQRS\n", "Agents that registered with it keep working."}},
 		{[]string{"off"}, []string{"Registration: off\n"}},
 		{[]string{"on"}, []string{"Registration: on\n"}},
-		{[]string{"limit", "0"}, []string{"Registered agents: 3, no limit\n"}},
+		{[]string{"limit", "0"}, []string{"Registered agents: 3 of 0\n"}},
+		{[]string{"limit", "unlimited"}, []string{"Registered agents: 3, no limit\n"}},
 	}
 	for _, tc := range cases {
 		stdout.Reset()
@@ -71,14 +72,14 @@ func TestConnectCodeCommandsTalkToTheAPI(t *testing.T) {
 			t.Fatalf("%v printed a code", tc.args)
 		}
 	}
-	if limit != 0 || strings.Join(calls, ",") != "GET /v1/connect-code,POST /v1/connect-code/rotate,POST /v1/connect-code/off,POST /v1/connect-code/on,PUT /v1/connect-code/limit" {
-		t.Fatalf("calls %v limit %d", calls, limit)
+	if strings.Join(limits, " ") != `0 "unlimited"` || strings.Join(calls, ",") != "GET /v1/connect-code,POST /v1/connect-code/rotate,POST /v1/connect-code/off,POST /v1/connect-code/on,PUT /v1/connect-code/limit,PUT /v1/connect-code/limit" {
+		t.Fatalf("calls %v limits %v", calls, limits)
 	}
 	stdout.Reset()
 	if code := run([]string{"connect-code", "rotate", "--json", "--config", path}, &stdout, &stderr, env); code != 0 || !strings.Contains(stdout.String(), `"code":"ABCD-EFGH-JKMN-PQRS"`) {
 		t.Fatalf("rotate json %d %s", code, stdout.String())
 	}
-	for _, bad := range [][]string{{"limit", "-1"}, {"limit", "x"}, {"limit"}, {"rotate", "extra"}} {
+	for _, bad := range [][]string{{"limit", "-1"}, {"limit", "x"}, {"limit", ""}, {"limit", "none"}, {"limit"}, {"rotate", "extra"}} {
 		stderr.Reset()
 		args := append([]string{"connect-code", bad[0], "--config", path}, bad[1:]...)
 		if code := run(args, &stdout, &stderr, env); code != 2 {

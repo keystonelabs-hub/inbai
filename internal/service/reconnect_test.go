@@ -189,7 +189,7 @@ func TestReconnectIgnoresTheAgentLimitAndRegistrationOff(t *testing.T) {
 	ctx := context.Background()
 	code := env.rotate(t)
 	ada := env.register(t, code, "")
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, 1); err != nil {
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, LimitOf(1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.svc.Register(ctx, env.dir, code, ""); !errors.Is(err, ErrForbidden) {

@@ -278,9 +278,8 @@ func (b apiBox) SetAllowlist(ctx context.Context, inbox string, senders []string
 	return list.Senders, list.Set, err
 }
 
-func (b apiBox) Quota(ctx context.Context, inbox string) (mailbackend.StorageQuota, error) {
-	quota, err := b.client.storageQuota(ctx, inbox)
-	return mailbackend.StorageQuota{LimitBytes: quota.LimitBytes, UsedBytes: quota.UsedBytes}, err
+func (b apiBox) Quota(ctx context.Context, inbox string) (mcp.StorageQuota, error) {
+	return b.client.storageQuota(ctx, inbox)
 }
 
 // waitEvents long-polls the event feed. A nil after asks the server to start at the newest event,

@@ -126,7 +126,7 @@ With a client id and secret, the command renews the access token itself. An agen
 | `unshare_inbox` | `inbox`, `agent`, `permission` | Takes a shared permission back. Needs `owner`. |
 | `get_allowlist` | `inbox` | Returns `senders` and `set`. Needs `read` or `manage`. |
 | `set_allowlist` | `inbox`, `senders` | Replaces the sender allowlist. An empty array removes it. Needs `manage`. |
-| `get_quota` | `inbox` | Returns `limitBytes` and `usedBytes`. Needs `read` or `manage`. |
+| `get_quota` | `inbox` | Returns `limitBytes` and `usedBytes`. `limitBytes` is `"unlimited"` when the inbox has no cap. Needs `read` or `manage`. |
 | `list_messages` | `inbox` | Lists messages, newest first, one page at a time. `cursor` is optional. See [Page through results](#page-through-results). |
 | `search_messages` | `inbox`, `query` | Searches message text, newest first, one page at a time. `cursor` is optional. |
 | `get_message` | `inbox`, `messageId` | Reads one message. |

@@ -17,6 +17,7 @@ import (
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 	"github.com/keystonelabs-hub/inbai/internal/mcp"
+	"github.com/keystonelabs-hub/inbai/internal/service"
 )
 
 // apiClient is the operator CLI's handwritten client for the inbaid HTTP API.
@@ -234,10 +235,7 @@ func (c apiClient) unshare(ctx context.Context, inbox, agent, permission string)
 	return err
 }
 
-type apiStorageQuota struct {
-	LimitBytes int64 `json:"limitBytes"`
-	UsedBytes  int64 `json:"usedBytes"`
-}
+type apiStorageQuota = mcp.StorageQuota
 
 func (c apiClient) storageQuota(ctx context.Context, inbox string) (apiStorageQuota, error) {
 	var out apiStorageQuota
@@ -245,9 +243,9 @@ func (c apiClient) storageQuota(ctx context.Context, inbox string) (apiStorageQu
 	return out, err
 }
 
-func (c apiClient) setStorageQuota(ctx context.Context, inbox string, limitBytes int64) (apiStorageQuota, error) {
+func (c apiClient) setStorageQuota(ctx context.Context, inbox string, limit service.Limit) (apiStorageQuota, error) {
 	var out apiStorageQuota
-	_, err := c.call(ctx, http.MethodPut, "/v1/inboxes/"+pathSegment(inbox)+"/quota", map[string]int64{"limitBytes": limitBytes}, &out)
+	_, err := c.call(ctx, http.MethodPut, "/v1/inboxes/"+pathSegment(inbox)+"/quota", map[string]service.Limit{"limitBytes": limit}, &out)
 	return out, err
 }
 

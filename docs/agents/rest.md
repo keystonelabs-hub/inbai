@@ -69,7 +69,7 @@ Every other route below takes an agent token, and the agent's grants decide the 
 
 `POST /v1/inboxes` with `{"localPart":"alice"}` creates `alice@<domain>` in the server's primary domain and returns the account id and the address. Optional `domain` names another domain, as described under [Domains](#domains).
 
-Optional `quotaBytes` overrides the server's default per-inbox disk storage cap (100 MiB, configurable with `INBAI_STORAGE_QUOTA_BYTES`).
+Optional `quotaBytes` overrides the server's default per-inbox disk storage cap (100 MiB, configurable with `INBAI_STORAGE_QUOTA_BYTES`). Absent or `0` is the server default.
 
 An agent with `inbox:create` owns the inbox it creates. It gets `owner`, `read`, `send`, `reply`, `delete`, and `manage` on it, or no `send` and `reply` when the operator set `INBAI_OWNER_SENDS=false`. An agent with only `inbox:provision` gets no grant on the inbox.
 
@@ -109,11 +109,11 @@ For an agent it lists only the inboxes the agent holds a grant on, ordered by id
 
 ## Storage quota
 
-`GET /v1/inboxes/{id}/quota` reads the storage quota and current usage in bytes (`limitBytes`, `usedBytes`).
+`GET /v1/inboxes/{id}/quota` reads the storage quota and current usage in bytes (`limitBytes`, `usedBytes`). `limitBytes` is the string `"unlimited"` when the inbox has no cap.
 
-`PUT /v1/inboxes/{id}/quota` with `{"limitBytes":...}` sets or clears it. `0` clears the cap. Backends without storage quota support return `501`.
+`PUT /v1/inboxes/{id}/quota` with `{"limitBytes":...}` sets or clears it. A number from 1 sets the cap, and `"unlimited"` clears it. `0` is `400`, because the mail server cannot hold a cap of 0 bytes. Backends without storage quota support return `501`.
 
-An agent with `manage` may set a cap from 1 byte up to the server default and gets `403` for `0` or a larger cap, unless the server default is `0`.
+An agent with `manage` may set a cap from 1 byte up to the server default. It gets `403` for `"unlimited"` or a larger cap, unless the server has no default cap.
 
 ## Share an inbox
 
@@ -155,9 +155,9 @@ If that cleanup fails, the call still succeeds, because the account is gone. `in
 
 - the caller's agent id
 - its `label`, when it registered with one
-- `createInboxes`, `inboxLimit`, and `inboxesOwned`
+- `createInboxes`, `inboxLimit`, and `inboxesOwned`. An `inboxLimit` of 2147483647 means the operator set `unlimited`.
 - the daily send limits
-- the default storage quota
+- the default storage quota (`storageQuotaBytes`), or `"unlimited"` for no cap
 
 ## Generate inboxes in bulk
 

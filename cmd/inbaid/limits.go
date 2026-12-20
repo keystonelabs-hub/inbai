@@ -32,11 +32,11 @@ func applySendLimits(svc *service.Service, getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
-	storage, err := parseInt64Limit(getenv, "INBAI_STORAGE_QUOTA_BYTES", service.DefaultStorageQuotaBytes)
+	storage, err := parseStorageLimit(getenv, "INBAI_STORAGE_QUOTA_BYTES", service.DefaultStorageQuotaBytes)
 	if err != nil {
 		return err
 	}
-	owned, err := parseLimit(getenv, "INBAI_AGENT_INBOX_LIMIT", service.DefaultInboxLimit)
+	owned, err := parseCountLimit(getenv, "INBAI_AGENT_INBOX_LIMIT", service.DefaultInboxLimit, service.UnlimitedInboxes)
 	if err != nil {
 		return err
 	}
@@ -47,8 +47,10 @@ func applySendLimits(svc *service.Service, getenv func(string) string) error {
 			return fmt.Errorf("INBAI_OWNER_SENDS must be true or false")
 		}
 	}
+	if err := svc.SetDefaultStorageQuota(storage); err != nil {
+		return err
+	}
 	svc.SetSendLimits(inbox, domain, workspace, rcpt)
-	svc.SetDefaultStorageQuota(storage)
 	svc.SetInboxLimit(owned)
 	svc.SetOwnerSends(ownerSends)
 	return nil
@@ -60,9 +62,15 @@ const unlimitedSends = math.MaxInt32
 
 // parseSendLimit reads a send limit. It takes a whole number from 0 up, or the word unlimited.
 func parseSendLimit(getenv func(string) string, name string, fallback int) (int, error) {
+	return parseCountLimit(getenv, name, fallback, unlimitedSends)
+}
+
+// parseCountLimit reads a limit on a count: a whole number from 0 up, where 0 is zero, or the
+// word unlimited, which is the number unlimited. Empty is fallback.
+func parseCountLimit(getenv func(string) string, name string, fallback, unlimited int) (int, error) {
 	raw := strings.TrimSpace(getenv(name))
 	if strings.EqualFold(raw, "unlimited") {
-		return unlimitedSends, nil
+		return unlimited, nil
 	}
 	n, err := parseLimit(getenv, name, fallback)
 	if err != nil {
@@ -83,14 +91,20 @@ func parseLimit(getenv func(string) string, name string, fallback int) (int, err
 	return n, nil
 }
 
-func parseInt64Limit(getenv func(string) string, name string, fallback int64) (int64, error) {
+// parseStorageLimit reads a storage cap in bytes: a whole number from 1 up, or the word
+// unlimited for no cap. Empty is fallback. 0 is refused: it meant no cap before, and the mail
+// server cannot hold a cap of 0 bytes.
+func parseStorageLimit(getenv func(string) string, name string, fallback int64) (service.Limit, error) {
 	raw := strings.TrimSpace(getenv(name))
 	if raw == "" {
-		return fallback, nil
+		return service.LimitOf(fallback), nil
 	}
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("%s must be a non-negative integer", name)
+	limit, err := service.ParseLimit(raw)
+	if err != nil {
+		return service.Limit{}, fmt.Errorf("%s must be a whole number of bytes from 1, or unlimited", name)
 	}
-	return n, nil
+	if !limit.IsUnlimited() && limit.N() == 0 {
+		return service.Limit{}, fmt.Errorf("%s=0 no longer means no cap; write %s=unlimited for no cap, or a number of bytes from 1", name, name)
+	}
+	return limit, nil
 }

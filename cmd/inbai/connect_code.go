@@ -11,18 +11,20 @@ import (
 	"strconv"
 	"time"
 	"unicode"
+
+	"github.com/keystonelabs-hub/inbai/internal/service"
 )
 
 // apiConnectCode is the state of registration as the API returns it. Code is set only in
 // the answer to a rotation.
 type apiConnectCode struct {
-	Code       string     `json:"code,omitempty"`
-	CodeSet    bool       `json:"codeSet"`
-	Enabled    bool       `json:"enabled"`
-	RotatedAt  *time.Time `json:"rotatedAt,omitempty"`
-	AgentLimit int        `json:"agentLimit"`
-	Agents     int        `json:"agents"`
-	Refused    int64      `json:"refusedCodes"`
+	Code       string        `json:"code,omitempty"`
+	CodeSet    bool          `json:"codeSet"`
+	Enabled    bool          `json:"enabled"`
+	RotatedAt  *time.Time    `json:"rotatedAt,omitempty"`
+	AgentLimit service.Limit `json:"agentLimit"`
+	Agents     int           `json:"agents"`
+	Refused    int64         `json:"refusedCodes"`
 }
 
 // apiAgent is one agent as GET /v1/agents lists it.
@@ -94,16 +96,16 @@ func connectCodeCmd(name string, args []string, stdout, stderr io.Writer, getenv
 			"rotate": "usage: inbai connect-code rotate [--config path] [--json]\n",
 			"on":     "usage: inbai connect-code on [--config path] [--json]\n",
 			"off":    "usage: inbai connect-code off [--config path] [--json]\n",
-			"limit":  "usage: inbai connect-code limit [--config path] [--json] <n>\n",
+			"limit":  "usage: inbai connect-code limit [--config path] [--json] <n|unlimited>\n",
 		}
 		writef(stderr, "%s", usage[name])
 		return 2
 	}
-	var limit int
+	var limit service.Limit
 	if name == "limit" {
-		n, err := strconv.Atoi(fs.Arg(0))
-		if err != nil || n < 0 {
-			writef(stderr, "connect-code limit: <n> is a whole number, 0 or more; 0 is no limit\n")
+		n, err := service.ParseLimit(fs.Arg(0))
+		if err != nil {
+			writef(stderr, "connect-code limit: <n> is a whole number, 0 or more, or unlimited; 0 lets no agent register\n")
 			return 2
 		}
 		limit = n
@@ -126,7 +128,7 @@ func connectCodeCmd(name string, args []string, stdout, stderr io.Writer, getenv
 	case "off":
 		state, err = client.connectCode(ctx, http.MethodPost, "/v1/connect-code/off", map[string]string{})
 	case "limit":
-		state, err = client.connectCode(ctx, http.MethodPut, "/v1/connect-code/limit", map[string]int{"limit": limit})
+		state, err = client.connectCode(ctx, http.MethodPut, "/v1/connect-code/limit", map[string]service.Limit{"limit": limit})
 	}
 	if err != nil {
 		writef(stderr, "connect-code %s: %s\n", name, err)
@@ -156,10 +158,10 @@ func printConnectState(stdout io.Writer, state apiConnectCode) {
 	if state.RotatedAt != nil {
 		writef(stdout, "Code made: %s\n", state.RotatedAt.UTC().Format(time.RFC3339))
 	}
-	if state.AgentLimit == 0 {
+	if state.AgentLimit.IsUnlimited() {
 		writef(stdout, "Registered agents: %d, no limit\n", state.Agents)
 	} else {
-		writef(stdout, "Registered agents: %d of %d\n", state.Agents, state.AgentLimit)
+		writef(stdout, "Registered agents: %d of %d\n", state.Agents, state.AgentLimit.N())
 	}
 	writef(stdout, "Refused codes: %d\n", state.Refused)
 }

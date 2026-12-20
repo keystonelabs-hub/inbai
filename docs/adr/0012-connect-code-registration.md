@@ -23,7 +23,9 @@ A registered agent receives one grant, `inbox:create` on `*`, described in [ADR 
 
 The code is presented in two places: `POST /v1/register`, which returns the agent id and an agent key ([ADR 0013](0013-agent-keys.md)), and the sign-in page ([ADR 0014](0014-authorization-code-sign-in.md)).
 
-The operator sets the largest number of registered agents. The default is 100, and `0` removes the limit. A wrong code is refused, and nothing else happens to registration: there is no lockout. The code has 80 random bits, so guessing does not find it, and a lockout would let anyone who can reach the server stop new agents from registering. Failures are counted, and the audit log records at most one row a minute for them, so a flood cannot fill it.
+The operator sets the largest number of registered agents. The default is 100. `0` lets no agent register, and `unlimited` removes the limit.
+
+A wrong code is refused, and nothing else happens to registration: there is no lockout. The code has 80 random bits, so guessing does not find it, and a lockout would let anyone who can reach the server stop new agents from registering. Failures are counted, and the audit log records at most one row a minute for them, so a flood cannot fill it.
 
 `inbai agent reconnect <agent>` prints a reconnect code: the same format, single use, valid 15 minutes. Presented in place of the connect code, it adds a credential to that existing agent and creates no new one. This is how a connection that was removed gets its inboxes back.
 
@@ -50,3 +52,4 @@ Nothing slows a caller that sends wrong codes except the size of the code. The s
 ## Notes
 
 - 2026-12-19: wrong codes are now limited per client address. This is not a lockout. An address that sends 10 wrong codes in one minute, on `POST /v1/register` or the sign-in page, gets `429` for the rest of that minute. Registration stays open for every other address, and the code is never turned off. The same count covers bearers that `/v1` and `/mcp` refuse. Loopback and private addresses are never limited. A caller that sends wrong codes from one address is now slowed to 10 a minute, so the Consequences sentence about what slows such a caller no longer holds for one address.
+- 2026-12-20: for the limit on registered agents, `0` now means zero: no agent can register. `unlimited` removes the limit. Before, `0` removed it. A server that had `0` stored keeps no limit after the upgrade. See [What 0 means for each limit](../guides/install.md#what-0-means-for-each-limit).

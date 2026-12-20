@@ -118,10 +118,10 @@ func (s *Server) connectCodeOff(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) setAgentLimit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Limit *int `json:"limit"`
+		Limit *service.Limit `json:"limit"`
 	}
 	if err := readJSON(r, &body); err != nil {
-		writeBodyError(w, err)
+		writeLimitBodyError(w, err)
 		return
 	}
 	if body.Limit == nil {

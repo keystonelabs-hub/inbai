@@ -562,9 +562,15 @@ paths:
               required: [limit]
               properties:
                 limit:
-                  type: integer
-                  minimum: 0
-                  description: 0 means no limit. The default is 100.
+                  description: >-
+                    A whole number from 0, or the string `unlimited` for no limit. 0 lets no agent register.
+                    The default is 100.
+                  oneOf:
+                    - type: integer
+                      minimum: 0
+                      maximum: 2147483647
+                    - type: string
+                      enum: [unlimited]
       responses:
         "200":
           description: The state
@@ -1402,7 +1408,7 @@ paths:
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
     put:
       operationId: setStorageQuota
-      summary: Set or clear the disk storage quota for one inbox. Limit zero clears the cap.
+      summary: Set or clear the disk storage quota for one inbox. The string unlimited clears the cap.
       description: >-
         The operator may set any cap. An agent with manage may set a cap from 1 to the server default for new inboxes,
         and may not clear it, unless the server has no default cap.
@@ -1415,8 +1421,14 @@ paths:
               required: [limitBytes]
               properties:
                 limitBytes:
-                  type: integer
-                  minimum: 0
+                  description: >-
+                    A cap in bytes from 1, or the string `unlimited` for no cap. 0 is 400, because the mail
+                    server cannot hold a cap of 0 bytes.
+                  oneOf:
+                    - type: integer
+                      minimum: 1
+                    - type: string
+                      enum: [unlimited]
       responses:
         "200":
           description: Stored
@@ -2138,9 +2150,12 @@ components:
           format: date-time
           description: When the code was made. Absent when there is none.
         agentLimit:
-          type: integer
-          minimum: 0
-          description: How many agents may register. 0 means no limit.
+          description: How many agents may register, or the string `unlimited` for no limit. 0 lets no agent register.
+          oneOf:
+            - type: integer
+              minimum: 0
+            - type: string
+              enum: [unlimited]
         agents:
           type: integer
           description: How many agents registered.
@@ -2176,7 +2191,8 @@ components:
         quotaBytes:
           type: integer
           minimum: 0
-          description: Optional per-inbox disk storage cap in bytes. Defaults to the server default (100 MiB).
+          description: >-
+            Optional per-inbox disk storage cap in bytes. Absent or 0 is the server default (100 MiB).
         domain:
           type: string
           description: The domain of the address. Absent is the primary domain.
@@ -2197,9 +2213,12 @@ components:
       required: [limitBytes, usedBytes]
       properties:
         limitBytes:
-          type: integer
-          minimum: 0
-          description: Disk storage cap in bytes. Zero means no storage cap is set.
+          description: Disk storage cap in bytes, or the string `unlimited` when no cap is set.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: string
+              enum: [unlimited]
         usedBytes:
           type: integer
           minimum: 0
@@ -2247,7 +2266,7 @@ components:
           description: True when the agent holds inbox:create.
         inboxLimit:
           type: integer
-          description: How many inboxes the agent may own.
+          description: How many inboxes the agent may own. 2147483647 means the operator set `unlimited`.
         inboxesOwned:
           type: integer
           description: How many inboxes the agent owns.
@@ -2260,8 +2279,12 @@ components:
           description: >-
             Messages one sender domain may send per UTC day. 2147483647 means the operator set `unlimited`.
         storageQuotaBytes:
-          type: integer
-          description: The default storage cap for a new inbox. Zero is no cap.
+          description: The default storage cap in bytes for a new inbox, or the string `unlimited` for no cap.
+          oneOf:
+            - type: integer
+              minimum: 1
+            - type: string
+              enum: [unlimited]
         domains:
           type: array
           description: >-

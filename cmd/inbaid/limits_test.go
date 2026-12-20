@@ -210,11 +210,44 @@ func TestBadSendLimitNamesBothForms(t *testing.T) {
 	}
 }
 
-func TestOtherLimitsRefuseUnlimited(t *testing.T) {
-	for _, name := range []string{"INBAI_AGENT_INBOX_LIMIT", "INBAI_STORAGE_QUOTA_BYTES"} {
-		err := applySendLimits(service.New(&stubWorkerMail{}), envOf(map[string]string{name: "unlimited"}))
-		if err == nil || !strings.Contains(err.Error(), name+" must be a non-negative integer") || strings.Contains(err.Error(), "unlimited") {
-			t.Fatalf("%s err %v", name, err)
+// The agent inbox limit and the storage cap take the word unlimited, like the send limits.
+func TestOtherLimitsAcceptUnlimited(t *testing.T) {
+	svc := service.New(&stubWorkerMail{})
+	env := map[string]string{"INBAI_AGENT_INBOX_LIMIT": "unlimited", "INBAI_STORAGE_QUOTA_BYTES": "Unlimited"}
+	if err := applySendLimits(svc, envOf(env)); err != nil {
+		t.Fatal(err)
+	}
+	me, err := svc.WhoAmI(context.Background(), service.Caller{Operator: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !me.StorageQuotaBytes.IsUnlimited() {
+		t.Fatalf("storage %v, want unlimited", me.StorageQuotaBytes)
+	}
+	if err := svc.Grant(context.Background(), service.Caller{Operator: true}, anyAgent{}, "ada", "*", service.PermCreate); err != nil {
+		t.Fatal(err)
+	}
+	if me, err := svc.WhoAmI(context.Background(), service.Caller{Agent: "ada"}); err != nil || me.InboxLimit != service.UnlimitedInboxes {
+		t.Fatalf("inbox limit %d err %v", me.InboxLimit, err)
+	}
+	for i := range service.DefaultInboxLimit + 2 {
+		if _, err := svc.CreateInbox(context.Background(), service.Caller{Agent: "ada"}, mailbackend.InboxSpec{Local: fmt.Sprintf("ada-%d", i)}, ""); err != nil {
+			t.Fatalf("create %d with no inbox limit: %v", i, err)
+		}
+	}
+}
+
+// Nothing unknown becomes no limit: a bad value stops inbaid and names both forms.
+func TestBadOtherLimitsNameBothForms(t *testing.T) {
+	for name, want := range map[string]string{
+		"INBAI_AGENT_INBOX_LIMIT":   "INBAI_AGENT_INBOX_LIMIT must be a non-negative integer or unlimited",
+		"INBAI_STORAGE_QUOTA_BYTES": "INBAI_STORAGE_QUOTA_BYTES must be a whole number of bytes from 1, or unlimited",
+	} {
+		for _, value := range []string{"-1", "abc", "unlimitedd", "none"} {
+			err := applySendLimits(service.New(&stubWorkerMail{}), envOf(map[string]string{name: value}))
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s=%q err %v, want %q", name, value, err, want)
+			}
 		}
 	}
 }
@@ -227,13 +260,13 @@ func (anyAgent) Suspend(string) (bool, error)                { return true, nil 
 func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
 func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
 
-// TestZeroOtherLimitsStart pins what the install guide says: 0 is accepted for the agent inbox
-// limit (agents create none) and the storage quota (no cap).
-func TestZeroOtherLimitsStart(t *testing.T) {
-	for _, name := range []string{"INBAI_AGENT_INBOX_LIMIT", "INBAI_STORAGE_QUOTA_BYTES"} {
-		if err := applySendLimits(service.New(&stubWorkerMail{}), envOf(map[string]string{name: "0"})); err != nil {
-			t.Fatalf("%s=0: %v", name, err)
-		}
+// TestZeroOtherLimits pins what the install guide says: INBAI_AGENT_INBOX_LIMIT=0 lets agents
+// create no inbox, and INBAI_STORAGE_QUOTA_BYTES=0 stops inbaid with a message that says to
+// write unlimited.
+func TestZeroOtherLimits(t *testing.T) {
+	err := applySendLimits(service.New(&stubWorkerMail{}), envOf(map[string]string{"INBAI_STORAGE_QUOTA_BYTES": "0"}))
+	if err == nil || !strings.Contains(err.Error(), "INBAI_STORAGE_QUOTA_BYTES=unlimited") {
+		t.Fatalf("INBAI_STORAGE_QUOTA_BYTES=0 err %v", err)
 	}
 	svc := service.New(&stubWorkerMail{})
 	if err := applySendLimits(svc, envOf(map[string]string{"INBAI_AGENT_INBOX_LIMIT": "0"})); err != nil {

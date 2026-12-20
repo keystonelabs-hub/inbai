@@ -216,8 +216,8 @@ func registrationLine(ctx context.Context, cfg config.File, api doctorAPI) docto
 	if !state.Enabled {
 		return doctor.Line{OK: true, Text: "Registration: off"}
 	}
-	count := fmt.Sprintf("%d of %d registered", state.Agents, state.AgentLimit)
-	if state.AgentLimit == 0 {
+	count := fmt.Sprintf("%d of %d registered", state.Agents, state.AgentLimit.N())
+	if state.AgentLimit.IsUnlimited() {
 		count = fmt.Sprintf("%d registered, no limit", state.Agents)
 	}
 	return doctor.Line{OK: true, Text: "Registration: on. Anyone with the connect code can register an agent (" + count + "). Turn it off with: inbai connect-code off"}

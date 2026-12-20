@@ -212,7 +212,7 @@ func TestRegisterRefusalsOverREST(t *testing.T) {
 	if body := readBody(t, res); res.StatusCode != http.StatusForbidden || !strings.Contains(body, "agent limit reached") {
 		t.Fatalf("limit %d %s", res.StatusCode, body)
 	}
-	expectStatus(t, operatorJSON(t, srv.URL, http.MethodPut, "/v1/connect-code/limit", `{"limit":0}`), http.StatusOK, "no limit")
+	expectStatus(t, operatorJSON(t, srv.URL, http.MethodPut, "/v1/connect-code/limit", `{"limit":"unlimited"}`), http.StatusOK, "no limit")
 	expectStatus(t, operatorJSON(t, srv.URL, http.MethodPost, "/v1/connect-code/off", ""), http.StatusOK, "off")
 	expectStatus(t, postRegister(t, srv.URL, `{"code":"`+code+`"}`), http.StatusUnauthorized, "right code while off")
 	expectStatus(t, operatorJSON(t, srv.URL, http.MethodPost, "/v1/connect-code/on", ""), http.StatusOK, "on")
@@ -221,8 +221,23 @@ func TestRegisterRefusalsOverREST(t *testing.T) {
 	res = agentGet(t, srv.URL, "operator-token", "/v1/connect-code")
 	body := readBody(t, res)
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, `"agents":2`) || !strings.Contains(body, `"refusedCodes":3`) ||
-		!strings.Contains(body, `"agentLimit":0`) || !strings.Contains(body, `"enabled":true`) || strings.Contains(body, code) {
+		!strings.Contains(body, `"agentLimit":"unlimited"`) || !strings.Contains(body, `"enabled":true`) || strings.Contains(body, code) {
 		t.Fatalf("state %d %s", res.StatusCode, body)
+	}
+	// 0 lets no agent register. A word other than unlimited is refused and keeps the limit.
+	res = operatorJSON(t, srv.URL, http.MethodPut, "/v1/connect-code/limit", `{"limit":0}`)
+	if body := readBody(t, res); res.StatusCode != http.StatusOK || !strings.Contains(body, `"agentLimit":0`) {
+		t.Fatalf("limit 0 %d %s", res.StatusCode, body)
+	}
+	expectStatus(t, postRegister(t, srv.URL, `{"code":"`+code+`"}`), http.StatusForbidden, "register at limit 0")
+	for _, bad := range []string{`{"limit":"none"}`, `{"limit":""}`, `{"limit":-1}`, `{"limit":null}`, `{"limit":2.5}`} {
+		res = operatorJSON(t, srv.URL, http.MethodPut, "/v1/connect-code/limit", bad)
+		if body := readBody(t, res); res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "unlimited") && bad != `{"limit":null}` {
+			t.Fatalf("%s: %d %s", bad, res.StatusCode, body)
+		}
+	}
+	if body := readBody(t, agentGet(t, srv.URL, "operator-token", "/v1/connect-code")); !strings.Contains(body, `"agentLimit":0`) {
+		t.Fatalf("a refused limit changed the state: %s", body)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -405,7 +406,7 @@ type ConnectCode struct {
 	CodeSet    bool      `json:"codeSet"`
 	Enabled    bool      `json:"enabled"`
 	RotatedAt  time.Time `json:"rotatedAt,omitzero"`
-	AgentLimit int       `json:"agentLimit"`
+	AgentLimit Limit     `json:"agentLimit"`
 	Agents     int       `json:"agents"`
 	Refused    int64     `json:"refusedCodes"`
 }
@@ -425,9 +426,13 @@ func (s *Service) connectCode(ctx context.Context) (ConnectCode, error) {
 	if err != nil {
 		return ConnectCode{}, err
 	}
+	limit := LimitOf(int64(state.AgentLimit))
+	if state.AgentUnlimited {
+		limit = Unlimited
+	}
 	return ConnectCode{
 		CodeSet: len(state.Hash) > 0, Enabled: state.Enabled, RotatedAt: state.RotatedAt,
-		AgentLimit: state.AgentLimit, Agents: state.Agents, Refused: state.Failures,
+		AgentLimit: limit, Agents: state.Agents, Refused: state.Failures,
 	}, nil
 }
 
@@ -481,19 +486,21 @@ func (s *Service) SetConnectCodeEnabled(ctx context.Context, caller Caller, keys
 	return s.connectCode(ctx)
 }
 
-// SetAgentLimit sets how many agents may register. Zero is no limit. Only an operator may do
-// that. A limit below the number already registered stops new registrations and removes none.
-func (s *Service) SetAgentLimit(ctx context.Context, caller Caller, keys AgentKeys, limit int) (ConnectCode, error) {
+// SetAgentLimit sets how many agents may register. Zero lets no agent register, and Unlimited
+// is no limit. Only an operator may do that. A limit below the number already registered
+// stops new registrations and removes none.
+func (s *Service) SetAgentLimit(ctx context.Context, caller Caller, keys AgentKeys, limit Limit) (ConnectCode, error) {
 	if err := s.permitConnectCode(caller, keys); err != nil {
 		return ConnectCode{}, err
 	}
-	if limit < 0 {
-		return ConnectCode{}, fmt.Errorf("%w: the agent limit is zero or greater; zero is no limit", ErrInvalid)
+	// The column is a 32-bit integer.
+	if !limit.IsUnlimited() && (limit.N() < 0 || limit.N() > math.MaxInt32) {
+		return ConnectCode{}, fmt.Errorf("%w: the agent limit is a whole number from 0 to %d, or unlimited; 0 lets no agent register", ErrInvalid, math.MaxInt32)
 	}
-	if err := s.db.SetAgentLimit(ctx, limit); err != nil {
+	if err := s.db.SetAgentLimit(ctx, int(limit.N()), limit.IsUnlimited()); err != nil {
 		return ConnectCode{}, err
 	}
-	if err := s.record(ctx, caller, "connect-code.limit", strconv.Itoa(limit)); err != nil {
+	if err := s.record(ctx, caller, "connect-code.limit", limit.String()); err != nil {
 		return ConnectCode{}, err
 	}
 	return s.connectCode(ctx)

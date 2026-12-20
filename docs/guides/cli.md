@@ -443,11 +443,11 @@ An operator can do this, and so can an agent with `manage` on that inbox.
 ### inbox quota
 
 - `inbai inbox quota get <inbox-id>` prints the disk storage quota and current usage in bytes.
-- `inbai inbox quota set <inbox-id> <limit-bytes>` sets the storage cap (`0` clears the cap; see [What 0 means for each limit](install.md#what-0-means-for-each-limit)).
+- `inbai inbox quota set <inbox-id> <limit-bytes>` sets the storage cap from 1 byte. `inbai inbox quota set <inbox-id> unlimited` clears it. `0` is refused, because the mail server cannot hold a cap of 0 bytes. See [What 0 means for each limit](install.md#what-0-means-for-each-limit).
 
 New inboxes receive the server's product default of 100 MiB unless `--quota-bytes` is passed to `inbai inbox create` or `INBAI_STORAGE_QUOTA_BYTES` is changed on `inbaid`. An operator or an agent with `manage` on that inbox may change the quota.
 
-An agent may set it from 1 byte up to the server default and may not clear it. When the server default is `0`, neither limit applies. See [Storage quota](agents.md#storage-quota).
+An agent may set it from 1 byte up to the server default and may not clear it. When the server default is `unlimited`, neither limit applies. See [Storage quota](agents.md#storage-quota).
 
 ## message send and message list
 
@@ -550,7 +550,7 @@ When to use it is in [Agent credentials](agents.md#reconnect-an-agent).
 | --- | --- |
 | `inbai connect-code rotate` | Makes a new connect code and prints it once. The earlier code stops working, and agents that registered with it keep working. |
 | `inbai connect-code off` | Refuses every code until `inbai connect-code on`. |
-| `inbai connect-code limit <n>` | Sets how many agents may register. `0` means no limit, and the default is 100. See [What 0 means for each limit](install.md#what-0-means-for-each-limit). |
+| `inbai connect-code limit <n>` | Sets how many agents may register. The default is 100. `0` lets no agent register, and `unlimited` is no limit. See [What 0 means for each limit](install.md#what-0-means-for-each-limit). |
 | `inbai connect-code status` | Prints whether registration is on, when the code was made, the number of registered agents and the limit, and how many codes were refused. It never prints a code. |
 
 `--json` prints the API response. Every connect-code command uses the operator token and needs `inbaid` to run with PostgreSQL and the Stalwart backend.

@@ -121,7 +121,7 @@ func TestSignInRefusals(t *testing.T) {
 	if state := env.state(t); state.Refused != 2 {
 		t.Fatalf("refusals counted %d", state.Refused)
 	}
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, 1); err != nil {
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, LimitOf(1)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.svc.SignIn(ctx, code, signInRequest); err != nil {
@@ -146,7 +146,7 @@ func TestSignInRefusals(t *testing.T) {
 	}
 	// A long client host is cut for the label and kept whole on the connection.
 	env.svc.SetRegistration(true)
-	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, 0); err != nil {
+	if _, err := env.svc.SetAgentLimit(ctx, operator, env.dir, Unlimited); err != nil {
 		t.Fatal(err)
 	}
 	long := signInRequest

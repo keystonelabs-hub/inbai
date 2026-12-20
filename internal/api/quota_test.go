@@ -92,6 +92,32 @@ func TestStorageQuotaRoutes(t *testing.T) {
 		t.Fatalf("put unknown inbox: %d %s", rec.Code, rec.Body.String())
 	}
 
+	// unlimited clears the cap, and GET says unlimited. 0 and any other word are 400 and keep the cap.
+	put := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/v1/inboxes/inbox-1/quota", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := put(`{"limitBytes":"unlimited"}`); rec.Code != http.StatusOK || rec.Body.String() != `{"limitBytes":"unlimited","usedBytes":512}`+"\n" {
+		t.Fatalf("put unlimited %d %q", rec.Code, rec.Body.String())
+	}
+	if mail.quotas["inbox-1"].LimitBytes != 0 {
+		t.Fatalf("unlimited sent %d to the mail server", mail.quotas["inbox-1"].LimitBytes)
+	}
+	if rec := put(`{"limitBytes":2048}`); rec.Code != http.StatusOK {
+		t.Fatalf("put 2048 %d", rec.Code)
+	}
+	for _, body := range []string{`{"limitBytes":0}`, `{"limitBytes":"lots"}`, `{"limitBytes":""}`, `{"limitBytes":-5}`, `{"limitBytes":1.5}`} {
+		if rec := put(body); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unlimited") {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if mail.quotas["inbox-1"].LimitBytes != 2048 {
+		t.Fatalf("a refused PUT changed the cap to %d", mail.quotas["inbox-1"].LimitBytes)
+	}
+
 	// Missing limitBytes returns 400.
 	req = httptest.NewRequest(http.MethodPut, "/v1/inboxes/inbox-1/quota", strings.NewReader(`{}`))
 	req.Header.Set("Authorization", "Bearer secret")
