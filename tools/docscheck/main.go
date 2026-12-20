@@ -1,4 +1,4 @@
-// Copyright 2026 Impakta-io
+// Copyright 2026 Keystone Labs ApS
 // SPDX-License-Identifier: Apache-2.0
 
 // Command docscheck checks public Markdown for a status line, broken relative links, and planning-note leaks.

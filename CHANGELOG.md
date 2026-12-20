@@ -36,6 +36,7 @@ Changes since `v0.1.0-alpha.8`. Read the **Upgrade** line under Changed before u
 - `NOTICE` now names Keystone Labs ApS as the copyright holder. The links in `GOVERNANCE.md`, `CODE_OF_CONDUCT.md` and `CONTRIBUTING.md` point at the `keystonelabs-hub` organisation.
 - **Upgrade:** `POST /v1/grants`, `POST /v1/inboxes/{id}/shares`, `PUT /v1/inboxes/{id}/allowlist`, `PUT /v1/retention` with an inbox, and `POST /v1/webhooks` answer `404` for an inbox id that has no inbox. `POST /v1/grants` answers `404` for an agent name no credential has. A script that grants before it creates the agent or the inbox must create them first.
 - These five writes now ask the mail server whether the inbox exists. While it is down they fail with `502` and store nothing. Clearing an allowlist, removing a grant, share or webhook, and setting the server default retention do not ask it.
+- The file headers in the Go sources and in `packaging/` name Keystone Labs ApS as the copyright holder.
 
 ### Fixed
 
