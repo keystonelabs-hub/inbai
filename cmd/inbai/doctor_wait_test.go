@@ -207,6 +207,8 @@ func TestDoctorWaitRunsThroughTheCommand(t *testing.T) {
 		switch name {
 		case "x:Domain/query":
 			writeInit(w, name, "q", map[string]any{"ids": []string{"dom"}})
+		case "x:Account/query":
+			writeInit(w, name, "q", map[string]any{"ids": []string{}})
 		case "x:Domain/get":
 			writeInit(w, name, "g", map[string]any{"list": []any{
 				map[string]any{"id": "dom", "name": "example.com", "dnsZoneFile": zone},

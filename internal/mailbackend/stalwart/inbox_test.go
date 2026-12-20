@@ -399,7 +399,7 @@ func TestCreateInboxRefusesABadNameWithoutCallingTheServer(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := &Client{BaseURL: srv.URL, APIKey: "key"}
-	for _, name := range []string{"alice@example.com", "", "  ", "a b", "a/b", "a\tb", "a\nb", "a\x00b", ".dot", "dot.", "a..b", "a\u200bb"} {
+	for _, name := range []string{"alice@example.com", "", "  ", "a b", "a/b", "a\tb", "a\nb", "a\x00b", ".dot", "dot.", "a..b", "a\u200bb", "a+b", "+a", "a+"} {
 		_, err := CreateInbox(context.Background(), client, InboxInput{DomainID: "dom", RoleID: "role", Local: name})
 		if !errors.Is(err, mailbackend.ErrInvalid) {
 			t.Errorf("name %q: error %v, want mailbackend.ErrInvalid", name, err)
@@ -408,7 +408,7 @@ func TestCreateInboxRefusesABadNameWithoutCallingTheServer(t *testing.T) {
 	if requests != 0 {
 		t.Fatalf("%d requests for refused names, want 0", requests)
 	}
-	for name, want := range map[string]string{"a.b": "id-a.b", "a+b": "id-a+b", "a-b": "id-a-b", "a!b": "id-a!b", "a'b": "id-a'b", "a`b": "id-a`b", "ü": "id-ü", "jörg": "id-jörg", "борис": "id-борис", "名前": "id-名前", "٣٤": "id-٣٤", "UPPER": "id-upper"} {
+	for name, want := range map[string]string{"a.b": "id-a.b", "a-b": "id-a-b", "a!b": "id-a!b", "a'b": "id-a'b", "a`b": "id-a`b", "ü": "id-ü", "jörg": "id-jörg", "борис": "id-борис", "名前": "id-名前", "٣٤": "id-٣٤", "UPPER": "id-upper"} {
 		id, err := CreateInbox(context.Background(), client, InboxInput{DomainID: "dom", RoleID: "role", Local: name})
 		if err != nil || id != want {
 			t.Errorf("name %q: id %q error %v, want %q", name, id, err, want)
@@ -451,13 +451,14 @@ func TestCleanLocalSaysWhy(t *testing.T) {
 		"":                       "inbox name may not be empty",
 		".dot":                   `inbox name ".dot" may not start or end with a dot or hold two dots in a row`,
 		"a\nb":                   `inbox name "a\nb" may not hold @, /, a space, or a control character`,
-		"a\u200bb":               `inbox name "a\u200bb" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+200B",
-		"a\ufeffb":               `inbox name "a\ufeffb" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+FEFF",
-		"a\u00adb":               `inbox name "a\u00adb" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+00AD",
-		`a"b`:                    `inbox name "a\"b" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+0022",
-		"a,b":                    `inbox name "a,b" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+002C",
-		"a\U0001F600b":           `inbox name "a😀b" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+1F600",
-		"\u0301":                 `inbox name "́" may hold only letters, digits, dots, and the symbols !#$%&'*+-=?^_{|}~` + "`, not U+0301",
+		"a\u200bb":               `inbox name "a\u200bb" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+200B",
+		"a\ufeffb":               `inbox name "a\ufeffb" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+FEFF",
+		"a\u00adb":               `inbox name "a\u00adb" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+00AD",
+		`a"b`:                    `inbox name "a\"b" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+0022",
+		"a+b":                    `inbox name "a+b" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+002B",
+		"a,b":                    `inbox name "a,b" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+002C",
+		"a\U0001F600b":           `inbox name "a😀b" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+1F600",
+		"\u0301":                 `inbox name "́" may hold only letters, digits, dots, and the symbols !#$%&'*-=?^_{|}~` + "`, not U+0301",
 		strings.Repeat("a", 300): "inbox name is 300 bytes long, the limit is 64",
 		strings.Repeat("ü", 33):  "inbox name is 66 bytes long, the limit is 64",
 	} {

@@ -297,6 +297,7 @@ func TestOneInboxOnStalwart(t *testing.T) {
 
 	unknownInbox(t, root, cli, filepath.Join(bin, "inbai"), cfg, baseURL, operatorToken)
 	burstToOneRecipient(t, root, cli, filepath.Join(bin, "inbai"), cfg)
+	plusInPlace(t, root, cli, filepath.Join(bin, "inbai"), cfg)
 	gen := make([]string, len(generated.Inboxes))
 	for i, inbox := range generated.Inboxes {
 		gen[i] = inbox.ID
@@ -622,6 +623,41 @@ func burstToOneRecipient(t *testing.T, root string, cli []string, inbai, cfg str
 		"--from", "burst-from@inbai.test", "--to", "nobody@inbai.test", "--subject", "nobody", "--body", "nobody")
 	if err == nil || !strings.Contains(out, "mail server refused the request: notQueued: 550") {
 		t.Fatalf("send to an address that does not exist: err %v\n%s", err, out)
+	}
+}
+
+// plusInPlace expects a name with a + to be refused, and expects mail for
+// name+tag to land in name, which is why the name is refused.
+func plusInPlace(t *testing.T, root string, cli []string, inbai, cfg string) {
+	t.Helper()
+	must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "plus-from")
+	must(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "plus-base")
+	out, err := command(t, root, cli, inbai, "inbox", "create", "--config", cfg, "--json", "plus-base+tag")
+	if err == nil || !strings.Contains(out, "not U+002B") {
+		t.Fatalf("create a name with +: err %v\n%s", err, out)
+	}
+	t.Logf("plus name refused: %s", strings.TrimSpace(out))
+	must(t, root, cli, inbai, "message", "send", "--config", cfg,
+		"--from", "plus-from@inbai.test", "--to", "plus-base+tag@inbai.test", "--subject", "plus tag", "--body", "plus")
+	var listed struct {
+		Messages []struct {
+			Subject string `json:"subject"`
+		} `json:"messages"`
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatal("mail to plus-base+tag did not reach plus-base")
+		}
+		time.Sleep(2 * time.Second)
+		out := must(t, root, cli, inbai, "message", "list", "--config", cfg, "--json", "plus-base@inbai.test")
+		if err := json.Unmarshal([]byte(out), &listed); err != nil {
+			t.Fatalf("list %s: %v", out, err)
+		}
+		if len(listed.Messages) > 0 && listed.Messages[0].Subject == "plus tag" {
+			t.Logf("mail to plus-base+tag@inbai.test landed in plus-base@inbai.test")
+			return
+		}
 	}
 }
 

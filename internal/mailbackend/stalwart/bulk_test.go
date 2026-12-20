@@ -60,6 +60,22 @@ func TestCreateInboxesRefusesTheBatchForAZeroWidthName(t *testing.T) {
 	}
 }
 
+func TestCreateInboxesRefusesTheBatchForAPlusName(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{}, "b"}})
+	}))
+	defer srv.Close()
+	_, err := CreateInboxes(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, []InboxInput{
+		{DomainID: "dom", RoleID: "role", Local: "fine"},
+		{DomainID: "dom", RoleID: "role", Local: "a+b"},
+	})
+	if !errors.Is(err, mailbackend.ErrInvalid) || requests != 0 {
+		t.Fatalf("err %v after %d requests, want ErrInvalid and none", err, requests)
+	}
+}
+
 func TestCreateInboxesMapsAnInvalidPatchRefusalToErrInvalid(t *testing.T) {
 	for typ, invalid := range map[string]bool{"invalidPatch": true, "forbidden": false} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
