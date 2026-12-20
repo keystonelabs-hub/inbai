@@ -69,6 +69,9 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	recoveryAdmin := stalwartCall{base: "http://127.0.0.1:8080", user: "admin", password: password}
 	oneStdoutLog(t, recoveryAdmin)
 
+	// A file log target like Stalwart's default, stored before a rerun.
+	defaultFileLogIsTurnedOff(t, recoveryAdmin, func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) })
+
 	// An install from before the limit permission: Stalwart refuses calls at
 	// the same moment until init runs again, and it needs no restart for that.
 	initAgainLiftsTheLimit(t, cfg, password, func() { must(t, root, initEnv, filepath.Join(bin, "inbai"), initArgs...) })
@@ -92,6 +95,10 @@ func TestOneInboxOnStalwart(t *testing.T) {
 			t.Fatal("the stalwart container wrote no log lines after it started in normal mode")
 		}
 		time.Sleep(time.Second)
+	}
+	// The default file log is off, so its failure is not in the log.
+	if startLog := stalwartLog(t, compose, env); strings.Contains(startLog, "telemetry.log-error") {
+		t.Fatalf("the stalwart log has a telemetry.log-error line:\n%s", lastLines(startLog, 40))
 	}
 	if testing.Verbose() {
 		defer func() { t.Logf("stalwart log, last 200 lines:\n%s", lastLines(stalwartLog(t, compose, env), 200)) }()
@@ -852,7 +859,8 @@ func (c stalwartCall) sendAtOnce(n int) atOnce {
 	return result
 }
 
-// oneStdoutLog expects exactly one stored stdout log target, at level info.
+// oneStdoutLog expects exactly one stored stdout log target, at level info,
+// and no enabled file log target at Stalwart's default path.
 func oneStdoutLog(t *testing.T, admin stalwartCall) {
 	t.Helper()
 	query := admin.methods(t, []any{"x:Tracer/query", map[string]any{}, "q"})
@@ -866,6 +874,8 @@ func oneStdoutLog(t *testing.T, admin stalwartCall) {
 			Type   string `json:"@type"`
 			Level  string `json:"level"`
 			Enable bool   `json:"enable"`
+			Path   string `json:"path"`
+			Prefix string `json:"prefix"`
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(got[0], &list); err != nil {
@@ -874,6 +884,10 @@ func oneStdoutLog(t *testing.T, admin stalwartCall) {
 	t.Logf("stored log targets: %+v", list.List)
 	stdout := 0
 	for _, tracer := range list.List {
+		if tracer.Type == "Log" && tracer.Enable && tracer.Prefix == "stalwart.log" &&
+			strings.TrimSuffix(tracer.Path, "/") == "/var/log/stalwart" {
+			t.Fatalf("default file log target %+v is still on, want enable false", tracer)
+		}
 		if tracer.Type != "Stdout" {
 			continue
 		}
@@ -1086,4 +1100,43 @@ func senderRateIsRaisedByInit(t *testing.T, admin stalwartCall, initAgain func()
 	initAgain()
 	expect("50 set by the operator, init again", 50)
 	setRate(100)
+}
+
+// defaultFileLogIsTurnedOff stores a file log target shaped like Stalwart's
+// default, runs init again, and expects that target to be kept with enable
+// false and its path and prefix unchanged, next to the one stdout target.
+// A fresh install stores no file target before init, so the test makes one.
+func defaultFileLogIsTurnedOff(t *testing.T, admin stalwartCall, initAgain func()) {
+	t.Helper()
+	set := admin.methods(t, []any{"x:Tracer/set", map[string]any{"create": map[string]any{
+		"f": map[string]any{"@type": "Log", "enable": true, "path": "/var/log/stalwart", "prefix": "stalwart.log"},
+	}}, "c"})
+	var created struct {
+		Created map[string]struct {
+			ID string `json:"id"`
+		} `json:"created"`
+	}
+	if err := json.Unmarshal(set[0], &created); err != nil || created.Created["f"].ID == "" {
+		t.Fatalf("file log target create %s: %v", set[0], err)
+	}
+	id := created.Created["f"].ID
+	initAgain()
+	got := admin.methods(t, []any{"x:Tracer/get", map[string]any{"ids": []string{id}}, "g"})
+	var list struct {
+		List []struct {
+			Type   string `json:"@type"`
+			Enable bool   `json:"enable"`
+			Path   string `json:"path"`
+			Prefix string `json:"prefix"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(got[0], &list); err != nil || len(list.List) != 1 {
+		t.Fatalf("file log target %s is gone after init: %v", id, err)
+	}
+	file := list.List[0]
+	t.Logf("file log target after init: %+v", file)
+	if file.Type != "Log" || file.Enable || file.Path != "/var/log/stalwart" || file.Prefix != "stalwart.log" {
+		t.Fatalf("file log target %+v after init, want a Log target with enable false and the same path and prefix", file)
+	}
+	oneStdoutLog(t, admin)
 }

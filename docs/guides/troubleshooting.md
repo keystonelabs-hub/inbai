@@ -61,6 +61,8 @@ Each line has a time, a level, a short text, and the event name in parentheses. 
 
 The lines hold mail addresses and IP addresses, so the log holds personal data.
 
+`inbai init` turns off Stalwart's default file log, because the image has no folder for it and Stalwart would warn about it on every start. To keep a file log, give it another path.
+
 ## Relay authentication failures
 
 `inbai domain relay` authenticates to Stalwart as `operator@<domain>`, not with the service API key. It uses `INBAI_OPERATOR_PASSWORD` when set, then the operator password Docker-mode `inbai init` stored in `config.json`, then `INBAI_RECOVERY_PASSWORD`. Common failures:

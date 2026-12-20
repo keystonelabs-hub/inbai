@@ -149,7 +149,7 @@ func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 	if err := exemptSignedInFromSenderThrottle(ctx, client); err != nil {
 		return Result{}, err
 	}
-	if err := ensureStdoutLog(ctx, client); err != nil {
+	if err := ensureLogTargets(ctx, client); err != nil {
 		return Result{}, fmt.Errorf("mail server log: %w", err)
 	}
 	inboxRole, err := ensureRole(ctx, client, "inbox", inboxRoleDescription, permSet(inboxPermissions))
@@ -346,13 +346,23 @@ func createDefaultThrottles(ctx context.Context, client *Client) error {
 // the container log, which docker compose logs reads.
 var stdoutLog = map[string]any{"@type": "Stdout", "enable": true, "level": "info", "ansi": false}
 
-// ensureStdoutLog makes Stalwart write its log to standard output. Without a
-// stored log target Stalwart only adds a file log, and the image has no
-// folder for it, so the container log stays empty. Any stdout target that
-// exists is left alone, whatever its level or state, so an operator's choice
-// stays and a rerun sends nothing. Stalwart reads log targets when it starts
+// Stalwart's default file log: it stores this target at its first start. The
+// image has no such folder and does not run as root, so the file can never be
+// made and the stdout log would print that failure on every start.
+const (
+	defaultLogPath   = "/var/log/stalwart"
+	defaultLogPrefix = "stalwart.log"
+)
+
+// ensureLogTargets makes Stalwart write its log to standard output and turns
+// off its default file log. Without a stored log target Stalwart only adds a
+// file log, and the image has no folder for it, so the container log stays
+// empty. Any stdout target that exists is left alone, whatever its level or
+// state, so an operator's choice stays. The default file target is turned off,
+// not deleted, on every run; a file target with another path or prefix is left
+// alone, so a rerun sends nothing. Stalwart reads log targets when it starts
 // outside recovery mode.
-func ensureStdoutLog(ctx context.Context, client *Client) error {
+func ensureLogTargets(ctx context.Context, client *Client) error {
 	raw, err := client.invoke(ctx, "l", "x:Tracer/query", map[string]any{})
 	if err != nil {
 		return err
@@ -363,6 +373,8 @@ func ensureStdoutLog(ctx context.Context, client *Client) error {
 	if err := json.Unmarshal(raw, &query); err != nil {
 		return err
 	}
+	hasStdout := false
+	var defaultFiles []string
 	if len(query.IDs) > 0 {
 		got, err := client.invoke(ctx, "lg", "x:Tracer/get", map[string]any{"ids": query.IDs})
 		if err != nil {
@@ -370,17 +382,43 @@ func ensureStdoutLog(ctx context.Context, client *Client) error {
 		}
 		var list struct {
 			List []struct {
-				Type string `json:"@type"`
+				ID     string `json:"id"`
+				Type   string `json:"@type"`
+				Enable bool   `json:"enable"`
+				Path   string `json:"path"`
+				Prefix string `json:"prefix"`
 			} `json:"list"`
 		}
 		if err := json.Unmarshal(got, &list); err != nil {
 			return err
 		}
 		for _, tracer := range list.List {
-			if tracer.Type == "Stdout" {
-				return nil
+			switch {
+			case tracer.Type == "Stdout":
+				hasStdout = true
+			case tracer.Type == "Log" && tracer.Enable && tracer.Prefix == defaultLogPrefix &&
+				strings.TrimSuffix(tracer.Path, "/") == defaultLogPath:
+				defaultFiles = append(defaultFiles, tracer.ID)
 			}
 		}
+	}
+	if len(defaultFiles) > 0 {
+		update := map[string]any{}
+		for _, id := range defaultFiles {
+			update[id] = map[string]any{"enable": false}
+		}
+		raw, err := client.invoke(ctx, "lu", "x:Tracer/set", map[string]any{"update": update})
+		if err != nil {
+			return err
+		}
+		for _, id := range defaultFiles {
+			if err := updatedID(raw, id); err != nil {
+				return err
+			}
+		}
+	}
+	if hasStdout {
+		return nil
 	}
 	raw, err = client.invoke(ctx, "lc", "x:Tracer/set", map[string]any{
 		"create": map[string]any{"stdout": stdoutLog},
