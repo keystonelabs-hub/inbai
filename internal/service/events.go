@@ -269,14 +269,19 @@ func (s *Service) SubscribeWebhook(ctx context.Context, caller Caller, inbox, ra
 	if err := s.inboxExists(ctx, inbox); err != nil {
 		return "", "", err
 	}
-	sub := store.Subscription{Agent: caller.Agent, Inbox: inbox, URL: rawURL}
+	// MustExist: on PostgreSQL the agent is checked again where the row is written, so a
+	// webhook cannot outlive a delete of the agent that runs at the same time.
+	sub := store.Subscription{Agent: caller.Agent, Inbox: inbox, URL: rawURL, MustExist: true}
 	limit := MaxWebhooksPerInbox
 	if caller.Operator {
-		sub.Agent, sub.Operator, limit = "operator", true, 0
+		sub.Agent, sub.Operator, sub.MustExist, limit = "operator", true, false, 0
 	}
 	id, secret, err := s.feed.Subscribe(ctx, sub, limit)
 	if errors.Is(err, store.ErrSubscriptionLimit) {
 		return "", "", errWebhookLimit{}
+	}
+	if errors.Is(err, store.ErrAgentGone) {
+		return "", "", ErrForbidden
 	}
 	return id, secret, err
 }

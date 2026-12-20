@@ -654,6 +654,7 @@ func TestCreateKeyIgnoresCaseAndSpacesOfTheName(t *testing.T) {
 		mail := &fakeMail{created: "alice-id"}
 		svc := open(mail)
 		svc.ReserveAccounts([]string{"operator"}, nil)
+		storeAgents(t, svc, "idem-prov")
 		if err := svc.Grant(ctx, operator, anyAgent{}, "idem-prov", provisionScope, PermProvision); err != nil {
 			t.Fatal(err)
 		}

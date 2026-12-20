@@ -43,12 +43,14 @@ func domainServer(t *testing.T, db *store.Postgres) (*httptest.Server, *domainMa
 	t.Helper()
 	mail := &domainMail{fakeMail: &fakeMail{}}
 	svc := service.New(mail)
+	dir := auth.NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787")
 	if db != nil {
 		svc.SetDB(db)
+		dir.SetDB(db)
 	}
 	srv := httptest.NewServer((&Server{
 		Service:   svc,
-		Directory: auth.NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787"),
+		Directory: dir,
 		Token:     "operator-token",
 		Issuer:    "http://127.0.0.1:8787",
 		Domain:    "example.com",

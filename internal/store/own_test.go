@@ -68,14 +68,14 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 	}
 
 	// A share is written only while the sharing agent holds owner on that inbox.
-	if err := db.ShareGrant(ctx, "bob", "owner", "carol", "inbox-a", "read"); !errors.Is(err, ErrNotHeld) {
+	if err := db.ShareGrant(ctx, "bob", "owner", "carol", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("share by a non-owner err %v", err)
 	}
 	if ok, _ := db.HasGrant(ctx, "carol", "inbox-a", "read"); ok {
 		t.Fatal("a refused share was written")
 	}
 	// The owner shares only a permission it holds itself: ada's read was revoked above.
-	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read"); !errors.Is(err, ErrNotHeld) {
+	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("share of a permission the owner lacks err %v", err)
 	}
 	if ok, _ := db.HasGrant(ctx, "bob", "inbox-a", "read"); ok {
@@ -84,11 +84,11 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 	if err := db.SaveGrant(ctx, "ada", "inbox-a", "read"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read"); err != nil {
+	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); err != nil {
 		t.Fatal(err)
 	}
 	// An empty owner, the operator, shares anything.
-	if err := db.ShareGrant(ctx, "", "owner", "carol", "inbox-a", "send"); err != nil {
+	if err := db.ShareGrant(ctx, "", "owner", "carol", "inbox-a", "send", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -122,7 +122,7 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 			t.Fatalf("%s after delete %+v err %v", agent, got, err)
 		}
 	}
-	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read"); !errors.Is(err, ErrNotHeld) {
+	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("share after delete err %v", err)
 	}
 }

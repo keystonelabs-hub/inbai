@@ -20,6 +20,27 @@ ON CONFLICT DO NOTHING`, agent, inbox, permission)
 	return err
 }
 
+// SaveKnownGrant records one permission while agent still exists, as AgentExists says. The
+// check runs under the agent's ownership lock, which DeleteAgent holds, so a delete running at
+// the same time either commits first and the result is ErrAgentGone, with nothing written, or
+// runs after and removes the grant. A repeat is the same grant.
+func (p *Postgres) SaveKnownGrant(ctx context.Context, agent, inbox, permission string) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := lockKnownAgent(ctx, tx, agent); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO access_grant (agent, inbox, permission) VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING`, agent, inbox, permission); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // DeleteGrant removes one permission. A missing grant is not an error.
 func (p *Postgres) DeleteGrant(ctx context.Context, agent, inbox, permission string) error {
 	_, err := p.pool.Exec(ctx, `DELETE FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $3`, agent, inbox, permission)
@@ -266,8 +287,18 @@ SELECT agent, secret_hash, operator FROM agent_credential WHERE id = $1`, id).Sc
 // connection names the agent. A revoked key or connection still counts, so an agent whose
 // keys and connections are all revoked can be resumed.
 func (p *Postgres) AgentExists(ctx context.Context, agent string) (bool, error) {
+	return agentExists(ctx, p.pool, agent)
+}
+
+// rowQuerier is a pool or a transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// agentExists is AgentExists on q, so a transaction can ask it under the locks it holds.
+func agentExists(ctx context.Context, q rowQuerier, agent string) (bool, error) {
 	var ok bool
-	err := p.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 SELECT EXISTS(SELECT 1 FROM agent_credential WHERE agent = $1)
     OR EXISTS(SELECT 1 FROM agent_key WHERE agent = $1)
     OR EXISTS(SELECT 1 FROM registered_agent WHERE agent = $1)

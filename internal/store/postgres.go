@@ -533,12 +533,20 @@ func (p *Postgres) Head(ctx context.Context, inbox string) (int64, error) {
 	return id, err
 }
 
+// Subscribe writes sub. An agent's subscription with a limit counts against it, per agent and
+// inbox. With sub.MustExist the agent must still exist, checked under the lock DeleteAgent
+// holds, so the subscription cannot outlive a delete that runs at the same time.
 func (p *Postgres) Subscribe(ctx context.Context, sub Subscription, limit int) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if sub.MustExist {
+		if err := lockKnownAgent(ctx, tx, sub.Agent); err != nil {
+			return err
+		}
+	}
 	if limit > 0 && !sub.Operator {
 		// The lock serialises two creates for the same agent and inbox, so both cannot pass the count.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('webhook_subscription'), hashtext($1))`, sub.Agent+"\n"+sub.Inbox); err != nil {

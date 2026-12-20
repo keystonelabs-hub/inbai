@@ -20,14 +20,17 @@ type Record struct {
 // Subscription is a consumer webhook. The secret is shown once when it is created.
 // Agent is the agent that created it. Operator is true when an operator created it.
 // Disabled is why deliveries stopped. Empty means the subscription is active.
+// MustExist asks Subscribe on PostgreSQL to write the subscription only while Agent still
+// exists, else ErrAgentGone. It is part of the request, not of the stored row.
 type Subscription struct {
-	ID       string `json:"id"`
-	Agent    string `json:"agent"`
-	Inbox    string `json:"inbox"`
-	URL      string `json:"url"`
-	Secret   string `json:"secret"`
-	Operator bool   `json:"operator"`
-	Disabled string `json:"disabled,omitempty"`
+	ID        string `json:"id"`
+	Agent     string `json:"agent"`
+	Inbox     string `json:"inbox"`
+	URL       string `json:"url"`
+	Secret    string `json:"secret"`
+	Operator  bool   `json:"operator"`
+	Disabled  string `json:"disabled,omitempty"`
+	MustExist bool   `json:"-"`
 }
 
 // ErrSubscriptionLimit is returned by Subscribe when the agent already has the limit on that inbox.

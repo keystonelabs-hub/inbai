@@ -91,7 +91,9 @@ func ownBackends(t *testing.T, run func(t *testing.T, env ownEnv)) {
 	})
 	t.Run("postgres", func(t *testing.T) {
 		db := openOwnDB(t)
-		run(t, newOwnEnv(db, "-"+strconv.FormatInt(time.Now().UnixNano(), 36)))
+		env := newOwnEnv(db, "-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+		storeAgents(t, env.svc, env.name("ada"), env.name("bob"), env.name("carol"))
+		run(t, env)
 	})
 }
 
@@ -905,6 +907,7 @@ func TestCreateWithoutAKeyLogsTheAccountItCouldNotOwn(t *testing.T) {
 	env := newOwnEnv(db, "-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 	ctx := context.Background()
 	ada := env.agent("ada")
+	storeAgents(t, env.svc, ada.Agent)
 	env.grant(t, ada, "*", PermCreate)
 	// The owner grants cannot be written: another session holds the lock store.CreateOwned
 	// takes for ada, and the service's database gives up waiting for a lock after 200 ms.

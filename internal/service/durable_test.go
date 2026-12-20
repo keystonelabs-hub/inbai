@@ -44,6 +44,7 @@ func TestGrantIsVisibleToAnotherProcess(t *testing.T) {
 	defer db.Close()
 	first := New(&fakeMail{})
 	first.SetDB(db)
+	storeAgents(t, first, "durable-ada")
 	if err := first.Grant(context.Background(), Caller{Operator: true}, anyAgent{}, "durable-ada", "inbox-a", PermRead); err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +180,7 @@ func TestQueuedJobIsReadOnlyByItsAgentOrAnOperator(t *testing.T) {
 	first.SetPrimaryDomain("example.com")
 	first.SetDB(db)
 	first.SetSyncLimit(1)
+	storeAgents(t, first, "jobs-ada", "jobs-bob")
 	for _, agent := range []string{"jobs-ada", "jobs-bob"} {
 		if err := first.Grant(context.Background(), operator, anyAgent{}, agent, "*", PermProvision); err != nil {
 			t.Fatal(err)

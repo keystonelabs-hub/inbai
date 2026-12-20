@@ -216,6 +216,81 @@ func TestVerifyFailsClosedWhenSuspensionCannotBeRead(t *testing.T) {
 	}
 }
 
+func TestVerifyRefusesATokenOfAnAgentThatIsGone(t *testing.T) {
+	dir := NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787")
+	adaID, adaSecret, err := dir.Create("ada", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobID, bobSecret, err := dir.Create("bob", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada, _, err := dir.Exchange(adaID, adaSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _, err := dir.Exchange(bobID, bobSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.Suspend("ada"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.Forget("ada"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := dir.Verify(ada); !errors.Is(err, ErrRejected) {
+		t.Fatalf("token of a forgotten agent: %v", err)
+	}
+	if _, _, err := dir.Exchange(adaID, adaSecret); !errors.Is(err, ErrRejected) {
+		t.Fatalf("credential of a forgotten agent: %v", err)
+	}
+	if subject, _, err := dir.Verify(bob); err != nil || subject != "bob" {
+		t.Fatalf("the other agent's token: %q %v", subject, err)
+	}
+	// A new agent with the same name is not suspended.
+	id, secret, err := dir.Create("ada", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := dir.Exchange(id, secret); err != nil {
+		t.Fatalf("the new agent: %v", err)
+	}
+}
+
+func TestVerifyFailsClosedWhenTheAgentCannotBeRead(t *testing.T) {
+	db := newFakeStore()
+	dir := NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787")
+	dir.SetDB(db)
+	id, secret, err := dir.Create("ada", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := dir.Exchange(id, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.existsErr = errors.New("connection refused")
+	if subject, _, err := dir.Verify(token); !errors.Is(err, ErrUnavailable) || subject != "" {
+		t.Fatalf("verify during a database error: subject %q err %v", subject, err)
+	}
+	db.existsErr = nil
+	// With a database the store removes the rows, and Forget leaves them to it.
+	if err := dir.Forget("ada"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := dir.Verify(token); err != nil {
+		t.Fatalf("Forget changed a directory with a database: %v", err)
+	}
+	db.mu.Lock()
+	delete(db.clients, id)
+	db.mu.Unlock()
+	if _, _, err := dir.Verify(token); !errors.Is(err, ErrRejected) {
+		t.Fatalf("token after its agent's rows are gone: %v", err)
+	}
+}
+
 // fakeStore keeps Directory state in memory and fails on demand.
 type fakeStore struct {
 	mu         sync.Mutex

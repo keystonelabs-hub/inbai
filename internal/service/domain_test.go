@@ -127,6 +127,7 @@ func newDomainEnv(db *store.Postgres, list domainStore, suffix string) domainEnv
 func (e domainEnv) agent(t *testing.T, name string, grants ...Permission) Caller {
 	t.Helper()
 	caller := Caller{Agent: name + e.suffix}
+	storeAgents(t, e.svc, caller.Agent)
 	for _, perm := range grants {
 		if err := e.svc.Grant(context.Background(), operator, anyAgent{}, caller.Agent, provisionScope, perm); err != nil {
 			t.Fatal(err)

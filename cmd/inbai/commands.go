@@ -20,7 +20,7 @@ var program = &cli.Program{
 		{Title: "Setup", Names: []string{"init", "doctor", "domain", "service"}},
 		{Title: "Inboxes", Names: []string{"inbox create", "inbox list", "inbox delete", "inbox generate", "inbox allowlist", "inbox quota"}},
 		{Title: "Mail", Names: []string{"message send", "message list", "message get", "message reply", "message delete", "message attachment"}},
-		{Title: "Agents and access", Names: []string{"agent create", "agent list", "agent grant", "agent revoke", "agent suspend", "agent resume", "agent reconnect", "agent key", "connect-code", "connection", "login", "mcp serve"}},
+		{Title: "Agents and access", Names: []string{"agent create", "agent list", "agent grant", "agent revoke", "agent suspend", "agent resume", "agent delete", "agent reconnect", "agent key", "connect-code", "connection", "login", "mcp serve"}},
 		{Title: "Server data", Names: []string{"retention", "backup", "restore", "audit"}},
 		{Title: "Other", Names: []string{"version", "help"}},
 	},
@@ -403,6 +403,17 @@ var commands = []cli.Command{
 		Examples:   []string{"inbai agent resume ada"},
 		Positional: true,
 		Run:        agentResume,
+	},
+	{
+		Name:    "agent delete",
+		Summary: "Delete an agent and everything inbAI keeps for it",
+		Usage:   []string{"inbai agent delete <name>"},
+		Description: "Removes the agent's client credentials, keys, registration, connections, reconnect codes, grants, and webhooks. " +
+			"Its tokens stop working on their next call. Audit rows stay. An agent that owns an inbox is not deleted: " +
+			"the command names those inboxes, and you delete them first.",
+		Examples:   []string{"inbai agent delete ada"},
+		Positional: true,
+		Run:        agentDelete,
 	},
 	{
 		Name:    "agent reconnect",

@@ -75,6 +75,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.deleteWebhook)
 	mux.HandleFunc("POST /v1/agents", s.createAgent)
 	mux.HandleFunc("GET /v1/agents", s.listAgents)
+	mux.HandleFunc("DELETE /v1/agents/{name}", s.deleteAgent)
 	mux.HandleFunc("GET /v1/connect-code", s.connectCode)
 	mux.HandleFunc("POST /v1/connect-code/rotate", s.rotateConnectCode)
 	mux.HandleFunc("POST /v1/connect-code/on", s.connectCodeOn)
@@ -340,6 +341,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 	if err := s.Service.SuspendAgent(s.requestCaller(r), s.identities(), r.PathValue("name")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
+	if err := s.Service.DeleteAgent(r.Context(), s.requestCaller(r), s.identities(), r.PathValue("name")); err != nil {
 		writeServiceError(w, err)
 		return
 	}

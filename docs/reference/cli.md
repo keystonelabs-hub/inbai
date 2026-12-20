@@ -50,6 +50,7 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 | [`inbai agent revoke`](#inbai-agent-revoke) | Revoke one permission from an agent |
 | [`inbai agent suspend`](#inbai-agent-suspend) | Stop an agent from getting or using tokens and keys |
 | [`inbai agent resume`](#inbai-agent-resume) | Let a suspended agent get and use tokens and keys again |
+| [`inbai agent delete`](#inbai-agent-delete) | Delete an agent and everything inbAI keeps for it |
 | [`inbai agent reconnect`](#inbai-agent-reconnect) | Print a code that adds a key or connection to an agent |
 | [`inbai agent key`](#inbai-agent-key) | Issue, list, and revoke an agent's keys |
 | [`inbai agent key create`](#inbai-agent-key-create) | Issue a key for an agent and print it once |
@@ -1075,6 +1076,33 @@ Examples:
 
 ```sh
 inbai agent resume ada
+```
+
+### inbai agent delete
+
+Delete an agent and everything inbAI keeps for it.
+
+```text
+inbai agent delete <name>
+```
+
+Removes the agent's client credentials, keys, registration, connections, reconnect codes, grants, and webhooks. Its tokens stop working on their next call. Audit rows stay. An agent that owns an inbox is not deleted: the command names those inboxes, and you delete them first.
+
+Flags:
+
+```text
+  -config string
+    	config file
+  -json
+    	print JSON
+```
+
+Flags go before arguments. Flag parsing stops at the first argument.
+
+Examples:
+
+```sh
+inbai agent delete ada
 ```
 
 ### inbai agent reconnect

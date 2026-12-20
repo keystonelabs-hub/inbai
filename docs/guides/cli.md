@@ -542,6 +542,14 @@ When to use it is in [Agent credentials](agents.md#reconnect-an-agent).
 - `--limit` and `--cursor` page the list, and a line that starts with `next` is the cursor to pass back.
 - It needs `inbaid` to have a database.
 
+### Delete an agent
+
+`inbai agent delete ada` removes the agent with its credentials, keys, connections, grants, and webhooks, and prints `Deleted ada`. It does not ask first.
+
+- An agent that owns an inbox is not deleted: the error names those inboxes, and you delete them first.
+- `--json` prints `{"deleted":"ada"}`.
+- The command uses the operator token. What goes and what stays is in [Agent credentials](agents.md#delete-an-agent).
+
 ## connect-code
 
 `inbai connect-code` controls the connect code that agents register with. What a code does is in [Agent credentials](agents.md#connect-code).

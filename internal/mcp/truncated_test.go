@@ -32,3 +32,4 @@ func (anyAgent) Create(string, bool) (string, string, error) { return "id", "sec
 func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
 func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
 func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
+func (anyAgent) Forget(string) error                         { return nil }

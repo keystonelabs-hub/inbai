@@ -189,11 +189,13 @@ func (s *Service) reserved(id, name, domain string) bool {
 // Identities creates, suspends, and resumes agent credentials. The token still only names the caller.
 // Suspend and Resume report found as false when no client credential, agent key, or registration names the agent.
 // Exists reports whether a client credential, agent key, or registration names the agent.
+// Forget removes the credentials and suspension it keeps for an agent that is deleted.
 type Identities interface {
 	Create(agent string, operator bool) (id, secret string, err error)
 	Suspend(agent string) (found bool, err error)
 	Resume(agent string) (found bool, err error)
 	Exists(agent string) (bool, error)
+	Forget(agent string) error
 }
 
 // SetDB stores grants, quotas, idempotency keys, jobs, and the domain list in PostgreSQL.
@@ -221,6 +223,8 @@ func (s *Service) Allow(agent, inbox string, perm Permission) {
 // agent must be an agent that a credential names, and inbox must be an inbox the mail
 // server has, else ErrNotFound and nothing is stored. * is not checked: it names no inbox.
 // The operator check comes first, so a caller that may not grant learns nothing about either.
+// On PostgreSQL the agent is checked again where the grant is written, so a grant cannot
+// outlive a delete of that agent that runs at the same time.
 func (s *Service) Grant(ctx context.Context, caller Caller, identities Identities, agent, inbox string, perm Permission) error {
 	if !caller.Operator {
 		return ErrForbidden
@@ -247,7 +251,11 @@ func (s *Service) Grant(ctx context.Context, caller Caller, identities Identitie
 		}
 	}
 	if s.db != nil {
-		if err := s.db.SaveGrant(ctx, agent, inbox, string(perm)); err != nil {
+		err := s.db.SaveKnownGrant(ctx, agent, inbox, string(perm))
+		if errors.Is(err, store.ErrAgentGone) {
+			return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+		}
+		if err != nil {
 			return err
 		}
 	} else {

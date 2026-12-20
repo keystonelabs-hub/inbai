@@ -241,9 +241,28 @@ func (d *Directory) Suspended(agent string) (bool, error) {
 	return d.suspended[agent], nil
 }
 
+// Forget removes the agent's client credentials and suspension from a directory without a
+// database. With one, the store removes those rows when the agent is deleted, and Forget does
+// nothing.
+func (d *Directory) Forget(agent string) error {
+	if d.db != nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for id, client := range d.clients {
+		if client.agent == agent {
+			delete(d.clients, id)
+		}
+	}
+	delete(d.suspended, agent)
+	return nil
+}
+
 // Verify checks the signature, audience, expiry, and suspension of an access token for the
-// REST API. The audience must be the issuer: a token from sign-in, whose audience is the MCP
-// URL, is rejected. A token is not accepted when its suspension state cannot be read. err
+// REST API, and that its agent still exists, so a token issued before the agent was deleted
+// is rejected. The audience must be the issuer: a token from sign-in, whose audience is the
+// MCP URL, is rejected. A token is not accepted when its agent's state cannot be read. err
 // wraps ErrUnavailable then.
 func (d *Directory) Verify(token string) (subject string, operator bool, err error) {
 	body, err := d.parse(token)
@@ -256,8 +275,16 @@ func (d *Directory) Verify(token string) (subject string, operator bool, err err
 	return d.verified(body)
 }
 
-// verified checks the suspension of a token's agent, a token whose audience is the issuer.
+// verified checks that a token's agent still exists and is not suspended, for a token whose
+// audience is the issuer.
 func (d *Directory) verified(body claims) (subject string, operator bool, err error) {
+	exists, err := d.Exists(body.Subject)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if !exists {
+		return "", false, ErrRejected
+	}
 	suspended, err := d.Suspended(body.Subject)
 	if err != nil {
 		return "", false, err

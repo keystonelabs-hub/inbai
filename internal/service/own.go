@@ -137,7 +137,8 @@ func (s *Service) quotaAllowed(caller Caller, limitBytes int64) bool {
 // grants are not written a repeat with the same key writes them instead of creating again.
 // Without a key that account has no owner: the error is returned, a warning names the account,
 // and an operator deletes it. When another create by the same agent took the last place after
-// the first check, this request deletes the account it made and returns ErrQuota.
+// the first check, this request deletes the account it made and returns ErrQuota. When the
+// agent was deleted meanwhile, it deletes the account the same way and returns ErrForbidden.
 //
 // spec.Domain must be a domain that is open to agents. See createDomain.
 func (s *Service) createOwned(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string) (Inbox, error) {
@@ -217,7 +218,7 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 		return "", err
 	}
 	err = s.own(ctx, caller, id, key, limit)
-	if errors.Is(err, ErrQuota) {
+	if errors.Is(err, ErrQuota) || errors.Is(err, ErrForbidden) {
 		if dropErr := s.mail.DeleteInbox(context.WithoutCancel(ctx), id); dropErr != nil {
 			s.warnOrphan(caller, id, dropErr)
 			return "", err
@@ -234,6 +235,8 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 
 // own writes the owner grants for caller on inbox and marks key done, then records inbox.create.
 // When caller already owns the inbox nothing is written or recorded. See store.CreateOwned.
+// On PostgreSQL the agent must still exist when the grants are written, or nothing is
+// written and the result is ErrForbidden: a delete of the agent ran since it was let in.
 func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, limit int) error {
 	perms := s.ownerPermissions()
 	var wrote bool
@@ -245,10 +248,13 @@ func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, lim
 		}
 		wrote, err = s.db.CreateOwned(context.WithoutCancel(ctx), store.Ownership{
 			Agent: caller.Agent, Inbox: inbox, Owner: string(PermOwner), Perms: names,
-			Limit: limit, Kind: kindCreate, Key: key,
+			Limit: limit, Kind: kindCreate, Key: key, MustExist: true,
 		})
 		if errors.Is(err, store.ErrLimit) {
 			err = errInboxLimit{limit}
+		}
+		if errors.Is(err, store.ErrAgentGone) {
+			err = ErrForbidden
 		}
 	} else {
 		wrote, err = s.ownInMemory(caller.Agent, inbox, key, perms, limit)
@@ -385,7 +391,8 @@ func (s *Service) grantedInMemory(agent, after string, limit int) []store.Grante
 // only a permission it holds itself on that inbox, so an owner without send, as
 // INBAI_OWNER_SENDS=false makes it, cannot give send away.
 // Both grants are checked again in the transaction that writes the share, so a share cannot
-// outlive a delete or a revoke that runs at the same time.
+// outlive a delete or a revoke that runs at the same time. On PostgreSQL so is agent, so a
+// share cannot outlive a delete of that agent either.
 func (s *Service) Share(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
 	if err := s.permitShare(ctx, caller, inbox, agent, perm); err != nil {
 		return err
@@ -462,9 +469,12 @@ func (s *Service) writeShare(ctx context.Context, caller Caller, inbox, agent st
 		owner = ""
 	}
 	if s.db != nil {
-		err := s.db.ShareGrant(ctx, owner, string(PermOwner), agent, inbox, string(perm))
+		err := s.db.ShareGrant(ctx, owner, string(PermOwner), agent, inbox, string(perm), true)
 		if errors.Is(err, store.ErrNotHeld) {
 			return ErrForbidden
+		}
+		if errors.Is(err, store.ErrAgentGone) {
+			return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
 		}
 		return err
 	}
