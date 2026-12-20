@@ -501,6 +501,13 @@ func (s *Service) createPlain(ctx context.Context, caller Caller, spec mailbacke
 		}
 		return "", err
 	}
+	// A new inbox starts with nothing stored for its id. The mail server may give it the id
+	// of an inbox that is gone. This runs before complete, so this create's key stays.
+	if err := s.clearInbox(ctx, id); err != nil {
+		s.dropCreated(ctx, id)
+		s.release(ctx, hold)
+		return "", err
+	}
 	if err := s.complete(ctx, hold, id); err != nil {
 		return "", err
 	}
@@ -713,35 +720,51 @@ func (s *Service) inboxExists(ctx context.Context, id string) error {
 // Each step deletes only what is there, so a repeat is safe. It runs even when the caller
 // has gone away, because the account is already deleted. A failure is logged as a warning.
 func (s *Service) forgetInbox(ctx context.Context, id string) {
-	ctx = context.WithoutCancel(ctx)
-	var err error
-	if s.db != nil {
-		err = s.db.ForgetInbox(ctx, store.InboxKeys{Inbox: id, RetentionScope: retentionScope(id), CreateKind: kindCreate})
-	} else {
-		s.mu.Lock()
-		kept := s.grants[:0]
-		for _, item := range s.grants {
-			if item.inbox != id {
-				kept = append(kept, item)
-			}
-		}
-		s.grants = kept
-		delete(s.allow, id)
-		delete(s.keep, retentionScope(id))
-		for key, entry := range s.idem {
-			// A key still in progress names the id once note stored it. See createOwned.
-			if strings.HasPrefix(key, kindCreate+"\n") && entry.payload == id {
-				delete(s.idem, key)
-			}
-		}
-		s.mu.Unlock()
-		if s.feed != nil {
-			err = s.forgetFeed(ctx, id)
-		}
-	}
-	if err != nil {
+	if err := s.clearInbox(ctx, id); err != nil {
 		s.logger().Warn("inbox deleted, but removing its grants, webhooks, or settings failed; delete the inbox again to finish",
 			"inbox", id, "error", err.Error())
+	}
+}
+
+// clearInbox removes what forgetInbox names and returns the error. It runs even when the
+// caller has gone away, because the mail server has already changed the account.
+func (s *Service) clearInbox(ctx context.Context, id string) error {
+	ctx = context.WithoutCancel(ctx)
+	if s.db != nil {
+		return s.db.ForgetInbox(ctx, store.InboxKeys{Inbox: id, RetentionScope: retentionScope(id), CreateKind: kindCreate})
+	}
+	s.mu.Lock()
+	kept := s.grants[:0]
+	for _, item := range s.grants {
+		if item.inbox != id {
+			kept = append(kept, item)
+		}
+	}
+	s.grants = kept
+	delete(s.allow, id)
+	delete(s.keep, retentionScope(id))
+	for key, entry := range s.idem {
+		// A key still in progress names the id once note stored it. See createOwned.
+		if strings.HasPrefix(key, kindCreate+"\n") && entry.payload == id {
+			delete(s.idem, key)
+		}
+	}
+	s.mu.Unlock()
+	if s.feed != nil {
+		return s.forgetFeed(ctx, id)
+	}
+	return nil
+}
+
+// dropCreated deletes inboxes a create just made, after clearing what was stored for their
+// ids failed. A failed delete is logged as a warning: that inbox exists and should be deleted.
+func (s *Service) dropCreated(ctx context.Context, ids ...string) {
+	ctx = context.WithoutCancel(ctx)
+	for _, id := range ids {
+		if err := s.mail.DeleteInbox(ctx, id); err != nil {
+			s.logger().Warn("inbox created, but clearing what was stored for its id failed and deleting it again failed too; delete the inbox",
+				"inbox", id, "error", err.Error())
+		}
 	}
 }
 

@@ -136,6 +136,8 @@ Only an operator can create domains and inboxes, unless an agent is granted `inb
 
 Deleting an inbox removes every grant on it, with its webhooks, allowlist, retention setting, and event cursor, in one PostgreSQL transaction, so an account that later gets the same id starts with no access. Its events and audit rows stay.
 
+Creating an inbox removes the same rows for the new id before anything is stored for it, so a new inbox starts with nothing stored for its id even when a cleanup after a delete failed. If that removal fails, the create fails and the new inbox is deleted again.
+
 ### Workspace
 
 Every row in the inbAI database stores `workspace_id`. This server has one workspace, `default`. There is no workspace command. The column is an inbAI value and does not use a Stalwart tenant.

@@ -146,6 +146,8 @@ A new inbox that gets the same id starts with none of them. Events already on th
 
 If that cleanup fails, the call still succeeds, because the account is gone. `inbaid` logs a warning naming the inbox. Delete the inbox again to finish.
 
+A create removes those rows for the new id too, before it stores anything. If that fails, the create fails and the new inbox is deleted again.
+
 > [!NOTE]
 > That second call is `404` with `inbox was not found`, because the mail server has no such account to delete. When Stalwart confirms the account does not exist, `inbaid` runs the cleanup again first. A delete that is `404` writes no audit line.
 
