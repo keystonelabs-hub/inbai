@@ -307,12 +307,12 @@ Replace them in this order. One `init` run replaces the API key, the operator pa
 2. Do steps 1 to 3 of the [database password](#database-password): a new password, `ALTER ROLE`, and `.env`.
 3. In `config.json`, set `apiKey` and `operatorPassword` to `""`.
 4. Run `inbai init` again with the same domain and the same flags.
-5. Stop `inbaid`. If a backup or the `inbai` database leaked, delete the signing key as in [Secret too short on startup](troubleshooting.md#secret-too-short-on-startup). Start `inbaid` again.
-6. If a backup or the `inbai` database leaked, delete each webhook and create it again, as in [Other secrets](#other-secrets). The old secrets keep signing until then.
+5. Stop `inbaid`. If a backup or the `inbai` database leaked, or someone had a shell on the server, delete the signing key as in [Secret too short on startup](troubleshooting.md#secret-too-short-on-startup). Start `inbaid` again.
+6. If a backup or the `inbai` database leaked, or someone had a shell on the server, delete each webhook and create it again, as in [Other secrets](#other-secrets). The old secrets keep signing until then.
 7. Do step 4 of the [operator token](#operator-token) on every other machine.
 8. Run the check of each section.
 
-If someone had a shell on the server, treat the `inbai` database as leaked and do step 6. Also rotate the connect code and replace the client secrets and keys of agents whose settings were on that server.
+If someone had a shell on the server, also rotate the connect code and replace the client secrets and keys of agents whose settings were on that server.
 
 ## External mode
 
