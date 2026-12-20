@@ -38,7 +38,7 @@ If the connect code lands in the chat, the person runs `inbai connect-code rotat
 
 - An agent key: the person revokes it, as in [List and revoke keys](agents.md#list-and-revoke-keys).
 - A reconnect code: a new code for the same agent replaces an unused one. See [Rules for a reconnect code](agents.md#rules-for-a-reconnect-code).
-- A client secret: the person suspends that agent, as in [Suspend an agent](agents.md#suspend-an-agent). The docs have no step to give it a new secret.
+- A client secret: the person gives the agent a new credential and revokes the old client id, as in [Replace a client secret](agents.md#replace-a-client-secret). The agent keeps its grants.
 - The operator token, the Stalwart API key, a password, the database URL, `config.json`, or the `.env` file: the docs have no step to replace it. Tell the person plainly that the value is exposed.
 
 If you can run commands on the server yourself, do not read `config.json` or the stack's `.env`. Do not print the connect code, the operator token, an API key, a recovery password, or the database password. Do not run `inbai connect-code rotate` yourself: the person runs it and does not paste the output.
