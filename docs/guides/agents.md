@@ -142,6 +142,27 @@ These cases answer differently:
 
 `inbai agent create`, `grant`, `revoke`, `suspend`, and `resume` call these routes. `--json` prints the result. See [CLI](cli.md#agent).
 
+## Delete an agent
+
+`DELETE /v1/agents/ada`, or `inbai agent delete ada`, removes the agent and everything inbAI keeps for it, and answers `204`. It removes:
+
+- the agent's client credentials, keys, and registration, so its place under the [agent limit](#agent-limit) is free again,
+- its sign-in connections with their codes and refresh tokens, and its reconnect codes,
+- its grants, its webhooks with their queued deliveries, its bulk jobs, and its suspension.
+
+An access token issued before the delete is `401` on its next call. A new agent with the same name later starts with no grants, keys, or webhooks.
+
+Audit rows stay. The audit log records `agent.delete` with the operator as the actor and the agent as the target.
+
+Like `inbai inbox delete`, the command does not ask before it deletes. No MCP tool deletes an agent.
+
+| Case | Result |
+| --- | --- |
+| The agent owns an inbox | `409`, naming those inboxes, and nothing is deleted. Delete those inboxes first. |
+| A name that no client credential, key, registration, sign-in connection, grant, or suspension names | `404` |
+| An agent token or key calls the route, also for its own name | `403` |
+| The name `operator` | `400` |
+
 ## Agent keys
 
 Some MCP clients cannot exchange a secret. They are set up with one bearer token or one request header and send it unchanged on every call, so a ten-minute access token stops them.
@@ -245,7 +266,7 @@ The audit log records `agent.register` with the new agent as the actor and its l
 `inbai agent list`, or `GET /v1/agents`, lists every agent with a client credential, a key, a registration, or a sign-in connection: its id, when it registered, whether it is suspended, how many inboxes it owns, and its label. The command escapes a label that holds a control character.
 
 - A registered agent is suspended, resumed, granted, and revoked by its id like any other agent.
-- Revoking its key with `inbai agent key revoke` stops it.
+- Revoking its key with `inbai agent key revoke` stops it, and the agent stays listed. To remove it from the list, [delete the agent](#delete-an-agent).
 - Registering again with the connect code makes a new agent with a new id. To give the same agent a new key, use a [reconnect code](#reconnect-an-agent).
 
 The names `operator` and `anonymous`, and those that start with `agent-`, are reserved. `inbai agent create` refuses them.
@@ -323,7 +344,7 @@ The audit log records `connection.revoke` with the agent as the actor and the re
 
 `inbai connection revoke <connection-id>`, or `DELETE /v1/connections/{id}`, revokes one.
 
-- The client's next call on `/mcp` is `401` and its next refresh is refused; the agent and its inboxes stay.
+- The client's next call on `/mcp` is `401` and its next refresh is refused; the agent and its inboxes stay. [Delete the agent](#delete-an-agent) to remove it.
 - The audit log records `connection.revoke` with the operator as the actor.
 - Suspending the agent stops all its connections on their next call, and resuming it lets them back.
 - Both routes are operator only.

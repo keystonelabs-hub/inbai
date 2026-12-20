@@ -259,6 +259,7 @@ func (anyAgent) Create(string, bool) (string, string, error) { return "id", "sec
 func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
 func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
 func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
+func (anyAgent) Forget(string) error                         { return nil }
 
 // TestZeroOtherLimits pins what the install guide says: INBAI_AGENT_INBOX_LIMIT=0 lets agents
 // create no inbox, and INBAI_STORAGE_QUOTA_BYTES=0 stops inbaid with a message that says to

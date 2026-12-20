@@ -193,7 +193,7 @@ func (s *Service) generate(ctx context.Context, caller Caller, req GenerateReque
 		}
 	}
 	if req.Wait || req.Count <= s.SyncLimit() {
-		made, existing, err := s.createAll(ctx, specs, req.Domain, req.Progress)
+		made, existing, err := s.createAll(ctx, specs, req.Domain, req.Progress, nil)
 		if err != nil {
 			return GenerateResult{}, err
 		}
@@ -233,6 +233,9 @@ func (s *Service) generate(ctx context.Context, caller Caller, req GenerateReque
 
 // RunBulkJob executes one queued bulk-create job and updates its status row.
 // Generate checked the domain when it queued the job. It is not checked again here.
+// With a database the job row is read before each batch of addresses. When it is gone,
+// because the agent that started the job was deleted, nothing more is created and the
+// result is nil: the queue entry is done, not failed.
 func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 	quotaBytes := payload.QuotaBytes
 	if quotaBytes == 0 {
@@ -246,9 +249,17 @@ func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 			QuotaBytes: quotaBytes,
 		}
 	}
-	made, existing, err := s.createAll(ctx, specs, payload.Domain, nil)
 	if s.db == nil {
+		_, _, err := s.createAll(ctx, specs, payload.Domain, nil, nil)
 		return err
+	}
+	live := func(ctx context.Context) (bool, error) {
+		_, ok, err := s.db.Job(ctx, payload.JobID)
+		return ok, err
+	}
+	made, existing, err := s.createAll(ctx, specs, payload.Domain, nil, live)
+	if errors.Is(err, errJobGone) {
+		return nil
 	}
 	row := store.JobRow{ID: payload.JobID, Total: payload.Count, Inboxes: []byte("[]")}
 	if err != nil {
@@ -334,8 +345,18 @@ func (s *Service) putJob(ctx context.Context, job *Job) error {
 	return nil
 }
 
+// finishJob runs a job that Generate queued. Without a database the job is still in s.jobs
+// before each batch of addresses, or nothing more is created and no result is written: a
+// delete of the agent that started it removed it.
 func (s *Service) finishJob(job *Job, specs []mailbackend.InboxSpec, domain string) {
-	made, existing, err := s.createAll(context.Background(), specs, domain, nil)
+	var live func(context.Context) (bool, error)
+	if s.db == nil {
+		live = func(context.Context) (bool, error) { return s.jobLive(job), nil }
+	}
+	made, existing, err := s.createAll(context.Background(), specs, domain, nil, live)
+	if errors.Is(err, errJobGone) {
+		return
+	}
 	if s.db != nil {
 		row := store.JobRow{ID: job.ID, Total: job.Total, Inboxes: []byte("[]")}
 		if err != nil {
@@ -357,6 +378,9 @@ func (s *Service) finishJob(job *Job, specs []mailbackend.InboxSpec, domain stri
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.jobs[job.ID] != job {
+		return
+	}
 	if err != nil {
 		job.Status = "failed"
 		job.Error = err.Error()
@@ -368,16 +392,37 @@ func (s *Service) finishJob(job *Job, specs []mailbackend.InboxSpec, domain stri
 	job.Status = "done"
 }
 
+// jobLive reports whether job is still the job s.jobs holds under its id.
+func (s *Service) jobLive(job *Job) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jobs[job.ID] == job
+}
+
+// errJobGone stops createAll when the job it runs for was removed.
+var errJobGone = errors.New("job is gone")
+
 // createAll creates the addresses and returns the new inboxes and the
 // addresses that were already taken. Those are skipped, not returned as
 // inboxes. When every address was taken, nothing was created and it is ErrConflict.
 // domain is the full name of the domain the addresses are in.
-func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, domain string, progress func(done, total int)) ([]Inbox, []string, error) {
+// live, when set, is asked before each batch whether the job still exists. When it does not,
+// createAll stops with errJobGone. Addresses from earlier batches stay.
+func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, domain string, progress func(done, total int), live func(context.Context) (bool, error)) ([]Inbox, []string, error) {
 	made := make([]Inbox, 0, len(specs))
 	var existing []string
 	for start := 0; start < len(specs); start += generateBatch {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
+		}
+		if live != nil {
+			ok, err := live(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !ok {
+				return nil, nil, errJobGone
+			}
 		}
 		end := start + generateBatch
 		if end > len(specs) {

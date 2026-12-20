@@ -150,6 +150,7 @@ func postgresDeleteEnv(t *testing.T, params string) deleteEnv {
 	env.pool = pool
 	suffix := "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	env.name = func(s string) string { return s + suffix }
+	storeAgents(t, env.svc, env.name("ada"), env.name("cy"))
 	env.pending = func(t *testing.T) int {
 		t.Helper()
 		var n int

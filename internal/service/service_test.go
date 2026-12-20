@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/keystonelabs-hub/inbai/internal/events"
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 	"github.com/keystonelabs-hub/inbai/internal/store"
@@ -811,6 +813,14 @@ func (f *fakeIdentities) Exists(agent string) (bool, error) {
 	return f.known[agent], nil
 }
 
+func (f *fakeIdentities) Forget(agent string) error {
+	if f.err != nil {
+		return f.err
+	}
+	delete(f.known, agent)
+	return nil
+}
+
 // anyAgent knows every agent name, for tests that grant as setup.
 type anyAgent struct{}
 
@@ -818,6 +828,7 @@ func (anyAgent) Create(string, bool) (string, string, error) { return "id", "sec
 func (anyAgent) Suspend(string) (bool, error)                { return true, nil }
 func (anyAgent) Resume(string) (bool, error)                 { return true, nil }
 func (anyAgent) Exists(string) (bool, error)                 { return true, nil }
+func (anyAgent) Forget(string) error                         { return nil }
 
 type fakeMail struct {
 	created  string
@@ -977,5 +988,30 @@ func TestListReturnsTheNextCursor(t *testing.T) {
 	}
 	if _, _, err := svc.List(context.Background(), Caller{Agent: "ada"}, "inbox-a", mailbackend.Page{Limit: 1000}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("limit err %v", err)
+	}
+}
+
+// storeAgents gives each agent a client credential when svc has a database, as a real agent
+// has. The store checks that an agent exists where it writes the agent's grants, inboxes,
+// and webhooks, and these tests name agents that anyAgent says exist.
+func storeAgents(t *testing.T, svc *Service, agents ...string) {
+	t.Helper()
+	if svc.db == nil {
+		return
+	}
+	ctx := context.Background()
+	for _, agent := range agents {
+		id := fmt.Sprintf("test-%s-%d", agent, time.Now().UnixNano())
+		if err := svc.db.SaveClient(ctx, id, agent, []byte("unused"), false); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			conn, err := pgx.Connect(context.Background(), os.Getenv("INBAI_TEST_DATABASE"))
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close(context.Background()) }()
+			_, _ = conn.Exec(context.Background(), `DELETE FROM agent_credential WHERE id = $1`, id)
+		})
 	}
 }

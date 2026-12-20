@@ -130,6 +130,36 @@ func agentSuspend(args []string, stdout, stderr io.Writer, getenv func(string) s
 	return 0
 }
 
+func agentDelete(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("agent delete", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "config file")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		writef(stderr, "usage: inbai agent delete <name>\n")
+		return 2
+	}
+	_, _, client, code := openAPI(configPath, stderr, getenv)
+	if code != 0 {
+		return code
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := client.deleteAgent(ctx, fs.Arg(0)); err != nil {
+		writef(stderr, "agent delete: %s\n", err)
+		return 1
+	}
+	if *asJSON {
+		emit(stdout, true, "", map[string]string{"deleted": fs.Arg(0)})
+		return 0
+	}
+	writef(stdout, "Deleted %s\n", fs.Arg(0))
+	return 0
+}
+
 func agentResume(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("agent resume", flag.ContinueOnError)
 	fs.SetOutput(stderr)

@@ -23,6 +23,7 @@ import (
 
 // ownMail is fakeMail with accounts: CreateInbox makes prefix+local and refuses a repeat,
 // and DeleteInbox removes it. entered and gate, when set, hold each create in CreateInbox.
+// onCreate, when set, runs after each account is made.
 type ownMail struct {
 	*fakeMail
 	mu       sync.Mutex
@@ -32,6 +33,7 @@ type ownMail struct {
 	dropped  []string
 	entered  chan struct{}
 	gate     chan struct{}
+	onCreate func()
 }
 
 func (m *ownMail) CreateInbox(_ context.Context, spec mailbackend.InboxSpec) (string, error) {
@@ -49,6 +51,9 @@ func (m *ownMail) CreateInbox(_ context.Context, spec mailbackend.InboxSpec) (st
 		return "", mailbackend.ErrExists
 	}
 	m.accounts[id] = spec.Local
+	if m.onCreate != nil {
+		m.onCreate()
+	}
 	return id, nil
 }
 
@@ -91,7 +96,9 @@ func ownBackends(t *testing.T, run func(t *testing.T, env ownEnv)) {
 	})
 	t.Run("postgres", func(t *testing.T) {
 		db := openOwnDB(t)
-		run(t, newOwnEnv(db, "-"+strconv.FormatInt(time.Now().UnixNano(), 36)))
+		env := newOwnEnv(db, "-"+strconv.FormatInt(time.Now().UnixNano(), 36))
+		storeAgents(t, env.svc, env.name("ada"), env.name("bob"), env.name("carol"))
+		run(t, env)
 	})
 }
 
@@ -905,6 +912,7 @@ func TestCreateWithoutAKeyLogsTheAccountItCouldNotOwn(t *testing.T) {
 	env := newOwnEnv(db, "-"+strconv.FormatInt(time.Now().UnixNano(), 36))
 	ctx := context.Background()
 	ada := env.agent("ada")
+	storeAgents(t, env.svc, ada.Agent)
 	env.grant(t, ada, "*", PermCreate)
 	// The owner grants cannot be written: another session holds the lock store.CreateOwned
 	// takes for ada, and the service's database gives up waiting for a lock after 200 ms.

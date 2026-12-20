@@ -645,6 +645,41 @@ paths:
           $ref: "#/components/responses/Problem"
         "501":
           $ref: "#/components/responses/Problem"
+  /v1/agents/{name}:
+    delete:
+      operationId: deleteAgent
+      summary: Delete an agent and everything inbAI keeps for it.
+      description: |
+        Operator only. An agent gets 403, also for its own name. Removes the agent's client credentials,
+        agent keys, registration, sign-in connections with their codes and refresh tokens, reconnect codes,
+        grants, webhooks with their queued deliveries, bulk jobs, and suspension. A registered agent's place
+        under the agent limit is free again. An access token issued before the delete is 401 on its next call.
+        A new agent with the same name later starts with nothing. Audit rows stay, and the audit log records
+        agent.delete.
+
+        An agent that owns an inbox is 409, the detail names those inboxes, and nothing is deleted.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted
+        "400":
+          $ref: "#/components/responses/Problem"
+          description: The name is operator.
+        "403":
+          $ref: "#/components/responses/Problem"
+        "404":
+          $ref: "#/components/responses/Problem"
+          description: No client credential, agent key, registration, connection, grant, or suspension names the agent.
+        "409":
+          $ref: "#/components/responses/Problem"
+          description: The agent owns an inbox. The detail names the inboxes.
+        "429":
+          $ref: "#/components/responses/Problem"
   /v1/grants:
     post:
       operationId: createGrant

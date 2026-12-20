@@ -90,3 +90,43 @@ func TestAgentCommandsTalkToTheAPI(t *testing.T) {
 		t.Fatalf("revoke %d revoked %v %s", code, revoked, stderr.String())
 	}
 }
+
+func TestAgentDeleteCallsTheAPIAndPrintsTheRefusal(t *testing.T) {
+	var deleted int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/agents/ada":
+			deleted++
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/agents/bob":
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"title":"Conflict","status":409,"detail":"conflict: agent bob owns inboxes inbox-b; delete them first"}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.Error(w, "no", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	path := writeOperatorConfig(t, srv.URL)
+	env := func(string) string { return "operator-token" }
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"agent", "delete", "--config", path, "ada"}, &stdout, &stderr, env); code != 0 || !strings.Contains(stdout.String(), "Deleted ada") {
+		t.Fatalf("delete %d %s %s", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	if code := run([]string{"agent", "delete", "--config", path, "--json", "ada"}, &stdout, &stderr, env); code != 0 || !strings.Contains(stdout.String(), `"deleted":"ada"`) {
+		t.Fatalf("delete json %d %s %s", code, stdout.String(), stderr.String())
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted %d times, want 2", deleted)
+	}
+	stdout.Reset()
+	if code := run([]string{"agent", "delete", "--config", path, "bob"}, &stdout, &stderr, env); code != 1 || !strings.Contains(stderr.String(), "inbox-b") {
+		t.Fatalf("delete owner %d %s", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := run([]string{"agent", "delete", "--config", path}, &stdout, &stderr, env); code != 2 || !strings.Contains(stderr.String(), "usage: inbai agent delete <name>") {
+		t.Fatalf("delete usage %d %s", code, stderr.String())
+	}
+}

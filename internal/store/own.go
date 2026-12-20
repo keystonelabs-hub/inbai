@@ -17,23 +17,58 @@ var ErrLimit = errors.New("owned inbox limit reached")
 // or the permission it shares.
 var ErrNotHeld = errors.New("grant not held")
 
+// ErrAgentGone is returned by a write that asked for its agent to exist when no credential,
+// key, registration, or sign-in connection names that agent any more. Nothing is written.
+var ErrAgentGone = errors.New("agent does not exist")
+
 // Ownership is the set of grants that make an agent the owner of a new inbox.
 // Owner is the permission that marks ownership. Perms are written with it.
 // Kind and Key name the idempotency key of the create, or are empty when it had none.
+// MustExist makes CreateOwned write nothing, and return ErrAgentGone, once Agent no longer
+// exists. The service sets it. Tests that own inboxes for agents without credentials leave it off.
 type Ownership struct {
-	Agent string
-	Inbox string
-	Owner string
-	Perms []string
-	Limit int
-	Kind  string
-	Key   string
+	Agent     string
+	Inbox     string
+	Owner     string
+	Perms     []string
+	Limit     int
+	Kind      string
+	Key       string
+	MustExist bool
 }
 
-// lockOwner serializes the ownership writes of one agent, so two creates cannot both pass its limit.
+// lockOwner serializes the ownership writes of one agent, so two creates cannot both pass its
+// limit. DeleteAgent holds it too, so a write that checks the agent exists under it sees the
+// state before or after a delete, never between.
+//
+// Lock order: an inbox's grant lock comes before an agent's ownership lock, never after.
+// ShareGrant takes both, in that order. CreateOwned, SaveKnownGrant, and DeleteAgent take only
+// the agent's, and Subscribe takes the agent's before its webhook lock. No path takes an
+// inbox's grant lock while it holds an agent's.
 func lockOwner(ctx context.Context, tx pgx.Tx, agent string) error {
 	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('inbox_owner'), hashtext($1))`, agent)
 	return err
+}
+
+// lockKnownAgent takes the agent's ownership lock and then checks that the agent still exists,
+// as AgentExists says. ErrAgentGone means it does not.
+func lockKnownAgent(ctx context.Context, tx pgx.Tx, agent string) error {
+	if err := lockOwner(ctx, tx, agent); err != nil {
+		return err
+	}
+	return requireAgent(ctx, tx, agent)
+}
+
+// requireAgent is the check in lockKnownAgent, for a caller that already holds the lock.
+func requireAgent(ctx context.Context, tx pgx.Tx, agent string) error {
+	ok, err := agentExists(ctx, tx, agent)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrAgentGone
+	}
+	return nil
 }
 
 // lockInboxGrants serializes grant writes on one inbox with ForgetInbox, so a share cannot land
@@ -48,6 +83,7 @@ func lockInboxGrants(ctx context.Context, tx pgx.Tx, inbox string) error {
 // When the agent already holds own.Owner on the inbox nothing is written and wrote is false:
 // the grants were written by an earlier call, and grants an operator revoked since stay revoked.
 // Otherwise the agent must own fewer than own.Limit inboxes, or the result is ErrLimit.
+// With own.MustExist the agent must still exist, or the result is ErrAgentGone.
 // A lock per agent makes concurrent calls for one agent take turns.
 func (p *Postgres) CreateOwned(ctx context.Context, own Ownership) (wrote bool, err error) {
 	tx, err := p.pool.Begin(ctx)
@@ -57,6 +93,11 @@ func (p *Postgres) CreateOwned(ctx context.Context, own Ownership) (wrote bool, 
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := lockOwner(ctx, tx, own.Agent); err != nil {
 		return false, err
+	}
+	if own.MustExist {
+		if err := requireAgent(ctx, tx, own.Agent); err != nil {
+			return false, err
+		}
 	}
 	var held bool
 	if err := tx.QueryRow(ctx, `
@@ -96,8 +137,9 @@ WHERE kind = $1 AND key = $2 AND state = 'in_progress' AND payload = $3`, own.Ki
 
 // ShareGrant records one grant for agent on inbox while owner still holds both ownerPerm and
 // perm on that inbox, checked inside the transaction. An empty owner skips that check.
-// ErrNotHeld means owner does not hold one of them. A repeat is the same grant.
-func (p *Postgres) ShareGrant(ctx context.Context, owner, ownerPerm, agent, inbox, perm string) error {
+// ErrNotHeld means owner does not hold one of them. With mustExist, agent must still exist,
+// checked under its ownership lock, or the result is ErrAgentGone. A repeat is the same grant.
+func (p *Postgres) ShareGrant(ctx context.Context, owner, ownerPerm, agent, inbox, perm string, mustExist bool) error {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -116,6 +158,11 @@ SELECT EXISTS(SELECT 1 FROM access_grant WHERE agent = $1 AND inbox = $2 AND per
 		}
 		if !held {
 			return ErrNotHeld
+		}
+	}
+	if mustExist {
+		if err := lockKnownAgent(ctx, tx, agent); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, `

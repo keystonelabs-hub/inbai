@@ -137,16 +137,18 @@ func (s *Service) quotaAllowed(caller Caller, limitBytes int64) bool {
 // grants are not written a repeat with the same key writes them instead of creating again.
 // Without a key that account has no owner: the error is returned, a warning names the account,
 // and an operator deletes it. When another create by the same agent took the last place after
-// the first check, this request deletes the account it made and returns ErrQuota.
+// the first check, this request deletes the account it made and returns ErrQuota. When the
+// agent was deleted meanwhile, it deletes the account the same way and returns ErrForbidden.
 //
 // spec.Domain must be a domain that is open to agents. See createDomain.
-func (s *Service) createOwned(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string) (Inbox, error) {
+// since is deletesOf the agent from before it was let in.
+func (s *Service) createOwned(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string, since uint64) (Inbox, error) {
 	domain, err := s.createDomain(ctx, caller, spec.Domain)
 	if err != nil {
 		return Inbox{}, err
 	}
 	spec.Domain = domain
-	id, err := s.createOwner(ctx, caller, spec, idemKey)
+	id, err := s.createOwner(ctx, caller, spec, idemKey, since)
 	if err != nil {
 		return Inbox{}, err
 	}
@@ -154,7 +156,7 @@ func (s *Service) createOwned(ctx context.Context, caller Caller, spec mailbacke
 }
 
 // createOwner is createOwned after the domain is checked.
-func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string) (string, error) {
+func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string, since uint64) (string, error) {
 	local, err := s.ownedLocal(spec.Local)
 	if err != nil {
 		return "", err
@@ -178,7 +180,7 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 	hold, id, done, err := s.reserve(ctx, kindCreate, key, hash)
 	if errors.Is(err, ErrInProgress) && id != "" {
 		// An earlier request with this key created the account. Write its grants now.
-		if err := s.own(ctx, caller, id, key, limit); err != nil {
+		if err := s.own(ctx, caller, id, key, limit, since); err != nil {
 			return "", err
 		}
 		return id, nil
@@ -216,8 +218,8 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 		s.warnOrphan(caller, id, err)
 		return "", err
 	}
-	err = s.own(ctx, caller, id, key, limit)
-	if errors.Is(err, ErrQuota) {
+	err = s.own(ctx, caller, id, key, limit, since)
+	if errors.Is(err, ErrQuota) || errors.Is(err, ErrForbidden) {
 		if dropErr := s.mail.DeleteInbox(context.WithoutCancel(ctx), id); dropErr != nil {
 			s.warnOrphan(caller, id, dropErr)
 			return "", err
@@ -234,7 +236,10 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 
 // own writes the owner grants for caller on inbox and marks key done, then records inbox.create.
 // When caller already owns the inbox nothing is written or recorded. See store.CreateOwned.
-func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, limit int) error {
+// The agent must still exist when the grants are written, or nothing is written and the result
+// is ErrForbidden: a delete of the agent ran since it was let in. Without a database since
+// tells that. See ownInMemory.
+func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, limit int, since uint64) error {
 	perms := s.ownerPermissions()
 	var wrote bool
 	var err error
@@ -245,13 +250,16 @@ func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, lim
 		}
 		wrote, err = s.db.CreateOwned(context.WithoutCancel(ctx), store.Ownership{
 			Agent: caller.Agent, Inbox: inbox, Owner: string(PermOwner), Perms: names,
-			Limit: limit, Kind: kindCreate, Key: key,
+			Limit: limit, Kind: kindCreate, Key: key, MustExist: true,
 		})
 		if errors.Is(err, store.ErrLimit) {
 			err = errInboxLimit{limit}
 		}
+		if errors.Is(err, store.ErrAgentGone) {
+			err = ErrForbidden
+		}
 	} else {
-		wrote, err = s.ownInMemory(caller.Agent, inbox, key, perms, limit)
+		wrote, err = s.ownInMemory(caller.Agent, inbox, key, perms, limit, since)
 	}
 	if err != nil || !wrote {
 		return err
@@ -259,10 +267,16 @@ func (s *Service) own(ctx context.Context, caller Caller, inbox, key string, lim
 	return s.record(ctx, caller, "inbox.create", inbox)
 }
 
-// ownInMemory is store.CreateOwned for a service without a database.
-func (s *Service) ownInMemory(agent, inbox, key string, perms []Permission, limit int) (bool, error) {
+// ownInMemory is store.CreateOwned for a service without a database. since is deletesOf agent
+// from before the create was let in. DeleteAgent counts a delete under the same lock, so an
+// agent deleted since then gets ErrForbidden and no grant. A revoke of inbox:create meanwhile
+// does not stop the grants, as on PostgreSQL.
+func (s *Service) ownInMemory(agent, inbox, key string, perms []Permission, limit int, since uint64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.deletes[agent] != since {
+		return false, ErrForbidden
+	}
 	held, owned := false, 0
 	for _, item := range s.grants {
 		if item.agent == agent && item.perm == PermOwner {
@@ -384,8 +398,9 @@ func (s *Service) grantedInMemory(agent, after string, limit int) []store.Grante
 // agent that a credential names, and inbox an inbox the mail server has. An owner shares
 // only a permission it holds itself on that inbox, so an owner without send, as
 // INBAI_OWNER_SENDS=false makes it, cannot give send away.
-// Both grants are checked again in the transaction that writes the share, so a share cannot
-// outlive a delete or a revoke that runs at the same time.
+// Both grants and agent are checked again where the share is written, in the transaction on
+// PostgreSQL and under the service lock without a database, so a share cannot outlive a
+// delete or a revoke that runs at the same time, nor a delete of agent.
 func (s *Service) Share(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
 	if err := s.permitShare(ctx, caller, inbox, agent, perm); err != nil {
 		return err
@@ -407,7 +422,7 @@ func (s *Service) Share(ctx context.Context, caller Caller, identities Identitie
 	if err := s.inboxExists(ctx, inbox); err != nil {
 		return err
 	}
-	if err := s.writeShare(ctx, caller, inbox, agent, perm); err != nil {
+	if err := s.writeShare(ctx, caller, identities, inbox, agent, perm); err != nil {
 		return err
 	}
 	return s.record(ctx, caller, "inbox.share", agent+" "+inbox+" "+string(perm))
@@ -456,15 +471,18 @@ func (s *Service) permitShare(ctx context.Context, caller Caller, inbox, agent s
 	return nil
 }
 
-func (s *Service) writeShare(ctx context.Context, caller Caller, inbox, agent string, perm Permission) error {
+func (s *Service) writeShare(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
 	owner := caller.Agent
 	if caller.Operator {
 		owner = ""
 	}
 	if s.db != nil {
-		err := s.db.ShareGrant(ctx, owner, string(PermOwner), agent, inbox, string(perm))
+		err := s.db.ShareGrant(ctx, owner, string(PermOwner), agent, inbox, string(perm), true)
 		if errors.Is(err, store.ErrNotHeld) {
 			return ErrForbidden
+		}
+		if errors.Is(err, store.ErrAgentGone) {
+			return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
 		}
 		return err
 	}
@@ -478,6 +496,14 @@ func (s *Service) writeShare(ctx context.Context, caller Caller, inbox, agent st
 	}
 	if !owns || !holds {
 		return ErrForbidden
+	}
+	// DeleteAgent holds the service lock while it removes an agent, so this sees it.
+	found, err := identities.Exists(agent)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
 	}
 	if !exists {
 		s.grants = append(s.grants, grant{agent: agent, inbox: inbox, perm: perm})

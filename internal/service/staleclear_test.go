@@ -47,6 +47,8 @@ var createPaths = []createPath{
 		run: func(t *testing.T, env deleteEnv, stale, key string) (string, error) {
 			t.Helper()
 			creator := env.name("maker")
+			// On PostgreSQL the owner grants are written only for an agent the store knows.
+			storeAgents(t, env.svc, creator)
 			if err := env.svc.Grant(context.Background(), opCaller, anyAgent{}, creator, provisionScope, PermCreate); err != nil {
 				t.Fatal(err)
 			}

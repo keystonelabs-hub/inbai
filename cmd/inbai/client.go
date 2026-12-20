@@ -103,6 +103,11 @@ func (c apiClient) grant(ctx context.Context, agent, inbox, permission string) e
 	return err
 }
 
+func (c apiClient) deleteAgent(ctx context.Context, name string) error {
+	_, err := c.call(ctx, http.MethodDelete, "/v1/agents/"+pathSegment(name), nil, nil)
+	return err
+}
+
 func (c apiClient) suspendAgent(ctx context.Context, name string) error {
 	_, err := c.call(ctx, http.MethodPost, "/v1/agents/"+pathSegment(name)+"/suspend", map[string]string{}, nil)
 	return err

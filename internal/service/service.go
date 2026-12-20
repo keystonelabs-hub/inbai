@@ -101,10 +101,12 @@ type Service struct {
 	// registers is true when this process registers agents with the connect code. See SetRegistration.
 	registers bool
 
-	mu        sync.Mutex
-	sent      map[string]int
-	idem      map[string]idemEntry
-	jobs      map[string]*Job
+	mu   sync.Mutex
+	sent map[string]int
+	idem map[string]idemEntry
+	jobs map[string]*Job
+	// deletes counts, per agent name, the deletes DeleteAgent ran without a database.
+	deletes   map[string]uint64
 	keep      map[string]int
 	allow     map[string][]string
 	feed      *events.Feed
@@ -189,11 +191,13 @@ func (s *Service) reserved(id, name, domain string) bool {
 // Identities creates, suspends, and resumes agent credentials. The token still only names the caller.
 // Suspend and Resume report found as false when no client credential, agent key, or registration names the agent.
 // Exists reports whether a client credential, agent key, or registration names the agent.
+// Forget removes the credentials and suspension it keeps for an agent that is deleted.
 type Identities interface {
 	Create(agent string, operator bool) (id, secret string, err error)
 	Suspend(agent string) (found bool, err error)
 	Resume(agent string) (found bool, err error)
 	Exists(agent string) (bool, error)
+	Forget(agent string) error
 }
 
 // SetDB stores grants, quotas, idempotency keys, jobs, and the domain list in PostgreSQL.
@@ -221,6 +225,9 @@ func (s *Service) Allow(agent, inbox string, perm Permission) {
 // agent must be an agent that a credential names, and inbox must be an inbox the mail
 // server has, else ErrNotFound and nothing is stored. * is not checked: it names no inbox.
 // The operator check comes first, so a caller that may not grant learns nothing about either.
+// The agent is checked again where the grant is written, in the transaction on PostgreSQL and
+// under the service lock without a database, so a grant cannot outlive a delete of that agent
+// that runs at the same time.
 func (s *Service) Grant(ctx context.Context, caller Caller, identities Identities, agent, inbox string, perm Permission) error {
 	if !caller.Operator {
 		return ErrForbidden
@@ -247,13 +254,34 @@ func (s *Service) Grant(ctx context.Context, caller Caller, identities Identitie
 		}
 	}
 	if s.db != nil {
-		if err := s.db.SaveGrant(ctx, agent, inbox, string(perm)); err != nil {
+		err := s.db.SaveKnownGrant(ctx, agent, inbox, string(perm))
+		if errors.Is(err, store.ErrAgentGone) {
+			return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+		}
+		if err != nil {
 			return err
 		}
-	} else {
-		s.Allow(agent, inbox, perm)
+	} else if err := s.allowKnown(identities, agent, inbox, perm); err != nil {
+		return err
 	}
 	return s.record(ctx, caller, "grant", agent+" "+inbox+" "+string(perm))
+}
+
+// allowKnown is Allow without a database, for an agent that must still exist. The agent is
+// looked up under the service lock, which DeleteAgent holds while it removes the agent, so the
+// grant is written before that delete or not at all.
+func (s *Service) allowKnown(identities Identities, agent, inbox string, perm Permission) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	found, err := identities.Exists(agent)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+	}
+	s.grants = append(s.grants, grant{agent: agent, inbox: inbox, perm: perm})
+	return nil
 }
 
 // Revoke removes one permission. Only an operator may do that.
@@ -445,12 +473,14 @@ func (s *Service) Audit(ctx context.Context, caller Caller, after int64, limit i
 // idemKey is the Idempotency-Key. A repeat of a completed key returns the same account id.
 // See reserve for a repeat that is still running or names a different request.
 func (s *Service) CreateInbox(ctx context.Context, caller Caller, spec mailbackend.InboxSpec, idemKey string) (Inbox, error) {
+	// Noted before the agent is let in, so a delete of it from here on is seen. See ownInMemory.
+	since := s.deletesOf(caller.Agent)
 	owned, err := s.createsOwned(ctx, caller)
 	if err != nil {
 		return Inbox{}, err
 	}
 	if owned {
-		return s.createOwned(ctx, caller, spec, idemKey)
+		return s.createOwned(ctx, caller, spec, idemKey, since)
 	}
 	if err := s.permitProvision(ctx, caller); err != nil {
 		return Inbox{}, err

@@ -49,6 +49,7 @@ See [the overview](overview.md#status-codes) for the statuses. Discovery metadat
 | `POST /v1/agents`, `GET /v1/agents` | Operator only. An agent gets `403`. |
 | `GET /v1/connections`, `DELETE /v1/connections/{id}` | Operator only. An agent gets `403`. |
 | `POST /v1/agents/{name}/suspend`, `POST /v1/agents/{name}/resume`, `POST /v1/agents/{name}/reconnect` | Operator only. An agent gets `403`. |
+| `DELETE /v1/agents/{name}` | Operator only. An agent gets `403`, also for its own name. |
 | `POST /v1/agents/{name}/keys`, `GET /v1/agents/{name}/keys` | Operator only. An agent gets `403`. |
 | `POST /v1/grants`, `DELETE /v1/grants/{agent}/{inbox}/{permission}` | Operator only. An agent gets `403`. |
 | `GET /v1/audit` | Operator only. An agent gets `403`. |
@@ -349,6 +350,19 @@ A reconnect code from `POST /v1/agents/{name}/reconnect` is sent as `code` too. 
 ### List agents
 
 `GET /v1/agents`, operator only, lists agents by name. Each has `agent`, `label`, `registered`, `createdAt`, `suspended`, and `inboxesOwned`. It pages with `limit` and `cursor` as the inbox list does, and is `501` without PostgreSQL.
+
+### Delete an agent
+
+`DELETE /v1/agents/{name}`, operator only, removes the agent with its credentials, keys, registration, connections, reconnect codes, grants, webhooks, bulk jobs, and suspension, and answers `204`. Audit rows stay, and the delete writes an `agent.delete` row. An access token issued before the delete is `401` on its next call.
+
+| Status | When |
+| --- | --- |
+| `400` | The name is `operator`. |
+| `403` | An agent calls the route, also for its own name. |
+| `404` | No client credential, key, registration, connection, grant, or suspension names the agent. |
+| `409` | The agent owns an inbox. The answer names those inboxes, and nothing is deleted. |
+
+What goes and what stays is in [Delete an agent](../guides/agents.md#delete-an-agent).
 
 ## Sign-in clients
 
