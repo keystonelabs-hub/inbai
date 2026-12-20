@@ -594,7 +594,10 @@ paths:
     post:
       operationId: createAgent
       summary: Create a client credential. The secret is shown once.
-      description: The names operator and anonymous, and names that start with agent-, are reserved and are 400.
+      description: |
+        A name is 1 to 64 characters of a-z, 0-9, '.', '-', and '_', and starts and ends with a letter or
+        digit. It is not trimmed or lower-cased. Creating a name that exists adds another client credential
+        to the same agent.
       requestBody:
         required: true
         content:
@@ -605,11 +608,16 @@ paths:
               properties:
                 name:
                   type: string
+                  maxLength: 64
+                  pattern: '^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$'
       responses:
         "201":
           description: Created
         "400":
           $ref: "#/components/responses/Problem"
+          description: >-
+            The name is outside the rule, and the detail states the rule. Or the name is reserved: operator,
+            anonymous, and names that start with agent-.
         "403":
           $ref: "#/components/responses/Problem"
         "429":
@@ -817,6 +825,18 @@ paths:
         Operator only. The agent need not have a client credential; a key alone makes an agent with no grants.
         An agent holds at most 10 keys that are not revoked. The audit log records agent.key.create with the
         agent and the key id, never the key. 501 when inbaid runs without PostgreSQL.
+
+        The name follows the rule of POST /v1/agents: 1 to 64 characters of a-z, 0-9, '.', '-', and '_',
+        starting and ending with a letter or digit. Ids of registered agents, which start with agent-, are
+        allowed.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 64
+            pattern: '^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$'
       requestBody:
         required: false
         content:
@@ -837,6 +857,9 @@ paths:
                 $ref: "#/components/schemas/NewAgentKey"
         "400":
           $ref: "#/components/responses/Problem"
+          description: >-
+            The name is outside the rule, also for an agent that exists with an older name, and the detail
+            states the rule. Or the name is operator or anonymous, or the label is too long or holds a control character.
         "403":
           $ref: "#/components/responses/Problem"
         "429":
@@ -2035,7 +2058,7 @@ components:
         sending again. On createInbox, generateInboxes, sendMessage, and replyMessage the key is held
         while the request runs and bound to its body. There a repeat while the first request runs is 409, the same key with
         a different body is 422, a failed request gives the key back, and a key held by a server that
-        stopped is taken over after 10 minutes.
+        stopped is taken over after 10 minutes. A key that holds a control character is 400.
       schema:
         type: string
     PageLimit:

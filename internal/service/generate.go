@@ -131,7 +131,11 @@ func (s *Service) Generate(ctx context.Context, caller Caller, req GenerateReque
 	}
 	// The key is bound to the caller only. Prefix, count, and domain are in the hash, so the
 	// same key with another prefix, count, or domain is ErrKeyReused instead of a separate request.
-	hold, saved, done, err := s.reserve(ctx, kindGenerate, idempotencyKey(caller, "", idemKey), generateHash(s.mail, prefix, req))
+	key, err := idempotencyKey(caller, "", idemKey)
+	if err != nil {
+		return GenerateResult{}, err
+	}
+	hold, saved, done, err := s.reserve(ctx, kindGenerate, key, generateHash(s.mail, prefix, req))
 	if err != nil {
 		return GenerateResult{}, err
 	}
@@ -501,9 +505,9 @@ func decodeJobInboxes(raw []byte, job *Job) error {
 // not outlive the process, so only the database has them. The payload is a GenerateResult
 // in JSON, the same as the payload complete stores now.
 func (s *Service) legacyGenerate(ctx context.Context, caller Caller, prefix string, count int, idemKey string) (string, bool, error) {
-	key := idempotencyKey(caller, prefix+"\n"+strconv.Itoa(count), idemKey)
-	if s.db == nil || key == "" {
-		return "", false, nil
+	key, err := idempotencyKey(caller, prefix+"\n"+strconv.Itoa(count), idemKey)
+	if err != nil || s.db == nil || key == "" {
+		return "", false, err
 	}
 	return s.db.Idempotency(ctx, kindGenerate, key)
 }

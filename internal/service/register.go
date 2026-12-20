@@ -373,6 +373,26 @@ func registrationLabel(raw string) (string, error) {
 	return label, nil
 }
 
+// maxAgentName is the longest agent name, in characters.
+const maxAgentName = 64
+
+// agentNameRule refuses a new agent name outside the rule: 1 to 64 characters of a-z, 0-9,
+// '.', '-', and '_', starting and ending with a letter or digit. The name is checked as given,
+// never trimmed or lower-cased, because the operator types it again to grant, suspend, or
+// delete. Only the paths that make a name call it, so an agent with an older name can still
+// be managed. The ids registration generates fit the rule.
+func agentNameRule(agent string) error {
+	valid := len(agent) >= 1 && len(agent) <= maxAgentName && alnum(agent[0]) && alnum(agent[len(agent)-1])
+	for i := 0; valid && i < len(agent); i++ {
+		c := agent[i]
+		valid = alnum(c) || c == '.' || c == '-' || c == '_'
+	}
+	if !valid {
+		return fmt.Errorf("%w: an agent name is 1 to %d of a-z, 0-9, '.', '-', and '_', and starts and ends with a letter or digit", ErrInvalid, maxAgentName)
+	}
+	return nil
+}
+
 // reservedAgentName refuses a name an operator may not give an agent: the audit log's names
 // for the operator and for a caller whose connect code was refused, and the prefix of the
 // ids registration generates.
