@@ -474,16 +474,19 @@ func (s *Service) createPlain(ctx context.Context, caller Caller, spec mailbacke
 	if spec.QuotaBytes != 0 && !s.quotaAllowed(caller, spec.QuotaBytes) {
 		return "", fmt.Errorf("%w: an agent may not set quotaBytes above the server default of %d", ErrForbidden, s.storageQuota)
 	}
+	// The key and the hash use the same lower-cased, trimmed name as the reserved check,
+	// so a retry that changes letter case or spaces is the same request.
+	local := strings.ToLower(strings.TrimSpace(spec.Local))
+	spec.Local = local
 	hash := createHash(s.mail, spec, false)
 	if spec.QuotaBytes == 0 && s.storageQuota > 0 {
 		spec.QuotaBytes = s.storageQuota
 	}
 	// A reserved local part is refused before a key is reserved, like any other invalid input.
-	local := strings.ToLower(strings.TrimSpace(spec.Local))
 	if s.reservedLocals[local] {
 		return "", fmt.Errorf("%w: %s is reserved for an inbAI account and is not an inbox", ErrConflict, local)
 	}
-	hold, id, done, err := s.reserve(ctx, kindCreate, idempotencyKey(caller, spec.Local, idemKey), hash)
+	hold, id, done, err := s.reserve(ctx, kindCreate, idempotencyKey(caller, local, idemKey), hash)
 	if err != nil {
 		return "", err
 	}
