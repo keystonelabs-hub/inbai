@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,6 +206,28 @@ func (b apiBox) Get(ctx context.Context, inbox, messageID string) (mailbackend.M
 	message, err := b.client.getMessage(ctx, inbox, messageID)
 	converted := toMessages([]apiMessage{message})
 	return converted[0], err
+}
+
+// Attachment reads the message for the attachment's name, type, and size, because the download route
+// returns bytes. A listed size over the MCP limit is refused before the download.
+func (b apiBox) Attachment(ctx context.Context, inbox, messageID, blobID string) ([]byte, mailbackend.Attachment, error) {
+	message, err := b.Get(ctx, inbox, messageID)
+	if err != nil {
+		return nil, mailbackend.Attachment{}, err
+	}
+	at := slices.IndexFunc(message.Attachments, func(file mailbackend.Attachment) bool { return file.BlobID == blobID })
+	if at >= 0 && message.Attachments[at].Size > mcp.MaxAttachmentBytes {
+		return nil, mailbackend.Attachment{}, mcp.AttachmentTooLarge(message.Attachments[at].Size)
+	}
+	// A blob id that is not on the message is still asked for, so the error is the server's own.
+	data, err := b.client.download(ctx, inbox, messageID, blobID)
+	if err != nil {
+		return nil, mailbackend.Attachment{}, err
+	}
+	if at < 0 {
+		return nil, mailbackend.Attachment{}, service.ErrNotFound
+	}
+	return data, message.Attachments[at], nil
 }
 
 func (b apiBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound) error {

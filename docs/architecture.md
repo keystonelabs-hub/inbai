@@ -211,7 +211,7 @@ Mail submitted on our own server carries no verified results. The rule is in [un
 
 An inbox can carry a sender allowlist. When it does, the same read includes `senderAllowed`. The list does not reject mail.
 
-MCP results mark message bodies as external content.
+MCP results mark message bodies and attachments as external content.
 
 ## Events and jobs
 
