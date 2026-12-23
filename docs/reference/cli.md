@@ -92,7 +92,7 @@ With Docker Compose, init writes a stack into &lt;config-dir&gt;/stack, starts P
 
 On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. Give --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared (a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. --local on a host that is not public changes nothing.
 
-With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. A rerun needs the same: without them and without --domain, init stops before it changes anything. Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.
+With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. A rerun needs the same: without them, init stops before it changes anything. Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.
 
 Flags:
 

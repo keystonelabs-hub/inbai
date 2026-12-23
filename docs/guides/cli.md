@@ -90,7 +90,7 @@ Docker mode is the default and prints no such line. A variable left in your shel
 
 In external mode, `--public`, `--stack-dir`, `--pg-port`, `--https-port`, `--smtp-port`, and `--recovery-port` are an error (exit 2, nothing written). Only Docker mode uses them.
 
-A rerun in external mode needs `--url` or `--no-docker`, and `INBAI_RECOVERY_PASSWORD`, like the first run. Without them and without `--domain`, init stops (exit 2, nothing written), so it does not start a Docker stack for an external install.
+A rerun in external mode needs `--url` or `--no-docker`, and `INBAI_RECOVERY_PASSWORD`, like the first run. Without them, init stops (exit 2, nothing written), so it does not start a Docker stack for an external install.
 
 ### Flags
 

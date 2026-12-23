@@ -1227,6 +1227,7 @@ func TestInitBareRerunKeepsTheInstall(t *testing.T) {
 // A refused run writes nothing and starts nothing.
 func TestInitDomainRefusals(t *testing.T) {
 	docker := config.File{Domain: "example.com", StackDir: "stack"}
+	external := config.File{Domain: "example.com", StalwartURL: "https://mail.example.com"}
 	for _, tc := range []struct {
 		name   string
 		stored *config.File
@@ -1241,6 +1242,10 @@ func TestInitDomainRefusals(t *testing.T) {
 		{"other domain", &docker, []string{"--domain", "other.example"}, 1, "config already records domain example.com\n"},
 		{"external config", &config.File{Domain: "example.com", StalwartURL: "https://mail.example.com"}, nil, 2, externalRerunRefusal},
 		{"external config with --public", &config.File{Domain: "example.com"}, []string{"--public"}, 2, externalRerunRefusal},
+		{"external config with --domain", &external, []string{"--domain", "example.com"}, 2, externalRerunRefusal},
+		{"external config with --domain and --public", &external, []string{"--domain", "example.com", "--public"}, 2, externalRerunRefusal},
+		{"external config with --domain and --local", &external, []string{"--domain", "example.com", "--local"}, 2, externalRerunRefusal},
+		{"external config with another domain", &external, []string{"--domain", "other.example"}, 1, "config already records domain example.com\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := fakeCompose(t, "")
