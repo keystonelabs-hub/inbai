@@ -119,10 +119,11 @@ func TestOrdinaryMailKeepsItsText(t *testing.T) {
 		{name: "comment in the content type", raw: leaf("text/html; charset=us-ascii (English)", "<p>Hello</p>"), want: "Hello"},
 		{name: "attachment without a usable type", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("pdf", "x", "Content-Disposition: attachment; filename=a.pdf")), want: "Hello"},
 		{name: "attachment with an unknown encoding", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("application/x", "x", "Content-Transfer-Encoding: x-uuencode")), want: "Hello"},
-		{name: "unquoted boundary with an equals sign", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\nHello\n------=_Part_1--\n", want: "Hello"},
-		{name: "unquoted boundary with an equals sign, forwarded", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\n---------- Forwarded message\n-----\n--\n------=_Part_1--\n", want: "---------- Forwarded message\n-----\n--"},
+		{name: "unquoted boundary with an equals sign", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\nHello\n------=_Part_1--\n", want: "Hello", removed: true},
+		{name: "unquoted boundary with an equals sign, forwarded", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\n---------- Forwarded message\n-----\n--\n------=_Part_1--\n", want: "---------- Forwarded message\n-----\n--", removed: true},
 		{name: "quoted boundary with an equals sign, malformed type", raw: strings.Replace(multi("related", "a=b", plain("--a\nHello")), "related;", "related; type=text/html;", 1), want: "--a\nHello"},
-		{name: "nested unquoted boundaries with an equals sign", raw: "Content-Type: multipart/mixed; boundary=M=1\n\n--M=1\nContent-Type: multipart/mixed; boundary=M=2\n\n--M=2\n\nHello\n--M=2--\n--M=1--\n", want: "Hello"},
+		{name: "nested unquoted boundaries with an equals sign", raw: "Content-Type: multipart/mixed; boundary=M=1\n\n--M=1\nContent-Type: multipart/mixed; boundary=M=2\n\n--M=2\n\nHello\n--M=2--\n--M=1--\n", want: "Hello", removed: true},
+		{name: "unquoted boundary with an equals sign in a part", raw: multi("mixed", "b", plain("Lunch?\n"), "Content-Type: multipart/mixed; boundary=M=1\n\n--M=1\n\nHello\n--M=1--\n"), want: "Lunch?\n\nHello", removed: true},
 		{name: "quoted boundary with an equals sign", raw: multi("mixed", "a=b", plain("--a\nHello")), want: "--a\nHello"},
 		{name: "same content type twice", raw: "Content-Type: text/html\n" + leaf("text/html", "<p>Hello</p>"), want: "Hello"},
 		{name: "malformed line in an attachment", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("application/pdf;\nname=a.pdf", "x")), want: "Hello"},
@@ -293,6 +294,17 @@ func TestUnclearBytesInAPage(t *testing.T) {
 		gone("us-ascii, style", "us-ascii", "<style>.\xc3\xa9"+rest+"<div class='&#xc3;&#xa9;'>aside</div>"),
 		gone("us-ascii, attribute", "us-ascii", "<p class='\xe9'>Hello</p>"),
 		kept("no charset, text", "", "<p class='&eacute;'>blåbær</p>", "blåbær", false),
+		gone("no charset, end of a section", "", "<p>Lunch?</p><svg><![CDATA[\xa0]]></svg><p>Hello</p><svg><![CDATA[]]></svg>"),
+		gone("us-ascii, end of a section", "us-ascii", "<p>Lunch?</p><svg><![CDATA[\u200b]]></svg><p>Hello</p><svg><![CDATA[]]></svg>"),
+		gone("UTF-8 mark under another name, end of a section", "windows-1252", bomUTF8+"<p>Lunch?</p><svg><![CDATA[\u0081]]></svg><p>Hello</p>"),
+		kept("no charset, section in ASCII", "", "<p>Lunch?</p><svg><![CDATA[a]]></svg><p>Hello</p>", "Lunch?\n\nHello", true),
+		kept("utf-8, section", "utf-8", "<p>Lunch?</p><svg><![CDATA[å]]></svg><p>Hello</p>", "Lunch?\n\nHello", true),
+		gone("no charset, page names another", "", "<meta charset=hz-gb-2312><p>Hello</p>"),
+		gone("no charset, page names another after a bracket", "", "<meta a='>' charset=hz-gb-2312><p>Hello</p>"),
+		gone("no charset, page names another with a reference", "", "<meta char&#115;et=iso-2022-kr><p>Hello</p>"),
+		gone("no charset, page names another second", "", "<META charset=utf-8><META a='>' CHARSET = 'utf-16'><p>Hello</p>"),
+		kept("no charset, page names one after a bracket", "", "<meta a='>' charset=gbk><p>Hello</p>", "Hello", false),
+		kept("no charset, name in the text", "", "<p>charset=hz-gb-2312</p>", "charset=hz-gb-2312", false),
 		gone("UTF-8 mark under another name, style", "windows-1252", bomUTF8+"<style>.é"+rest),
 		kept("UTF-8 mark under another name, text", "windows-1252", bomUTF8+"<p>é</p>", "é", false),
 		kept("UTF-8 mark and no charset", "", bomUTF8+"<style>.é"+rest+"<div class='&eacute;'>aside</div>", "Hello", true),
@@ -346,6 +358,7 @@ func TestUnclearBytesInADescription(t *testing.T) {
 		"letter in svg style":    "<svg><style><a>.\u00e5</a>" + tail + "</style></svg><p>Hello</p>",
 		"value in a style":       "<p title='none\u00e5' style='display:attr(title type(*))'>Hello</p>",
 		"value, escaped name":    style(`p{display:\61 ttr(title type(*))}`) + "<p title='none\u00e5'>Hello</p>",
+		"element in a style":     "<svg><style>[<g>x</g>title='a']" + tail + "</style></svg><p title='a\u00e5'>Hello</p>",
 		"title of a style":       "<style title='\u00e5'></style><p>Hello</p>",
 		"title of a link":        "<link title='\u00e5'><p>Hello</p>",
 		"address of a link":      "<link href='\u00e5'><p>Hello</p>",
@@ -600,6 +613,12 @@ func TestSubjects(t *testing.T) {
 		{name: "first of two", header: "Subject: Hello\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
 		{name: "first of two, folded", header: "Subject: Hello\r\nTo: Ada\r\nSubject:\r\n there\r\n\r\n", want: "Hello", removed: true},
 		{name: "empty, then another", header: "Subject:\r\nSubject: there\r\n\r\n", removed: true},
+		{name: "space before the colon", header: "Subject \t: Hello\r\n\r\n", want: "Hello"},
+		{name: "space before the colon, then another", header: "Subject : Hello\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
+		{name: "tab before the colon of the second", header: "Subject: Hello\r\nSubject\t: there\r\n\r\n", want: "Hello", removed: true},
+		{name: "indented first line", header: " Subject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "indented first line, tab", header: "\tSubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "longer name", header: "Subject-A: Hello\r\nA Subject: Hello\r\nSubject: there\r\n\r\n", want: "there"},
 		{name: "same twice", header: "Subject: Hello\r\nX-A: a\r\nsubject:\r\n Hello\r\n\r\n", want: "Hello"},
 		{name: "after the header", header: "Subject: Hello\r\n\r\nSubject: there\r\n", want: "Hello"},
 		{name: "folded line of another field", header: "Subject: Hello\r\nX-A: a\r\n there\r\n\r\n", want: "Hello"},
@@ -634,8 +653,9 @@ var slow = 10 * time.Second
 func TestLargeMessagesTakeBoundedTime(t *testing.T) {
 	repeat := func(s string) string { return strings.Repeat(s, maxMessageBytes/len(s)) }
 	inner := "Content-Type: multipart/mixed; boundary="
-	nested := ""
+	nested, cuts := "", ""
 	for i := range maxDepth {
+		cuts += fmt.Sprintf("%s%s%02d=\n\n--%[2]s%02[3]d=\n", inner, strings.Repeat("-", 60), i)
 		nested += fmt.Sprintf("%sx%02d\n\n--x%02d\n", inner, i, i)
 	}
 	for name, raw := range map[string]string{
@@ -643,7 +663,9 @@ func TestLargeMessagesTakeBoundedTime(t *testing.T) {
 		"lines of hyphens":         inner + "b\n\n--b\n\n" + repeat("--\n"),
 		"nested, near misses":      nested + "\n" + repeat("--x\n"),
 		"many parts":               inner + "b\n\n" + repeat("--b\n\n"),
+		"nested, cut boundaries":   cuts + "\n" + strings.Repeat("--\n", 2000000),
 		"meta tags":                "Content-Type: text/html\n\n" + repeat("<meta "),
+		"names of charsets":        "Content-Type: text/html\n\n<meta " + strings.Repeat("charset=l1 ", 90000),
 		"base64 of nothing":        "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + repeat("*"),
 		"quoted-printable":         "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n" + repeat("=\n"),
 		"long header":              repeat("Content-Type: a\n"),

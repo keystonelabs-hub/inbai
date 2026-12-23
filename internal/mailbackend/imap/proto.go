@@ -5,6 +5,7 @@ package imap
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -227,14 +228,16 @@ func fetched(items []item) map[int]item {
 
 // subjectOf returns the first Subject field on one line, with its encoded words
 // (RFC 2047) decoded and without the characters that draw nothing. removed is
-// true when one of those was left out, or when there is another Subject field
-// that a mail app may show. A field that does not decode is kept as it is.
+// true when one of those was left out, or when there may be another Subject field
+// that a mail app shows. A field that does not decode is kept as it is.
 func subjectOf(header []byte) (subject string, removed bool) {
 	cut := len(header) > maxHeaderBytes
 	if cut {
 		header = header[:maxHeaderBytes]
 	}
 	var fields [][]string // the lines of each Subject field
+	// Some mail apps read an indented first line as a field.
+	other := cut || bytes.HasPrefix(header, []byte(" ")) || bytes.HasPrefix(header, []byte("\t"))
 	in := false
 	for line := range strings.SplitSeq(string(header), "\n") {
 		line = strings.TrimRight(line, "\r")
@@ -247,11 +250,11 @@ func subjectOf(header []byte) (subject string, removed bool) {
 			}
 			continue
 		}
-		if in = hasPrefixFold(line, "subject:"); in {
-			fields = append(fields, []string{strings.TrimSpace(line[len("subject:"):])})
+		name, value, ok := strings.Cut(line, ":")
+		if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
+			fields = append(fields, []string{strings.TrimSpace(value)})
 		}
 	}
-	other := cut
 	for i, field := range fields {
 		value := strings.TrimSpace(strings.Join(field, " "))
 		if i == 0 {

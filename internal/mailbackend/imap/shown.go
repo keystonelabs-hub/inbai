@@ -49,7 +49,7 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 
 	// A plain part cut at the limit is only shorter. In any other message the
 	// missing end could change what is shown.
-	truncated, removed = cut, !settled || (cut && root.media != "text/plain")
+	truncated, removed = cut, !settled || root.hasCut() || (cut && root.media != "text/plain")
 	seesHTML := slices.ContainsFunc(html, func(n *node) bool { return n.media == "text/html" })
 	var shown []*node
 	texts := map[*node]string{}
@@ -343,8 +343,12 @@ func charsetReader(label string, input io.Reader) (io.Reader, error) {
 	return decoder(input), nil
 }
 
-// metaCharset finds the charsets an HTML part names itself.
-var metaCharset = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([^\s"'/>;]+)`)
+var (
+	// metaCharset finds the charset an HTML part names itself.
+	metaCharset = regexp.MustCompile(`(?i)<meta[^>]*` + anyCharset.String())
+	// anyCharset finds it in a tag written in an odd way too, and also in text.
+	anyCharset = regexp.MustCompile(`(?i)charset\s*=\s*["']?\s*([^\s"'/>;]+)`)
+)
 
 const (
 	bomUTF8    = "\xef\xbb\xbf"
@@ -400,6 +404,11 @@ func decodeCharset(data []byte, label string, page bool) (text string, vague boo
 func inMarkup(page string, unclear func(rune) bool) (bad, vague bool) {
 	if strings.IndexFunc(page, unclear) < 0 {
 		return false, false
+	}
+	// In some charsets the byte takes the bracket after it along, and the section
+	// goes on past its end.
+	if strings.Contains(page, "<![CDATA[") {
+		return true, false
 	}
 	// A character reference such as &eacute; is clear, so the ones that are not
 	// get a mark before the page is parsed. It is from a private use area.
@@ -469,6 +478,8 @@ func aside(n *html.Node, a html.Attribute) bool {
 	return false
 }
 
+func isElement(n *html.Node) bool { return n.Type == html.ElementNode }
+
 // plainTest is an attribute test in a style, with its name written out.
 var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
 
@@ -482,9 +493,13 @@ func testsAside(pages []string) bool {
 			return true
 		}
 		for n := range doc.Descendants() {
+			if n.Type != html.ElementNode || n.Data != "style" {
+				continue
+			}
 			css := styleText(n)
 			plain := plainTest.FindAllStringSubmatch(css, -1)
-			if len(plain) != strings.Count(css, "[") {
+			// A browser leaves out the text of an element in a style.
+			if len(plain) != strings.Count(css, "[") || slices.ContainsFunc(slices.Collect(n.ChildNodes()), isElement) {
 				return true
 			}
 			for _, test := range plain {
@@ -627,13 +642,17 @@ func strictJIS(data []byte) bool {
 func guessCharset(data []byte, page, ascii bool) (string, error) {
 	name := "windows-1252"
 	if page {
-		for i, meta := range metaCharset.FindAllSubmatch(data, -1) {
-			_, named, err := lookup(string(meta[1]))
-			// Not every mail app looks at this tag.
-			if err != nil || strings.HasPrefix(named, "utf-16") || (multiByte[named] && !ascii) {
-				return "", errUnreadable
+		if bytes.Contains(bytes.ToLower(data), []byte("<meta")) {
+			for _, label := range anyCharset.FindAllStringSubmatch(html.UnescapeString(string(data)), -1) {
+				_, named, err := lookup(label[1])
+				// Not every mail app looks at this tag.
+				if err != nil || strings.HasPrefix(named, "utf-16") || (multiByte[named] && !ascii) {
+					return "", errUnreadable
+				}
 			}
-			if i == 0 {
+		}
+		if meta := metaCharset.FindSubmatch(data); meta != nil {
+			if _, named, err := lookup(string(meta[1])); err == nil {
 				name = named
 			}
 		}

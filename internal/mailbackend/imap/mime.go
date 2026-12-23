@@ -56,6 +56,12 @@ func (n *node) alternative() bool { return n.media == "multipart/alternative" }
 
 func (n *node) text() bool { return n.media == "text/plain" || n.media == "text/html" }
 
+// hasCut reports whether n is or holds a multipart with an unquoted equals sign
+// in its boundary. A mail app that ends the boundary there finds no parts in it.
+func (n *node) hasCut() bool {
+	return n.multipart() && (n.cut != "" || slices.ContainsFunc(n.subs, (*node).hasCut))
+}
+
 // inline is false for an attachment, which is any disposition but inline (RFC
 // 2183 section 2.8).
 func (n *node) inline() bool { return n.disposition == "" || n.disposition == "inline" }
@@ -64,6 +70,7 @@ func (n *node) inline() bool { return n.disposition == "" || n.disposition == "i
 type openPart struct {
 	*node
 	dash   []byte // two hyphens and the boundary
+	cut    []byte // two hyphens and node.cut, or nil when that is empty
 	begun  bool   // its first boundary line was read
 	crlf   bool   // that line ended in CRLF
 	closed bool   // its closing boundary line was read
@@ -153,16 +160,14 @@ func (s *splitter) match(at int) int {
 // boundary is only hyphens: many people write such lines.
 func (s *splitter) matchCut(at int) int {
 	for k := len(s.open) - 1; k >= 0; k-- {
-		if s.open[k].cut == "" {
+		p := &s.open[k]
+		if p.cut == nil || !bytes.HasPrefix(s.raw[at:], p.cut) {
 			continue
 		}
-		rest, ok := bytes.CutPrefix(s.raw[at:], []byte("--"+s.open[k].cut))
-		if !ok {
-			continue
-		}
-		if strings.Trim(s.open[k].cut, "-") != "" {
+		if strings.Trim(p.node.cut, "-") != "" {
 			return k
 		}
+		rest := s.raw[at+len(p.cut):]
 		rest = bytes.TrimPrefix(rest, []byte("--"))
 		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
 			rest = rest[1:]
@@ -277,12 +282,16 @@ func (s *splitter) part(at int) int {
 	for k, outer := range s.open {
 		// The lines of one would be boundary lines of the other too.
 		if bytes.HasPrefix(dash, outer.dash) || bytes.HasPrefix(outer.dash, dash) ||
-			cutMatches(outer.cut, n.boundary) || cutMatches(n.cut, outer.boundary) {
+			cutMatches(outer.node.cut, n.boundary) || cutMatches(n.cut, outer.boundary) {
 			s.giveUp(k)
 			return body
 		}
 	}
-	s.open = append(s.open, openPart{node: n, dash: dash})
+	p := openPart{node: n, dash: dash}
+	if n.cut != "" {
+		p.cut = []byte("--" + n.cut)
+	}
+	s.open = append(s.open, p)
 	return body
 }
 

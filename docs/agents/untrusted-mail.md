@@ -33,7 +33,7 @@ inbAI returns what a person sees, as far as it can tell.
 
 ### hiddenTextRemoved
 
-A message has `hiddenTextRemoved` set to true when something was left out because a person would not see it. The field is absent when nothing was, except in two cases in [IMAP mode](#imap-mode): plain text in an unknown charset, and a message with two different subjects.
+A message has `hiddenTextRemoved` set to true when something was left out because a person would not see it. The field is absent when nothing was, except in three cases in [IMAP mode](#imap-mode): plain text in an unknown charset, a message that may have two different subjects, and a multipart boundary with an equals sign outside quotes.
 
 | Result | The flag covers |
 | --- | --- |
@@ -61,7 +61,7 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 
 - Text made unreadable in a way inbAI does not know: one element drawn on top of another, a web font that draws blank or other letters, a font too small to read but not close to zero, or colours that are near each other but not the same.
 - Text on top of a background image or a gradient. inbAI cannot tell the colour behind it, so it keeps the text. A gradient that has only one colour counts as that colour.
-- Style sheets the message loads from another server. inbAI does not fetch anything.
+- Style sheets that are not in the HTML itself: from another server, from a `data:` address, or from another part of the message. inbAI does not read them, and it does not fetch anything. Text that only such a sheet hides is kept, and `hiddenTextRemoved` is not set for it.
 - Exact layout. inbAI has no fonts and draws nothing, so it estimates where text ends up in a box that cuts it off. A word near the edge can be kept or left out by mistake. It does not count borders, the columns of a grid, sizes in percent of a height, or an element that a style moves a little. A box that scrolls counts as readable unless it is very low.
 - Every window. inbAI tries windows from 200 to 4000 pixels wide for media queries, and from 320 to 1920 for sizes in window units. For sizes in window units it reads the smallest and the largest of these windows, so text hidden only at some width in between, such as only on a laptop, can be missed. It also does not see text that is hidden only outside that range, between two whole pixels, or where the reader has set a larger standard letter size.
 - Styles for one mail app. A rule that only matches inside the page of a certain mail app is not applied.
@@ -84,19 +84,19 @@ IMAP mode, which is experimental, does the same for `text` on a message read and
 - **No attachments.** Attachments are not listed, so their names are not covered. Their content is never part of `text`.
 - **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text.
 - **Broken messages.** Mail apps read a malformed message in different ways. When inbAI cannot tell what a person sees, it leaves text out and sets `hiddenTextRemoved`. See the table below. It never returns the source of the message instead.
-- **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set.
+- **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set. It is also set when the first header line is indented, because some mail apps read a subject there.
 - **From and Reply-To.** `from` and `replyTo` are returned as stored: not decoded, and with characters that draw nothing left in. The sender allowlist is matched against `from`, so inbAI does not change it.
 
 | What inbAI cannot read | Result |
 | --- | --- |
-| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles that mail apps read in different ways, or one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
+| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles, or anywhere in a page with a `CDATA` section, that mail apps read in different ways, or one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
 | A multipart whose boundary is missing or unclear, that has a part with two content types, more than eight values for one content field, an indented first header line, or a malformed header line after its content type, or whose parts could be split in more than one way | `text` has nothing from that multipart, and nothing from any HTML part. |
 | One form of the content in a message with several | `text` has nothing from any of the forms. |
 | A message with more than 1000 parts, a header over 1 MiB, or more than eight values for one content field in the header of the message itself | `text` is empty. |
 
 Such characters in the description of an image, a `title`, or the address of a link or an image do not count, unless a style in the message tests one of these attributes.
 
-A plain-text part in an unknown charset is read as UTF-8, and `hiddenTextRemoved` is set. A message that only lacks its closing boundary is read as usual.
+A plain-text part in an unknown charset is read as UTF-8, and `hiddenTextRemoved` is set. A message that only lacks its closing boundary is read as usual. When a multipart boundary has an equals sign outside quotes, some mail apps end the boundary there and show no parts. The text stays, and `hiddenTextRemoved` is set.
 
 ## Attachments
 
