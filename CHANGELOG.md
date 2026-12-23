@@ -15,6 +15,10 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - `inbai init` needs no flags on a host that is already set up. Without `--domain` it uses the stored domain, and a first run still needs `--domain`. On a public host it keeps the public install without `--public`, where it stopped with an error before, and prints one line that says so. `--local` still switches the host back to a local trial. On an install made with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. See [Run init again](docs/guides/cli.md#run-init-again).
 - `install.sh` says when it upgrades: it prints the old and the new version, and that `inbai init` is the next step. The output of a first install is unchanged. See [Upgrade](docs/guides/install.md#upgrade).
 
+### Fixed
+
+- `inbai init` on an install made with `--url` or `--no-docker` no longer switches to Docker mode when those flags are left out. It stops and says what to give.
+
 ## v0.1.0-beta.3 (2026-12-23)
 
 Beta release. Changes since `v0.1.0-beta.2`. No upgrade steps.

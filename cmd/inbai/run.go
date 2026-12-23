@@ -178,12 +178,6 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		writef(stderr, "init needs --domain\n")
 		return 2
 	}
-	// Docker mode always stores a stack directory. A config without one was made in external
-	// mode, and a bare init must not start a Docker stack for it.
-	if useStoredDomain && !useExternal && existing.StackDir == "" {
-		writef(stderr, "%s", externalRerunRefusal)
-		return 2
-	}
 	if apiURL != "" {
 		// The stored API URL decides where Caddy proxies with --public.
 		existing.APIURL = apiURL
@@ -199,6 +193,13 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	if existing.Domain != "" && existing.Domain != *domain {
 		writef(stderr, "config already records domain %s\n", existing.Domain)
 		return 1
+	}
+	// Docker mode always stores a stack directory. A config with a domain and without one
+	// was made in external mode, and Docker mode must not start a stack for it, with or
+	// without --domain.
+	if !useExternal && existing.Domain != "" && existing.StackDir == "" {
+		writef(stderr, "%s", externalRerunRefusal)
+		return 2
 	}
 	stackPath := initStackDir(*stackDir, existing.File, path)
 	if !useExternal && !*public && !*local {

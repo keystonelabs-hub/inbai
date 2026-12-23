@@ -15,9 +15,9 @@ import (
 // keepPublicNotice is what init prints when it keeps a public install public without --public.
 const keepPublicNotice = "init: this host is a public install and stays public; give --local to switch it back to a local trial\n"
 
-// externalRerunRefusal is init's answer to a run without --domain, --url and --no-docker
+// externalRerunRefusal is init's answer to a Docker-mode run, with or without --domain,
 // when the config was made in external mode.
-const externalRerunRefusal = "init: this config was made without Docker. To run init again, set " + recoveryPasswordEnv + " and give --url or --no-docker.\nNothing was written or changed.\n"
+const externalRerunRefusal = "init: this config was made without Docker, so init does not start a Docker stack for it. To run init again, set " + recoveryPasswordEnv + " and give --url or --no-docker. For a new Docker install, use another --config.\nNothing was written or changed.\n"
 
 // What stopCaddy found and did. initDockerStack reports it in dockerInitResult.
 const (

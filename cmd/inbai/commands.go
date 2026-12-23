@@ -56,7 +56,7 @@ var commands = []cli.Command{
 			"(a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. " +
 			"--local on a host that is not public changes nothing.\n\n" +
 			"With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. " +
-			"A rerun needs the same: without them and without --domain, init stops before it changes anything. " +
+			"A rerun needs the same: without them, init stops before it changes anything. " +
 			"Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.",
 		Env: []cli.EnvVar{
 			{Name: "INBAI_RECOVERY_PASSWORD", Text: "Stalwart recovery password; selects external mode"},
