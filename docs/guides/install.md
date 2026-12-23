@@ -320,7 +320,7 @@ Both limits are settings in Stalwart, its inbound throttles, and you change them
 
 Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.
 
-1. Back up first. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
+1. Back up first with `inbai backup --full`. `v0.1.0-beta.3` and older do not have it. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
 2. Install the newer programs the same way you installed the old ones. The install script replaces both in place.
 3. Run `inbai init`, as the user that ran it the first time. It needs no flags: it uses the stored domain, and a public host stays public. If you set up inbAI with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. `init` keeps your domain, accounts, passwords, operator token, and retention period, and it adds any Stalwart permission or setting that the new version needs. A flag you leave out keeps its stored value, such as the mail host name, the API host name, or a port. A flag you give changes it, and `init` prints one line that says what changes.
 4. Restart `inbaid`, unless `init` did it. On a public host, `init` restarts a running `inbaid` service and prints `+ sudo systemctl restart inbaid`. As root, the line has no `sudo`. On any other install, restart it yourself: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.

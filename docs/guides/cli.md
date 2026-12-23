@@ -650,12 +650,21 @@ The order is in [MCP](../agents/mcp.md#connect-over-stdio).
 
 `inbai backup --file path` writes the inbAI database. `inbai restore --file path` replaces that database with the file.
 
-- Both use `INBAI_DATABASE_URL` when it is set, and else `databaseUrl` in the config file, which Docker-mode `inbai init` writes.
+- With `--file`, both use `INBAI_DATABASE_URL` when it is set, and else `databaseUrl` in the config file, which Docker-mode `inbai init` writes.
 - `--config` chooses the file.
 - The address is never printed.
 - `--json` prints the file path and the event and suppression counts.
 
-The file has no message bodies. The procedure for the Stalwart copy is in [backup](backup.md).
+The file has no message bodies.
+
+`inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder.
+
+- `--dir` chooses the folder of a full backup.
+- `--with-mail` also restores the Stalwart database and `config.json`. Mail that came after the backup is lost.
+- `--yes` skips the question a full restore asks.
+- `--json` works with `backup --full` and prints the folder and the version. It does not work with `restore --full`.
+
+The steps are in [backup](backup.md).
 
 ## Next steps
 
