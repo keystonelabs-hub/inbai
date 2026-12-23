@@ -490,7 +490,7 @@ Anything Stalwart served on port 443, such as an MTA-STS policy, is no longer re
 
 ### Upgrade Stalwart
 
-The stack pins the image `stalwartlabs/stalwart:v1.3.1`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: `inbai upgrade`, or the `inbai init` of a newer version, writes the new pin to the stack, pulls the image, and recreates the Stalwart container.
+The stack pins the image `stalwartlabs/stalwart:v1.3.2`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: `inbai upgrade`, or the `inbai init` of a newer version, writes the new pin to the stack, pulls the image, and recreates the Stalwart container.
 
 Do not edit `<config-dir>/stack/compose.yaml` to change the tag. Every `inbai init` rewrites that file from the copy inside the `inbai` program.
 
