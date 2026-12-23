@@ -243,9 +243,10 @@ type group struct {
 // which the same rules apply are one, unless a length depends on the window. ok is false
 // when there are too many. steps pays for the work.
 //
-// A length never goes both up and down as the window grows: see length.turns. So text
-// that is seen in the least and in the greatest window of a group is seen in all of it.
-// When one length depends on both sides of the window, all four corners are needed.
+// One length never goes both up and down as the window grows: see length.turns. So text
+// that one length hides is hidden in the least or in the greatest window of a group. When
+// that length depends on both sides of the window, all four corners are needed. Text that
+// two lengths hide together only at some window in between is missed.
 func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 	used := make([]bool, len(sh.conds))
 	for _, r := range sh.inUse {
