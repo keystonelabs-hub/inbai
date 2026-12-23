@@ -271,7 +271,7 @@ func subjectOf(header []byte) (subject string, removed bool) {
 	return strings.TrimSpace(lineBreaks.Replace(subject)), removed || other
 }
 
-var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1\?`)
+var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)
 
 var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ")
 

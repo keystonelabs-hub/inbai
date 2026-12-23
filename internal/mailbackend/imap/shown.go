@@ -327,8 +327,10 @@ func lookup(label string) (func(io.Reader) io.Reader, string, error) {
 	return func(r io.Reader) io.Reader { return enc.NewDecoder().Reader(r) }, name, nil
 }
 
-// charsetReader decodes an encoded word in a header field.
+// charsetReader decodes an encoded word in a header field. A language may follow
+// the charset (RFC 2231 section 5).
 func charsetReader(label string, input io.Reader) (io.Reader, error) {
+	label, _, _ = strings.Cut(label, "*")
 	decoder, _, err := lookup(label)
 	if err != nil {
 		return nil, err

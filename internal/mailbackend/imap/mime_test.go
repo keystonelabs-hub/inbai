@@ -539,6 +539,8 @@ func TestSubjects(t *testing.T) {
 		{name: "encoded words over two lines", header: "Subject: =?UTF-8?Q?bl=C3=A5?=\r\n =?UTF-8?Q?b=C3=A6r?=\r\n\r\n", want: "blåbær"},
 		{name: "windows-1252", header: "Subject: =?windows-1252?Q?it=92s?=\r\n\r\n", want: "it’s"},
 		{name: "windows-1252 named latin 1", header: "Subject: =?ISO-8859-1?Q?it=92s_bl=E5?=\r\n\r\n", want: "it’s blå"},
+		{name: "charset with a language", header: "Subject: =?utf-8*da?Q?bl=C3=A5?=\r\n\r\n", want: "blå"},
+		{name: "windows-1252 named latin 1, with a language", header: "Subject: =?iso-8859-1*en?Q?it=92s?=\r\n\r\n", want: "it’s"},
 		{name: "iso-2022-jp", header: "Subject: =?iso-2022-jp?B?GyRCRnxLXBsoQg==?=\r\n\r\n", want: "日本"},
 		{name: "unknown charset", header: "Subject: =?utf-7?Q?a?=\r\n b\r\n\r\n", want: "=?utf-7?Q?a?= b"},
 		{name: "raw UTF-8", header: "Subject: blåbær\r\n\r\n", want: "blåbær"},
