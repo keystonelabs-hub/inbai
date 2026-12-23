@@ -35,8 +35,12 @@ func snapshotCmd(args []string, stdout, stderr io.Writer, getenv func(string) st
 	fileFlag := fs.String("file", "", "snapshot file")
 	configPath := fs.String("config", "", "config file")
 	asJSON := fs.Bool("json", false, "print JSON")
+	runFull := fullFlags(fs, name)
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if code, done := runFull(*configPath, *asJSON, stdout, stderr, getenv); done {
+		return code
 	}
 	if *fileFlag == "" {
 		if name == "restore" {
@@ -46,7 +50,12 @@ func snapshotCmd(args []string, stdout, stderr io.Writer, getenv func(string) st
 		}
 		return 2
 	}
-	dsn, code := snapshotDatabaseURL(*configPath, stderr, getenv)
+	return snapshotFile(name, *fileFlag, *configPath, *asJSON, stdout, stderr, getenv)
+}
+
+// snapshotFile writes the inbAI database to file, or replaces the database from it.
+func snapshotFile(name, file, configPath string, asJSON bool, stdout, stderr io.Writer, getenv func(string) string) int {
+	dsn, code := snapshotDatabaseURL(configPath, stderr, getenv)
 	if code != 0 {
 		return code
 	}
@@ -70,13 +79,13 @@ func snapshotCmd(args []string, stdout, stderr io.Writer, getenv func(string) st
 			writef(stderr, "backup: %s\n", err)
 			return 1
 		}
-		if err := os.WriteFile(*fileFlag, raw, 0o600); err != nil {
+		if err := os.WriteFile(file, raw, 0o600); err != nil {
 			writef(stderr, "backup: %s\n", err)
 			return 1
 		}
-		reportSnapshot(stdout, *asJSON, "backup", *fileFlag, len(snap.Events), len(snap.Suppressions))
+		reportSnapshot(stdout, asJSON, "backup", file, len(snap.Events), len(snap.Suppressions))
 	case "restore":
-		raw, err := os.ReadFile(*fileFlag)
+		raw, err := os.ReadFile(file)
 		if err != nil {
 			writef(stderr, "restore: %s\n", err)
 			return 1
@@ -90,7 +99,7 @@ func snapshotCmd(args []string, stdout, stderr io.Writer, getenv func(string) st
 			writef(stderr, "restore: %s\n", databaseError(err, dsn))
 			return 1
 		}
-		reportSnapshot(stdout, *asJSON, "restore", *fileFlag, len(snap.Events), len(snap.Suppressions))
+		reportSnapshot(stdout, asJSON, "restore", file, len(snap.Events), len(snap.Suppressions))
 	default:
 		writef(stderr, "unknown command %q\n", name)
 		return 2

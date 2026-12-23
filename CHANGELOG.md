@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Added
+
+- `inbai backup --full` backs up a Docker-mode install with one command: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again, also when a step fails. `<folder>/bin/inbai restore --full <folder>` rolls back to that folder. Mail stays as it is, unless you add `--with-mail`. See [Backup](docs/guides/backup.md#back-up-an-install-made-by-inbai-init).
+
 ## v0.1.0-beta.3 (2026-12-23)
 
 Beta release. Changes since `v0.1.0-beta.2`. No upgrade steps.

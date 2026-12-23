@@ -181,6 +181,15 @@ func alreadyPublicInstall(existing config.File, stackDir string) bool {
 	if existing.StackDir != "" && initWrotePublicURL(existing.PublicURL, stackDir) {
 		return true
 	}
+	return stackEnvPublic(stackDir)
+}
+
+// stackEnvPublic reports whether the stack's .env publishes the stack: the public
+// profile, or an SMTP or HTTPS port on every interface.
+func stackEnvPublic(stackDir string) bool {
+	if stackDir == "" {
+		return false
+	}
 	env := filepath.Join(stackDir, ".env")
 	if readEnvValue(env, "COMPOSE_PROFILES") == "public" {
 		return true

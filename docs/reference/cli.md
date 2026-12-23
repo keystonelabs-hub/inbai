@@ -1564,17 +1564,24 @@ Write the inbAI database to a file.
 
 ```text
 inbai backup --file path [--config path] [--json]
+inbai backup --full [--dir dir] [--config path] [--json]
 ```
 
 The file has no message bodies. Back up the Stalwart database and volume as well. The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. The address is never printed.
+
+--full backs up an install that inbai init made in Docker mode, for example before an upgrade. It stops inbaid and Stalwart, copies both databases, config.json, the stack folder and the programs to a new folder, and starts them again. Mail waits in the meantime. A folder without backup.json is incomplete. --full uses databaseUrl in the config file and ignores INBAI_DATABASE_URL.
 
 Flags:
 
 ```text
   -config string
     	config file
+  -dir string
+    	with --full, the folder to write (default ~/inbai-backup-<time>-<version>)
   -file string
     	snapshot file
+  -full
+    	back up everything an upgrade can change: databases, config, stack and programs
   -json
     	print JSON
 ```
@@ -1583,13 +1590,14 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `INBAI_DATABASE_URL` | inbAI PostgreSQL URL; wins over databaseUrl in the config file |  |
+| `INBAI_DATABASE_URL` | inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file |  |
 
 Examples:
 
 ```sh
 inbai backup --file inbai.json
 INBAI_DATABASE_URL=postgres://... inbai backup --file inbai.json
+inbai backup --full
 ```
 
 ### inbai restore
@@ -1598,9 +1606,12 @@ Replace the inbAI database from a file.
 
 ```text
 inbai restore --file path [--config path] [--json]
+inbai restore --full dir [--with-mail] [--yes] [--config path]
 ```
 
-restore replaces the inbAI tables without asking. Stop inbaid first. The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. The address is never printed.
+restore --file replaces the inbAI tables without asking. Stop inbaid first. The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. The address is never printed.
+
+--full rolls back to a folder that inbai backup --full wrote. Run the inbai in that folder, so the old version does the work. It stops inbaid, puts the programs back, runs inbai init with the stored settings, replaces the inbAI database and starts inbaid. It asks first. What inbAI stored after the backup is lost. Mail stays, unless you pass --with-mail. Without --config it uses the config path that backup.json names.
 
 Flags:
 
@@ -1609,21 +1620,28 @@ Flags:
     	config file
   -file string
     	snapshot file
+  -full dir
+    	roll this host back to the full backup in this dir
   -json
     	print JSON
+  -with-mail
+    	with --full, also replace the Stalwart database and config.json; mail since the backup is lost
+  -yes
+    	with --full, do not ask for confirmation
 ```
 
 Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `INBAI_DATABASE_URL` | inbAI PostgreSQL URL; wins over databaseUrl in the config file |  |
+| `INBAI_DATABASE_URL` | inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file |  |
 
 Examples:
 
 ```sh
 inbai restore --file inbai.json
 INBAI_DATABASE_URL=postgres://... inbai restore --file inbai.json
+<folder>/bin/inbai restore --full <folder>
 ```
 
 ### inbai audit

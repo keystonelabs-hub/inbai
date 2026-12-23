@@ -1,0 +1,561 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build unix
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/keystonelabs-hub/inbai/internal/config"
+	"github.com/keystonelabs-hub/inbai/internal/version"
+)
+
+const (
+	fullPGWord = "made-up-pg-word"
+	fullDSN    = "postgres://stalwart:" + fullPGWord + "@db-host.internal:5433/inbai?sslmode=disable"
+	fullUID    = 1000
+)
+
+// fullHost is a host with a Docker-mode install in temporary folders. Every command the code
+// runs is recorded in calls, in order, and none runs for real.
+type fullHost struct {
+	t        *testing.T
+	home     string
+	config   string
+	stack    string
+	programs string
+	api      *httptest.Server
+
+	calls []string
+	fail  map[string]error // a substring of a call -> its error
+	// onCall runs before the result of a call is decided.
+	onCall func(call string)
+
+	active      bool // systemd runs inbaid
+	installed   bool // the unit file is there
+	byHand      bool // inbaid serve runs in a terminal
+	noSudo      bool
+	crashing    bool // inbaid does not answer after a start
+	volumeFiles string
+	dump        string
+	loaded      string // what psql read
+	initArgs    []string
+}
+
+func newFullHost(t *testing.T) *fullHost {
+	t.Helper()
+	// The real path, because the code resolves links in the path of the programs.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &fullHost{
+		t: t, home: filepath.Join(root, "home"), programs: filepath.Join(root, "programs"),
+		active: true, installed: true, dump: "CREATE TABLE mail ();\n", fail: map[string]error{},
+	}
+	h.config = filepath.Join(h.home, ".config", "inbai", "config.json")
+	h.stack = filepath.Join(h.home, ".config", "inbai", "stack")
+	h.api = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !h.byHand && (!h.active || h.crashing) {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	t.Cleanup(h.api.Close)
+	h.writeConfig(h.config, "live")
+	h.write(filepath.Join(h.stack, "compose.yaml"), "services: {}\n", 0o644)
+	h.write(filepath.Join(h.stack, ".env"), "COMPOSE_PROJECT_NAME=mailbox\nPG_PASSWORD="+fullPGWord+"\nSMTP_BIND=127.0.0.1:2525\n", 0o644)
+	h.write(filepath.Join(h.stack, "initdb", "01-inbai.sql"), "CREATE DATABASE inbai;\n", 0o644)
+	h.write(filepath.Join(h.programs, "inbai"), "inbai program", 0o755)
+	h.write(filepath.Join(h.programs, "inbaid"), "inbaid program", 0o755)
+
+	sh := fakeServiceHostValue("linux", nil)
+	sh.euid = func() int { return fullUID }
+	sh.executable = func() (string, error) { return filepath.Join(h.programs, "inbai"), nil }
+	sh.isFile = func(p string) bool {
+		if p == serviceUnitPath {
+			return h.installed
+		}
+		info, err := os.Stat(p)
+		return err == nil && info.Mode().IsRegular()
+	}
+	sh.lookPath = func(name string) (string, error) {
+		if name == "sudo" && !h.noSudo {
+			return "/usr/bin/sudo", nil
+		}
+		return "", errors.New("not found")
+	}
+	sh.run = h.runHost
+	useServiceHost(t, sh)
+
+	origCompose, origDocker, origSnapshot, origNow, origHome := runCompose, runDocker, fullSnapshot, fullNow, userHomeDir
+	origOwner, origInit, origTerminal, origWritable, origInput := fileOwner, restoreInit, confirmTerminal, dirWritable, confirmInput
+	t.Cleanup(func() {
+		runCompose, runDocker, fullSnapshot, fullNow, userHomeDir = origCompose, origDocker, origSnapshot, origNow, origHome
+		fileOwner, restoreInit, confirmTerminal, dirWritable, confirmInput = origOwner, origInit, origTerminal, origWritable, origInput
+	})
+	runCompose = func(ctx context.Context, dir string, _ []string, _ io.Writer, args ...string) ([]byte, error) {
+		h.inStack(dir)
+		return []byte("compose says PG_PASSWORD=" + fullPGWord), h.record(ctx, "docker compose "+strings.Join(args, " "))
+	}
+	runDocker = h.runDocker
+	fullSnapshot = func(name, file, configPath string, _ bool, stdout, stderr io.Writer, getenv func(string) string) int {
+		if configPath != h.config || getenv("INBAI_DATABASE_URL") != "" {
+			t.Errorf("%s for config %s with INBAI_DATABASE_URL %q", name, configPath, getenv("INBAI_DATABASE_URL"))
+		}
+		if err := h.record(context.Background(), name+" --file "+filepath.Base(file)); err != nil {
+			writef(stderr, "%s: %s\n", name, err)
+			return 1
+		}
+		if name == "backup" {
+			h.write(file, "{}", 0o600)
+		}
+		writef(stdout, "printed by --file\n")
+		return 0
+	}
+	fullNow = func() time.Time { return time.Date(2026, 12, 23, 14, 5, 0, 0, time.UTC) }
+	userHomeDir = func() (string, error) { return h.home, nil }
+	fileOwner = func(os.FileInfo) (int, bool) { return fullUID, true }
+	restoreInit = func(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+		h.initArgs = args
+		if getenv(recoveryPasswordEnv) != "" {
+			t.Error("init got the recovery password, which switches it to external mode")
+		}
+		writef(stdout, "connect code MADE-UP-CODE\n")
+		if err := h.record(context.Background(), "init"); err != nil {
+			writef(stderr, "init: %s\n", err)
+			return 1
+		}
+		return 0
+	}
+	confirmTerminal = func() bool { return false }
+	return h
+}
+
+func (h *fullHost) write(path, text string, mode os.FileMode) {
+	h.t.Helper()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(text), mode), os.Chmod(path, mode)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// writeConfig writes a Docker-mode config. hostname tells two of them apart.
+func (h *fullHost) writeConfig(path, hostname string) {
+	h.t.Helper()
+	writeStored(h.t, path, storedConfig{OperatorPassword: "made-up-operator-word", File: config.File{
+		Domain: "agents.example.com", Hostname: hostname, APIURL: h.api.URL, StackDir: h.stack,
+		DatabaseURL: fullDSN, APIKey: "made-up-api-key", OperatorToken: "made-up-operator-token",
+	}})
+}
+
+// setPublicURL adds a publicUrl to the config file at path, and writes the Caddyfile that
+// init --public writes for it.
+func (h *fullHost) setPublicURL(path string) {
+	h.t.Helper()
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(readFile(h.t, path)), &cfg); err != nil {
+		h.t.Fatal(err)
+	}
+	cfg["publicUrl"] = "https://api.agents.example.com"
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.write(path, string(raw), 0o600)
+	h.write(filepath.Join(h.stack, "Caddyfile"), "api.agents.example.com {\n\treverse_proxy inbaid:8080\n}\n", 0o644)
+}
+
+func (h *fullHost) inStack(dir string) {
+	if dir != h.stack {
+		h.t.Errorf("docker ran in %s, not in the stack folder", dir)
+	}
+}
+
+func (h *fullHost) record(ctx context.Context, call string) error {
+	h.calls = append(h.calls, call)
+	if h.onCall != nil {
+		h.onCall(call)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for part, err := range h.fail {
+		if strings.Contains(call, part) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *fullHost) runHost(ctx context.Context, _ io.Writer, name string, args ...string) error {
+	call := strings.Join(append([]string{name}, args...), " ")
+	if strings.Contains(call, "is-active") {
+		if !h.active {
+			return errors.New("exit status 3")
+		}
+		return nil
+	}
+	if err := h.record(ctx, call); err != nil {
+		return err
+	}
+	switch {
+	case strings.HasSuffix(call, "systemctl stop inbaid"):
+		h.active = false
+	case strings.HasSuffix(call, "systemctl start inbaid"):
+		h.active = true
+	case strings.Contains(call, "install -m 0755 "):
+		h.write(args[len(args)-1], readFile(h.t, args[len(args)-2]), 0o755)
+	}
+	return nil
+}
+
+func (h *fullHost) runDocker(ctx context.Context, dir string, stdin io.Reader, stdout io.Writer, args ...string) error {
+	h.inStack(dir)
+	call := "docker " + strings.Join(args, " ")
+	if err := h.record(ctx, call); err != nil {
+		return err
+	}
+	switch {
+	case strings.Contains(call, "images -q"):
+		_, _ = io.WriteString(stdout, "0123abcd\n")
+	case strings.Contains(call, "pg_dump"):
+		_, _ = io.WriteString(stdout, h.dump)
+	case strings.Contains(call, "--entrypoint ls"):
+		_, _ = io.WriteString(stdout, h.volumeFiles)
+	case strings.Contains(call, "--entrypoint tar"):
+		_, _ = io.WriteString(stdout, "tar bytes")
+	case strings.Contains(call, "psql"):
+		raw, err := io.ReadAll(stdin)
+		h.loaded = string(raw)
+		return err
+	}
+	return nil
+}
+
+// run runs one command line and checks that it printed no secret.
+func (h *fullHost) run(args ...string) (int, string, string) {
+	h.t.Helper()
+	var stdout, stderr bytes.Buffer
+	env := map[string]string{"INBAI_DATABASE_URL": "postgres://elsewhere", recoveryPasswordEnv: "made-up-recovery-word"}
+	code := run(args, &stdout, &stderr, func(key string) string { return env[key] })
+	printed := stdout.String() + stderr.String()
+	for _, secret := range []string{fullPGWord, "db-host.internal", "elsewhere", "made-up-recovery-word", "MADE-UP-CODE", "made-up-api-key", "made-up-operator"} {
+		if strings.Contains(printed, secret) {
+			h.t.Errorf("printed %q:\n%s", secret, printed)
+		}
+	}
+	if _, err := os.Stat(h.config); err == nil {
+		assertNoSecrets(h.t, h.config, printed)
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+func (h *fullHost) backup(args ...string) (int, string, string) {
+	h.t.Helper()
+	return h.run(append([]string{"backup", "--full", "--config", h.config}, args...)...)
+}
+
+func (h *fullHost) wantCalls(want ...string) {
+	h.t.Helper()
+	if !slices.Equal(h.calls, want) {
+		h.t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(h.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// untouched fails when a refused command stopped, started or wrote something.
+func (h *fullHost) untouched() {
+	h.t.Helper()
+	for _, call := range h.calls {
+		if !strings.Contains(call, "images -q") && !strings.Contains(call, " ps -q") {
+			h.t.Errorf("ran %q", call)
+		}
+	}
+}
+
+const (
+	callImage        = "docker compose -f compose.yaml images -q postgres"
+	callStopInbaid   = "sudo systemctl stop inbaid"
+	callStartInbaid  = "sudo systemctl start inbaid"
+	callStopStalwart = "docker compose -f compose.yaml stop stalwart"
+	callStart        = "docker compose -f compose.yaml start stalwart"
+	callDump         = "docker compose -f compose.yaml exec -T postgres pg_dump -U stalwart -d stalwart"
+	callVolume       = "docker run --rm --pull never --network none -v mailbox_stalwart:/data:ro --entrypoint "
+)
+
+func TestFullBackupCopiesEverythingInOrder(t *testing.T) {
+	h := newFullHost(t)
+	setUmask(t, 0o077)
+	code, stdout, stderr := h.backup()
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.wantCalls(callImage, callStopInbaid, callStopStalwart, "backup --file inbai.json", callDump, callVolume+"ls 0123abcd -A /data", callStart, callStartInbaid)
+
+	dir := filepath.Join(h.home, "inbai-backup-20261223-1405-"+version.Version)
+	for name, mode := range map[string]os.FileMode{
+		".": 0o700, "inbai.json": 0o600, "stalwart.sql": 0o600, "config.json": 0o600, "backup.json": 0o600,
+		"stack/.env": 0o600, "stack/compose.yaml": 0o644, "stack/initdb": 0o755, "bin/inbai": 0o755, "bin/inbaid": 0o755,
+	} {
+		if got := modeOf(t, filepath.Join(dir, name)); got != mode {
+			t.Errorf("%s has mode %o, want %o", name, got, mode)
+		}
+	}
+	for name, want := range map[string]string{
+		"version.txt": "inbai " + version.Version + "\n", "stalwart.sql": h.dump, "bin/inbai": "inbai program", "bin/inbaid": "inbaid program",
+		"config.json": readFile(t, h.config), "stack/initdb/01-inbai.sql": "CREATE DATABASE inbai;\n",
+	} {
+		if got := readFile(t, filepath.Join(dir, name)); got != want {
+			t.Errorf("%s holds %q, want %q", name, got, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, volumeArchiveName)); !os.IsNotExist(err) {
+		t.Errorf("an empty volume was archived: %v", err)
+	}
+	var m backupManifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dir, manifestName))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if want := (backupManifest{Version: version.Version, CreatedAt: fullNow(), ProgramDir: h.programs, ConfigPath: h.config, ServiceActive: true}); m != want {
+		t.Errorf("manifest %+v, want %+v", m, want)
+	}
+	assertNoSecrets(t, h.config, readFile(t, filepath.Join(dir, manifestName)))
+	assertInOrder(t, stdout, "Backed up inbAI "+version.Version+" to "+dir, "Mail was paused", "Copy the folder off the server", dir+"/bin/inbai restore --full "+dir)
+}
+
+// A package manager puts links to the programs on PATH. The backup records the folder of the
+// real files, so a restore never replaces a link.
+func TestFullBackupFollowsLinksToThePrograms(t *testing.T) {
+	h := newFullHost(t)
+	links := filepath.Join(filepath.Dir(h.programs), "links")
+	if err := os.Mkdir(links, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"inbai", "inbaid"} {
+		if err := os.Symlink(filepath.Join(h.programs, name), filepath.Join(links, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sh := serviceEnv
+	sh.executable = func() (string, error) { return filepath.Join(links, "inbai"), nil }
+	useServiceHost(t, sh)
+	dir := filepath.Join(t.TempDir(), "copy")
+	if code, _, stderr := h.backup("--dir", dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var m backupManifest
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(dir, manifestName))), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ProgramDir != h.programs {
+		t.Errorf("program folder %s, want %s", m.ProgramDir, h.programs)
+	}
+	if got := readFile(t, filepath.Join(dir, "bin", "inbaid")); got != "inbaid program" || modeOf(t, filepath.Join(dir, "bin", "inbaid")) != 0o755 {
+		t.Errorf("bin/inbaid holds %q", got)
+	}
+}
+
+func TestFullBackupJSON(t *testing.T) {
+	h := newFullHost(t)
+	dir := filepath.Join(t.TempDir(), "copy")
+	code, stdout, stderr := h.backup("--dir", dir, "--json")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got := decodePayload(t, bytes.NewBufferString(stdout))
+	if got["dir"] != dir || got["version"] != version.Version || got["serviceRestarted"] != true {
+		t.Fatalf("json %v", got)
+	}
+}
+
+func TestFullBackupArchivesAVolumeWithFiles(t *testing.T) {
+	h := newFullHost(t)
+	h.volumeFiles = "blobs\n"
+	dir := filepath.Join(t.TempDir(), "copy")
+	code, stdout, stderr := h.backup("--dir", dir)
+	if code != 0 || !slices.Contains(h.calls, callVolume+"tar 0123abcd -czf - -C /data .") {
+		t.Fatalf("exit %d: %s\n%v", code, stderr, h.calls)
+	}
+	archive := filepath.Join(dir, volumeArchiveName)
+	if readFile(t, archive) != "tar bytes" || modeOf(t, archive) != 0o600 {
+		t.Error("the archive has the wrong content or mode")
+	}
+	if !strings.Contains(stdout, "inbai restore does not put them back") {
+		t.Errorf("stdout: %s", stdout)
+	}
+}
+
+func TestFullBackupStartsTheServicesAgainAfterAFailure(t *testing.T) {
+	for part, step := range map[string]string{
+		"stop stalwart":   "could not stop Stalwart",
+		"backup --file":   "could not copy the inbAI database",
+		"pg_dump":         "could not copy the Stalwart database",
+		"--entrypoint ls": "could not check the Stalwart volume",
+	} {
+		t.Run(step, func(t *testing.T) {
+			h := newFullHost(t)
+			h.fail[part] = errors.New("made-up failure for " + fullDSN)
+			if part == "backup --file" {
+				h.fail[part] = errors.New("made-up failure") // the --file code redacts its own errors
+			}
+			dir := filepath.Join(t.TempDir(), "copy")
+			code, stdout, stderr := h.backup("--dir", dir)
+			if code != 1 || stdout != "" {
+				t.Fatalf("exit %d stdout %q", code, stdout)
+			}
+			if got := h.calls[len(h.calls)-2:]; !slices.Equal(got, []string{callStart, callStartInbaid}) {
+				t.Errorf("last commands %v", got)
+			}
+			assertInOrder(t, stderr, step, "made-up failure", dir+" is incomplete", "Stalwart and inbaid are started again.")
+			if _, err := os.Stat(filepath.Join(dir, manifestName)); !os.IsNotExist(err) {
+				t.Errorf("an incomplete folder has backup.json: %v", err)
+			}
+		})
+	}
+}
+
+func TestFullBackupRefusesAnEmptyDump(t *testing.T) {
+	h := newFullHost(t)
+	h.dump = ""
+	code, _, stderr := h.backup()
+	if code != 1 || !strings.Contains(stderr, "could not copy the Stalwart database: stalwart.sql is empty") || !h.active {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
+func TestFullBackupInterrupted(t *testing.T) {
+	h := newFullHost(t)
+	h.onCall = func(call string) {
+		if strings.Contains(call, "pg_dump") {
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			time.Sleep(100 * time.Millisecond) // until the handler has cancelled the context
+		}
+	}
+	code, _, stderr := h.backup()
+	if code != 143 || !strings.Contains(stderr, "could not copy the Stalwart database: interrupted by SIGTERM") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if got := h.calls[len(h.calls)-2:]; !slices.Equal(got, []string{callStart, callStartInbaid}) {
+		t.Errorf("last commands %v", got)
+	}
+}
+
+func TestFullBackupSaysHowToStartByHand(t *testing.T) {
+	h := newFullHost(t)
+	h.fail["start stalwart"] = errors.New("exit status 1")
+	h.fail["start inbaid"] = errors.New("exit status 1")
+	code, _, stderr := h.backup()
+	if code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is stopped", "In "+h.stack+", run: docker compose start stalwart", "inbaid is stopped", "Start it by hand: "+callStartInbaid)
+}
+
+// A sudo that fails leaves inbaid running, so there is nothing to start.
+func TestFullBackupStopFails(t *testing.T) {
+	h := newFullHost(t)
+	h.fail["stop inbaid"] = errors.New("exit status 1")
+	code, _, stderr := h.backup()
+	if code != 1 || !strings.Contains(stderr, "could not stop inbaid") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.wantCalls(callImage, callStopInbaid)
+}
+
+func TestFullBackupWithoutAService(t *testing.T) {
+	h := newFullHost(t)
+	h.active, h.installed, h.noSudo = false, false, true
+	code, stdout, stderr := h.backup()
+	if code != 0 || !strings.Contains(stdout, "inbaid was not running") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	for _, call := range h.calls {
+		if strings.Contains(call, "systemctl") {
+			t.Errorf("ran %q", call)
+		}
+	}
+}
+
+func TestFullBackupRefusals(t *testing.T) {
+	full := t.TempDir()
+	if err := os.WriteFile(filepath.Join(full, "mine"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*fullHost)
+		args  []string
+		code  int
+		want  string
+	}{
+		{"external mode", func(h *fullHost) {
+			writeStored(h.t, h.config, storedConfig{File: config.File{Domain: "agents.example.com", DatabaseURL: fullDSN}})
+		}, nil, 1, "docs/guides/backup.md"},
+		{"no config", func(h *fullHost) { _ = os.Remove(h.config) }, nil, 1, "read config"},
+		{"broken config", func(h *fullHost) { h.write(h.config, `{"databaseUrl":"`+fullDSN+`",}`, 0o600) }, nil, 1, "cannot be read"},
+		{"with --file", nil, []string{"--file", "x.json"}, 2, "use --full or --file, not both"},
+		{"folder with files", nil, []string{"--dir", full}, 1, "already exists and is not empty"},
+		{"inbaid by hand", func(h *fullHost) { h.active, h.installed, h.byHand = false, false, true }, nil, 1, "Stop inbaid serve"},
+		{"no sudo", func(h *fullHost) { h.noSudo = true }, nil, 1, "sudo is not installed"},
+		{"no inbaid", func(h *fullHost) { _ = os.Remove(filepath.Join(h.programs, "inbaid")) }, nil, 1, "there is no inbaid next to"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFullHost(t)
+			if tc.setup != nil {
+				tc.setup(h)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(append([]string{"backup", "--full", "--config", h.config}, tc.args...), &stdout, &stderr, noEnv)
+			if code != tc.code || !strings.Contains(stderr.String(), tc.want) || strings.Contains(stderr.String(), fullPGWord) {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			h.untouched()
+			if left, _ := filepath.Glob(filepath.Join(h.home, "inbai-backup-*")); len(left) != 0 {
+				t.Errorf("wrote %v", left)
+			}
+		})
+	}
+}
+
+func TestFullFlagsNeedFull(t *testing.T) {
+	for _, args := range [][]string{{"backup", "--file", "x", "--dir", "y"}, {"restore", "--file", "x", "--with-mail"}, {"restore", "--yes"}} {
+		code, _, stderr := runCapture(args...)
+		if code != 2 || !strings.Contains(stderr, "needs --full") {
+			t.Errorf("%v: exit %d: %s", args, code, stderr)
+		}
+	}
+}
+
+// A backup folder inside the stack folder does not copy itself.
+func TestFullBackupInsideTheStackFolder(t *testing.T) {
+	h := newFullHost(t)
+	dir := filepath.Join(h.stack, "copies", "one")
+	if code, _, stderr := h.backup("--dir", dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "stack", "copies", "one")); !os.IsNotExist(err) {
+		t.Fatalf("the folder copied itself: %v", err)
+	}
+}
+
+func TestDockerFailureHidesTheRow(t *testing.T) {
+	s := fullStack{dsn: fullDSN}
+	err := s.failure("compose exec", fmt.Errorf("exit status 3: ERROR:  duplicate key\nDETAIL:  Key (id)=(private)\nCONTEXT:  COPY mail"))
+	if got := err.Error(); got != "docker compose exec failed: exit status 3: ERROR:  duplicate key" {
+		t.Fatalf("error %q", got)
+	}
+}

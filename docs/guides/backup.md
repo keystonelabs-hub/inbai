@@ -1,4 +1,4 @@
-Status: partial — the backup, restore and rollback steps for an install made by `inbai init` were run on a local trial install. They were not run on a public host, and the `systemctl` and `inbai service` commands in them were not run.
+Status: partial — the backup, restore and rollback steps for an install made by `inbai init` were run on a local trial install. They were not run on a public host, and the `systemctl` and `inbai service` commands in them were not run. `inbai backup --full` and `inbai restore --full` were run only in tests with stand-ins for Docker, systemd and the databases, not on a real server.
 
 # Backup
 
@@ -8,10 +8,12 @@ A full backup has four parts:
 
 | Part | Where it lives | How to copy it |
 | --- | --- | --- |
-| inbAI database | the `inbai` database in the `postgres` container | `inbai backup` |
+| inbAI database | the `inbai` database in the `postgres` container | `inbai backup --file` |
 | Stalwart database: mail, attachments, accounts | the `stalwart` database in the same container | `pg_dump` |
 | `config.json` | `<config-dir>` | `cp` |
 | Stack folder, with `.env` | `<config-dir>/stack` | `cp -R` |
+
+`inbai backup --full` copies all four, and the installed programs.
 
 `<config-dir>` is the folder that holds `config.json`. [Install](install.md#config-directory) lists it for each operating system.
 
@@ -19,7 +21,58 @@ The `stalwart` Docker volume is not in the table. In this stack Stalwart keeps i
 
 ## Back up an install made by `inbai init`
 
-These steps are for a server set up with `inbai init` in Docker mode, as in [Run inbAI on a public host](public-host.md) or the [Quickstart](quickstart.md). Run them on the server, as the user that ran `inbai init`.
+This is for a server set up with `inbai init` in Docker mode, as in [Run inbAI on a public host](public-host.md) or the [Quickstart](quickstart.md). Run it on the server, as the user that ran `inbai init`:
+
+```sh
+inbai backup --full
+```
+
+The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
+
+The folder is `~/inbai-backup-<time>-<version>`. `--dir` chooses another one, which must be new or empty. It holds:
+
+| File | What it is |
+| --- | --- |
+| `inbai.json` | the inbAI database |
+| `stalwart.sql` | the Stalwart database |
+| `stalwart-volume.tar.gz` | the `stalwart` volume, only when it holds files. `inbai restore` does not put it back |
+| `config.json`, `stack/` | the config file and the stack folder |
+| `bin/inbai`, `bin/inbaid` | the installed programs |
+| `version.txt`, `backup.json` | the version, and what `inbai restore --full` needs to know |
+
+Copy the folder off the server. A copy can lose the file modes, so keep it where only you can read it.
+
+> [!WARNING]
+> Keep the whole folder as safe as the database password. It holds your mail, that password, and the operator token.
+
+When a step fails, the command names the step, starts Stalwart and `inbaid` again, and leaves the folder. That folder is incomplete and has no `backup.json`. Delete it and run the backup again.
+
+`--full` needs `inbaid` in the same folder as `inbai`. `v0.1.0-beta.3` and older do not have `--full`. For those, and for an install without the Docker stack, see [Back up by hand](#back-up-by-hand).
+
+## Roll back an upgrade
+
+To undo an upgrade, run the old `inbai` from the folder you made before the upgrade:
+
+```sh
+<folder>/bin/inbai restore --full <folder>
+```
+
+It shows what it replaces and asks first. `--yes` skips the question. Then it stops `inbaid`, puts the old programs back, runs `inbai init` with the stored settings, restores the inbAI database, and starts `inbaid`. It uses `sudo` only for `systemctl`, and to put the programs in a folder you cannot write to. The server stays public or local, as it is now.
+
+> [!WARNING]
+> A rollback loses what happened after the backup. Agents, keys, grants, and events made after it are gone. With `--with-mail`, inboxes and mail made after it are gone too.
+
+Without `--with-mail`, the Stalwart database stays as it is. Add `--with-mail` when you also [upgraded Stalwart](public-host.md#upgrade-stalwart) and the older version does not work with it, or when you want mail back as it was at the backup. It puts `config.json` and the Stalwart database back too.
+
+The folder and the files in it must belong to you, and no other user may be able to write to them. When a step fails, the command says which step, what is stopped or replaced, and what to run next. It does not undo anything.
+
+Every hosted MCP client must sign in again; see [What a restore keeps](#what-a-restore-keeps).
+
+The folder works only on the server it came from. For another server, see [Restore on a new or wiped server](#restore-on-a-new-or-wiped-server).
+
+## Back up by hand
+
+Use these steps when the installed version has no `inbai backup --full`. They are for the same kind of server. Run them on the server, as the user that ran `inbai init`. For an install with your own Stalwart or PostgreSQL, take the same four copies with the tools of that setup.
 
 ### 1. Set two shell variables
 
@@ -121,7 +174,7 @@ Or start `inbaid serve` again in its terminal. Then copy the backup folder off t
 Restore puts the four parts back. Use a user with the same name and home folder as before, so `<config-dir>` is the same path. A restore to another path was not tested.
 
 > [!WARNING]
-> `inbai restore` replaces the inbAI tables without asking. It does not merge them with rows already there. Stop `inbaid` before you run it.
+> `inbai restore --file` replaces the inbAI tables without asking. It does not merge them with rows already there. Stop `inbaid` before you run it.
 
 ### 1. Install the same version
 
@@ -195,9 +248,9 @@ Expected: the inboxes and messages from before the backup. Inboxes and mail made
 
 On a public host, also run `inbai doctor`. Every hosted MCP client must sign in again; see [What a restore keeps](#what-a-restore-keeps).
 
-## Roll back an upgrade
+## Roll back by hand
 
-To undo an upgrade, install the previous version and restore the backup you took with that version before the upgrade.
+Use these steps for a backup you made by hand. Install the previous version and restore the backup you took with that version before the upgrade.
 
 > [!WARNING]
 > A rollback loses what happened after the backup. Restoring the inbAI database drops agents, keys, grants, and events made after it. Restoring Stalwart's database also drops inboxes and mail made after it.
@@ -277,13 +330,13 @@ The inbAI database holds:
 - the mail domain list
 - the signing key
 
-`inbai backup` writes those tables to one file. The file does not contain message bodies. Rows the hourly prune deleted are not in the file. The file records when each event was logged and the last event id, so a restore keeps both.
+`inbai backup --file` writes those tables to one file. The file does not contain message bodies. Rows the hourly prune deleted are not in the file. The file records when each event was logged and the last event id, so a restore keeps both.
 
 Stalwart holds messages and attachments in its own database. inbAI does not read Stalwart's tables.
 
 If a backup leaked, replace its secrets as in [If everything leaked](leaked-secrets.md#if-everything-leaked).
 
-`inbai backup` and `inbai restore` use `INBAI_DATABASE_URL` when it is set, and else `databaseUrl` in `config.json`. `--config` chooses another file. They never print the address. After Docker-mode `inbai init`, that address points at `127.0.0.1:5433`, so run the commands on the host.
+`inbai backup --file` and `inbai restore --file` use `INBAI_DATABASE_URL` when it is set, and else `databaseUrl` in `config.json`. With `--full` they always use `databaseUrl`. `--config` chooses another file. They never print the address. After Docker-mode `inbai init`, that address points at `127.0.0.1:5433`, so run the commands on the host.
 
 ## What a restore keeps
 

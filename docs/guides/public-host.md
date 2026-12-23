@@ -475,7 +475,7 @@ An install made by an older `inbai` has no restart policy. Run `inbai init` agai
 
 Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.
 
-1. Back up first. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
+1. Back up first with `inbai backup --full`. `v0.1.0-beta.3` and older do not have it. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
 2. Upgrade the programs as in [Install](install.md#upgrade), and run `inbai init --public --domain agents.example.com` again with the same domain.
 
    You do not need to repeat `--hostname`, `--api-host`, or a port flag: a flag you leave out keeps its stored value. A flag you give changes it, and `init` prints one line that says what changes, such as `init: mail host name changes from mx.agents.example.com to mail.agents.example.com`.
