@@ -201,6 +201,23 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 | 401 or 403, as after `docker compose down -v` | Issues a new key, saves it, and removes the service account's earlier keys from Stalwart. |
 | The check fails any other way | Keeps the key and says so. |
 
+## upgrade
+
+`inbai upgrade` moves a Docker-mode install on Linux or macOS to the newest release. Run it as the user that ran `inbai init`. When and how to use it is in [Upgrade](install.md#upgrade).
+
+It:
+
+1. Shows the plan and asks. `--yes` skips the question. `--dry-run` stops after the plan and changes nothing.
+2. Downloads the release from GitHub and checks it against `checksums.txt`. When the download or the check fails, nothing is changed.
+3. Makes the backup of `inbai backup --full`. `--no-backup` skips it.
+4. Replaces `inbai` and `inbaid` in their folder, with `sudo` when you cannot write to it.
+5. Runs the new `inbai init` with the config file and no other flag.
+6. When systemd runs `inbaid`, restarts it if `init` did not, waits until it answers, and runs `inbai doctor`.
+
+`--version` chooses a release. An older one than the installed version is refused. `--config` chooses the config file.
+
+It exits 0 when every step passed. What `doctor` finds does not change that. When a step fails, it exits 1 and prints what is replaced, where the backup is, and the command that rolls back. It does not roll back by itself.
+
 ## service
 
 `inbai service install` makes `inbaid` run as a systemd service that starts at boot. Run it as the user that ran `inbai init`, after `init` has written `config.json`. `inbai init --public` already runs it.

@@ -1,4 +1,4 @@
-Status: current
+Status: partial — `inbai upgrade` was run only in tests with stand-ins for Docker, systemd and the release download, not on a real server. The rest of this page is current.
 
 # Install
 
@@ -82,7 +82,7 @@ Next: inbai init (applies this version's settings)
 On a public host, init also restarts the inbaid service. On any other install, restart inbaid yourself.
 ```
 
-On macOS the last line is `If inbaid serve is running, stop it and start it again.` When the script cannot read the old version, it prints `(unknown version)` in its place. When the old and the new version are the same, it says `reinstalling` and `Reinstalled` instead. The next steps are in [Upgrade](#upgrade).
+On macOS the last line is `If inbaid serve is running, stop it and start it again.` When the script cannot read the old version, it prints `(unknown version)` in its place. When the old and the new version are the same, it says `reinstalling` and `Reinstalled` instead. The next steps are in [Upgrade with the install script](#upgrade-with-the-install-script).
 
 ### Homebrew
 
@@ -318,14 +318,35 @@ Both limits are settings in Stalwart, its inbound throttles, and you change them
 
 ## Upgrade
 
-Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.
+Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip. Then run this on the server, as the user that ran `inbai init`:
 
-1. Back up first with `inbai backup --full`. `v0.1.0-beta.3` and older do not have it. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
-2. Install the newer programs the same way you installed the old ones. The install script replaces both in place.
-3. Run `inbai init`, as the user that ran it the first time. It needs no flags: it uses the stored domain, and a public host stays public. If you set up inbAI with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. `init` keeps your domain, accounts, passwords, operator token, and retention period, and it adds any Stalwart permission or setting that the new version needs. A flag you leave out keeps its stored value, such as the mail host name, the API host name, or a port. A flag you give changes it, and `init` prints one line that says what changes.
-4. Restart `inbaid`, unless `init` did it. On a public host, `init` restarts a running `inbaid` service and prints `+ sudo systemctl restart inbaid`. As root, the line has no `sudo`. On any other install, restart it yourself: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.
+```sh
+inbai upgrade
+```
 
-If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
+It shows a plan and asks first. Then it downloads the newest release and checks it, makes a [full backup](backup.md#back-up-an-install-made-by-inbai-init), replaces `inbai` and `inbaid`, and runs `inbai init`, which keeps every stored setting. Mail pauses for a short while during the backup. When systemd runs `inbaid`, it waits until `inbaid` answers and runs `inbai doctor`. Otherwise it says how to start `inbaid` again.
+
+- `--dry-run` prints the plan and changes nothing.
+- `--version X.Y.Z` installs that release. It does not go back to an older one.
+- `--yes` skips the question.
+- `--no-backup` skips the backup. There is no one-command rollback then.
+
+If a step fails, the command says what state the server is in. If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
+
+### Upgrade with the install script
+
+`inbai upgrade` does not work for these installs. Upgrade them by hand:
+
+- `v0.1.0-beta.3` and older, which do not have the command
+- an install from Homebrew
+- an install made with `--url` or `--no-docker`
+
+You can also use these steps in your own scripts.
+
+1. Back up first. See [Backup](backup.md). `inbai backup --full` needs the Docker stack, and `v0.1.0-beta.3` and older do not have it.
+2. Install the newer programs the same way you installed the old ones. The [install script](#install-script) replaces both in place. With Homebrew, run `brew upgrade inbai`.
+3. Run `inbai init`, as the user that ran it the first time. It needs no flags, and a public host stays public. If you set up inbAI with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. `init` keeps your domain, accounts, passwords, operator token, and retention period, and it adds any Stalwart permission or setting that the new version needs. A flag you leave out keeps its stored value. A flag you give changes it, and `init` prints one line that says what changes.
+4. Restart `inbaid`, unless `init` did it. On a public host, `init` restarts a running `inbaid` service and prints `+ sudo systemctl restart inbaid`. On any other install, restart it yourself: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.
 
 Upgrading Stalwart and the other containers is in [Run inbAI on a public host](public-host.md#upgrade-stalwart).
 

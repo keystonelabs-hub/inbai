@@ -13,6 +13,7 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 | Command | Summary |
 | --- | --- |
 | [`inbai init`](#inbai-init) | Set up Stalwart, PostgreSQL, the domain, and config.json |
+| [`inbai upgrade`](#inbai-upgrade) | Back up, install a newer release, and run init |
 | [`inbai doctor`](#inbai-doctor) | Check DNS, reverse DNS, port 25, TLS, and blocklists |
 | [`inbai domain`](#inbai-domain) | Add mail domains, open them to agents, and route mail out |
 | [`inbai domain add`](#inbai-domain-add) | Add a domain, print its DNS records, and check them |
@@ -152,6 +153,43 @@ inbai init --domain example.com
 inbai init --domain example.com --public
 inbai init --domain example.com --public --api-host mcp.example.com
 INBAI_RECOVERY_PASSWORD=... inbai init --url http://127.0.0.1:8080 --domain example.com
+```
+
+### inbai upgrade
+
+Back up, install a newer release, and run init.
+
+```text
+inbai upgrade [--version X.Y.Z] [--dry-run] [--yes] [--no-backup] [--config path]
+```
+
+upgrade is for an install that inbai init made in Docker mode, on Linux or macOS. It asks before it changes anything. It downloads the newest release, or the one --version names, and checks it against checksums.txt. Then it makes a full backup as inbai backup --full does, and mail pauses for a short while during the copy. It replaces inbai and inbaid in the folder of the running program and runs the new inbai init, which keeps every stored setting. When systemd runs inbaid, it waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.
+
+It uses sudo to write to a folder this user cannot write to, and for systemctl. It does not go back to an older version and does not undo anything: when a step fails, it says what state the host is in and how to roll back. For a Homebrew install, run brew upgrade inbai and then inbai init. For an install made with --url or --no-docker, use the install script.
+
+upgrade exits 0 when every step passed, whatever doctor finds, and 1 when a step failed.
+
+Flags:
+
+```text
+  -config string
+    	config file written by inbai init
+  -dry-run
+    	print the plan and change nothing
+  -no-backup
+    	do not make a full backup first; there is no one-command rollback then
+  -version string
+    	release to install, such as 0.2.0 (default is the newest release)
+  -yes
+    	do not ask for confirmation
+```
+
+Examples:
+
+```sh
+inbai upgrade
+inbai upgrade --dry-run
+inbai upgrade --version 0.2.0 --yes
 ```
 
 ### inbai doctor

@@ -473,12 +473,7 @@ An install made by an older `inbai` has no restart policy. Run `inbai init` agai
 
 ## Upgrade
 
-Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.
-
-1. Back up first with `inbai backup --full`. `v0.1.0-beta.3` and older do not have it. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
-2. Upgrade the programs as in [Install](install.md#upgrade), and run `inbai init`. It needs no flags.
-
-   `init` uses the stored domain and keeps the host public. The mail host name, the API host name, and the ports keep their stored values too. A flag you give changes it, and `init` prints one line that says what changes, such as `init: mail host name changes from mx.agents.example.com to mail.agents.example.com`.
+Run `inbai upgrade` on the server, as in [Install](install.md#upgrade). It backs up, replaces the programs, and runs `inbai init`. The host stays public, and the domain, host names, and ports keep their stored values.
 
 If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
 
@@ -495,11 +490,7 @@ Anything Stalwart served on port 443, such as an MTA-STS policy, is no longer re
 
 ### Upgrade Stalwart
 
-The stack pins the image `stalwartlabs/stalwart:v1.3.1`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: a newer `inbai` may pin a newer tag, and its `inbai init` then pulls that image and recreates the Stalwart container.
-
-1. Stop `inbaid`, and back up both the inbAI database (`inbai backup`) and Stalwart's `stalwart` database and volume. See [Backup](backup.md).
-2. Run `inbai init` again, as in [Upgrade](install.md#upgrade). It writes the pinned tag to `<config-dir>/stack/compose.yaml`, pulls the image, and recreates the Stalwart container.
-3. Start `inbaid`. Check `https://api.agents.example.com/healthz`, `curl http://127.0.0.1:8787/readyz` on the server, and `inbai doctor`.
+The stack pins the image `stalwartlabs/stalwart:v1.3.1`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: `inbai upgrade`, or the `inbai init` of a newer version, writes the new pin to the stack, pulls the image, and recreates the Stalwart container.
 
 Do not edit `<config-dir>/stack/compose.yaml` to change the tag. Every `inbai init` rewrites that file from the copy inside the `inbai` program.
 

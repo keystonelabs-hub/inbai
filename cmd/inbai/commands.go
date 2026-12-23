@@ -17,7 +17,7 @@ var program = &cli.Program{
 	Name:    "inbai",
 	Summary: "Operator CLI for inbAI, self-hosted email for AI agents.",
 	Sections: []cli.Section{
-		{Title: "Setup", Names: []string{"init", "doctor", "domain", "service"}},
+		{Title: "Setup", Names: []string{"init", "upgrade", "doctor", "domain", "service"}},
 		{Title: "Inboxes", Names: []string{"inbox create", "inbox list", "inbox delete", "inbox generate", "inbox allowlist", "inbox quota"}},
 		{Title: "Mail", Names: []string{"message send", "message list", "message get", "message reply", "message delete", "message attachment"}},
 		{Title: "Agents and access", Names: []string{"agent create", "agent list", "agent grant", "agent revoke", "agent suspend", "agent resume", "agent delete", "agent reconnect", "agent key", "agent credential", "connect-code", "connection", "login", "mcp serve"}},
@@ -70,6 +70,22 @@ var commands = []cli.Command{
 			"INBAI_RECOVERY_PASSWORD=... inbai init --url http://127.0.0.1:8080 --domain example.com",
 		},
 		Run: initCmd,
+	},
+	{
+		Name:    "upgrade",
+		Summary: "Back up, install a newer release, and run init",
+		Usage:   []string{upgradeUsage},
+		Description: "upgrade is for an install that inbai init made in Docker mode, on Linux or macOS. It asks before it changes anything. " +
+			"It downloads the newest release, or the one --version names, and checks it against checksums.txt. " +
+			"Then it makes a full backup as inbai backup --full does, and mail pauses for a short while during the copy. " +
+			"It replaces inbai and inbaid in the folder of the running program and runs the new inbai init, which keeps every stored setting. " +
+			"When systemd runs inbaid, it waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.\n\n" +
+			"It uses sudo to write to a folder this user cannot write to, and for systemctl. " +
+			"It does not go back to an older version and does not undo anything: when a step fails, it says what state the host is in and how to roll back. " +
+			"For a Homebrew install, run brew upgrade inbai and then inbai init. For an install made with --url or --no-docker, use the install script.\n\n" +
+			"upgrade exits 0 when every step passed, whatever doctor finds, and 1 when a step failed.",
+		Examples: []string{"inbai upgrade", "inbai upgrade --dry-run", "inbai upgrade --version 0.2.0 --yes"},
+		Run:      upgradeCmd,
 	},
 	{
 		Name:    "doctor",

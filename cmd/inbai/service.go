@@ -413,12 +413,17 @@ func installService(ctx context.Context, opts serviceOptions, out io.Writer) (se
 
 // waitHealthy polls GET <apiURL>/healthz until it answers 200 or healthTimeout passes.
 func (h serviceHost) waitHealthy(ctx context.Context, apiURL string) error {
+	return h.waitOK(ctx, apiURL+"/healthz")
+}
+
+// waitOK polls GET url until it answers 200 or healthTimeout passes.
+func (h serviceHost) waitOK(ctx context.Context, url string) error {
 	ctx, cancel := context.WithTimeout(ctx, h.healthTimeout)
 	defer cancel()
 	client := &http.Client{Timeout: 2 * time.Second}
 	var last error
 	for {
-		last = checkHealthy(ctx, client, apiURL)
+		last = checkOK(ctx, client, url)
 		if last == nil {
 			return nil
 		}
@@ -431,7 +436,11 @@ func (h serviceHost) waitHealthy(ctx context.Context, apiURL string) error {
 }
 
 func checkHealthy(ctx context.Context, client *http.Client, apiURL string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL+"/healthz", nil)
+	return checkOK(ctx, client, apiURL+"/healthz")
+}
+
+func checkOK(ctx context.Context, client *http.Client, url string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
