@@ -173,13 +173,22 @@ type preflightOptions struct {
 // not. An older inbai wrote no public URL, so the stack's .env is read too:
 // the public profile, or an SMTP or HTTPS port published on every interface,
 // means the same. A local install binds both to 127.0.0.1. init without
-// --public uses the same test to refuse to switch a public host to local.
+// --public uses the same test to keep a public host public.
 func alreadyPublicInstall(existing config.File, stackDir string) bool {
 	if stackDir == "" {
 		return false
 	}
 	if existing.StackDir != "" && initWrotePublicURL(existing.PublicURL, stackDir) {
 		return true
+	}
+	return stackEnvPublic(stackDir)
+}
+
+// stackEnvPublic reports whether the stack's .env publishes the stack: the public
+// profile, or an SMTP or HTTPS port on every interface.
+func stackEnvPublic(stackDir string) bool {
+	if stackDir == "" {
+		return false
 	}
 	env := filepath.Join(stackDir, ".env")
 	if readEnvValue(env, "COMPOSE_PROFILES") == "public" {

@@ -83,16 +83,16 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 Set up Stalwart, PostgreSQL, the domain, and config.json.
 
 ```text
-inbai init --domain name [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]
+inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]
 ```
 
-With Docker Compose, init writes a stack into &lt;config-dir&gt;/stack, starts PostgreSQL and Stalwart, bootstraps the domain, and writes config.json with mode 0600. Ports bind to loopback unless --public is given. A rerun keeps the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. A flag you give changes it, and init prints one line that says what changes.
+With Docker Compose, init writes a stack into &lt;config-dir&gt;/stack, starts PostgreSQL and Stalwart, bootstraps the domain, and writes config.json with mode 0600. Ports bind to loopback unless --public is given. A first run needs --domain. A rerun keeps the domain, the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. A flag you give changes it, and init prints one line that says what changes.
 
 --public publishes SMTP on port 25 and adds a Caddy container on ports 80 and 443 that obtains a certificate for --api-host (default api.&lt;domain&gt;, or on a rerun the host it stored) and proxies it to inbaid on 127.0.0.1:8787. Stalwart's HTTPS stays on loopback. init writes publicUrl https://&lt;api-host&gt; and prints the A record to publish. Public mode needs a Linux host. Before it writes anything, --public checks that ports 25, 80 and 443 are free (an error), that outbound port 25 is open, and that the mail host's reverse DNS matches (warnings); --skip-preflight skips these checks. On a Linux host with systemd, init then runs inbai service install, using sudo when the user is not root, so inbaid runs as a service and starts at boot. --no-service skips that. If the service cannot be installed, init still succeeds and says why. With --json, init does not prompt: it installs the service only when it is root or sudo needs no password.
 
-On a host that is a public install, init without --public refuses before it changes anything. Give --public to keep the host public, or --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared (a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. --local on a host that is not public changes nothing.
+On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. Give --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared (a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. --local on a host that is not public changes nothing.
 
-With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.
+With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. A rerun needs the same: without them and without --domain, init stops before it changes anything. Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.
 
 Flags:
 
@@ -104,7 +104,7 @@ Flags:
   -config string
     	config file to write (default inbai/config.json in the user config directory)
   -domain string
-    	DNS domain to create
+    	DNS domain to create (required on a first run; default on a rerun: keep the stored one)
   -hostname string
     	mail hostname (default: keep the stored one, else mail.<domain>)
   -https-port int

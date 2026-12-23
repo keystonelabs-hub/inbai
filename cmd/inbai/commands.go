@@ -37,10 +37,10 @@ var commands = []cli.Command{
 	{
 		Name:    "init",
 		Summary: "Set up Stalwart, PostgreSQL, the domain, and config.json",
-		Usage:   []string{"inbai init --domain name [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]"},
+		Usage:   []string{"inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]"},
 		Description: "With Docker Compose, init writes a stack into <config-dir>/stack, starts PostgreSQL and Stalwart, " +
 			"bootstraps the domain, and writes config.json with mode 0600. Ports bind to loopback unless --public is given. " +
-			"A rerun keeps the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. " +
+			"A first run needs --domain. A rerun keeps the domain, the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. " +
 			"A flag you give changes it, and init prints one line that says what changes.\n\n" +
 			"--public publishes SMTP on port 25 and adds a Caddy container on ports 80 and 443 that obtains a certificate for " +
 			"--api-host (default api.<domain>, or on a rerun the host it stored) and proxies it to inbaid on 127.0.0.1:8787. Stalwart's HTTPS stays on loopback. " +
@@ -50,11 +50,13 @@ var commands = []cli.Command{
 			"On a Linux host with systemd, init then runs inbai service install, using sudo when the user is not root, " +
 			"so inbaid runs as a service and starts at boot. --no-service skips that. If the service cannot be installed, " +
 			"init still succeeds and says why. With --json, init does not prompt: it installs the service only when it is root or sudo needs no password.\n\n" +
-			"On a host that is a public install, init without --public refuses before it changes anything. Give --public to keep the host public, " +
-			"or --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared " +
+			"On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. " +
+			"When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. " +
+			"Give --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared " +
 			"(a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. " +
 			"--local on a host that is not public changes nothing.\n\n" +
 			"With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. " +
+			"A rerun needs the same: without them and without --domain, init stops before it changes anything. " +
 			"Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.",
 		Env: []cli.EnvVar{
 			{Name: "INBAI_RECOVERY_PASSWORD", Text: "Stalwart recovery password; selects external mode"},

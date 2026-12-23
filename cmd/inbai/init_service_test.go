@@ -357,3 +357,40 @@ func TestInitPublicJSONReportsTheService(t *testing.T) {
 		}
 	})
 }
+
+// inbai init is the upgrade step after install.sh. On a public host it restarts a running
+// service without a flag. A local install never touches the service.
+func TestInitBareRerunRestartsTheServiceOnlyOnAPublicHost(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		first, rerun []string
+		restarts     int
+	}{
+		{"public", []string{"--public", "--no-service"}, nil, 1},
+		{"public with --no-service", []string{"--public", "--no-service"}, []string{"--no-service"}, 0},
+		{"local", nil, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+			https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+			fakeCompose(t, "")
+			f := &fakeRun{} // is-active succeeds, so the service was running before
+			useServiceHost(t, fakeServiceHostValue("linux", f))
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			var stdout, stderr bytes.Buffer
+			args := dockerInitArgs(cfgPath, recovery, https, append([]string{"--api-url", healthServer(t, 0).URL}, tc.first...)...)
+			if code := run(args, &stdout, &stderr, noEnv); code != 0 {
+				t.Fatalf("exit %d: %s", code, stderr.String())
+			}
+			if len(f.calls) != 0 {
+				t.Fatalf("the first run ran %v", f.calls)
+			}
+			if code := run(append([]string{"init", "--config", cfgPath}, tc.rerun...), &stdout, &stderr, noEnv); code != 0 {
+				t.Fatalf("rerun exit %d: %s", code, stderr.String())
+			}
+			if n := countCalls(f, "systemctl restart inbaid"); n != tc.restarts {
+				t.Fatalf("%d restarts, want %d: %v", n, tc.restarts, f.calls)
+			}
+		})
+	}
+}
