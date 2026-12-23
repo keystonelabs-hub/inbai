@@ -24,15 +24,6 @@ const (
 	maxNestDepth = 4     // of style rules inside each other
 )
 
-// The style of a message is read as a mail app on a desktop screen shows it: a screen
-// 1024px wide and 768px high with a light colour scheme. A rule for a narrow screen, for
-// print or for a dark scheme is not applied. This is a known gap: text such a rule hides
-// on a phone is kept, and text it shows only on a phone is dropped.
-const (
-	screenWidth  = 1024
-	screenHeight = 768
-)
-
 // rule is one style rule. An unsure rule may or may not apply in a mail app: it is inside
 // a condition this package cannot work out, or its selector has a part it does not read.
 // An unsure rule is never used to show text. It is used only when it would hide text.
@@ -40,6 +31,7 @@ type rule struct {
 	decls  []decl
 	unsure bool
 	quirky bool // a declaration in it is valid only as a quirk
+	cond   int  // the index in sheet.conds of the condition it is in
 	order  uint32
 	part   int // the message part it is in. See Parts.
 }
@@ -58,16 +50,23 @@ type sheet struct {
 	selectors            int
 	tooBig               bool
 	part                 int // the message part being parsed
+
+	conds []condition    // conds[always] always holds
+	known map[string]int // the index in conds of a media query list, or -1 when it never applies
+	inUse []*rule        // the rules in the index
 }
 
 func newSheet() *sheet {
-	return &sheet{byID: map[string][]ruleSel{}, byClass: map[string][]ruleSel{}, byTag: map[string][]ruleSel{}}
+	return &sheet{
+		byID: map[string][]ruleSel{}, byClass: map[string][]ruleSel{}, byTag: map[string][]ruleSel{},
+		conds: []condition{{fixed: yes}}, known: map[string]int{},
+	}
 }
 
 var universal = &selector{parts: [][]simple{nil}}
 
-// parse reads a list of rules. cond says whether the list applies.
-func (sh *sheet) parse(css string, cond tri, depth int) {
+// parse reads a list of rules inside the condition cond.
+func (sh *sheet) parse(css string, cond, depth int) {
 	for i := 0; i < len(css) && !sh.tooBig; {
 		switch {
 		case cssSpace(css[i]):
@@ -93,7 +92,7 @@ func (sh *sheet) parse(css string, cond tri, depth int) {
 		if at {
 			sh.atRule(pre, body, cond, depth)
 		} else {
-			sh.add(pre, body, cond, 0)
+			sh.add(pre, body, cond, false, 0)
 		}
 	}
 }
@@ -123,64 +122,82 @@ func preludeEnd(css string, i int, at bool) (end int, block bool) {
 	return len(css), false
 }
 
-func (sh *sheet) atRule(pre, body string, cond tri, depth int) {
-	name := pre[1:]
-	if end := strings.IndexAny(name, cssSpaces+"("); end >= 0 {
-		name = name[:end]
-	}
-	params := pre[1+len(name):]
-	switch asciiLower(unescape(name)) {
-	case "media":
-		cond = min(cond, mediaList(params))
-	case "supports", "layer", "container", "scope", "document", "-moz-document", "starting-style":
-		cond = min(cond, maybe)
-	default:
-		return // @font-face, @keyframes, @page and the like hold no style rules
+func (sh *sheet) atRule(pre, body string, cond, depth int) {
+	cond, ok := sh.enter(pre, cond)
+	if !ok {
+		return
 	}
 	if depth >= maxAtDepth {
 		sh.tooBig = true
 		return
 	}
-	if cond != no {
-		sh.parse(body, cond, depth+1)
-	}
+	sh.parse(body, cond, depth+1)
 }
 
-// add adds the style rule with the selector list pre and the declarations in body.
-func (sh *sheet) add(pre, body string, cond tri, nest int) {
-	var nested []nestedRule
-	r := &rule{decls: parseDecls(body, &nested), order: sh.rules + 1, part: sh.part}
-	sh.rules++
-	for _, d := range r.decls {
-		r.quirky = r.quirky || d.quirk
+// enter returns the condition of the block of at-rule pre inside cond. ok is false when
+// the block has no style rules for a screen.
+func (sh *sheet) enter(pre string, cond int) (inner int, ok bool) {
+	name := pre[1:]
+	if end := strings.IndexAny(name, cssSpaces+"("); end >= 0 {
+		name = name[:end]
 	}
-	sels, unsure, ok := parseSelectors(pre)
+	switch asciiLower(unescape(name)) {
+	case "media":
+		return sh.media(cond, pre[1+len(name):])
+	case "supports", "layer", "container", "scope", "document", "-moz-document", "starting-style":
+		sh.conds = append(sh.conds, condition{parent: cond, fixed: maybe})
+		return len(sh.conds) - 1, true
+	}
+	return 0, false // @font-face, @keyframes, @page and the like hold no style rules
+}
+
+// add adds the style rule with the selector list pre and the declarations in body. An
+// unsure rule may only hide.
+func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
+	sels, loose, ok := parseSelectors(pre)
 	if !ok {
 		// A selector this package cannot read. With a namespace or a nesting mark it may be
 		// valid in a browser, so it is taken to match everything and may only hide.
 		// Anything else is not a selector, and a browser drops the rule.
 		sels = nil
 		if strings.ContainsAny(pre, "|&") {
-			sels, unsure = []*selector{universal}, true
+			sels, loose = []*selector{universal}, true
 		}
 	}
-	r.unsure = unsure || cond == maybe
-	if len(r.decls) > 0 {
+	sh.addTo(sels, body, cond, unsure || loose, nest)
+}
+
+// addTo adds the declarations in body for the elements that sels match.
+func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nest int) {
+	var nested []nestedRule
+	sh.rules++
+	r := &rule{decls: parseDecls(body, &nested), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
+	for _, d := range r.decls {
+		r.quirky = r.quirky || d.quirk
+	}
+	if len(r.decls) > 0 && len(sels) > 0 {
+		sh.inUse = append(sh.inUse, r)
 		for _, s := range sels {
 			sh.index(r, s)
 		}
 	}
 	for _, n := range nested {
 		inner := cssTrim(n.prelude)
-		if nest >= maxNestDepth || inner == "" || inner[0] == '@' {
-			continue // known gap: an at-rule inside a style rule is not read
+		if nest >= maxNestDepth || inner == "" || sh.tooBig {
+			continue
+		}
+		if inner[0] == '@' {
+			if within, ok := sh.enter(inner, cond); ok {
+				sh.addTo(sels, n.body, within, unsure, nest+1)
+			}
+			continue
 		}
 		// A rule inside a rule applies below the outer selector. It is read as if it applied
 		// anywhere, and may only hide.
 		if strings.ContainsRune(">+~", rune(inner[0])) {
 			inner = "* " + inner
 		}
-		sh.add(strings.ReplaceAll(inner, "&", "*"), n.body, maybe, nest+1)
+		sh.add(strings.ReplaceAll(inner, "&", "*"), n.body, cond, true, nest+1)
 	}
 }
 
@@ -240,112 +257,4 @@ func (sh *sheet) each(n *html.Node, visit func([]ruleSel)) {
 	}
 	visit(sh.byTag[n.Data])
 	visit(sh.rest)
-}
-
-var printMedia = words("print speech tty tv projection handheld braille embossed aural")
-
-// mediaList says whether a media query list is true on the screen described above.
-func mediaList(params string) tri {
-	params = asciiLower(cssTrim(params))
-	if params == "" {
-		return yes
-	}
-	out := no
-	for _, q := range strings.Split(params, ",") {
-		out = max(out, mediaQuery(q))
-	}
-	return out
-}
-
-func mediaQuery(q string) tri {
-	f := splitTop(q, cssSpace)
-	negate := false
-	if len(f) > 0 && (f[0] == "not" || f[0] == "only") {
-		negate, f = f[0] == "not", f[1:]
-	}
-	if len(f) == 0 || len(f)%2 == 0 {
-		return no
-	}
-	out := yes
-	for i, w := range f {
-		switch {
-		case i%2 == 1:
-			if w != "and" {
-				return maybe
-			}
-		case w[0] == '(':
-			out = min(out, mediaFeature(w))
-		case w == "all" || w == "screen":
-		case printMedia[w]:
-			out = no
-		default:
-			return maybe
-		}
-	}
-	if negate && out != maybe {
-		out = yes - out
-	}
-	return out
-}
-
-func is(ok bool) tri {
-	if ok {
-		return yes
-	}
-	return no
-}
-
-func mediaFeature(w string) tri {
-	if w[len(w)-1] != ')' || strings.ContainsAny(w[1:len(w)-1], "()<>=") {
-		return maybe
-	}
-	name, val, valued := strings.Cut(w[1:len(w)-1], ":")
-	name, val = cssTrim(name), cssTrim(val)
-	if !valued {
-		switch name {
-		case "color", "width", "height", "device-width", "device-height", "hover", "pointer":
-			return yes
-		case "monochrome":
-			return no
-		}
-		return maybe
-	}
-	size, sized := evalLength(val, lenCtx{16, 0, 16})
-	sized = sized && !size.pct
-	switch name {
-	case "min-width", "min-device-width":
-		if sized {
-			return is(size.v <= screenWidth)
-		}
-	case "max-width", "max-device-width":
-		if sized {
-			return is(size.v >= screenWidth)
-		}
-	case "min-height", "min-device-height":
-		if sized {
-			return is(size.v <= screenHeight)
-		}
-	case "max-height", "max-device-height":
-		if sized {
-			return is(size.v >= screenHeight)
-		}
-	case "orientation":
-		return is(val == "landscape")
-	case "prefers-color-scheme":
-		return is(val == "light")
-	case "prefers-reduced-motion":
-		return is(val == "no-preference")
-	case "forced-colors":
-		return is(val == "none")
-	case "hover", "any-hover":
-		return is(val == "hover")
-	case "pointer", "any-pointer":
-		return is(val == "fine")
-	case "-webkit-min-device-pixel-ratio", "min-resolution":
-		// Screens differ in this. A ratio of 1 or less is true on all of them.
-		if sized && size.unitless && size.v <= 1 {
-			return yes
-		}
-	}
-	return maybe
 }

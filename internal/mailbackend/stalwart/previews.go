@@ -16,8 +16,9 @@ const (
 	// previewBodyBytes caps each body part fetched to make the preview of a
 	// listed message. It is far more than a preview holds, on purpose: what an
 	// HTML part shows is known only when the whole part was read, because a
-	// style sheet at its end can hide text at its start. A longer HTML part
-	// gets an empty preview. See visibleBody.
+	// style sheet at its end can hide text at its start. A message with more
+	// HTML than this, in one part or together, gets no preview of it. See
+	// visibleBody.
 	previewBodyBytes = 256 << 10
 
 	// previewBatch is the most messages in one request for bodies.
@@ -116,16 +117,16 @@ func previewsOf(ctx context.Context, client *Client, accountID string, ids []str
 // Stalwart returned.
 //
 // One message with many body parts can make the response larger than
-// maxJMAPResponse. Then the batch is read again in two halves, so the other
-// messages still get a preview and one message cannot stop an inbox from
-// being listed. A message that is too large alone gets an empty preview with
-// removed set.
+// maxJMAPResponse, or nested too deep to read. Then the batch is read again in
+// two halves, so the other messages still get a preview and one message cannot
+// stop an inbox from being listed. A message that is too large alone gets an
+// empty preview with removed set.
 func makePreviews(ctx context.Context, client *Client, accountID string, ids []string) (map[string]preview, error) {
 	raw, err := client.invoke(ctx, "g", "Email/get", map[string]any{
 		"accountId":           accountID,
 		"ids":                 ids,
-		"properties":          []string{"htmlBody", "bodyValues"},
-		"bodyProperties":      []string{"partId", "type"},
+		"properties":          []string{"bodyStructure", "htmlBody", "bodyValues"},
+		"bodyProperties":      []string{"partId", "type", "disposition", "subParts"},
 		"fetchHTMLBodyValues": true,
 		"maxBodyValueBytes":   previewBodyBytes,
 	})
@@ -161,7 +162,7 @@ func makePreviews(ctx context.Context, client *Client, accountID string, ids []s
 	}
 	out := make(map[string]preview, len(got.List))
 	for _, item := range got.List {
-		text, _, removed := visibleBody(item.emailBody)
+		text, _, removed := visibleBody(item.emailBody, previewBodyBytes)
 		out[item.ID] = preview{text: visible.Preview(text), removed: removed}
 	}
 	return out, nil

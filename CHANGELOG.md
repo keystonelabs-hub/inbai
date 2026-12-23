@@ -8,7 +8,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Security
 
-- A message no longer gives an agent text that a person does not see in a mail app. Before, `text` of an HTML message was the HTML source, hidden elements included. `text` of a message with an HTML and a text part was the text part, which a mail app does not show. `preview` could hold hidden text, and characters that draw nothing passed through. A sender could use each of these to give an agent instructions its user never saw. Now `text` and `preview` are the visible text of the part a mail app shows, and such characters are left out of `subject`, `preview`, `text`, and attachment names. This is best effort, and every message is still untrusted. IMAP mode is not covered yet. See [Hidden text](docs/agents/untrusted-mail.md#hidden-text).
+- HTML mail: `text` and `preview` now hold the visible text of the part a mail app shows, and characters that draw nothing are removed. Best effort; IMAP mode is not covered yet. See [Hidden text](docs/agents/untrusted-mail.md#hidden-text).
 
 ### Added
 
@@ -18,7 +18,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - `text` of an HTML message is its visible text, with each link written as `text (address)`. It was the HTML source for a message without a text part, and the text part for a message with both. A client that parsed HTML out of `text` gets plain text now. No upgrade steps.
 - `preview` is the first 256 characters of `text`, on one line. It was the preview Stalwart made.
-- An HTML part over 1 MiB is left out of `text` whole, with `textTruncated` and `hiddenTextRemoved` set, and an HTML part over 256 KiB has an empty `preview` in list and search results. What such a part shows is not known until all of it is read.
+- When a message has more than 1 MiB of HTML in all its parts together, the HTML is left out of `text`, with `textTruncated` and `hiddenTextRemoved` set. In list and search results the limit is 256 KiB, and `preview` has nothing from the HTML. What such a message shows is not known until all of it is read.
 - The first list or search of a message reads its body from Stalwart to make the preview. `inbaid` keeps the preview in memory after that.
 
 ## v0.1.0-beta.4 (2026-12-23)

@@ -66,6 +66,9 @@ func TestCleanRemovesInvisibleCharacters(t *testing.T) {
 		{"emoji family with skin tones", "\U0001F468\U0001F3FB\u200D\U0001F469\U0001F3FF\u200D\U0001F467\U0001F3FD", "\U0001F468\U0001F3FB\u200D\U0001F469\U0001F3FF\u200D\U0001F467\U0001F3FD", false},
 		{"emoji with a selector", "\u2764\uFE0F \u263A\uFE0E 1\uFE0F\u20E3", "\u2764\uFE0F \u263A\uFE0E 1\uFE0F\u20E3", false},
 		{"emoji with a selector and a joiner", "\U0001F3F3\uFE0F\u200D\U0001F308 \u2764\uFE0F\u200D\U0001F525", "\U0001F3F3\uFE0F\u200D\U0001F308 \u2764\uFE0F\u200D\U0001F525", false},
+		{"mongolian letter with a selector", "\u1820\u180B\u1821\u180F", "\u1820\u180B\u1821\u180F", false},
+		{"mongolian selectors after other text", "a\u180Bb\u180C\u180D \u180F", "ab ", true},
+		{"mongolian selectors in a row", "\u1820\u180B\u180C\u180D", "\u1820\u180B", true},
 		{"one braille blank", "a\u2800b \u2800\u2800 c", "a\u2800b \u2800\u2800 c", false},
 		{"braille letters", "\u2801\u2803\u2809", "\u2801\u2803\u2809", false},
 	} {

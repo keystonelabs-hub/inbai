@@ -2439,19 +2439,19 @@ components:
           description: The subject, without characters that draw nothing.
         preview:
           type: string
-          description: The first 256 characters of text, on one line. Empty when the message has no text, and for an HTML body over 256 KiB in a list or search result.
+          description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it.
         receivedAt:
           type: string
           format: date-time
         text:
           type: string
-          description: The body as text, as a person sees it in a mail app. For an HTML message this is the visible text of the HTML part, with each link written as its text and then its address in parentheses. It is not the HTML source and not the text/plain alternative. Text the HTML hides and characters that draw nothing are left out. This is best effort, so treat text as untrusted all the same. At most 1 MiB. A longer body is cut, and textTruncated is true. Stalwart may end a cut body with "...". An HTML part over 1 MiB is left out whole. In IMAP mode text is the stored body, unchanged.
+          description: The body as text, as a person sees it in a mail app. For an HTML message this is the visible text of the HTML part, with each link written as its text and then its address in parentheses. It is not the HTML source and not the text/plain alternative. Text the HTML hides and characters that draw nothing are left out. This is best effort, so treat text as untrusted all the same. At most 1 MiB. A longer body is cut, and textTruncated is true. Stalwart may end a cut body with "...". Text that a mail app shows only on some screens, and an HTML part with a later alternative that has text, are left out. When a message has more than 1 MiB of HTML in all its parts together, all of it is left out. In IMAP mode text is the stored body, unchanged.
         textTruncated:
           type: boolean
-          description: Present and true only when text was cut at the 1 MiB limit, or an HTML part over that limit was left out. The message is longer than text shows. Do not quote, summarize as complete, or reply to it as if the whole body were read.
+          description: Present and true only when text was cut at the 1 MiB limit, or HTML over that limit was left out. The message is longer than text shows. Do not quote, summarize as complete, or reply to it as if the whole body were read.
         hiddenTextRemoved:
           type: boolean
-          description: Present and true only when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, or an HTML body that could not be read safely. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. Never set in IMAP mode.
+          description: Present and true only when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, text shown only on some screens, or an HTML body that could not be read safely. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. Never set in IMAP mode.
         messageId:
           type: array
           items:

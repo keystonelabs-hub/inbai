@@ -1,0 +1,111 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strconv"
+
+	"golang.org/x/net/html"
+)
+
+// maxColumns is how many columns of a table are looked at.
+const maxColumns = 1000
+
+// collapsedCells adds to w.gone the cells of table n that stand in a collapsed column. c
+// and alts are the styles the table may have.
+func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
+	collapsed := make([]bool, 0, 8)
+	any := false
+	add := func(col *html.Node, own *computed, alts []computed) {
+		gone := own.collapsed
+		for i := range alts {
+			gone = gone || alts[i].collapsed
+		}
+		any = any || gone
+		for range w.span(col, "span") {
+			collapsed = append(collapsed, gone)
+		}
+	}
+	for g := range n.ChildNodes() {
+		if g.Type != html.ElementNode || g.Data != "colgroup" {
+			continue
+		}
+		group, groupAlts, hide := w.style(g, c, alts)
+		if hide {
+			continue // it makes no columns
+		}
+		cols := false
+		for col := range g.ChildNodes() {
+			if col.Type != html.ElementNode || col.Data != "col" {
+				continue
+			}
+			cols = true
+			if own, ownAlts, hide := w.style(col, &group, groupAlts); !hide {
+				add(col, &own, ownAlts)
+			}
+		}
+		if !cols {
+			add(g, &group, groupAlts)
+		}
+	}
+	if !any {
+		return
+	}
+	collapsed = collapsed[:min(len(collapsed), maxColumns)]
+	for part := range n.ChildNodes() {
+		// taken is for how many more rows a cell from a row above fills each column.
+		taken := make([]int, len(collapsed))
+		for row := range part.ChildNodes() {
+			if row.Type != html.ElementNode || row.Data != "tr" {
+				continue
+			}
+			at := 0
+			for cell := range row.ChildNodes() {
+				if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") {
+					continue
+				}
+				for at < len(taken) && taken[at] > 0 {
+					at++
+				}
+				rows := w.span(cell, "rowspan")
+				if v, _ := attrOf(cell, "rowspan"); cssTrim(v) == "0" {
+					rows = 1 << 16 // down to the end of this part of the table
+				}
+				for range w.span(cell, "colspan") {
+					if at < len(taken) {
+						if collapsed[at] {
+							if w.gone == nil {
+								w.gone = map[*html.Node]bool{}
+							}
+							w.gone[cell] = true
+						}
+						taken[at] = rows
+					}
+					at++
+				}
+			}
+			for i := range taken {
+				taken[i] = max(0, taken[i]-1)
+			}
+			w.m.steps -= len(taken) / 16
+		}
+	}
+}
+
+// span reads how many columns or rows an element takes.
+func (w *walker) span(n *html.Node, name string) int {
+	v, _ := attrOf(n, name)
+	v = cssTrim(v)
+	end := 0
+	for end < len(v) && v[end] >= '0' && v[end] <= '9' {
+		end++
+	}
+	count, err := strconv.Atoi(v[:end])
+	if err != nil || count < 1 {
+		count = 1
+	}
+	count = min(count, maxColumns)
+	w.m.steps -= count
+	return count
+}

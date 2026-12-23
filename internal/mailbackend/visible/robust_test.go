@@ -5,6 +5,7 @@ package visible
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -140,6 +141,10 @@ var fuzzSeeds = []string{
 	`<div style="d\69splay:n\6f ne;/**/color:var(--x);background:url(x) #fff">x</div>`,
 	strings.Repeat("<div>", 600) + "deep",
 	`<b><i><p>x</b></i></p><table><p>y<td>z</table>`,
+	dark + `<div class=b><p class=t>x</div>`, swap + `<a class=d href="https://a.example"><img></a>\tx y<p class=m>x<p>y`,
+	`<style>@media (400px<=width<1e9px),not (hover){p{float:left;padding:1px 2px;@media (dark){top:0}}}</style><p>x`,
+	`<table><colgroup span=2 style=visibility:collapse><tr><td rowspan=0 colspan=3>x<td>y</table>`,
+	"<p>\u1820\u180B\u200D\u1820 \u180Fx</p>",
 }
 
 func FuzzHTML(f *testing.F) {
@@ -170,7 +175,7 @@ func FuzzHTML(f *testing.F) {
 }
 
 func FuzzClean(f *testing.F) {
-	for _, seed := range []string{"", "plain", "a\u200Bb", "\uFE0F\uFE0Fa\uFE0F", "می\u200Cخواهم", "\u2800\u2800\u200B\u2800", "\xff", "\U0001F468\u200D\U0001F469", "ក\u200C\u17B4ក"} {
+	for _, seed := range []string{"", "plain", "a\u200Bb", "\uFE0F\uFE0Fa\uFE0F", "می\u200Cخواهم", "\u2800\u2800\u200B\u2800", "\xff", "\U0001F468\u200D\U0001F469", "ក\u200C\u17B4ក", "\u1820\u180B\u200D\u1820\u2800\u180B\u2800\u2800"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -225,5 +230,91 @@ func TestPartsFailsClosedWhenOnePartCannotBeRead(t *testing.T) {
 	texts, removed := Parts([]string{"<p>MARKER-1</p>", deep})
 	if len(texts) != 2 || texts[0] != "" || texts[1] != "" || !removed {
 		t.Errorf("Parts = %q, %v; want no text, true", texts, removed)
+	}
+}
+
+// peak runs f and returns how long it took and the most heap that was in use, in MiB.
+func peak(f func()) (took time.Duration, mib uint64) {
+	runtime.GC()
+	stop, most := make(chan struct{}), make(chan uint64)
+	go func() {
+		var top uint64
+		var m runtime.MemStats
+		for {
+			runtime.ReadMemStats(&m)
+			top = max(top, m.HeapAlloc)
+			select {
+			case <-stop:
+				most <- top
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+		}
+	}()
+	start := time.Now()
+	f()
+	took = time.Since(start)
+	close(stop)
+	return took, <-most >> 20
+}
+
+// A message of the largest size must not take much time or memory, whatever is in it.
+func TestPartsWorkIsLimited(t *testing.T) {
+	const size = 1 << 20
+	fill := func(head, row, tail string) string {
+		return head + strings.Repeat(row, (size-len(head)-len(tail))/len(row)) + tail
+	}
+	split := func(n int, head, row string) []string {
+		parts := make([]string, n)
+		for i := range parts {
+			parts[i] = head + strings.Repeat(row, max(1, (size/n-len(head))/len(row)))
+		}
+		return parts
+	}
+	rules := func(n int, format string) string {
+		var b strings.Builder
+		b.WriteString("<style>")
+		for i := range n {
+			fmt.Fprintf(&b, format, 300+i)
+		}
+		return b.String() + "</style>"
+	}
+	row := `<tr><td class="cell" style="padding:8px;color:#333333"><p>Line with <b>bold</b> and a <a href="https://example.com/a">link</a>.</p></td></tr>`
+	usual := `<style>.cell{font-size:14px}@media (max-width:600px){.cell{padding:0!important}}@media (max-width:480px){.cell{width:100%!important}}` +
+		`@media (prefers-color-scheme:dark){.cell{background:#111!important;color:#eee!important}}</style>`
+	for _, c := range []struct {
+		name  string
+		parts []string
+		kept  bool // it is ordinary enough to be read
+	}{
+		{"full size, several screens", []string{usual + "<table>" + strings.Repeat(row, 300_000/len(row)) + "</table>"}, true},
+		{"largest size, several screens", []string{fill(usual+"<table>", row, "</table>")}, false},
+		{"many breakpoints", []string{fill(rules(5000, "@media (max-width:%dpx){.x{display:none}}"), "<p class=x>one</p>", "")}, false},
+		{"breakpoints on every axis", []string{fill(rules(30, "@media (max-width:%[1]dpx){.x{color:red}}@media (max-height:%[1]dpx){.x{color:red}}@media (max-device-width:%[1]dpx){.x{color:red}}"), "<p class=x>one</p>", "")}, false},
+		{"as many screens as allowed", []string{fill(rules(100, "@media (max-width:%dpx){.x{color:red}}"), "<p class=x>one</p>", "")}, false},
+		{"many parts", split(1000, usual, row), false},
+		{"many small parts", split(50_000, "", "<p>one</p>"), true},
+		{"many elements", []string{fill("", "<p>a", "")}, true},
+		{"many elements, several screens", []string{fill(usual, "<p>a", "")}, false},
+		{"lines in another order", []string{fill(swap, "<p class=d>a b c<p class=m>c<p>b<p class=m>a", "")}, false},
+		{"the same start", []string{fill(swap, "<p class=d>aaaaaaaaaaaaaaab<p class=m>aaaaaaaaaaaaaaac", "")}, false},
+		{"clipped boxes", []string{fill(`<div style="height:900px;overflow:hidden">`, `<div style="padding:1px;height:9px;overflow:hidden">a b c</div>`, "")}, true},
+		{"wide table spans", []string{fill(`<table><col style="visibility:collapse">`, `<tr><td colspan=1000 rowspan=1000>a`, "")}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var texts []string
+			var removed bool
+			took, mib := peak(func() { texts, removed = Parts(c.parts) })
+			t.Logf("%v, %d MiB, %d bytes of text, removed %v", took.Round(time.Millisecond), mib, len(texts[0]), removed)
+			if took > slow {
+				t.Errorf("Parts took %v", took)
+			}
+			if mib > 2048 {
+				t.Errorf("Parts used %d MiB", mib)
+			}
+			if c.kept && texts[0] == "" {
+				t.Error("Parts gave no text")
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,6 +24,8 @@ func SearchMessages(ctx context.Context, client *Client, accountID, query string
 
 // maxBodyValueBytes caps each body part Stalwart returns for one message read.
 // A longer part arrives cut at this size, with isTruncated set on the part.
+// The HTML parts of one message are read only when they are at most this size
+// together. See visibleBody.
 // The parts read are the ones a mail app shows, htmlBody in RFC 8621 section
 // 4.1.4: the HTML part when the message has one, the text part when not.
 const maxBodyValueBytes = mailbackend.MaxTextBytes
@@ -50,13 +53,13 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 	// section 4.1.3). AuthenticationOf needs where Authentication-Results sits
 	// among the other fields, not only its values.
 	// preview is not asked for: Stalwart builds it from text a person may not
-	// see. bodyProperties names what is read of the htmlBody parts and of the
-	// attachments.
+	// see. bodyProperties names what is read of the htmlBody parts, of the
+	// attachments and of the parts in bodyStructure.
 	raw, err := client.invoke(ctx, "g", "Email/get", map[string]any{
 		"accountId":           accountID,
 		"ids":                 []string{messageID},
-		"properties":          []string{"subject", "receivedAt", "from", "replyTo", "messageId", "inReplyTo", "references", "htmlBody", "bodyValues", "attachments", "keywords", "headers"},
-		"bodyProperties":      []string{"partId", "blobId", "size", "name", "type"},
+		"properties":          []string{"subject", "receivedAt", "from", "replyTo", "messageId", "inReplyTo", "references", "bodyStructure", "htmlBody", "bodyValues", "attachments", "keywords", "headers"},
+		"bodyProperties":      []string{"partId", "blobId", "size", "name", "type", "disposition", "subParts"},
 		"fetchHTMLBodyValues": true,
 		"maxBodyValueBytes":   maxBodyValueBytes,
 	})
@@ -90,7 +93,7 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 	}
 	item := got.List[0]
 	subject, removed := visible.Clean(item.Subject)
-	text, truncated, gone := visibleBody(item.emailBody)
+	text, truncated, gone := visibleBody(item.emailBody, maxBodyValueBytes)
 	removed = removed || gone
 	message := Message{
 		ID:            item.ID,
@@ -119,9 +122,10 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 }
 
 // emailBody is the body of one Email/get item: the parts a mail app shows, in
-// order, and the values Stalwart returned for them.
+// order, the values Stalwart returned for them, and how the parts are nested.
 type emailBody struct {
-	HTMLBody []struct {
+	BodyStructure json.RawMessage `json:"bodyStructure"`
+	HTMLBody      []struct {
 		PartID string `json:"partId"`
 		Type   string `json:"type"`
 	} `json:"htmlBody"`
@@ -138,30 +142,44 @@ type emailBody struct {
 // HTML message is not in htmlBody and is never read: a mail app does not show
 // it, so its sender can write anything there.
 //
+// A part that has a later alternative with text gives no text, because mail
+// apps do not agree on which of the two they show. See shownParts.
+//
 // truncated reports that a part arrived cut or the result was cut. removed
 // reports that something a person would not see was left out.
 //
-// When an HTML part arrived cut, no HTML part gives any text, and both are
-// set. A style sheet in the missing end can hide text in the part that did
+// When an HTML part arrived cut, or the HTML parts are more than limit bytes
+// together, no HTML part gives any text, and both are set. The limit bounds the
+// memory one message takes. A style sheet in the missing end can hide text in the part that did
 // arrive, and in the other HTML parts where a mail app shows them as one page.
 // So what a person sees of them cannot be known. See visible.Parts.
-func visibleBody(body emailBody) (text string, truncated, removed bool) {
+func visibleBody(body emailBody, limit int) (text string, truncated, removed bool) {
 	type shownPart struct {
 		value string
 		html  bool
+		drop  bool
 	}
 	var parts []shownPart
 	var pages []string
-	cut := false
+	shows := shownParts(body.BodyStructure)
+	cut, size := false, 0
 	for _, part := range body.HTMLBody {
 		value, ok := body.BodyValues[part.PartID]
 		if !ok || part.PartID == "" {
 			continue
 		}
+		drop := !shows(part.PartID)
+		removed = removed || drop
 		if htmlPart(part.Type) {
-			cut = cut || value.IsTruncated
+			// A dropped part is read as well: a mail app that shows all
+			// parts as one page can use its styles in the others.
+			size += len(value.Value)
+			cut = cut || value.IsTruncated || size > limit
 			pages = append(pages, value.Value)
-			parts = append(parts, shownPart{html: true})
+			parts = append(parts, shownPart{html: true, drop: drop})
+			continue
+		}
+		if drop {
 			continue
 		}
 		truncated = truncated || value.IsTruncated
@@ -183,7 +201,7 @@ func visibleBody(body emailBody) (text string, truncated, removed bool) {
 		if part.html {
 			shown, pages = pages[0], pages[1:]
 		}
-		if strings.TrimSpace(shown) != "" {
+		if !part.drop && strings.TrimSpace(shown) != "" {
 			texts = append(texts, shown)
 		}
 	}
@@ -206,9 +224,60 @@ func visibleBody(body emailBody) (text string, truncated, removed bool) {
 // without a type is not what Stalwart returns. Reading it as HTML can only
 // leave text out, where reading it as plain text could let raw HTML through.
 func htmlPart(contentType string) bool {
+	media := mediaType(contentType)
+	return media == "" || media == "text/html"
+}
+
+// mediaType returns a Content-Type in lower case and without its parameters.
+func mediaType(contentType string) string {
 	media, _, _ := strings.Cut(contentType, ";")
-	media = strings.TrimSpace(media)
-	return media == "" || strings.EqualFold(media, "text/html")
+	return strings.ToLower(strings.TrimSpace(media))
+}
+
+// bodyPart is one part of a bodyStructure.
+type bodyPart struct {
+	PartID      string     `json:"partId"`
+	Type        string     `json:"type"`
+	Disposition string     `json:"disposition"`
+	SubParts    []bodyPart `json:"subParts"`
+}
+
+// shownParts reads a bodyStructure and returns whether a mail app surely shows
+// the part with an id. htmlBody holds the text/html part of a
+// multipart/alternative wherever it stands. But the last alternative is the
+// preferred one (RFC 2046 section 5.1.4), and some mail apps show that one.
+// So a part is not surely shown when a later alternative holds text/plain or
+// text/html that is not an attachment. Another type there, such as an
+// invitation in text/calendar, changes nothing.
+//
+// Without a bodyStructure every part counts as shown: a sender cannot make
+// Stalwart leave it out. A part that is missing in it, and every part when it
+// cannot be read, counts as not shown.
+func shownParts(structure json.RawMessage) func(partID string) bool {
+	if len(structure) == 0 || string(structure) == "null" {
+		return func(string) bool { return true }
+	}
+	shown := map[string]bool{}
+	var root bodyPart
+	if json.Unmarshal(structure, &root) == nil {
+		root.markShown(true, shown)
+	}
+	return func(partID string) bool { return shown[partID] }
+}
+
+// markShown sets in shown the parts of p that a mail app surely shows when it
+// shows p, and returns whether p holds text.
+func (p bodyPart) markShown(shows bool, shown map[string]bool) (text bool) {
+	if len(p.SubParts) == 0 {
+		shown[p.PartID] = shows
+		return !strings.EqualFold(p.Disposition, "attachment") && (htmlPart(p.Type) || mediaType(p.Type) == "text/plain")
+	}
+	alternative := mediaType(p.Type) == "multipart/alternative"
+	for _, sub := range slices.Backward(p.SubParts) {
+		superseded := alternative && text
+		text = sub.markShown(shows && !superseded, shown) || text
+	}
+	return text
 }
 
 // jmapID reports whether id can name a JMAP record: 1 to 255 characters from

@@ -23,6 +23,8 @@ const (
 	maxAlts = 4
 	// altCost is the work one more style of an element is counted as.
 	altCost = 16
+	// seenCost is the work an element is counted as in each view after the first.
+	seenCost = 4
 )
 
 var (
@@ -46,6 +48,10 @@ var (
 //
 // HTML is best effort. It reads the style in the message and nothing from the network. A
 // message it cannot read in full gives no text and removed true.
+//
+// The text is that of a wide screen with a light colour scheme. When the style depends on
+// the screen, only the lines whose words are also shown on the other screens it asks about
+// are kept, wherever they are shown there.
 func HTML(src string) (text string, removed bool) {
 	texts, removed := Parts([]string{src})
 	return texts[0], removed
@@ -80,52 +86,79 @@ func Parts(srcs []string) (texts []string, removed bool) {
 	for i, part := range blocks {
 		all.part = i
 		for _, b := range part {
-			all.parse(b.css, b.cond, 0)
-		}
-	}
-	if all.tooBig {
-		return texts, true
-	}
-	m := matcher{steps: maxSteps}
-	for i, doc := range docs {
-		w := &walker{sheet: all, part: i, m: m}
-		for n := doc.FirstChild; n != nil; n = n.NextSibling {
-			if n.Type == html.ElementNode {
-				w.element(n, &rootStyle, nil, 0)
+			if cond, ok := all.media(always, b.media); ok {
+				all.parse(b.css, cond, 0)
 			}
 		}
-		if w.m.spent || w.m.steps < 0 {
-			return make([]string, len(srcs)), true
+	}
+	m := matcher{steps: maxSteps}
+	views, ok := all.views(&m.steps)
+	if all.tooBig || !ok {
+		return texts, true
+	}
+	var seen map[*html.Node]*matched
+	if len(views) > 1 {
+		seen = map[*html.Node]*matched{}
+	}
+	pages := make([]*page, len(docs))
+	for v, state := range views {
+		for i, doc := range docs {
+			w := &walker{sheet: all, state: state, seen: seen, part: i, m: m}
+			for n := doc.FirstChild; n != nil; n = n.NextSibling {
+				if n.Type == html.ElementNode {
+					w.element(n, &rootStyle, nil, 0)
+				}
+			}
+			m = w.m
+			switch {
+			case v > 0:
+				if !m.spent && m.steps >= 0 {
+					pages[i].keep(newPage(&w.out), &m.steps)
+				}
+			case len(views) > 1:
+				pages[i] = newPage(&w.out)
+				fallthrough
+			default:
+				text, cleaned := Clean(string(w.out.b))
+				texts[i] = tidy(text)
+				removed = removed || w.removed || cleaned
+			}
+			if m.spent || m.steps < 0 {
+				return make([]string, len(srcs)), true
+			}
 		}
-		m = w.m
-		text, cleaned := Clean(w.out.b.String())
-		texts[i] = tidy(text)
-		removed = removed || w.removed || cleaned
+	}
+	if len(views) > 1 {
+		for i, p := range pages {
+			text, dropped := p.result()
+			texts[i], removed = text, removed || dropped
+		}
 	}
 	return texts, removed
 }
 
 type walker struct {
 	sheet   *sheet
-	part    int // the part being read: a rule of another part may or may not apply
+	state   []tri                   // for each condition in the sheet, whether it holds in the view being read
+	seen    map[*html.Node]*matched // what is the same in every view, or nil when there is one view
+	part    int                     // the part being read: a rule of another part may or may not apply
 	m       matcher
 	out     writer
 	removed bool
-	link    *link // the link being read, or nil
+	link    *link               // the link being read, or nil
+	gone    map[*html.Node]bool // table cells in a collapsed column
+	flow    flow                // where the next text goes in a box that clips
 }
 
 // link is an a element with an address that can be shown.
 type link struct {
 	url   string
-	label strings.Builder // the text shown in the link
-	image bool            // the link shows an image
+	label []byte // the text shown in the link
+	image bool   // the link shows an image
 }
 
-// styleBlock is the text of one style element and whether it applies on a screen.
-type styleBlock struct {
-	css  string
-	cond tri
-}
+// styleBlock is the text of one style element and its media query list.
+type styleBlock struct{ css, media string }
 
 // styleBlocks reads every style element in a part, wherever it is.
 func styleBlocks(doc *html.Node) []styleBlock {
@@ -140,20 +173,14 @@ func styleBlocks(doc *html.Node) []styleBlock {
 		if kind, ok := attrOf(n, "type"); ok && cssTrim(kind) != "" && asciiLower(cssTrim(kind)) != "text/css" {
 			continue
 		}
-		cond := yes
-		if media, ok := attrOf(n, "media"); ok {
-			cond = mediaList(stripComments(media))
-		}
-		if cond == no {
-			continue
-		}
+		media, _ := attrOf(n, "media")
 		var css strings.Builder
 		for c := range n.Descendants() {
 			if c.Type == html.TextNode {
 				css.WriteString(c.Data)
 			}
 		}
-		out = append(out, styleBlock{stripComments(css.String()), cond})
+		out = append(out, styleBlock{stripComments(css.String()), stripComments(media)})
 	}
 	return out
 }
@@ -174,7 +201,7 @@ func visibleText(s string) bool {
 		case zwnj, zwj, textStyle, emojiStyle, brailleFill:
 			continue
 		}
-		if !unicode.IsSpace(r) && !dropQuietly(r) && !dropAndTell(r) {
+		if !mongolianStyle(r) && !unicode.IsSpace(r) && !dropQuietly(r) && !dropAndTell(r) {
 			return true
 		}
 	}
@@ -204,6 +231,42 @@ func unshown(c, root *html.Node) bool {
 	return p != nil && p != root && p.Type == html.ElementNode && p.Namespace == "" && skipTags[p.Data]
 }
 
+// matched is what the style sheet and the style attribute say about an element.
+type matched struct {
+	rules  []matchedRule
+	inline []decl
+}
+
+type matchedRule struct {
+	ruleSel
+	loose bool // see matcher.loose
+}
+
+// match finds the rules for n. With one view, those that do not apply in it are left out.
+func (w *walker) match(n *html.Node) *matched {
+	if f := w.seen[n]; f != nil {
+		w.m.steps -= seenCost + len(f.rules) + len(f.inline)
+		return f
+	}
+	f := &matched{}
+	w.sheet.each(n, func(list []ruleSel) {
+		for _, rs := range list {
+			w.m.loose = false
+			if w.m.spent || (w.seen == nil && w.state[rs.r.cond] == no) || !w.m.matches(rs.s, n) {
+				continue
+			}
+			f.rules = append(f.rules, matchedRule{rs, w.m.loose})
+		}
+	})
+	if style, ok := attrOf(n, "style"); ok {
+		f.inline = parseDecls(stripComments(style), nil)
+	}
+	if w.seen != nil {
+		w.seen[n] = f
+	}
+	return f
+}
+
 // style works out the style of n. alts are the other styles its parent may have, and the
 // result has the other styles n may have. hide is true when n is not shown in one of them.
 func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c computed, own []computed, hide bool) {
@@ -214,29 +277,25 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	p[1] = p[0]
 	quirky := false
 	var unsure []ruleSel
-	w.sheet.each(n, func(list []ruleSel) {
-		for _, rs := range list {
-			w.m.loose = false
-			if w.m.spent || !w.m.matches(rs.s, n) {
-				continue
-			}
-			quirky = quirky || rs.r.quirky
-			if rs.r.unsure || w.m.loose || rs.r.part != w.part {
-				unsure = append(unsure, rs)
-				continue
-			}
-			p[0].apply(rs.r.decls, rulePrio(rs), false)
-			p[1].apply(rs.r.decls, rulePrio(rs), true)
+	f := w.match(n)
+	for _, rs := range f.rules {
+		state := w.state[rs.r.cond]
+		if state == no {
+			continue
 		}
-	})
-	if style, ok := attrOf(n, "style"); ok {
-		decls := parseDecls(stripComments(style), nil)
-		for _, d := range decls {
-			quirky = quirky || d.quirk
+		quirky = quirky || rs.r.quirky
+		if rs.r.unsure || rs.loose || state == maybe || rs.r.part != w.part {
+			unsure = append(unsure, rs.ruleSel)
+			continue
 		}
-		p[0].apply(decls, prioInline, false)
-		p[1].apply(decls, prioInline, true)
+		p[0].apply(rs.r.decls, rulePrio(rs.ruleSel), false)
+		p[1].apply(rs.r.decls, rulePrio(rs.ruleSel), true)
 	}
+	for _, d := range f.inline {
+		quirky = quirky || d.quirk
+	}
+	p[0].apply(f.inline, prioInline, false)
+	p[1].apply(f.inline, prioInline, true)
 	if c, hide = resolve(n, &p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
 		return c, nil, hide
 	}
@@ -263,6 +322,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			return true
 		}
 		alt.quirk = quirks
+		c.clipH, c.clipW = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW)
 		if alt.sameText(&c) {
 			return false
 		}
@@ -316,13 +376,19 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		return
 	}
 	_, hidden := attrOf(n, "hidden")
+	_, popover := attrOf(n, "popover")
 	_, open := attrOf(n, "open")
-	if n.Namespace != "" || dropTags[n.Data] || hidden || (n.Data == "dialog" && !open) {
+	if n.Namespace != "" || dropTags[n.Data] || hidden || popover || w.gone[n] || (n.Data == "dialog" && !open) {
 		w.drop(n)
 		return
 	}
+	// The children of a flex box stand beside each other unless it is a column.
+	item := strings.Contains(parent.own[pDisplay], "flex") && !strings.Contains(parent.own[pFlexDirection], "column")
 	c, alts, hide := w.style(n, parent, alts)
 	if hide {
+		if w.flow.on && c.own[pDisplay] != "none" {
+			w.flow.leave(&c, n.Data, w.flow.enter(&c, n.Data, item)) // it still takes up room
+		}
 		w.drop(n)
 		return
 	}
@@ -330,13 +396,18 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	switch n.Data {
 	case "br":
 		w.out.br()
+		if w.flow.on {
+			w.flow.br(c.lineHeight())
+		}
 		return
 	case "img":
-		if w.link != nil && !tinyImage(n) {
+		seen := !w.flow.on || w.flow.image(n, &c)
+		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}
 		return
 	}
+	at := w.flow.enter(&c, n.Data, item)
 
 	kind := layoutOf(n.Data, c.own[pDisplay])
 	switch kind {
@@ -361,9 +432,17 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 	}
 
+	if n.Data == "table" {
+		w.collapsedCells(n, &c, alts)
+	}
+	shadow := hasShadow(n)
 	// A details element that is not open shows its first summary and nothing else.
 	closed, summary := n.Data == "details" && !open, false
 	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
+		if shadow {
+			w.drop(ch)
+			continue
+		}
 		if closed {
 			if summary || ch.Type != html.ElementNode || ch.Data != "summary" {
 				w.drop(ch)
@@ -379,6 +458,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 	}
 
+	w.flow.leave(&c, n.Data, at)
 	if lk != nil {
 		w.link = outer
 		w.closeLink(lk)
@@ -396,7 +476,22 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 }
 
+// hasShadow is true when a template in n can take the place of everything else in n.
+func hasShadow(n *html.Node) bool {
+	for c := range n.ChildNodes() {
+		if c.Type == html.ElementNode && c.Data == "template" {
+			if _, ok := attrOf(c, "shadowrootmode"); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (w *walker) text(n *html.Node, c *computed, alts []computed) {
+	if w.seen != nil {
+		w.m.steps -= len(n.Data) / 16
+	}
 	hidden := textHidden(c)
 	for i := range alts {
 		hidden = hidden || textHidden(&alts[i])
@@ -407,11 +502,26 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		if c.font >= tinyFont && !c.fontUnknown {
 			w.out.space()
 		}
+		if w.flow.on {
+			w.flow.text(n.Data, c, func(string, bool) {})
+		}
 		return
 	}
-	w.out.text(n.Data, c.space)
-	if w.link != nil {
-		w.link.label.WriteString(n.Data)
+	show := func(s string, shown bool) {
+		if !shown {
+			w.removed = w.removed || visibleText(s)
+			w.out.space()
+			return
+		}
+		w.out.text(s, c.space)
+		if w.link != nil {
+			w.link.label = append(w.link.label, s...)
+		}
+	}
+	if w.flow.on {
+		w.flow.text(n.Data, c, show)
+	} else {
+		show(n.Data, true)
 	}
 }
 
@@ -467,7 +577,7 @@ func (w *walker) target(n *html.Node) (string, bool) {
 
 // closeLink writes the address of a link after its text, unless the text already says it.
 func (w *walker) closeLink(l *link) {
-	label, _ := Clean(l.label.String())
+	label, _ := Clean(string(l.label))
 	label = strings.Join(strings.Fields(label), " ")
 	if label == "" && !l.image {
 		return // nothing of the link is seen, so its address is not written either
@@ -476,7 +586,7 @@ func (w *walker) closeLink(l *link) {
 		return
 	}
 	w.out.space()
-	w.out.word("(" + l.url + ")")
+	w.out.address("("+l.url+")", label == "")
 }
 
 func sameTarget(label, url string) bool {
@@ -513,6 +623,8 @@ func layoutOf(tag, display string) layout {
 		byTag = layoutItem
 	case tag == "td" || tag == "th":
 		byTag = layoutCell
+	case tag == "button":
+		byTag = layoutBox
 	}
 	first, _, _ := strings.Cut(display, " ")
 	switch first {
@@ -536,7 +648,8 @@ func layoutOf(tag, display string) layout {
 // writer builds the text. It owes line breaks and spaces until the next visible character,
 // so that none are written at the start or the end of a line.
 type writer struct {
-	b       strings.Builder
+	b       []byte
+	addrs   []address
 	breaks  int    // line breaks owed
 	gap     byte   // a space or a tab owed, or 0
 	prefix  string // a list marker owed
@@ -563,21 +676,23 @@ func (w *writer) space() {
 func (w *writer) flush() {
 	lineStart := !w.started || w.breaks > 0
 	if w.started {
-		w.b.WriteString("\n\n"[:w.breaks])
+		w.b = append(w.b, "\n\n"[:w.breaks]...)
 	}
 	w.breaks, w.started = 0, true
 	switch {
 	case w.prefix != "":
-		w.b.WriteString(w.prefix)
+		w.b = append(w.b, w.prefix...)
 	case w.gap != 0 && !lineStart:
-		w.b.WriteByte(w.gap)
+		w.b = append(w.b, w.gap)
 	}
 	w.prefix, w.gap = "", 0
 }
 
-func (w *writer) word(s string) {
+// address writes the address of a link.
+func (w *writer) address(s string, image bool) {
 	w.flush()
-	w.b.WriteString(s)
+	w.addrs = append(w.addrs, address{len(w.b), len(w.b) + len(s), image})
+	w.b = append(w.b, s...)
 }
 
 func (w *writer) text(s string, space uint8) {
@@ -591,17 +706,17 @@ func (w *writer) text(s string, space uint8) {
 			} else if r != '\r' {
 				w.flush()
 				if r == '\t' {
-					w.b.WriteByte('\t')
+					w.b = append(w.b, '\t')
 				} else {
-					w.b.WriteByte(' ')
+					w.b = append(w.b, ' ')
 				}
 			}
-		case r == zwnj || r == zwj || r == textStyle || r == emojiStyle || dropQuietly(r) || dropAndTell(r):
+		case r == zwnj || r == zwj || r == textStyle || r == emojiStyle || mongolianStyle(r) || dropQuietly(r) || dropAndTell(r):
 			// Clean decides about this one later. It must not start a line or use up a space.
-			w.b.WriteRune(r)
+			w.b = utf8.AppendRune(w.b, r)
 		default:
 			w.flush()
-			w.b.WriteRune(r)
+			w.b = utf8.AppendRune(w.b, r)
 		}
 	}
 }

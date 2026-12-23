@@ -1,0 +1,410 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"math"
+	"strconv"
+	"strings"
+)
+
+// The desktop view: a screen 1024px wide and 768px high, with a light colour scheme and a
+// mouse. The text of a message is the text of this view. A message whose style asks about
+// the screen is also read in the other views that make a difference, and text that is not
+// shown in all of them is dropped. See Parts.
+const (
+	screenWidth  = 1024
+	screenHeight = 768
+)
+
+const (
+	// maxViews is how many views one message is read in. A message that needs more is not
+	// read, like one whose style is too big.
+	maxViews = 128
+	// maxCombinations is how many combinations of screen values are looked at to find them.
+	maxCombinations = 1 << 14
+)
+
+// axis is one thing a media query asks about.
+type axis uint8
+
+const (
+	axWidth axis = iota
+	axHeight
+	axDeviceWidth
+	axDeviceHeight
+	axRatio // device pixels in one pixel
+	// The axes below are 0 or 1.
+	axPortrait
+	axDark
+	axStill // the person asked for less motion
+	axTouch // no mouse
+	axForced
+	axes
+)
+
+// view fixes everything a media query can ask about.
+type view [axes]float64
+
+var desktop = view{axWidth: screenWidth, axHeight: screenHeight, axDeviceWidth: screenWidth, axDeviceHeight: screenHeight, axRatio: 1}
+
+// axisRange is what real screens have. A rule for a screen outside it never applies.
+var axisRange = [axes][2]float64{
+	axWidth: {200, 4000}, axHeight: {100, 100000}, axDeviceWidth: {200, 8000}, axDeviceHeight: {200, 8000}, axRatio: {1, 4},
+	axPortrait: {0, 1}, axDark: {0, 1}, axStill: {0, 1}, axTouch: {0, 1}, axForced: {0, 1},
+}
+
+// mediaTest is true when the value on an axis is from lo to hi.
+type mediaTest struct {
+	by     axis
+	lo, hi float64
+}
+
+// mediaQuery is true when base is and every test is.
+type mediaQuery struct {
+	negate bool
+	base   tri
+	tests  []mediaTest
+}
+
+// condition is what the rules of one block depend on: the conditions around it, and a
+// media query list or an answer that is the same in every view.
+type condition struct {
+	parent int
+	fixed  tri
+	list   []mediaQuery // fixed holds when it is empty
+}
+
+// always is the condition of a rule outside every condition.
+const always = 0
+
+func (c *condition) in(v *view, parent tri) tri {
+	out := c.fixed
+	if len(c.list) > 0 {
+		out = no
+		for i := range c.list {
+			out = max(out, c.list[i].in(v))
+		}
+	}
+	return min(parent, out)
+}
+
+func (q *mediaQuery) in(v *view) tri {
+	if q.base == maybe && q.negate {
+		return maybe
+	}
+	out := q.base
+	for _, t := range q.tests {
+		out = min(out, is(t.lo <= v[t.by] && v[t.by] <= t.hi))
+	}
+	if q.negate {
+		out = yes - out
+	}
+	return out
+}
+
+// never is true when no view makes the query true.
+func (q *mediaQuery) never() bool {
+	return (q.base == no && !q.negate) || (q.base == yes && q.negate && len(q.tests) == 0)
+}
+
+// media returns the condition of a block with this media query list inside parent. ok is
+// false when it never applies.
+func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
+	params = asciiLower(cssTrim(params))
+	if params == "" {
+		return parent, true
+	}
+	key := strconv.Itoa(parent) + " " + params
+	if at, known := sh.known[key]; known {
+		return at, at >= 0
+	}
+	var list []mediaQuery
+	for _, s := range strings.Split(params, ",") {
+		if q := parseMediaQuery(s); !q.never() {
+			list = append(list, q)
+		}
+	}
+	if len(list) == 0 {
+		sh.known[key] = -1
+		return 0, false
+	}
+	sh.known[key] = len(sh.conds)
+	sh.conds = append(sh.conds, condition{parent: parent, list: list})
+	return sh.known[key], true
+}
+
+// views lists the views the message must be read in, the desktop view first. For each it
+// has whether each condition holds. Two views in which the same rules apply are one. ok is
+// false when there are too many. steps pays for the work.
+func (sh *sheet) views(steps *int) (out [][]tri, ok bool) {
+	used := make([]bool, len(sh.conds))
+	for _, r := range sh.inUse {
+		used[r.cond] = true
+	}
+	// Only the breakpoints that a rule in use depends on matter.
+	depends := append([]bool(nil), used...)
+	for i := len(depends) - 1; i > 0; i-- {
+		if depends[i] {
+			depends[sh.conds[i].parent] = true
+		}
+	}
+	values := [axes][]float64{}
+	for by := range values {
+		values[by] = []float64{desktop[by]}
+	}
+	seen := map[mediaTest]bool{}
+	add := func(by axis, v float64) {
+		if key := (mediaTest{by, v, v}); axisRange[by][0] <= v && v <= axisRange[by][1] && v != desktop[by] && !seen[key] {
+			seen[key] = true
+			values[by] = append(values[by], v)
+		}
+	}
+	tests := 1
+	for i, c := range sh.conds {
+		if !depends[i] {
+			continue
+		}
+		tests++
+		for _, q := range c.list {
+			for _, t := range q.tests {
+				tests++
+				// A test changes at its two ends. The first value of each stretch between two
+				// changes stands for all of it.
+				add(t.by, axisRange[t.by][0])
+				if t.by == axRatio {
+					add(t.by, t.lo)
+					add(t.by, math.Nextafter(t.hi, math.Inf(1)))
+				} else {
+					add(t.by, math.Ceil(t.lo))
+					add(t.by, math.Floor(t.hi)+1)
+				}
+			}
+		}
+	}
+	all := 1
+	for _, v := range values {
+		if all *= len(v); all > maxCombinations {
+			return nil, false
+		}
+	}
+	if *steps -= all * tests; *steps < 0 {
+		return nil, false
+	}
+
+	same := map[string]bool{}
+	for i := range all {
+		v, at := view{}, i
+		for by, vals := range values {
+			v[by] = vals[at%len(vals)]
+			at /= len(vals)
+		}
+		if len(values[axWidth]) > 1 {
+			v[axDeviceWidth] = max(v[axDeviceWidth], v[axWidth]) // a window is not wider than its screen
+		}
+		state := make([]tri, len(sh.conds))
+		state[always] = yes
+		key := make([]byte, 0, len(state))
+		for j := 1; j < len(state); j++ {
+			if depends[j] {
+				state[j] = sh.conds[j].in(&v, state[sh.conds[j].parent])
+			}
+			if used[j] {
+				key = append(key, byte(state[j]))
+			}
+		}
+		if same[string(key)] {
+			continue
+		}
+		same[string(key)] = true
+		if out = append(out, state); len(out) > maxViews {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+var printMedia = words("print speech tty tv projection handheld braille embossed aural")
+
+func parseMediaQuery(s string) (q mediaQuery) {
+	f := splitTop(s, cssSpace)
+	if len(f) > 0 && (f[0] == "not" || f[0] == "only") {
+		q.negate, f = f[0] == "not", f[1:]
+	}
+	if len(f) == 0 || len(f)%2 == 0 {
+		return mediaQuery{base: no}
+	}
+	q.base = yes
+	for i, w := range f {
+		switch {
+		case i%2 == 1:
+			if w != "and" {
+				return mediaQuery{base: maybe}
+			}
+		case w[0] == '(':
+			tests, base := mediaFeature(w)
+			q.tests = append(q.tests, tests...)
+			q.base = min(q.base, base)
+		case w == "all" || w == "screen":
+		case printMedia[w]:
+			q.base = no
+		default:
+			return mediaQuery{base: maybe}
+		}
+	}
+	return q
+}
+
+func is(ok bool) tri {
+	if ok {
+		return yes
+	}
+	return no
+}
+
+// sizeAxes are the features with a size or a number.
+var sizeAxes = map[string]axis{
+	"width": axWidth, "height": axHeight, "device-width": axDeviceWidth, "device-height": axDeviceHeight,
+	"resolution": axRatio, "-webkit-device-pixel-ratio": axRatio, "device-pixel-ratio": axRatio,
+}
+
+// wordAxes are the features with a word: the axis, and the value the word stands for.
+var wordAxes = map[string]mediaTest{
+	"orientation: landscape": is01(axPortrait, 0), "orientation: portrait": is01(axPortrait, 1),
+	"prefers-color-scheme: light": is01(axDark, 0), "prefers-color-scheme: dark": is01(axDark, 1),
+	"prefers-reduced-motion: no-preference": is01(axStill, 0), "prefers-reduced-motion: reduce": is01(axStill, 1),
+	"prefers-reduced-motion": is01(axStill, 1),
+	"forced-colors: none":    is01(axForced, 0), "forced-colors: active": is01(axForced, 1), "forced-colors": is01(axForced, 1),
+	"hover: hover": is01(axTouch, 0), "hover: none": is01(axTouch, 1), "hover": is01(axTouch, 0),
+	"pointer: fine": is01(axTouch, 0), "pointer: coarse": is01(axTouch, 1),
+}
+
+func is01(by axis, v float64) mediaTest { return mediaTest{by, v, v} }
+
+// mediaFeature reads one feature in brackets. base is maybe for one this package does not
+// know, and no for one that is false on every screen.
+func mediaFeature(w string) (tests []mediaTest, base tri) {
+	if w[len(w)-1] != ')' {
+		return nil, maybe
+	}
+	in := cssTrim(w[1 : len(w)-1])
+	if strings.ContainsAny(in, "<>=") {
+		return mediaRange(in)
+	}
+	name, val, valued := strings.Cut(in, ":")
+	name, val = cssTrim(name), cssTrim(val)
+	if !valued {
+		switch name {
+		case "color", "width", "height", "device-width", "device-height", "pointer", "any-pointer", "prefers-color-scheme":
+			return nil, yes
+		case "monochrome":
+			return nil, no
+		}
+		if t, ok := wordAxes[strings.TrimPrefix(name, "any-")]; ok {
+			return []mediaTest{t}, yes
+		}
+		return nil, maybe
+	}
+	if t, ok := wordAxes[strings.TrimPrefix(name, "any-")+": "+val]; ok {
+		return []mediaTest{t}, yes
+	}
+	t := mediaTest{lo: math.Inf(-1), hi: math.Inf(1)}
+	atLeast, atMost := false, false
+	for _, prefix := range []string{"", "-webkit-", "-moz-", "-o-"} {
+		if rest, ok := strings.CutPrefix(name, prefix+"min-"); ok {
+			name, atLeast = rest, true
+			break
+		}
+		// Firefox had min--moz-device-pixel-ratio.
+		if rest, ok := strings.CutPrefix(name, prefix+"max-"); ok {
+			name, atMost = rest, true
+			break
+		}
+	}
+	by, ok := sizeAxes[strings.TrimPrefix(name, "-moz-")]
+	v, valid := mediaValue(by, val)
+	if !ok || !valid {
+		return nil, maybe
+	}
+	if !atMost {
+		t.lo = v
+	}
+	if !atLeast {
+		t.hi = v
+	}
+	t.by = by
+	return []mediaTest{t}, yes
+}
+
+// mediaRange reads a feature like width<600px or 400px<=width<=700px.
+func mediaRange(in string) ([]mediaTest, tri) {
+	var parts, ops []string
+	for {
+		i := strings.IndexAny(in, "<>=")
+		if i < 0 {
+			parts = append(parts, cssTrim(in))
+			break
+		}
+		n := 1
+		if in[i] != '=' && i+1 < len(in) && in[i+1] == '=' {
+			n = 2
+		}
+		parts, ops = append(parts, cssTrim(in[:i])), append(ops, in[i:i+n])
+		in = in[i+n:]
+	}
+	var tests []mediaTest
+	for i, op := range ops {
+		left, right := parts[i], parts[i+1]
+		by, named := sizeAxes[left]
+		if !named {
+			// Turn it round, so that the name comes first.
+			if by, named = sizeAxes[right]; !named {
+				return nil, maybe
+			}
+			right = left
+			op = strings.NewReplacer("<", ">", ">", "<").Replace(op)
+		}
+		v, ok := mediaValue(by, right)
+		if !ok {
+			return nil, maybe
+		}
+		t := mediaTest{by, math.Inf(-1), math.Inf(1)}
+		switch op {
+		case "<":
+			t.hi = math.Nextafter(v, math.Inf(-1))
+		case "<=":
+			t.hi = v
+		case ">":
+			t.lo = math.Nextafter(v, math.Inf(1))
+		case ">=":
+			t.lo = v
+		default:
+			t.lo, t.hi = v, v
+		}
+		tests = append(tests, t)
+	}
+	return tests, yes
+}
+
+// mediaValue reads a size in pixels, or a resolution or a ratio in device pixels.
+func mediaValue(by axis, s string) (float64, bool) {
+	scale := 1.0
+	if by == axRatio {
+		// The longer names come first: dppx ends in x.
+		for _, unit := range []struct {
+			name string
+			per  float64
+		}{{"dppx", 1}, {"dpcm", 96 / 2.54}, {"dpi", 96}, {"x", 1}} {
+			if rest, ok := strings.CutSuffix(s, unit.name); ok {
+				s, scale = rest, 1/unit.per
+				break
+			}
+		}
+	}
+	v, ok := evalLength(s, lenCtx{16, 0, 16})
+	if !ok || v.pct || (by == axRatio && !v.unitless) {
+		return 0, false
+	}
+	return v.v * scale, true
+}

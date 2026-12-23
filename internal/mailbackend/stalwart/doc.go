@@ -7,6 +7,6 @@
 //
 // A message is returned as a person sees it in a mail app, as far as package
 // visible can tell: its subject, text, preview and attachment names leave out
-// text that the message hides and characters that draw nothing. See
-// GetMessage and visibleBody.
+// text that the message hides, characters that draw nothing, and a part that
+// not every mail app shows. See GetMessage and visibleBody.
 package stalwart

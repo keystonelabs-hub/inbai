@@ -4,6 +4,7 @@
 package stalwart
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -66,11 +67,11 @@ func TestGetMessageAsksForTheBodyAMailAppShows(t *testing.T) {
 	if _, err := GetMessage(context.Background(), client, "alice-id", "msg", ""); err != nil {
 		t.Fatal(err)
 	}
-	wantProps := []string{"subject", "receivedAt", "from", "replyTo", "messageId", "inReplyTo", "references", "htmlBody", "bodyValues", "attachments", "keywords", "headers"}
+	wantProps := []string{"subject", "receivedAt", "from", "replyTo", "messageId", "inReplyTo", "references", "bodyStructure", "htmlBody", "bodyValues", "attachments", "keywords", "headers"}
 	if got := strs(seen["properties"]); !reflect.DeepEqual(got, wantProps) {
 		t.Errorf("properties %v, want %v", got, wantProps)
 	}
-	if got := strs(seen["bodyProperties"]); !reflect.DeepEqual(got, []string{"partId", "blobId", "size", "name", "type"}) {
+	if got := strs(seen["bodyProperties"]); !reflect.DeepEqual(got, []string{"partId", "blobId", "size", "name", "type", "disposition", "subParts"}) {
 		t.Errorf("bodyProperties %v", got)
 	}
 	if seen["fetchHTMLBodyValues"] != true {
@@ -291,6 +292,16 @@ func TestGetMessageReportsACutBody(t *testing.T) {
 			text:    func(s string) bool { return s == "MARKER-1" },
 			cutFlag: true, gone: true,
 		},
+		// Reading HTML takes many times its size in memory, so the limit is for
+		// all HTML parts of a message together.
+		"HTML parts longer than the limit together": {
+			parts: []any{part("1", "text/html"), part("2", "text/plain"), part("3", "text/html")},
+			values: map[string]any{
+				"1": value("<p>MARKER-2" + half + "</p>"), "2": value("MARKER-1"), "3": value("<p>MARKER-3" + half + "</p>"),
+			},
+			text:    func(s string) bool { return s == "MARKER-1" },
+			cutFlag: true, gone: true,
+		},
 		"parts longer than the limit together": {
 			parts:  []any{part("1", "text/plain"), part("2", "text/plain")},
 			values: map[string]any{"1": value("x" + half), "2": value(half)},
@@ -321,6 +332,78 @@ func TestGetMessageReportsACutBody(t *testing.T) {
 			}
 			if got.TextTruncated != tc.cutFlag || got.HiddenTextRemoved != tc.gone {
 				t.Errorf("TextTruncated %v HiddenTextRemoved %v, want %v %v", got.TextTruncated, got.HiddenTextRemoved, tc.cutFlag, tc.gone)
+			}
+		})
+	}
+}
+
+func multi(subtype string, parts ...any) map[string]any {
+	return map[string]any{"partId": nil, "type": "multipart/" + subtype, "disposition": nil, "subParts": parts}
+}
+
+// Mail apps do not agree on which alternative they show when text comes after
+// the HTML. So the HTML part is not known to be what a person sees.
+func TestMessagesLeaveOutAPartWithALaterAlternative(t *testing.T) {
+	plain, html, second := part("p", "text/plain"), part("h", "text/html"), part("h2", "text/html")
+	calendar := part("c", "text/calendar")
+	file := map[string]any{"partId": "p", "type": "text/plain", "disposition": "attachment"}
+	values := map[string]any{
+		"p": value("MARKER-plain"), "h": value("<p>MARKER-html</p>"), "h2": value("<p>MARKER-second</p>"),
+	}
+	cases := map[string]struct {
+		nested any
+		body   []any // the htmlBody when it is not only the HTML part
+		want   string
+		gone   bool
+	}{
+		"text, then HTML":             {nested: multi("alternative", plain, html), want: "MARKER-html"},
+		"text, HTML and invitation":   {nested: multi("alternative", plain, html, calendar), want: "MARKER-html"},
+		"HTML with an image":          {nested: multi("alternative", plain, multi("related", html, part("i", "image/png"))), want: "MARKER-html"},
+		"HTML, then an attached text": {nested: multi("alternative", html, file), want: "MARKER-html"},
+		"HTML and text in a row":      {nested: multi("mixed", html, plain), body: []any{html, plain}, want: "MARKER-html\n\nMARKER-plain"},
+		"only HTML":                   {nested: html, want: "MARKER-html"},
+		"no structure":                {want: "MARKER-html"},
+
+		"HTML, then text":            {nested: multi("alternative", html, plain), gone: true},
+		"type in another case":       {nested: map[string]any{"type": "Multipart/Alternative; x=y", "subParts": []any{html, part("p", "TEXT/PLAIN")}}, gone: true},
+		"HTML, invitation, text":     {nested: multi("alternative", html, calendar, plain), gone: true},
+		"HTML in a multipart":        {nested: multi("alternative", multi("related", html), plain), gone: true},
+		"HTML, then text in a group": {nested: multi("alternative", html, multi("mixed", plain, calendar)), gone: true},
+		"deep in a mail":             {nested: multi("mixed", multi("alternative", multi("alternative", html), plain), calendar), gone: true},
+		"two HTML alternatives":      {nested: multi("alternative", html, second), body: []any{html, second}, want: "MARKER-second", gone: true},
+		"two text alternatives":      {nested: multi("alternative", plain, part("h2", "text/plain")), body: []any{plain}, gone: true},
+		"part not in the structure":  {nested: multi("mixed", plain), gone: true},
+		"structure not readable":     {nested: "what", gone: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if tc.body == nil {
+				tc.body = []any{html}
+			}
+			client := readServer(t, map[string]any{"id": "msg", "bodyStructure": tc.nested, "htmlBody": tc.body, "bodyValues": values}, nil)
+			got, err := GetMessage(context.Background(), client, "alice-id", "msg", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Text != tc.want || got.HiddenTextRemoved != tc.gone || got.TextTruncated {
+				t.Errorf("text %q HiddenTextRemoved %v TextTruncated %v, want %q %v false", got.Text, got.HiddenTextRemoved, got.TextTruncated, tc.want, tc.gone)
+			}
+			inbox := &fakeInbox{t: t, order: []string{"m"}, mail: map[string]map[string]stored{"alice-id": {
+				"m": {subject: "s", body: tc.body, nested: tc.nested, values: values},
+			}}}
+			mail := Mail{Client: inbox.client()}
+			listed, _, err := mail.List(context.Background(), "alice-id", mailbackend.Page{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, _, err := mail.Search(context.Background(), "alice-id", "x", mailbackend.Page{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range append(listed, found...) {
+				if want := strings.ReplaceAll(tc.want, "\n\n", " "); m.Preview != want || m.HiddenTextRemoved != tc.gone {
+					t.Errorf("preview %q HiddenTextRemoved %v, want %q %v", m.Preview, m.HiddenTextRemoved, want, tc.gone)
+				}
 			}
 		})
 	}
@@ -369,6 +452,7 @@ type stored struct {
 	subject string
 	blob    string
 	body    []any          // htmlBody
+	nested  any            // bodyStructure
 	values  map[string]any // bodyValues
 }
 
@@ -437,7 +521,7 @@ func (f *fakeInbox) serve(w http.ResponseWriter, r *http.Request) {
 		list := []any{}
 		for _, id := range ids {
 			if m, ok := f.mail[account][id]; ok {
-				list = append(list, map[string]any{"id": id, "htmlBody": m.body, "bodyValues": m.values})
+				list = append(list, map[string]any{"id": id, "bodyStructure": m.nested, "htmlBody": m.body, "bodyValues": m.values})
 			}
 		}
 		writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": list}, "g"}})
@@ -516,10 +600,10 @@ func TestListAndSearchPreviewsAreTheVisibleText(t *testing.T) {
 		}
 	}
 	bodies := inbox.bodyCalls[0]
-	if got := strs(bodies["properties"]); !reflect.DeepEqual(got, []string{"htmlBody", "bodyValues"}) {
+	if got := strs(bodies["properties"]); !reflect.DeepEqual(got, []string{"bodyStructure", "htmlBody", "bodyValues"}) {
 		t.Errorf("body properties %v", got)
 	}
-	if got := strs(bodies["bodyProperties"]); !reflect.DeepEqual(got, []string{"partId", "type"}) {
+	if got := strs(bodies["bodyProperties"]); !reflect.DeepEqual(got, []string{"partId", "type", "disposition", "subParts"}) {
 		t.Errorf("bodyProperties %v", got)
 	}
 	if bodies["fetchHTMLBodyValues"] != true || bodies["maxBodyValueBytes"] != float64(previewBodyBytes) {
@@ -551,6 +635,32 @@ func TestListGivesNoPreviewOfACutHTMLBody(t *testing.T) {
 	}
 	if got[1].Preview != "MARKER-2 and" || got[1].HiddenTextRemoved {
 		t.Errorf("cut text: %+v", got[1])
+	}
+}
+
+// The limit is for all HTML of a message, so many small parts are no way around it.
+func TestListGivesNoPreviewOfTooMuchHTML(t *testing.T) {
+	mail := func(blob string, size int) stored {
+		out := stored{subject: "s", blob: blob, values: map[string]any{}}
+		for i := range 4 {
+			id := fmt.Sprint(i)
+			out.body = append(out.body, part(id, "text/html"))
+			out.values[id] = value("<p>MARKER-" + id + "</p>" + strings.Repeat(" ", size/4))
+		}
+		return out
+	}
+	inbox := &fakeInbox{t: t, order: []string{"over", "under"}, mail: map[string]map[string]stored{"alice-id": {
+		"over": mail("b1", previewBodyBytes), "under": mail("b2", previewBodyBytes-100),
+	}}}
+	got, err := ListMessages(context.Background(), inbox.client(), "alice-id")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list %+v %v", got, err)
+	}
+	if got[0].Preview != "" || !got[0].HiddenTextRemoved {
+		t.Errorf("over the limit: %+v", got[0])
+	}
+	if got[1].Preview != "MARKER-0 MARKER-1 MARKER-2 MARKER-3" || got[1].HiddenTextRemoved {
+		t.Errorf("under the limit: %+v", got[1])
 	}
 }
 
@@ -734,16 +844,30 @@ func TestListGivesAnEmptyPreviewToAMessageWithoutABody(t *testing.T) {
 	}
 }
 
-// One message whose bodies make the response too large must not stop the
-// inbox from being listed.
+// One message whose bodies make the response too large, or whose parts are in
+// each other thousands of times, must not stop the inbox from being listed.
 func TestListSurvivesAMessageThatIsTooLargeToRead(t *testing.T) {
+	t.Run("size", func(t *testing.T) {
+		listSurvives(t, map[string]any{"list": []any{}, "pad": strings.Repeat(" ", maxJMAPResponse)})
+	})
+	t.Run("depth", func(t *testing.T) {
+		listSurvives(t, map[string]any{"list": []any{map[string]any{"id": "m4", "bodyStructure": tooDeep}}})
+	})
+}
+
+// tooDeep stands for JSON that is too deep for encoding/json, which does not
+// write it either.
+const tooDeep = "TOO-DEEP"
+
+func listSurvives(t *testing.T, answer any) {
+	t.Helper()
 	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}}
 	for i := range 9 {
 		id := fmt.Sprintf("m%d", i)
 		inbox.order = append(inbox.order, id)
 		inbox.mail["alice-id"][id] = htmlMail("s", "blob-"+id, fmt.Sprintf("<p>MARKER-%d</p>", i))
 	}
-	huge := []any{[]any{"Email/get", map[string]any{"list": []any{}, "pad": strings.Repeat(" ", maxJMAPResponse)}, "g"}}
+	huge := []any{[]any{"Email/get", answer, "g"}}
 	inbox.answer = func(ids []string) ([]any, bool) {
 		for _, id := range ids {
 			if id == "m4" {
@@ -752,7 +876,19 @@ func TestListSurvivesAMessageThatIsTooLargeToRead(t *testing.T) {
 		}
 		return nil, false
 	}
-	client := inbox.client()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		made := httptest.NewRecorder()
+		inbox.serve(made, r)
+		before, after, deep := bytes.Cut(made.Body.Bytes(), []byte(`"`+tooDeep+`"`))
+		_, _ = w.Write(before)
+		if deep {
+			const levels = 6000
+			_, _ = w.Write([]byte(strings.Repeat(`{"subParts":[`, levels) + strings.Repeat("]}", levels)))
+		}
+		_, _ = w.Write(after)
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, APIKey: "key"}
 	got, err := ListMessages(context.Background(), client, "alice-id")
 	if err != nil || len(got) != 9 {
 		t.Fatalf("list %d messages, %v", len(got), err)

@@ -80,7 +80,9 @@ func (m *jmapMethodResponse) UnmarshalJSON(data []byte) error {
 // errResponseTooLarge, not a cut-off document.
 const maxJMAPResponse = 16 << 20
 
-// errResponseTooLarge is a JMAP response over maxJMAPResponse.
+// errResponseTooLarge is a JMAP response over maxJMAPResponse, or one with
+// values nested deeper than encoding/json reads. A message with thousands of
+// multiparts in each other gives such a bodyStructure.
 var errResponseTooLarge = errors.New("response too large")
 
 // methodError is a JMAP method-level error, such as cannotCalculateChanges.
@@ -133,6 +135,9 @@ func (c *Client) invokeMany(ctx context.Context, calls []jmapCall) (map[string]j
 	}
 	var parsed jmapResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
+		if strings.Contains(err.Error(), "max depth") {
+			return nil, fmt.Errorf("stalwart %s: %w (nested too deep)", label, errResponseTooLarge)
+		}
 		return nil, fmt.Errorf("stalwart %s returned %w", label, err)
 	}
 	out := make(map[string]json.RawMessage, len(parsed.MethodResponses))

@@ -181,7 +181,7 @@ A count from 51 to 10000 returns `202` and a job id. `GET /v1/jobs/{id}` reports
 
 `GET /v1/inboxes/{id}/messages/{messageId}` adds the body as `text`, threading headers, and attachment names with `blobId`. The body is at most 1 MiB. A longer body is cut and the message has `"textTruncated":true`, and Stalwart may end the cut body with `...`.
 
-`text` is what a person sees in a mail app, as far as inbAI can tell. For an HTML message it is the visible text of the HTML part, with each link written as `text (address)`. It is not the HTML source and not the `text/plain` alternative. `preview` is the first 256 characters of it.
+`text` is what a person sees in a mail app, as far as inbAI can tell. For an HTML message it is the visible text of the HTML part, with each link written as `text (address)`. It is not the HTML source and not the `text/plain` alternative. When a message has more than 1 MiB of HTML, all of it is left out, with `textTruncated` and `hiddenTextRemoved` set to true. `preview` is the first 256 characters of it.
 
 A message has `"hiddenTextRemoved":true` when text the HTML hides, or a character that draws nothing, was left out of `subject`, `preview`, `text`, or an attachment name. This is best effort, and every message stays untrusted. See [Hidden text](untrusted-mail.md#hidden-text).
 

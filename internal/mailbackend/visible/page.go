@@ -1,0 +1,257 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const (
+	keyBytes = 8 // of the text a unit starts with, to find it in another view
+	// A piece of text that is found in another place than the one before it, and that has
+	// fewer than shortPiece letters, is scattered. When a page has more than maxScattered of
+	// them, none is taken as shown: the words are there, but a person does not read them
+	// together.
+	maxScattered = 2
+	shortPiece   = 32
+)
+
+// page is the text of a message part in one view, made to be compared with the same part
+// in another view. The address of a link is not on the page, because a person does not
+// see it: neither view can use one to vouch for words in the other.
+type page struct {
+	lines []pageLine
+	// units are the pieces of text that stand alone: a line, or a table cell on a line.
+	// Text is their letters after each other, in lower case and without white space and
+	// lone separators, so that the same words match however they are broken into lines.
+	units  []unit
+	text   []byte
+	images int // links that show only an image
+}
+
+type pageLine struct {
+	text string
+	like int // the line that this one stays or goes with
+	lone bool
+	gone bool
+}
+
+type unit struct{ start, line int }
+
+// notSeparator is false for what stands between links, which often is hidden on a phone.
+func notSeparator(r rune) bool { return r != '|' && !unicode.IsPunct(r) }
+
+// address is where the address of a link is in the text of a writer.
+type address struct {
+	start, end int
+	image      bool // the link shows an image and no text
+}
+
+func newPage(out *writer) *page {
+	p := &page{}
+	off, words := 0, -1
+	addrs := out.addrs
+	for raw := range strings.SplitSeq(string(out.b), "\n") {
+		at := len(p.lines)
+		line, _ := Clean(raw)
+		p.lines = append(p.lines, pageLine{text: line, like: at})
+		var shown strings.Builder
+		from, images, labels := 0, 0, 0
+		for ; len(addrs) > 0 && addrs[0].start < off+len(raw); addrs = addrs[1:] {
+			a := addrs[0]
+			shown.WriteString(raw[from:a.start-off] + " ")
+			from = a.end - off
+			if a.image {
+				images++
+			} else {
+				labels++
+			}
+		}
+		shown.WriteString(raw[from:])
+		off += len(raw) + 1
+		p.images += images
+		first := len(p.units)
+		text, _ := Clean(shown.String())
+		for cell := range strings.SplitSeq(strings.TrimPrefix(text, "- "), "\t") {
+			start := len(p.text)
+			for word := range strings.FieldsSeq(cell) {
+				if strings.IndexFunc(word, notSeparator) < 0 {
+					continue
+				}
+				for _, r := range word {
+					p.text = utf8.AppendRune(p.text, unicode.ToLower(r))
+				}
+			}
+			if len(p.text) > start {
+				p.units = append(p.units, unit{start, at})
+			}
+		}
+		switch {
+		case len(p.units) > first:
+			words = at
+		case images > 0:
+			p.lines[at].lone = true
+		case labels > 0 && words >= 0:
+			p.lines[at].like = words // the text of the link is on that line
+		}
+	}
+	return p
+}
+
+// end returns the index in text after unit i.
+func (p *page) end(i int) int {
+	if i+1 < len(p.units) {
+		return p.units[i+1].start
+	}
+	return len(p.text)
+}
+
+func (p *page) unit(i int) string { return string(p.text[p.units[i].start:p.end(i)]) }
+
+// key is the text that unit i starts with. ok is false near the end of the page.
+func (p *page) key(i int) (k [keyBytes]byte, ok bool) {
+	return k, copy(k[:], p.text[p.units[i].start:]) == keyBytes
+}
+
+// keep drops the lines of p whose words are not all in q, the page in another view. Each
+// piece of text in q vouches for one in p. steps pays for the work.
+func (p *page) keep(q *page, steps *int) {
+	used := make([]bool, len(q.units))
+	whole := map[string][]int{}
+	starts := map[[keyBytes]byte][]int{}
+	for j := range q.units {
+		whole[q.unit(j)] = append(whole[q.unit(j)], j)
+		if k, ok := q.key(j); ok {
+			starts[k] = append(starts[k], j)
+		}
+	}
+	*steps -= len(p.units) + len(q.units) + (len(p.text)+len(q.text))/16
+
+	next := 0 // the unit of q after the last one found
+	// match compares p from unit i with q from unit j. The same text can be split into units
+	// in another way, so a match ends where a unit ends in both.
+	match := func(i, j int) (iEnd, jEnd int) {
+		a, b := p.units[i].start, q.units[j].start
+		for ii, jj := i, j; ii < len(p.units) && jj < len(q.units) && !used[jj]; {
+			n := min(p.end(ii)-a, q.end(jj)-b)
+			*steps -= 1 + n/16
+			if string(p.text[a:a+n]) != string(q.text[b:b+n]) {
+				break
+			}
+			a, b = a+n, b+n
+			pEnd, qEnd := a == p.end(ii), b == q.end(jj)
+			if pEnd {
+				ii++
+			}
+			if qEnd {
+				jj++
+			}
+			if pEnd && qEnd {
+				iEnd, jEnd = ii, jj
+			}
+		}
+		return iEnd, jEnd
+	}
+	find := func(i int) (iEnd, j, jEnd int) {
+		if next < len(q.units) && !used[next] {
+			if iEnd, jEnd = match(i, next); iEnd > 0 {
+				return iEnd, next, jEnd
+			}
+		}
+		k, _ := p.key(i)
+		for _, list := range [][]int{whole[p.unit(i)], starts[k]} {
+			for _, later := range []bool{true, false} {
+				for _, j := range list {
+					if *steps--; *steps < 0 {
+						return 0, 0, 0
+					}
+					if used[j] || (j >= next) != later {
+						continue
+					}
+					if iEnd, jEnd = match(i, j); iEnd > 0 {
+						return iEnd, j, jEnd
+					}
+				}
+			}
+		}
+		return 0, 0, 0
+	}
+	drop := func(from, to int) {
+		for i := from; i < to; i++ {
+			p.lines[p.units[i].line].gone = true
+		}
+	}
+	var runs []run
+	for i := 0; i < len(p.units) && *steps >= 0; {
+		iEnd, j, jEnd := find(i)
+		if iEnd == 0 {
+			drop(i, i+1)
+			i++
+			continue
+		}
+		if j == next && len(runs) > 0 {
+			last := &runs[len(runs)-1]
+			last.iEnd, last.jEnd = iEnd, jEnd
+		} else {
+			runs = append(runs, run{i, iEnd, j, jEnd})
+		}
+		for ; j < jEnd; j++ {
+			used[j] = true
+		}
+		i, next = iEnd, jEnd
+	}
+	if lost := scattered(runs, q); len(lost) > maxScattered {
+		for _, r := range lost {
+			drop(r.i, r.iEnd)
+		}
+	}
+	images := q.images
+	for i := range p.lines {
+		if p.lines[i].lone {
+			images--
+			p.lines[i].gone = p.lines[i].gone || images < 0
+		}
+	}
+}
+
+// run is text that stands together in two views: units i to iEnd of the page, and j to jEnd
+// of the other one.
+type run struct{ i, iEnd, j, jEnd int }
+
+// scattered returns the short runs that q has in another place. Two runs next to each other
+// that only changed places are not among them: a phone often shows a picture's text below
+// it and a desktop above it.
+func scattered(runs []run, q *page) (out []run) {
+	next := 0
+	for k := 0; k < len(runs); k++ {
+		r := runs[k]
+		switch {
+		case r.j == next:
+		case k+1 < len(runs) && runs[k+1].j == next && runs[k+1].jEnd == r.j:
+			k++
+		// The letters are counted in q. In the page itself, text that q does not have can
+		// stand inside the run.
+		case q.end(r.jEnd-1)-q.units[r.j].start < shortPiece:
+			out = append(out, r)
+		}
+		next = r.jEnd
+	}
+	return out
+}
+
+// result returns the lines that are left. dropped is true when one is not.
+func (p *page) result() (text string, dropped bool) {
+	var b strings.Builder
+	for _, l := range p.lines {
+		if p.lines[l.like].gone {
+			dropped = true
+		} else {
+			b.WriteString(l.text)
+		}
+		b.WriteByte('\n')
+	}
+	return tidy(b.String()), dropped
+}

@@ -40,12 +40,25 @@ const (
 	pMask
 	pBgColour
 	pBgImage
+	pMinHeight
+	pMarginBottom
+	pPadTop
+	pPadRight
+	pPadBottom
+	pPadLeft
+	pBoxSizing
+	pFloat
+	pFlexDirection
+	pContain
+	pLineClamp
+	pBackface
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
 	pColour
 	pFill
 	pWhiteSpace
+	pTextWrap
 	pLineHeight
 	pLetterSpacing
 	pSecurity
@@ -73,6 +86,12 @@ var aliases = map[string]string{
 	"inset-inline-start": "left", "inset-inline-end": "right", "inset-block-start": "top", "inset-block-end": "bottom",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
+	"margin-block-end": "margin-bottom", "min-block-size": "min-height",
+	"padding-inline-start": "padding-left", "padding-inline-end": "padding-right",
+	"padding-block-start": "padding-top", "padding-block-end": "padding-bottom",
+	"-webkit-box-sizing": "box-sizing", "-moz-box-sizing": "box-sizing", "-webkit-line-clamp": "line-clamp",
+	"-webkit-flex-direction": "flex-direction", "-webkit-flex-flow": "flex-flow", "text-wrap-mode": "text-wrap",
+	"-webkit-backface-visibility": "backface-visibility", "-moz-backface-visibility": "backface-visibility",
 }
 
 // longhands lists the read properties each name sets.
@@ -83,8 +102,8 @@ var longhands = map[string][]prop{
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
 	"position": {pPosition}, "left": {pLeft}, "top": {pTop}, "right": {pRight}, "bottom": {pBottom},
 	"inset": {pTop, pRight, pBottom, pLeft}, "inset-inline": {pLeft, pRight}, "inset-block": {pTop, pBottom},
-	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginLeft}, "margin-left": {pMarginLeft},
-	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft}, "margin-block": {pMarginTop},
+	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
+	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft}, "margin-block": {pMarginTop, pMarginBottom},
 	"transform": {pTransform}, "scale": {pScale}, "translate": {pTranslate},
 	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
 	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
@@ -92,6 +111,11 @@ var longhands = map[string][]prop{
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight},
 	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
+	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
+	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
+	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat},
+	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection}, "contain": {pContain},
+	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
 }
 
@@ -101,6 +125,17 @@ func words(list string) map[string]bool {
 		m[w] = true
 	}
 	return m
+}
+
+// plainWords are the values of the properties that take only words.
+var plainWords = map[string]map[string]bool{
+	"box-sizing":          words("border-box content-box padding-box"),
+	"float":               words("left right none inline-start inline-end"),
+	"backface-visibility": words("visible hidden"),
+	"flex-direction":      words("row row-reverse column column-reverse"),
+	"flex-flow":           words("row row-reverse column column-reverse wrap nowrap wrap-reverse"),
+	"contain":             words("none strict content size inline-size layout style paint"),
+	"text-wrap":           words("wrap nowrap balance pretty stable"),
 }
 
 var (
@@ -277,7 +312,20 @@ func appendDecl(out []decl, chunk string) []decl {
 		if overflowWords[val] {
 			add(props[0], val)
 		}
-	case "height", "max-height", "width", "max-width":
+	case "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap":
+		for _, w := range f {
+			if !plainWords[name][w] {
+				return out
+			}
+		}
+		add(props[0], val)
+	case "line-clamp":
+		if lines, err := strconv.Atoi(f[0]); err == nil && lines > 0 {
+			add(pLineClamp, f[0]+"px") // a number of lines, kept as a size
+		} else if val == "none" {
+			add(pLineClamp, val)
+		}
+	case "height", "max-height", "min-height", "width", "max-width":
 		if sizeWords[val] || strings.HasPrefix(val, "fit-content(") {
 			add(props[0], val)
 		} else if v, ok := sized(val); ok && val[0] != '-' {
@@ -288,22 +336,26 @@ func appendDecl(out []decl, chunk string) []decl {
 		case "static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky":
 			add(pPosition, val)
 		}
-	case "left", "top", "right", "bottom", "margin-left", "margin-top":
+	case "padding-top", "padding-right", "padding-bottom", "padding-left":
+		if v, ok := sized(val); ok && val[0] != '-' {
+			add(props[0], v)
+		}
+	case "left", "top", "right", "bottom", "margin-left", "margin-top", "margin-bottom":
 		if val == "auto" {
 			add(props[0], val)
 		} else if v, ok := sized(val); ok {
 			add(props[0], v)
 		}
-	case "inset", "margin":
+	case "inset", "margin", "padding":
 		if len(f) < 1 || len(f) > 4 {
 			return out
 		}
 		for i, w := range f {
-			if w == "auto" {
+			if w == "auto" && name != "padding" {
 				continue
 			}
 			v, ok := sized(w)
-			if !ok || (quirk && name == "inset") {
+			if !ok || (quirk && name == "inset") || (name == "padding" && w[0] == '-') {
 				return out
 			}
 			f[i] = v
@@ -322,9 +374,10 @@ func appendDecl(out []decl, chunk string) []decl {
 		if name == "margin" {
 			add(pMarginTop, side[0])
 			add(pMarginLeft, side[3])
+			add(pMarginBottom, side[2])
 			return out
 		}
-		for i, p := range []prop{pTop, pRight, pBottom, pLeft} {
+		for i, p := range props {
 			add(p, side[i])
 		}
 	case "inset-inline", "inset-block", "margin-inline", "margin-block":

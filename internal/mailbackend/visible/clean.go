@@ -60,6 +60,12 @@ func Clean(s string) (out string, removed bool) {
 			} else {
 				removed = true
 			}
+		case mongolianStyle(c):
+			if prev := last(kept); unicode.Is(unicode.Mongolian, prev) && unicode.IsLetter(prev) {
+				kept = append(kept, c)
+			} else {
+				removed = true
+			}
 		default:
 			kept = append(kept, c)
 		}
@@ -120,13 +126,17 @@ func brailleRun(in []rune, i int) (end, n int) {
 		case c == brailleFill:
 			n++
 			end = j + 1
-		case dropQuietly(c), dropAndTell(c), c == zwnj, c == zwj, c == textStyle, c == emojiStyle:
+		case dropQuietly(c), dropAndTell(c), mongolianStyle(c), c == zwnj, c == zwj, c == textStyle, c == emojiStyle:
 		default:
 			return end, n
 		}
 	}
 	return end, n
 }
+
+// mongolianStyle is true for a character that picks the form of the Mongolian letter
+// before it. After anything else it draws nothing.
+func mongolianStyle(c rune) bool { return (c >= 0x180B && c <= 0x180D) || c == 0x180F }
 
 // dropQuietly lists invisible characters that ordinary mail has.
 func dropQuietly(c rune) bool {
@@ -172,7 +182,7 @@ var joinerScripts = []*unicode.RangeTable{
 }
 
 func joinerLetter(c rune) bool {
-	return c >= 0x0600 && !dropAndTell(c) && unicode.In(c, joinerScripts...) && (unicode.IsLetter(c) || unicode.IsMark(c))
+	return c >= 0x0600 && !dropAndTell(c) && !mongolianStyle(c) && unicode.In(c, joinerScripts...) && (unicode.IsLetter(c) || unicode.IsMark(c))
 }
 
 // pictograph is true for the characters an emoji sequence is built from.

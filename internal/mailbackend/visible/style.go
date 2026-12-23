@@ -74,6 +74,7 @@ type computed struct {
 	fontUnknown  bool    // the font size comes from a value that is not known here
 	lineTiny     bool    // lines have next to no height
 	invisible    bool    // visibility is hidden
+	collapsed    bool    // visibility is collapse
 	colour       rgba
 	colourHidden bool // the colour comes from a value that is not known here
 	fill         rgba // -webkit-text-fill-color, which wins over colour
@@ -90,15 +91,26 @@ type computed struct {
 	spacing      float64 // letter spacing in px
 	masked       bool    // the letters are drawn as dots
 	quirk        bool    // this is the style in a mail app that reads the message as an old page
+
+	// The fields below are for flow.go.
+	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
+	nowrap            bool    // lines end only at a line break
+	wide              float64 // the width of the text in the nearest box, in px
+	minH, maxH        float64 // the height of the box, in px
+	clipH, clipW      float64 // the size of the box when it clips, or infinite
 }
 
-var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1}
+var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1,
+	lineTimes: normalLine, wide: screenWidth, maxH: infinite, clipH: infinite, clipW: infinite}
 
 // sameText is true when two styles hide and show the same text below them.
 func (c *computed) sameText(o *computed) bool {
 	a, b := *c, *o
 	a.own, b.own = [firstInherited]string{}, [firstInherited]string{}
-	a.quirk, b.quirk = false, false
+	for _, s := range []*computed{&a, &b} {
+		s.quirk, s.nowrap = false, false
+		s.lineTimes, s.linePx, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0
+	}
 	return a == b
 }
 
@@ -265,15 +277,21 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 	case v.v == opaqueValue:
 		c.lineTiny = true
 	default:
-		c.lineTiny = false
+		c.lineTiny, c.lineTimes, c.linePx = false, normalLine, 0
 		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem}); ok {
 			c.lineTiny = (l.unitless && l.v <= tinyLine) || (!l.unitless && l.v <= tinyPx)
+			if c.lineTimes = 0; l.unitless {
+				c.lineTimes = l.v
+			} else {
+				c.linePx = l.v
+			}
 		}
 	}
 
 	switch v := p[pVisibility]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
 	default:
+		c.collapsed = v.v == "collapse" || v.v == opaqueValue
 		c.invisible = v.v == "hidden" || v.v == "collapse" || v.v == opaqueValue
 	}
 
@@ -323,6 +341,15 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		c.space = spacePre
 	}
 
+	if v := p[pWhiteSpace]; v.set && !globalWords[v.v] {
+		c.nowrap = v.v == "nowrap" || v.v == "pre"
+	} else if !v.set && preTags[n.Data] && n.Data != "textarea" {
+		c.nowrap = true
+	}
+	if v := p[pTextWrap]; v.set && !globalWords[v.v] {
+		c.nowrap = v.v == "nowrap"
+	}
+
 	paint := func(col rgba) {
 		switch {
 		case col.a >= 1:
@@ -357,7 +384,8 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		}
 	}
 
-	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY])
+	c.measure(n.Data)
+	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.hides(clips, parent.inClip)
 	c.inClip = parent.inClip || clips
 	return c, hide
@@ -464,6 +492,9 @@ func (c *computed) hides(clips, inClip bool) bool {
 		return state == lenOpaque || (state == lenKnown && v <= tinyPx)
 	}
 	flat := tiny(pHeight) || tiny(pMaxHeight)
+	if _, height := c.px(pHeight, 0); height == lenNone && c.containsSize() {
+		flat = true // the box is as high as if it were empty
+	}
 	if clips && (flat || tiny(pWidth) || tiny(pMaxWidth) || c.lineTiny) {
 		return true
 	}
@@ -507,6 +538,9 @@ func (c *computed) hides(clips, inClip bool) bool {
 		if state == lenOpaque || (state == lenKnown && (v <= farMargin || v >= farAfter)) {
 			return true
 		}
+	}
+	if v, state := c.px(pPadTop, mailWidth); state == lenOpaque || (state == lenKnown && v >= farAfter) {
+		return true
 	}
 	return c.transformHides() || clipPathHides(own[pClipPath])
 }
@@ -716,6 +750,11 @@ func (c *computed) transformHides() bool {
 		deg, ok := angle(cssTrim(a))
 		return ok && math.Abs(math.Cos(deg*math.Pi/180)) < minScale
 	}
+	// The back of a box that is turned round shows nothing when only the front is drawn.
+	back := func(a string) bool {
+		deg, ok := angle(cssTrim(a))
+		return ok && math.Cos(deg*math.Pi/180) < 0 && c.own[pBackface] == "hidden"
+	}
 	for _, f := range list {
 		args := f.list()
 		switch f.name {
@@ -737,12 +776,12 @@ func (c *computed) transformHides() bool {
 			}
 		case "rotatex", "rotatey", "skew", "skewx", "skewy":
 			for _, a := range args {
-				if edgeOn(a) {
+				if edgeOn(a) || (strings.HasPrefix(f.name, "rotate") && back(a)) {
 					return true
 				}
 			}
 		case "rotate3d":
-			if len(args) == 4 && cssTrim(args[2]) == "0" && edgeOn(args[3]) {
+			if len(args) == 4 && cssTrim(args[2]) == "0" && (edgeOn(args[3]) || back(args[3])) {
 				return true
 			}
 		case "matrix", "matrix3d":
