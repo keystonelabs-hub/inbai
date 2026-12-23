@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,6 +66,9 @@ func TestHTMLKeepsTextShownOnEveryScreen(t *testing.T) {
 		{"swap of an image link", swap + `<a class="d" href="https://a.example/1"><img src="a"></a><a class="m" href="https://a.example/2"><img src="b"></a>`, "(https://a.example/1)"},
 		{"cells that stack", `<style>@media (max-width:600px){td{display:block!important;width:100%!important}}</style>` +
 			`<table><tr><td>One thing</td><td>Another thing</td></tr></table>`, "One thing\tAnother thing"},
+		{"a column that goes", phone + `<table><tr><td>Blue shirt</td><td class="x">Qty 2</td><td>19 EUR</td><td class="x">Sale</td></tr>` +
+			`<tr><td class="x">New</td><td><a href="https://a.example/">Red shirt</a></td><td>9 EUR</td></tr></table>`,
+			"Blue shirt\t[…]\t19 EUR\t[…]\n[…]\tRed shirt (https://a.example/)\t9 EUR"},
 		{"boxes that stack", `<style>.c{display:inline-block}@media (max-width:600px){.c{display:block!important}}</style>` +
 			`<div class="c">One thing</div><div class="c">Another thing</div>`, "One thing Another thing"},
 		{"repeated words", swap + `<p>Read more</p><div class="d">Read more</div><div class="m">Read more</div><p>Read more</p>`, "Read more\n\nRead more\n\nRead more"},
@@ -169,5 +173,60 @@ func TestHTMLKeepsPiecesThatChangePlaces(t *testing.T) {
 	text, _ := HTML(src)
 	if got := strings.Join(strings.Fields(text), " "); got != strings.Join(want, " ") {
 		t.Errorf("HTML = %q, want %q", got, strings.Join(want, " "))
+	}
+}
+
+// A sentence with words that a screen does not show is dropped whole. Without the words it
+// could say something else than the sender lets anyone read.
+func TestHTMLNeverShortensASentence(t *testing.T) {
+	text, removed := HTML(`<style>@media (width:413px){.x{display:none}}</style><p>shown</p><p>Do <b class="x">not</b> pay Bob.</p>`)
+	if text != "shown" || !removed {
+		t.Errorf("HTML = %q, %v; want %q, true", text, removed, "shown")
+	}
+}
+
+// A cell that a screen does not show can turn a sentence around as well, but tables put
+// many things on one line that are not one sentence. So the line stays and says that a cell
+// is missing, whichever screen it is missing on.
+func TestHTMLMarksAMissingCell(t *testing.T) {
+	const wide = `<style>@media (width:1024px){.x{display:none}}</style>`
+	const narrow = `<style>@media (width:413px){.x{display:none}}</style>`
+	for _, row := range []struct{ name, src, want string }{
+		{"on a phone", narrow + `<table><tr><td>Do</td><td class="x">not</td><td>pay Bob</td></tr></table>`, "Do\t[…]\tpay Bob"},
+		{"on a desktop", wide + `<table><tr><td>Do</td><td class="x">not</td><td>pay Bob</td></tr></table>`, "Do\t[…]\tpay Bob"},
+		{"two on a desktop", wide + `<table><tr><td>Do</td><td class="x">not</td><td class="x">ever</td><td>pay Bob</td></tr></table>`, "Do\t[…]\tpay Bob"},
+		{"the first", wide + `<table><tr><td class="x">Never</td><td>pay Bob</td></tr></table>`, "[…]\tpay Bob"},
+		{"the last", wide + `<table><tr><td>Pay Bob</td><td class="x">never</td></tr></table>`, "Pay Bob\t[…]"},
+		{"all of a line", narrow + `<table><tr><td class="x">one</td><td class="x">two</td></tr><tr><td>three</td></tr></table>`, "three"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); text != row.want || !removed {
+				t.Errorf("HTML = %q, %v; want %q, true", text, removed, row.want)
+			}
+		})
+	}
+	// The same cell twice, one for each screen, is not missing.
+	text, _ := HTML(swap + `<table><tr><td class="d">Shirt</td><td class="m">Shirt</td><td>10 EUR</td></tr></table>`)
+	if want := "Shirt\t10 EUR"; text != want {
+		t.Errorf("HTML = %q, want %q", text, want)
+	}
+}
+
+// Text wraps in a box with a width, so the side of the box cuts nothing off.
+func TestHTMLKeepsTextThatWrapsInAClippedBox(t *testing.T) {
+	const want = "Hello there. Your order is on its way and this sentence is long enough to wrap on a narrow card, " +
+		"with 日本語のテキスト and a few more words after it so that it wraps on every one of these cards at least once or twice."
+	for width := 80; width <= 1000; width += 5 {
+		for _, style := range []string{"width:%dpx", "max-width:%dpx", "width:%dpx;padding:20px;box-sizing:border-box", "width:%dpx;text-indent:10px"} {
+			style = strings.Replace(style, "%d", strconv.Itoa(width), 1)
+			for _, src := range []string{
+				`<div style="overflow:hidden;` + style + `"><p>` + want + `</p></div>`,
+				`<div style="overflow:hidden;` + style + `"><table width="100%"><tr><td style="padding:0 10px">` + want + `</td></tr></table></div>`,
+			} {
+				if text, removed := HTML(src); text != want || removed {
+					t.Fatalf("%s: HTML = %q, %v", src, text, removed)
+				}
+			}
+		}
 	}
 }

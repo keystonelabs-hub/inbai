@@ -45,6 +45,9 @@ func asciiLower(s string) string {
 }
 
 func isOpaque(v string) bool {
+	if strings.Contains(v, "cq") && hasUnit(v, containerUnits) {
+		return true
+	}
 	for i := 0; i < len(v); i++ {
 		if v[i] != '(' {
 			continue
@@ -58,10 +61,11 @@ func isOpaque(v string) bool {
 			return true
 		case mathFuncs[name]:
 			// Math that cannot be worked out here, such as a division by zero or
-			// "infinity", still has a value in a mail app.
-			p := lenParser{s: v, i: j, c: lenCtx{16, 100, 16}}
+			// "infinity", still has a value in a mail app. So does math whose result goes both
+			// up and down when a window grows: no list of windows shows all it does.
+			p := lenParser{s: v, i: j, c: lenCtx{16, 100, 16, nil}}
 			l, ok := p.value()
-			if !ok || math.IsNaN(l.v) || math.IsInf(l.v, 0) {
+			if !ok || math.IsNaN(l.v) || math.IsInf(l.v, 0) || l.turns() {
 				return true
 			}
 			i = p.i - 1
@@ -244,16 +248,136 @@ type length struct {
 	v        float64
 	unitless bool
 	pct      bool
+	slope    *slopes // nil when nothing in it depends on what is around it
 }
 
-// lenCtx says what a relative unit is worth in px: 1em, 100% and 1rem.
-type lenCtx struct{ em, pct, rem float64 }
+// slopes says how much a length grows when 1px is added to what a relative unit is a part
+// of: the least and the most, because min(), max() and clamp() bend it.
+type slopes [byUnits]struct{ lo, hi float64 }
+
+const (
+	byWidth = iota // of the window
+	byHeight
+	byPct
+	byEm
+	byRem
+	byUnits
+)
+
+// turns is true for a length that goes both up and down when one thing around it grows.
+func (l length) turns() bool {
+	const none = 1e-9
+	if l.slope != nil {
+		for _, s := range l.slope {
+			if s.lo < -none && s.hi > none {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (l length) times(k float64) length {
+	l.v *= k
+	if l.slope != nil {
+		s := *l.slope
+		for i := range s {
+			if s[i].lo, s[i].hi = s[i].lo*k, s[i].hi*k; k < 0 {
+				s[i].lo, s[i].hi = s[i].hi, s[i].lo
+			}
+		}
+		l.slope = &s
+	}
+	return l
+}
+
+func (l length) plus(o length) length {
+	l.v, l.unitless, l.pct = l.v+o.v, l.unitless && o.unitless, l.pct || o.pct
+	switch {
+	case l.slope == nil:
+		l.slope = o.slope
+	case o.slope != nil:
+		s := *l.slope
+		for i := range s {
+			s[i].lo, s[i].hi = s[i].lo+o.slope[i].lo, s[i].hi+o.slope[i].hi
+		}
+		l.slope = &s
+	}
+	return l
+}
+
+// bend is the slope of what min(), max() or clamp() picks from args.
+func bend(args []length) *slopes {
+	var out *slopes
+	for n, a := range args {
+		var s slopes
+		if a.slope != nil {
+			s = *a.slope
+			if out == nil {
+				out = &slopes{} // the ones before it have no slope
+				if n == 0 {
+					*out = s
+				}
+			}
+		}
+		if out != nil {
+			for i := range s {
+				out[i].lo, out[i].hi = min(out[i].lo, s[i].lo), max(out[i].hi, s[i].hi)
+			}
+		}
+	}
+	return out
+}
+
+// lenCtx says what a relative unit is worth in px: 1em, 100% and 1rem. A nil window is the
+// desktop.
+type lenCtx struct {
+	em, pct, rem float64
+	win          *window
+}
+
+// window is the size of the window a message is read in.
+type window struct {
+	w, h float64
+	bars float64 // the part of the height left when the bars of a browser are shown
+}
+
+var desktopWindow = window{screenWidth, screenHeight, 1}
 
 var units = map[string]float64{
 	"px": 1, "pt": 4.0 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6,
-	// A viewport is taken to be 1000px on each side.
-	"vw": 10, "vh": 10, "vmin": 10, "vmax": 10, "vi": 10, "vb": 10, "svw": 10, "svh": 10, "lvw": 10,
-	"lvh": 10, "dvw": 10, "dvh": 10, "svmin": 10, "svmax": 10, "lvmin": 10, "lvmax": 10, "dvmin": 10, "dvmax": 10,
+}
+
+// windowUnits are the units that are a part of the window. The value is true for one that
+// is smaller when the bars of a browser are shown.
+var windowUnits = map[string]bool{
+	"vw": false, "vh": false, "vmin": false, "vmax": false, "vi": false, "vb": false,
+	"svw": false, "svh": true, "svmin": true, "svmax": true, "svi": false, "svb": true,
+	"lvw": false, "lvh": false, "lvmin": false, "lvmax": false, "lvi": false, "lvb": false,
+	"dvw": false, "dvh": true, "dvmin": true, "dvmax": true, "dvi": false, "dvb": true,
+}
+
+// containerUnits are a part of a container. Which box that is, is not worked out here.
+var containerUnits = words("cqw cqh cqi cqb cqmin cqmax")
+
+// part is what one of a window unit is worth, and what of it comes from each side.
+func (w *window) part(unit string) (px, byW, byH float64) {
+	if w == nil {
+		w = &desktopWindow
+	}
+	high := w.h
+	if windowUnits[unit] {
+		high *= w.bars
+	}
+	switch {
+	case strings.HasSuffix(unit, "vmin"):
+		return min(w.w, high) / 100, 0.01, 0.01
+	case strings.HasSuffix(unit, "vmax"):
+		return max(w.w, high) / 100, 0.01, 0.01
+	case strings.HasSuffix(unit, "w"), strings.HasSuffix(unit, "i"):
+		return w.w / 100, 0.01, 0
+	}
+	return high / 100, 0, 0.01
 }
 
 // evalLength works out a length, a percentage or a number, also inside calc(), min(),
@@ -333,6 +457,7 @@ func (p *lenParser) fold(pick func(a, b float64) float64, want int) (length, boo
 		return length{}, false
 	}
 	out := args[0]
+	out.slope = bend(args)
 	if pick == nil {
 		out.v = math.Max(args[0].v, math.Min(args[1].v, args[2].v))
 	}
@@ -360,9 +485,9 @@ func (p *lenParser) sum() (length, bool) {
 			break
 		}
 		if minus {
-			rhs.v = -rhs.v
+			rhs = rhs.times(-1)
 		}
-		v = length{v.v + rhs.v, v.unitless && rhs.unitless, v.pct || rhs.pct}
+		v = v.plus(rhs)
 	}
 	return v, ok
 }
@@ -389,7 +514,12 @@ func (p *lenParser) product() (length, bool) {
 			}
 			rhs.v = 1 / rhs.v
 		}
-		v = length{v.v * rhs.v, v.unitless && rhs.unitless, v.pct || rhs.pct}
+		out := v.times(rhs.v)
+		if v.slope == nil {
+			out.slope = rhs.times(v.v).slope
+		}
+		out.unitless, out.pct = v.unitless && rhs.unitless, v.pct || rhs.pct
+		v = out
 	}
 	return v, ok
 }
@@ -430,23 +560,43 @@ func (p *lenParser) number() (length, bool) {
 	for p.i < len(p.s) && (p.s[p.i] == '%' || (p.s[p.i] >= 'a' && p.s[p.i] <= 'z')) {
 		p.i++
 	}
-	switch unit := p.s[unitStart:p.i]; unit {
+	unit := p.s[unitStart:p.i]
+	switch unit {
 	case "":
 		return length{v: v, unitless: true}, true
 	case "%":
-		return length{v: v * p.c.pct / 100, pct: true}, true
-	case "em":
-		return length{v: v * p.c.em}, true
-	case "ex", "ch":
-		return length{v: v * p.c.em / 2}, true
+		return p.relative(length{v: v * p.c.pct / 100, pct: true}, byPct, v/100), true
+	case "em", "ic":
+		return p.relative(length{v: v * p.c.em}, byEm, v), true
+	case "ex", "ch", "cap":
+		return p.relative(length{v: v * p.c.em / 2}, byEm, v/2), true
 	case "lh":
-		return length{v: v * p.c.em * 1.2}, true
-	case "rem":
-		return length{v: v * p.c.rem}, true
+		return p.relative(length{v: v * p.c.em * 1.2}, byEm, v*1.2), true
+	case "rem", "ric":
+		return p.relative(length{v: v * p.c.rem}, byRem, v), true
+	case "rex", "rch", "rcap":
+		return p.relative(length{v: v * p.c.rem / 2}, byRem, v/2), true
 	case "rlh":
-		return length{v: v * p.c.rem * 1.2}, true
-	default:
-		scale, ok := units[unit]
-		return length{v: v * scale}, ok
+		return p.relative(length{v: v * p.c.rem * 1.2}, byRem, v*1.2), true
 	}
+	if _, ok := windowUnits[unit]; ok {
+		px, byW, byH := p.c.win.part(unit)
+		return p.relative(p.relative(length{v: v * px}, byWidth, v*byW), byHeight, v*byH), true
+	}
+	scale, ok := units[unit]
+	return length{v: v * scale}, ok
+}
+
+// relative notes the slope of a number inside math. Outside it every length has one slope.
+func (p *lenParser) relative(l length, by int, slope float64) length {
+	if p.depth < 2 || slope == 0 {
+		return l
+	}
+	s := slopes{}
+	if l.slope != nil {
+		s = *l.slope
+	}
+	s[by].lo, s[by].hi = slope, slope
+	l.slope = &s
+	return l
 }

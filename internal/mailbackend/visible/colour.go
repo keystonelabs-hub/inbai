@@ -16,6 +16,9 @@ var (
 	black    = rgba{0, 0, 0, 1}
 	white    = rgba{255, 255, 255, 1}
 	linkBlue = rgba{0, 0, 238, 1}
+
+	// A dark page is #121212 in some browsers and #1e1e1e in others.
+	darkPage = rgba{24, 24, 24, 1}
 )
 
 type colourKind uint8
@@ -324,6 +327,24 @@ var systemColours = map[string]int{
 	"background": -1, "buttonborder": -1, "buttonhighlight": -1, "buttonshadow": -1, "inactiveborder": -1,
 	"inactivecaption": -1, "inactivecaptiontext": -1, "scrollbar": -1, "threeddarkshadow": -1,
 	"threedhighlight": -1, "threedlightshadow": -1, "threedshadow": -1, "windowframe": -1,
+}
+
+// darkColours are the ones that are different in a dark theme.
+var darkColours = map[string]int{
+	"canvas": 0x181818, "window": 0x181818, "field": 0x3B3B3B, "menu": 0x3B3B3B, "buttonface": 0x6B6B6B,
+	"threedface": 0x6B6B6B, "canvastext": 0xFFFFFF, "windowtext": 0xFFFFFF, "fieldtext": 0xFFFFFF,
+	"buttontext": 0xFFFFFF, "menutext": 0xFFFFFF, "captiontext": 0xFFFFFF, "linktext": 0x9E9EFF,
+	"visitedtext": 0xD0ADF0, "activetext": 0xFF9E9E, "graytext": 0x808080,
+}
+
+// parse reads a colour of an element, which can have a dark theme.
+func (c *computed) parse(v string) (rgba, colourKind) {
+	if c.dark {
+		if v, ok := darkColours[v]; ok {
+			return rgba{float64(v >> 16), float64(v >> 8 & 0xFF), float64(v & 0xFF), 1}, colourValue
+		}
+	}
+	return parseColour(v)
 }
 
 // namedColours is the full table of CSS colour names. A name not in it is not a colour.

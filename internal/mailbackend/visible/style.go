@@ -90,15 +90,40 @@ type computed struct {
 	alpha        float64 // the opacity of this element times that of all around it
 	spacing      float64 // letter spacing in px
 	masked       bool    // the letters are drawn as dots
+	win          *window // the window the message is read in, or nil for the desktop
+	scheme       theme   // the color-scheme
+	dark         bool    // it makes this element dark
 	quirk        bool    // this is the style in a mail app that reads the message as an old page
 
 	// The fields below are for flow.go.
 	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
 	nowrap            bool    // lines end only at a line break
 	wide              float64 // the width of the text in the nearest box, in px
+	room              float64 // the same for the box around this one: what a percentage is a part of
+	kids              kids    // how the elements in it are laid out
+	align             string  // where lines go: text-align
+	rtl               bool    // lines go from right to left
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
 }
+
+// theme is a color-scheme, and whether the view being read has a dark page for it.
+type theme struct {
+	dark, light bool // the themes it allows
+	on          bool // the mail app follows color-scheme
+	asked       bool // the person asked for a dark theme
+}
+
+func (t theme) isDark() bool { return t.on && t.dark && (t.asked || !t.light) }
+
+// kids says how a box lays out the elements in it.
+type kids uint8
+
+const (
+	kidsFlow  kids = iota // as text and blocks
+	kidsRow               // beside each other, as a flex box does
+	kidsStack             // below each other, as a grid or a flex column does
+)
 
 var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1,
 	lineTimes: normalLine, wide: screenWidth, maxH: infinite, clipH: infinite, clipW: infinite}
@@ -108,8 +133,8 @@ func (c *computed) sameText(o *computed) bool {
 	a, b := *c, *o
 	a.own, b.own = [firstInherited]string{}, [firstInherited]string{}
 	for _, s := range []*computed{&a, &b} {
-		s.quirk, s.nowrap = false, false
-		s.lineTimes, s.linePx, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0
+		s.quirk, s.nowrap, s.rtl, s.align, s.kids = false, false, false, "", kidsFlow
+		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 	}
 	return a == b
 }
@@ -178,7 +203,33 @@ func hints(n *html.Node, p *props) {
 			}
 		}
 	}
+	if v, ok := attrOf(n, "dir"); ok {
+		switch strings.ToLower(v) {
+		case "ltr":
+			set(pDirection, "ltr")
+		case "rtl", "auto":
+			set(pDirection, "rtl")
+		}
+	}
+	if v, ok := attrOf(n, "align"); ok {
+		v = strings.ToLower(v)
+		if v == "middle" {
+			v = "center"
+		}
+		switch {
+		case v != "left" && v != "right" && v != "center" && v != "justify":
+		case n.Data != "table":
+			set(pTextAlign, v)
+		case v == "center":
+			set(pMarginLeft, "auto")
+			set(pMarginRight, "auto")
+		case v != "justify":
+			set(pFloat, v)
+		}
+	}
 	switch n.Data {
+	case "center":
+		set(pTextAlign, "center")
 	case "font":
 		colour(pColour, "color")
 		if v, ok := attrOf(n, "size"); ok {
@@ -219,15 +270,22 @@ func hints(n *html.Node, p *props) {
 				set(pWidth, d)
 			}
 		}
+	case "ul", "ol", "menu", "dir":
+		set(pPadLeft, "40px")
+	case "blockquote", "figure":
+		set(pMarginLeft, "40px")
+		set(pMarginRight, "40px")
+	case "dd":
+		set(pMarginLeft, "40px")
 	case "mark":
 		set(pColour, "#000000")
 		set(pBgColour, "#ffff00")
 	case "button":
-		set(pColour, "#000000")
-		set(pBgColour, "#f0f0f0")
+		set(pColour, "buttontext")
+		set(pBgColour, "buttonface")
 	case "input", "select", "textarea":
-		set(pColour, "#000000")
-		set(pBgColour, "#ffffff")
+		set(pColour, "fieldtext")
+		set(pBgColour, "field")
 	}
 }
 
@@ -248,8 +306,20 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		c.own[pr] = v
 	}
 
+	c.blockify(n.Data, parent)
+
+	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
+	switch v := p[pScheme]; {
+	case !v.set || globalWords[v.v], root && v.v == "normal": // the root has the one of the message
+	default:
+		c.scheme.dark, c.scheme.light = schemes(v.v)
+	}
+	if c.dark = c.scheme.isDark(); c.dark && root {
+		c.colour, c.bg = white, darkPage
+	}
+
 	c.font, c.fontUnknown = fontSize(n.Data, p[pFontSize], parent)
-	if n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode {
+	if root {
 		c.rem, c.remUnknown = c.font, c.fontUnknown
 	}
 
@@ -259,7 +329,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		c.spacing = math.Inf(-1)
 	default:
 		c.spacing = 0
-		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem}); ok {
+		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
 			c.spacing = l.v
 		}
 	}
@@ -278,7 +348,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		c.lineTiny = true
 	default:
 		c.lineTiny, c.lineTimes, c.linePx = false, normalLine, 0
-		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem}); ok {
+		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
 			c.lineTiny = (l.unitless && l.v <= tinyLine) || (!l.unitless && l.v <= tinyPx)
 			if c.lineTimes = 0; l.unitless {
 				c.lineTimes = l.v
@@ -306,14 +376,18 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 	case !v.set, v.v == "revert", v.v == "revert-layer":
 		if _, href := attrOf(n, "href"); href && n.Data == "a" {
 			c.colour, c.colourHidden = parent.link, false
+			if c.dark && c.colour == linkBlue {
+				c.colour, _ = c.parse("linktext")
+			}
 		}
 	case v.v == "inherit", v.v == "unset", v.v == "currentcolor":
 	case v.v == "initial":
-		c.colour, c.colourHidden = black, false
+		c.colour, _ = c.parse("canvastext")
+		c.colourHidden = false
 	case v.v == opaqueValue:
 		c.colourHidden = true
 	default:
-		if col, kind := parseColour(v.v); kind == colourValue {
+		if col, kind := c.parse(v.v); kind == colourValue {
 			c.colour, c.colourHidden = col, false
 		}
 	}
@@ -325,7 +399,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 	case v.v == opaqueValue:
 		c.fillSet, c.fillHidden = true, true
 	default:
-		if col, kind := parseColour(v.v); kind == colourValue {
+		if col, kind := c.parse(v.v); kind == colourValue {
 			c.fill, c.fillSet, c.fillHidden = col, true, false
 		}
 	}
@@ -350,6 +424,21 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		c.nowrap = v.v == "nowrap"
 	}
 
+	switch v := p[pTextAlign]; {
+	case v.set && !globalWords[v.v]:
+		c.align = v.v
+	case v.set && v.v == "initial":
+		c.align = ""
+	case !v.set && n.Data == "th" && c.align == "":
+		c.align = "center"
+	}
+	switch v := p[pDirection]; {
+	case v.set && !globalWords[v.v]:
+		c.rtl = v.v != "ltr"
+	case v.set && v.v == "initial":
+		c.rtl = false
+	}
+
 	paint := func(col rgba) {
 		switch {
 		case col.a >= 1:
@@ -369,7 +458,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 			paint(c.colour)
 		}
 	default:
-		if col, kind := parseColour(v); kind == colourValue {
+		if col, kind := c.parse(v); kind == colourValue {
 			paint(col)
 		}
 	}
@@ -377,7 +466,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 	case v == bgGradient || v == opaqueValue:
 		c.bgKnown = false
 	case strings.HasPrefix(v, bgFlat):
-		if col, kind := parseColour(v[len(bgFlat):]); kind == colourValue {
+		if col, kind := c.parse(v[len(bgFlat):]); kind == colourValue {
 			paint(col)
 		} else {
 			c.bgKnown = false
@@ -414,16 +503,46 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool) {
 	if px, ok := fontSizeWords[s]; ok {
 		return px, false
 	}
-	size, ok := evalLength(s, lenCtx{parent.font, parent.font, parent.rem})
+	size, ok := evalLength(s, lenCtx{parent.font, parent.font, parent.rem, parent.win})
 	if !ok {
 		return parent.font, parent.fontUnknown
 	}
 	// A size in em or percent depends on the parent's size, and is as unknown as that is.
 	// A size in rem is as unknown as the size of the html element.
-	other, _ := evalLength(s, lenCtx{parent.font + 1, parent.font + 1, parent.rem})
-	root, _ := evalLength(s, lenCtx{parent.font, parent.font, parent.rem + 1})
+	other, _ := evalLength(s, lenCtx{parent.font + 1, parent.font + 1, parent.rem, parent.win})
+	root, _ := evalLength(s, lenCtx{parent.font, parent.font, parent.rem + 1, parent.win})
 	unknown = (other.v != size.v && parent.fontUnknown) || (root.v != size.v && parent.remUnknown)
 	return math.Max(0, size.v), unknown
+}
+
+// blockify works out how the box lays out what is in it, and makes a box of an element
+// that stands in a flex box or a grid.
+func (c *computed) blockify(tag string, parent *computed) {
+	display := c.own[pDisplay]
+	switch {
+	case parent.kids == kidsFlow || tag == "br" || tag == "img" || display == "contents" || display == "none" || c.outOfFlow():
+	case display == "" || display == "inline" || display == "inline-block":
+		if layoutOf(tag, display) == layoutInline || display == "inline-block" {
+			c.own[pDisplay] = "block"
+			if parent.kids == kidsRow {
+				c.own[pDisplay] = "inline-block"
+			}
+		}
+		c.own[pFloat] = ""
+	default:
+		if parent.kids == kidsStack {
+			c.own[pDisplay] = strings.TrimPrefix(display, "inline-")
+		}
+		c.own[pFloat] = ""
+	}
+	switch {
+	case c.flex() && !c.column():
+		c.kids = kidsRow
+	case c.flex() || c.grid():
+		c.kids = kidsStack
+	case display != "contents":
+		c.kids = kidsFlow
+	}
 }
 
 type lenState uint8
@@ -442,16 +561,36 @@ func (c *computed) px(p prop, pct float64) (float64, lenState) {
 	case opaqueValue:
 		return 0, lenOpaque
 	}
-	l, ok := evalLength(v, lenCtx{c.font, pct, c.rem})
+	l, ok := evalLength(v, lenCtx{c.font, pct, c.rem, c.win})
 	if !ok {
 		return 0, lenNone
 	}
 	if c.remUnknown {
-		if other, _ := evalLength(v, lenCtx{c.font, pct, c.rem + 1}); other.v != l.v {
+		if other, _ := evalLength(v, lenCtx{c.font, pct, c.rem + 1, c.win}); other.v != l.v {
 			return 0, lenOpaque
 		}
 	}
 	return l.v, lenKnown
+}
+
+// when is true for a value that is not known, and for a length that test is true for. A
+// percentage is one of pct. Math with a percentage is also worked out for the width of the
+// box around the element, and only for it when the window is in it too.
+func (c *computed) when(p prop, test func(v float64) bool, pct float64) bool {
+	s := c.own[p]
+	math := strings.Contains(s, "%") && strings.Contains(s, "(")
+	if math && asksWindow(s) {
+		pct = c.room
+	}
+	v, state := c.px(p, pct)
+	if state == lenOpaque || (state == lenKnown && test(v)) {
+		return true
+	}
+	if !math || state != lenKnown {
+		return false
+	}
+	v, state = c.px(p, c.room)
+	return state == lenKnown && test(v)
 }
 
 // ratio reads an opacity or a zoom: a number, or a percentage of 1.
@@ -460,7 +599,7 @@ func ratio(v string, unset float64) float64 {
 	case "", "normal", "reset":
 		return unset
 	}
-	l, ok := evalLength(v, lenCtx{16, 1, 16})
+	l, ok := evalLength(v, lenCtx{16, 1, 16, nil})
 	if !ok {
 		return 0
 	}
@@ -488,8 +627,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 	}
 
 	tiny := func(p prop) bool {
-		v, state := c.px(p, mailWidth)
-		return state == lenOpaque || (state == lenKnown && v <= tinyPx)
+		return c.when(p, func(v float64) bool { return v <= tinyPx }, mailWidth)
 	}
 	flat := tiny(pHeight) || tiny(pMaxHeight)
 	if _, height := c.px(pHeight, 0); height == lenNone && c.containsSize() {
@@ -507,10 +645,10 @@ func (c *computed) hides(clips, inClip bool) bool {
 	out := pos == "absolute" || pos == "fixed" || pos == opaqueValue
 	if out || pos == "relative" {
 		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
-			v, state := c.px(p, 100)
-			if state == lenOpaque || (state == lenKnown && (v <= farBefore || v >= farAfter)) {
+			if c.when(p, func(v float64) bool { return v <= farBefore || v >= farAfter }, 100) {
 				return true
 			}
+			v, state := c.px(p, 100)
 			// An offset of 100% or more puts the box past the far edge of the box it is
 			// placed in.
 			if fixed, _ := c.px(p, 0); out && state == lenKnown && fixed >= 0 && v-fixed >= 100 {
@@ -524,7 +662,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 
 	// An indent of -100% is as far off as one of -100px. One of 100% is off only when the
 	// box clips it.
-	if v, state := c.px(pTextIndent, 100); state == lenOpaque || (state == lenKnown && v <= farBefore) {
+	if c.when(pTextIndent, func(v float64) bool { return v <= farBefore }, 100) {
 		return true
 	}
 	if v, state := c.px(pTextIndent, 0); state == lenKnown && v >= farAfter {
@@ -534,12 +672,11 @@ func (c *computed) hides(clips, inClip bool) bool {
 		return true
 	}
 	for _, p := range []prop{pMarginLeft, pMarginTop} {
-		v, state := c.px(p, mailWidth)
-		if state == lenOpaque || (state == lenKnown && (v <= farMargin || v >= farAfter)) {
+		if c.when(p, func(v float64) bool { return v <= farMargin || v >= farAfter }, mailWidth) {
 			return true
 		}
 	}
-	if v, state := c.px(pPadTop, mailWidth); state == lenOpaque || (state == lenKnown && v >= farAfter) {
+	if c.when(pPadTop, func(v float64) bool { return v >= farAfter }, mailWidth) {
 		return true
 	}
 	return c.transformHides() || clipPathHides(own[pClipPath])
@@ -584,7 +721,7 @@ func filterHides(v string) bool {
 				return true
 			}
 		case "blur":
-			if l, ok := evalLength(cssTrim(f.args), lenCtx{16, 16, 16}); cssTrim(f.args) != "" && (!ok || l.v > 1) {
+			if l, ok := evalLength(cssTrim(f.args), lenCtx{16, 16, 16, nil}); cssTrim(f.args) != "" && (!ok || l.v > 1) {
 				return true
 			}
 		case "url", "alpha":
@@ -610,7 +747,7 @@ func clipRectHides(v string) bool {
 	var px [4]float64
 	var known [4]bool
 	for i, s := range side {
-		l, ok := evalLength(s, lenCtx{16, 100, 16})
+		l, ok := evalLength(s, lenCtx{16, 100, 16, nil})
 		px[i], known[i] = l.v, ok
 	}
 	return (known[0] && known[2] && px[2]-px[0] <= 1) || (known[1] && known[3] && px[1]-px[3] <= 1)
@@ -645,7 +782,7 @@ func shapeHides(f cssFunc) bool {
 		if a == "round" || a == "at" {
 			break
 		}
-		if l, ok := evalLength(a, lenCtx{16, 100, 16}); ok {
+		if l, ok := evalLength(a, lenCtx{16, 100, 16, nil}); ok {
 			nums = append(nums, l.v)
 		} else if f.name != "polygon" || (a != "nonzero" && a != "evenodd") {
 			nums = append(nums, math.NaN())
@@ -705,9 +842,14 @@ func (c *computed) transformHides() bool {
 			if i > 1 {
 				break // a move towards or away from the viewer
 			}
-			l, ok := evalLength(a, lenCtx{c.font, mailWidth, c.rem})
-			if ok && (l.v <= farMargin || l.v >= farAfter) {
-				return true
+			for _, pct := range []float64{mailWidth, c.wide} {
+				l, ok := evalLength(a, lenCtx{c.font, pct, c.rem, c.win})
+				if ok && (l.v <= farMargin || l.v >= farAfter) {
+					return true
+				}
+				if !l.pct || !strings.Contains(a, "(") {
+					break
+				}
 			}
 		}
 		return false
@@ -717,7 +859,7 @@ func (c *computed) transformHides() bool {
 			if i > 1 {
 				break
 			}
-			if l, ok := evalLength(a, lenCtx{16, 1, 16}); ok && math.Abs(l.v) < minScale {
+			if l, ok := evalLength(a, lenCtx{16, 1, 16, nil}); ok && math.Abs(l.v) < minScale {
 				return true
 			}
 		}

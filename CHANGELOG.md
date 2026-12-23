@@ -17,6 +17,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 ### Changed
 
 - `text` of an HTML message is its visible text, with each link written as `text (address)`. It was the HTML source for a message without a text part, and the text part for a message with both. A client that parsed HTML out of `text` gets plain text now. No upgrade steps.
+- Text of an HTML message that is shown only on some screens, such as only on a phone or only in a dark theme, is left out of `text`, and `hiddenTextRemoved` is set. `[…]` stands for a table cell that was left out that way.
 - `preview` is the first 256 characters of `text`, on one line. It was the preview Stalwart made.
 - When a message has more than 1 MiB of HTML in all its parts together, the HTML is left out of `text`, with `textTruncated` and `hiddenTextRemoved` set. In list and search results the limit is 256 KiB, and `preview` has nothing from the HTML. What such a message shows is not known until all of it is read.
 - The first list or search of a message reads its body from Stalwart to make the preview. `inbaid` keeps the preview in memory after that.

@@ -4,6 +4,8 @@
 package visible
 
 import (
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -52,6 +54,17 @@ const (
 	pContain
 	pLineClamp
 	pBackface
+	pMarginRight
+	pMinWidth
+	pJustify
+	pAlignItems
+	pAlignContent
+	pAlignSelf
+	pFlexWrap
+	pOrder
+	pPlace
+	pGapX
+	pGapY
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -59,9 +72,12 @@ const (
 	pFill
 	pWhiteSpace
 	pTextWrap
+	pTextAlign
+	pDirection
 	pLineHeight
 	pLetterSpacing
 	pSecurity
+	pScheme
 	nProps
 )
 
@@ -86,11 +102,15 @@ var aliases = map[string]string{
 	"inset-inline-start": "left", "inset-inline-end": "right", "inset-block-start": "top", "inset-block-end": "bottom",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
+	"margin-inline-end": "margin-right", "-webkit-margin-end": "margin-right", "min-inline-size": "min-width",
+	"-webkit-justify-content": "justify-content", "-webkit-align-items": "align-items",
 	"margin-block-end": "margin-bottom", "min-block-size": "min-height",
 	"padding-inline-start": "padding-left", "padding-inline-end": "padding-right",
 	"padding-block-start": "padding-top", "padding-block-end": "padding-bottom",
 	"-webkit-box-sizing": "box-sizing", "-moz-box-sizing": "box-sizing", "-webkit-line-clamp": "line-clamp",
 	"-webkit-flex-direction": "flex-direction", "-webkit-flex-flow": "flex-flow", "text-wrap-mode": "text-wrap",
+	"-webkit-align-content": "align-content", "-webkit-align-self": "align-self", "-webkit-order": "order",
+	"-webkit-flex-wrap": "flex-wrap", "supported-color-schemes": "color-scheme",
 	"-webkit-backface-visibility": "backface-visibility", "-moz-backface-visibility": "backface-visibility",
 }
 
@@ -102,8 +122,8 @@ var longhands = map[string][]prop{
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
 	"position": {pPosition}, "left": {pLeft}, "top": {pTop}, "right": {pRight}, "bottom": {pBottom},
 	"inset": {pTop, pRight, pBottom, pLeft}, "inset-inline": {pLeft, pRight}, "inset-block": {pTop, pBottom},
-	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
-	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft}, "margin-block": {pMarginTop, pMarginBottom},
+	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
+	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
 	"transform": {pTransform}, "scale": {pScale}, "translate": {pTranslate},
 	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
 	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
@@ -114,8 +134,16 @@ var longhands = map[string][]prop{
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
 	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat},
-	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection}, "contain": {pContain},
+	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
+	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
+	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme},
+	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
+	"place-items": {pAlignItems}, "place-self": {pAlignSelf}, "order": {pOrder},
+	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
+	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
+	"grid-area": {pPlace}, "grid-row": {pPlace}, "grid-row-start": {pPlace}, "grid-row-end": {pPlace},
+	"grid-column": {pPlace}, "grid-column-start": {pPlace}, "grid-column-end": {pPlace},
 	"color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
 }
 
@@ -127,6 +155,9 @@ func words(list string) map[string]bool {
 	return m
 }
 
+var alignWords = words("normal stretch center start end flex-start flex-end self-start self-end left right " +
+	"baseline first last space-between space-around space-evenly safe unsafe")
+
 // plainWords are the values of the properties that take only words.
 var plainWords = map[string]map[string]bool{
 	"box-sizing":          words("border-box content-box padding-box"),
@@ -136,6 +167,17 @@ var plainWords = map[string]map[string]bool{
 	"flex-flow":           words("row row-reverse column column-reverse wrap nowrap wrap-reverse"),
 	"contain":             words("none strict content size inline-size layout style paint"),
 	"text-wrap":           words("wrap nowrap balance pretty stable"),
+	"direction":           words("ltr rtl"),
+	"text-align": words("left right center start end justify " +
+		"-webkit-left -webkit-right -webkit-center -moz-left -moz-right -moz-center"),
+	"flex-wrap":       words("wrap nowrap wrap-reverse"),
+	"justify-content": alignWords,
+	"align-items":     alignWords,
+	"align-content":   alignWords,
+	"align-self":      words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+	"place-content":   alignWords,
+	"place-items":     words("legacy " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+	"place-self":      words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
 }
 
 var (
@@ -260,7 +302,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		if validLength(w) {
 			return w, true
 		}
-		if l, ok := evalLength(w, lenCtx{16, 100, 16}); ok && l.unitless && !strings.Contains(w, "(") {
+		if l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); ok && l.unitless && !strings.Contains(w, "(") {
 			quirk = true
 			return w + "px", true
 		}
@@ -294,7 +336,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pContentVisibility, val)
 		}
 	case "opacity", "zoom":
-		v, ok := evalLength(val, lenCtx{16, 1, 16})
+		v, ok := evalLength(val, lenCtx{16, 1, 16, nil})
 		// A negative opacity is valid and counts as 0. A negative zoom is not valid.
 		if (ok && (v.unitless || v.pct) && (v.v >= 0 || name == "opacity")) || (name == "zoom" && (val == "normal" || val == "reset")) {
 			add(props[0], val)
@@ -312,20 +354,41 @@ func appendDecl(out []decl, chunk string) []decl {
 		if overflowWords[val] {
 			add(props[0], val)
 		}
-	case "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap":
+	case "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
+		"direction", "text-align", "justify-content", "align-items", "flex-wrap",
+		"align-content", "align-self", "place-content", "place-items", "place-self":
 		for _, w := range f {
 			if !plainWords[name][w] {
 				return out
 			}
 		}
-		add(props[0], val)
+		for _, p := range props {
+			add(p, val)
+		}
+	case "order":
+		if _, ok := evalLength(val, lenCtx{16, 100, 16, nil}); ok {
+			add(pOrder, val)
+		}
+	case "grid-area", "grid-row", "grid-row-start", "grid-row-end", "grid-column", "grid-column-start", "grid-column-end":
+		add(pPlace, val)
+	case "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap":
+		for i, w := range f {
+			if w != "normal" && !validLength(w) || i >= len(props) {
+				return out
+			}
+		}
+		for i, p := range props {
+			add(p, f[min(i, len(f)-1)])
+		}
+	case "color-scheme":
+		add(pScheme, val)
 	case "line-clamp":
 		if lines, err := strconv.Atoi(f[0]); err == nil && lines > 0 {
 			add(pLineClamp, f[0]+"px") // a number of lines, kept as a size
 		} else if val == "none" {
 			add(pLineClamp, val)
 		}
-	case "height", "max-height", "min-height", "width", "max-width":
+	case "height", "max-height", "min-height", "width", "max-width", "min-width":
 		if sizeWords[val] || strings.HasPrefix(val, "fit-content(") {
 			add(props[0], val)
 		} else if v, ok := sized(val); ok && val[0] != '-' {
@@ -340,7 +403,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		if v, ok := sized(val); ok && val[0] != '-' {
 			add(props[0], v)
 		}
-	case "left", "top", "right", "bottom", "margin-left", "margin-top", "margin-bottom":
+	case "left", "top", "right", "bottom", "margin-left", "margin-right", "margin-top", "margin-bottom":
 		if val == "auto" {
 			add(props[0], val)
 		} else if v, ok := sized(val); ok {
@@ -373,6 +436,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		if name == "margin" {
 			add(pMarginTop, side[0])
+			add(pMarginRight, side[1])
 			add(pMarginLeft, side[3])
 			add(pMarginBottom, side[2])
 			return out
@@ -413,7 +477,7 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "scale", "translate":
 		ok := len(f) >= 1 && len(f) <= 3
 		for _, w := range f {
-			v, valid := evalLength(w, lenCtx{16, 100, 16})
+			v, valid := evalLength(w, lenCtx{16, 100, 16, nil})
 			ok = ok && valid && (name == "translate" || v.unitless || v.pct)
 		}
 		if ok || val == "none" {
@@ -633,7 +697,7 @@ func knownFuncs(v string, names map[string]bool) bool {
 // validLength is true for a length or a percentage. A number without a unit is one only
 // when it is zero.
 func validLength(v string) bool {
-	l, ok := evalLength(v, lenCtx{16, 100, 16})
+	l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
 	return ok && (!l.unitless || l.v == 0)
 }
 
@@ -648,7 +712,7 @@ func validLineHeight(v string) bool {
 	if v == "normal" {
 		return true
 	}
-	l, ok := evalLength(v, lenCtx{16, 16, 16})
+	l, ok := evalLength(v, lenCtx{16, 16, 16, nil})
 	return ok && l.v >= 0
 }
 
@@ -662,7 +726,7 @@ func fontShorthand(f []string) (size, line string, ok bool) {
 		if fontLeadWords[w] {
 			continue
 		}
-		if l, ok := evalLength(w, lenCtx{16, 100, 16}); ok && l.unitless && l.v != 0 {
+		if l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); ok && l.unitless && l.v != 0 {
 			continue // a weight such as 400
 		}
 		size, line, hasLine := strings.Cut(w, "/")

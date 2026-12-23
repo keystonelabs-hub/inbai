@@ -5,6 +5,7 @@ package visible
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -41,6 +42,7 @@ const (
 	axStill // the person asked for less motion
 	axTouch // no mouse
 	axForced
+	axScheme // the mail app follows color-scheme. No media query asks about it.
 	axes
 )
 
@@ -52,7 +54,7 @@ var desktop = view{axWidth: screenWidth, axHeight: screenHeight, axDeviceWidth: 
 // axisRange is what real screens have. A rule for a screen outside it never applies.
 var axisRange = [axes][2]float64{
 	axWidth: {200, 4000}, axHeight: {100, 100000}, axDeviceWidth: {200, 8000}, axDeviceHeight: {200, 8000}, axRatio: {1, 4},
-	axPortrait: {0, 1}, axDark: {0, 1}, axStill: {0, 1}, axTouch: {0, 1}, axForced: {0, 1},
+	axPortrait: {0, 1}, axDark: {0, 1}, axStill: {0, 1}, axTouch: {0, 1}, axForced: {0, 1}, axScheme: {0, 1},
 }
 
 // mediaTest is true when the value on an axis is from lo to hi.
@@ -135,10 +137,116 @@ func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
 	return sh.known[key], true
 }
 
-// views lists the views the message must be read in, the desktop view first. For each it
-// has whether each condition holds. Two views in which the same rules apply are one. ok is
-// false when there are too many. steps pays for the work.
-func (sh *sheet) views(steps *int) (out [][]tri, ok bool) {
+// asks is what the style of a message asks about apart from its media queries. An
+// attribute can ask it as well as a rule.
+type asks struct {
+	width, height bool // the size of the window, in a length
+	both          bool // one length depends on the two
+	dark          bool // color-scheme allows a dark page
+	darkOnly      bool // color-scheme allows no light one
+}
+
+// windowWidths and windowHeights are what a message whose lengths depend on the window is read in, next to
+// the least and the greatest that a rule applies to.
+var windowWidths, windowHeights = []float64{320, 390, 768, 1440, 1920}, []float64{560, 1200}
+
+// asksWindow is true when a value has a length that is a part of the window.
+func asksWindow(v string) bool { return hasUnit(v, windowUnits) }
+
+// hasUnit is true when a number in v has one of these units.
+func hasUnit(v string, of map[string]bool) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			continue
+		}
+		end := i + 1
+		for end < len(v) && v[end] >= 'a' && v[end] <= 'z' {
+			end++
+		}
+		if _, ok := of[v[i+1:end]]; ok {
+			return true
+		}
+		i = end - 1
+	}
+	return false
+}
+
+// add notes what a declaration asks about.
+func (a *asks) add(d decl) {
+	if d.p == pScheme {
+		dark, light := schemes(d.v)
+		a.dark, a.darkOnly = a.dark || dark, a.darkOnly || (dark && !light)
+		return
+	}
+	if asksWindow(d.v) {
+		width, height := strings.Contains(d.v, "%"), false
+		for unit, bars := range windowUnits {
+			if strings.Contains(d.v, unit) {
+				_, byW, byH := desktopWindow.part(unit)
+				// The bars of a browser are there on a phone.
+				width, height = width || byW > 0 || bars, height || byH > 0
+			}
+		}
+		a.width, a.height, a.both = a.width || width, a.height || height, a.both || (width && height)
+		return
+	}
+	// A percentage is a part of the window too, when no box around it has a width. It
+	// matters when math makes it grow in another way than the window does.
+	if a.width || !strings.Contains(d.v, "%") || !strings.Contains(d.v, "(") {
+		return
+	}
+	var at [3]float64
+	for i, w := range []float64{320, screenWidth, 1920} {
+		l, ok := evalLength(d.v, lenCtx{16, w, 16, nil})
+		if !ok {
+			a.width = d.p == pTransform || d.p == pTranslate
+			return
+		}
+		at[i] = l.v
+	}
+	switch d.p {
+	case pWidth, pMaxWidth, pMinWidth:
+		a.width = at[0] < at[1]*0.2 || at[2] < at[1]*0.9
+	case pLeft, pRight, pMarginLeft, pMarginRight, pMarginTop, pPadLeft, pPadRight, pPadTop, pTextIndent, pTranslate:
+		a.width = max(math.Abs(at[0]), math.Abs(at[1]), math.Abs(at[2])) > 100
+	}
+}
+
+// schemes reads the value of color-scheme.
+func schemes(v string) (dark, light bool) {
+	if v == opaqueValue {
+		return true, false
+	}
+	for _, w := range cssFields(asciiLower(v)) {
+		dark, light = dark || w == "dark", light || w == "light"
+	}
+	return dark, light
+}
+
+// screen is one view a message is read in.
+type screen struct {
+	state  []tri // for each condition in the sheet, whether it holds
+	win    window
+	scheme bool // color-scheme is followed
+	dark   bool // the person asked for a dark theme
+}
+
+// group is the views in which the same rules apply.
+type group struct {
+	screen
+	desktop bool
+	corner  [4]window // the least and the greatest windows in it
+	score   [4]float64
+}
+
+// views lists the views the message must be read in, the desktop view first. Two views in
+// which the same rules apply are one, unless a length depends on the window. ok is false
+// when there are too many. steps pays for the work.
+//
+// A length never goes both up and down as the window grows: see length.turns. So text
+// that is seen in the least and in the greatest window of a group is seen in all of it.
+// When one length depends on both sides of the window, all four corners are needed.
+func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 	used := make([]bool, len(sh.conds))
 	for _, r := range sh.inUse {
 		used[r.cond] = true
@@ -176,12 +284,30 @@ func (sh *sheet) views(steps *int) (out [][]tri, ok bool) {
 				if t.by == axRatio {
 					add(t.by, t.lo)
 					add(t.by, math.Nextafter(t.hi, math.Inf(1)))
-				} else {
-					add(t.by, math.Ceil(t.lo))
-					add(t.by, math.Floor(t.hi)+1)
+					continue
+				}
+				add(t.by, math.Ceil(t.lo))
+				add(t.by, math.Floor(t.hi)+1)
+				if (t.by == axWidth && ask.width) || (t.by == axHeight && ask.height) {
+					add(t.by, math.Ceil(t.lo)-1)
+					add(t.by, math.Floor(t.hi))
 				}
 			}
 		}
+	}
+	if ask.width {
+		for _, v := range windowWidths {
+			add(axWidth, v)
+		}
+	}
+	if ask.height {
+		for _, v := range windowHeights {
+			add(axHeight, v)
+		}
+	}
+	if ask.dark {
+		add(axDark, 1)
+		add(axScheme, 1)
 	}
 	all := 1
 	for _, v := range values {
@@ -193,7 +319,8 @@ func (sh *sheet) views(steps *int) (out [][]tri, ok bool) {
 		return nil, false
 	}
 
-	same := map[string]bool{}
+	same := map[string]*group{}
+	var groups []*group
 	for i := range all {
 		v, at := view{}, i
 		for by, vals := range values {
@@ -205,7 +332,7 @@ func (sh *sheet) views(steps *int) (out [][]tri, ok bool) {
 		}
 		state := make([]tri, len(sh.conds))
 		state[always] = yes
-		key := make([]byte, 0, len(state))
+		key := make([]byte, 0, len(state)+1)
 		for j := 1; j < len(state); j++ {
 			if depends[j] {
 				state[j] = sh.conds[j].in(&v, state[sh.conds[j].parent])
@@ -214,15 +341,66 @@ func (sh *sheet) views(steps *int) (out [][]tri, ok bool) {
 				key = append(key, byte(state[j]))
 			}
 		}
-		if same[string(key)] {
-			continue
+		scheme, dark := v[axScheme] == 1 && (v[axDark] == 1 || ask.darkOnly), v[axScheme] == 1 && v[axDark] == 1
+		key = append(key, byte(is(scheme)+is(dark)/2))
+		g := same[string(key)]
+		if g == nil {
+			g = &group{screen: screen{state: state, win: desktopWindow, scheme: scheme, dark: dark}, desktop: i == 0}
+			same[string(key)] = g
+			if groups = append(groups, g); len(groups) > maxViews {
+				return nil, false
+			}
 		}
-		same[string(key)] = true
-		if out = append(out, state); len(out) > maxViews {
+		g.add(&v, ask)
+	}
+	for _, g := range groups {
+		wins := []window{g.win}
+		if (ask.width || ask.height) && !g.desktop {
+			wins = nil
+		}
+		if ask.width || ask.height {
+			wins = append(wins, g.corner[0], g.corner[3])
+			if ask.both {
+				wins = append(wins, g.corner[1], g.corner[2])
+			}
+		}
+		for i, win := range wins {
+			if !slices.Contains(wins[:i], win) {
+				g.win = win
+				out = append(out, g.screen)
+			}
+		}
+		if len(out) > maxViews {
 			return nil, false
 		}
 	}
 	return out, true
+}
+
+// add keeps the window of v when it is the least or the greatest in the group.
+func (g *group) add(v *view, ask asks) {
+	if !ask.width && !ask.height {
+		return
+	}
+	win := desktopWindow
+	if ask.width {
+		win.w = v[axWidth]
+	}
+	if ask.height {
+		win.h = v[axHeight]
+	}
+	if win.w < 600 {
+		win.bars = 0.88
+	}
+	out := func(v float64, list []float64) float64 { return max(list[0]-v, v-list[len(list)-1], 0) }
+	// A window no person has stands for the group only when it has no other.
+	odd := 1e6 * (out(win.w, windowWidths) + out(win.h, windowHeights))
+	for i := range g.corner {
+		score := win.w*float64(i&1*2-1) + win.h*float64(i&2-1) - odd
+		if g.corner[i] == (window{}) || score > g.score[i] {
+			g.corner[i], g.score[i] = win, score
+		}
+	}
 }
 
 var printMedia = words("print speech tty tv projection handheld braille embossed aural")
@@ -402,8 +580,8 @@ func mediaValue(by axis, s string) (float64, bool) {
 			}
 		}
 	}
-	v, ok := evalLength(s, lenCtx{16, 0, 16})
-	if !ok || v.pct || (by == axRatio && !v.unitless) {
+	v, ok := evalLength(s, lenCtx{16, 0, 16, nil})
+	if !ok || v.pct || asksWindow(s) || (by == axRatio && !v.unitless) {
 		return 0, false
 	}
 	return v.v * scale, true

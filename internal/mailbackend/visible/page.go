@@ -17,6 +17,8 @@ const (
 	// together.
 	maxScattered = 2
 	shortPiece   = 32
+
+	leftOut = "[…]" // stands for the cells left out of a line of a table
 )
 
 // page is the text of a message part in one view, made to be compared with the same part
@@ -32,11 +34,15 @@ type page struct {
 	images int // links that show only an image
 }
 
+// pageLine is a line of the text, or one cell of it when it has more.
 type pageLine struct {
 	text string
-	like int // the line that this one stays or goes with
+	end  byte // what comes after it: a line break or a tab
+	like int  // the line that this one stays or goes with
 	lone bool
 	gone bool
+	// Another view has a cell on this line, next to this one, that is not on the page.
+	lostBefore, lostAfter bool
 }
 
 type unit struct{ start, line int }
@@ -54,30 +60,34 @@ func newPage(out *writer) *page {
 	p := &page{}
 	off, words := 0, -1
 	addrs := out.addrs
-	for raw := range strings.SplitSeq(string(out.b), "\n") {
-		at := len(p.lines)
-		line, _ := Clean(raw)
-		p.lines = append(p.lines, pageLine{text: line, like: at})
-		var shown strings.Builder
-		from, images, labels := 0, 0, 0
-		for ; len(addrs) > 0 && addrs[0].start < off+len(raw); addrs = addrs[1:] {
-			a := addrs[0]
-			shown.WriteString(raw[from:a.start-off] + " ")
-			from = a.end - off
-			if a.image {
-				images++
-			} else {
-				labels++
+	for raw := range strings.SplitAfterSeq(string(out.b)+"\n", "\n") {
+		for raw := range strings.SplitAfterSeq(raw, "\t") {
+			if raw == "" {
+				continue
 			}
-		}
-		shown.WriteString(raw[from:])
-		off += len(raw) + 1
-		p.images += images
-		first := len(p.units)
-		text, _ := Clean(shown.String())
-		for cell := range strings.SplitSeq(strings.TrimPrefix(text, "- "), "\t") {
+			end := raw[len(raw)-1]
+			raw = raw[:len(raw)-1]
+			at := len(p.lines)
+			line, _ := Clean(raw)
+			p.lines = append(p.lines, pageLine{text: line, end: end, like: at})
+			var shown strings.Builder
+			from, images, labels := 0, 0, 0
+			for ; len(addrs) > 0 && addrs[0].start < off+len(raw); addrs = addrs[1:] {
+				a := addrs[0]
+				shown.WriteString(raw[from:a.start-off] + " ")
+				from = a.end - off
+				if a.image {
+					images++
+				} else {
+					labels++
+				}
+			}
+			shown.WriteString(raw[from:])
+			off += len(raw) + 1
+			p.images += images
 			start := len(p.text)
-			for word := range strings.FieldsSeq(cell) {
+			text, _ := Clean(shown.String())
+			for word := range strings.FieldsSeq(text) {
 				if strings.IndexFunc(word, notSeparator) < 0 {
 					continue
 				}
@@ -85,17 +95,15 @@ func newPage(out *writer) *page {
 					p.text = utf8.AppendRune(p.text, unicode.ToLower(r))
 				}
 			}
-			if len(p.text) > start {
+			switch {
+			case len(p.text) > start:
 				p.units = append(p.units, unit{start, at})
+				words = at
+			case images > 0:
+				p.lines[at].lone = true
+			case labels > 0 && words >= 0:
+				p.lines[at].like = words // the text of the link is on that line
 			}
-		}
-		switch {
-		case len(p.units) > first:
-			words = at
-		case images > 0:
-			p.lines[at].lone = true
-		case labels > 0 && words >= 0:
-			p.lines[at].like = words // the text of the link is on that line
 		}
 	}
 	return p
@@ -114,6 +122,16 @@ func (p *page) unit(i int) string { return string(p.text[p.units[i].start:p.end(
 // key is the text that unit i starts with. ok is false near the end of the page.
 func (p *page) key(i int) (k [keyBytes]byte, ok bool) {
 	return k, copy(k[:], p.text[p.units[i].start:]) == keyBytes
+}
+
+// sameLine is true when unit i and the one after it are cells on one line.
+func (p *page) sameLine(i int) bool {
+	for at := p.units[i].line; at < p.units[i+1].line; at++ {
+		if p.lines[at].end == '\n' {
+			return false
+		}
+	}
+	return true
 }
 
 // keep drops the lines of p whose words are not all in q, the page in another view. Each
@@ -184,7 +202,7 @@ func (p *page) keep(q *page, steps *int) {
 			p.lines[p.units[i].line].gone = true
 		}
 	}
-	var runs []run
+	var runs, found []run
 	for i := 0; i < len(p.units) && *steps >= 0; {
 		iEnd, j, jEnd := find(i)
 		if iEnd == 0 {
@@ -192,6 +210,7 @@ func (p *page) keep(q *page, steps *int) {
 			i++
 			continue
 		}
+		found = append(found, run{i, iEnd, j, jEnd})
 		if j == next && len(runs) > 0 {
 			last := &runs[len(runs)-1]
 			last.iEnd, last.jEnd = iEnd, jEnd
@@ -202,6 +221,14 @@ func (p *page) keep(q *page, steps *int) {
 			used[j] = true
 		}
 		i, next = iEnd, jEnd
+	}
+	for _, r := range found {
+		if j := r.j - 1; j >= 0 && !used[j] && q.sameLine(j) {
+			p.lines[p.units[r.i].line].lostBefore = true
+		}
+		if j := r.jEnd; j < len(q.units) && !used[j] && q.sameLine(j-1) {
+			p.lines[p.units[r.iEnd-1].line].lostAfter = true
+		}
 	}
 	if lost := scattered(runs, q); len(lost) > maxScattered {
 		for _, r := range lost {
@@ -242,16 +269,37 @@ func scattered(runs []run, q *page) (out []run) {
 	return out
 }
 
-// result returns the lines that are left. dropped is true when one is not.
+// result returns the lines that are left. dropped is true when one is not. A line of a
+// table that lost a cell says where, so that what is left does not read as a sentence.
 func (p *page) result() (text string, dropped bool) {
 	var b strings.Builder
+	var row []string // the cells of the line so far
+	words := false   // one of them has text
+	mark := func() {
+		dropped = true
+		if len(row) == 0 || row[len(row)-1] != leftOut {
+			row = append(row, leftOut)
+		}
+	}
 	for _, l := range p.lines {
 		if p.lines[l.like].gone {
-			dropped = true
+			mark()
 		} else {
-			b.WriteString(l.text)
+			if l.lostBefore {
+				mark()
+			}
+			row, words = append(row, l.text), words || l.text != ""
+			if l.lostAfter {
+				mark()
+			}
 		}
-		b.WriteByte('\n')
+		if l.end == '\n' {
+			if words {
+				b.WriteString(strings.Join(row, "\t"))
+			}
+			b.WriteByte('\n')
+			row, words = row[:0], false
+		}
 	}
 	return tidy(b.String()), dropped
 }

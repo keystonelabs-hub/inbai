@@ -24,7 +24,7 @@ const (
 	// altCost is the work one more style of an element is counted as.
 	altCost = 16
 	// seenCost is the work an element is counted as in each view after the first.
-	seenCost = 4
+	seenCost = 10
 )
 
 var (
@@ -51,7 +51,8 @@ var (
 //
 // The text is that of a wide screen with a light colour scheme. When the style depends on
 // the screen, only the lines whose words are also shown on the other screens it asks about
-// are kept, wherever they are shown there.
+// are kept, wherever they are shown there. A table line keeps the cells that are shown on
+// all of them, and leftOut stands where the others were.
 func HTML(src string) (text string, removed bool) {
 	texts, removed := Parts([]string{src})
 	return texts[0], removed
@@ -91,8 +92,19 @@ func Parts(srcs []string) (texts []string, removed bool) {
 			}
 		}
 	}
+	var ask asks
+	for _, r := range all.inUse {
+		for _, d := range r.decls {
+			ask.add(d)
+		}
+	}
+	var scheme theme
+	for _, doc := range docs {
+		dark, light := readAsks(doc, &ask)
+		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
+	}
 	m := matcher{steps: maxSteps}
-	views, ok := all.views(&m.steps)
+	views, ok := all.views(ask, &m.steps)
 	if all.tooBig || !ok {
 		return texts, true
 	}
@@ -101,12 +113,16 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		seen = map[*html.Node]*matched{}
 	}
 	pages := make([]*page, len(docs))
-	for v, state := range views {
+	for v := range views {
+		root := rootStyle
+		root.win, root.wide = &views[v].win, views[v].win.w
+		root.scheme = scheme
+		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, state: state, seen: seen, part: i, m: m}
+			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
-					w.element(n, &rootStyle, nil, 0)
+					w.element(n, &root, nil, 0)
 				}
 			}
 			m = w.m
@@ -148,6 +164,8 @@ type walker struct {
 	link    *link               // the link being read, or nil
 	gone    map[*html.Node]bool // table cells in a collapsed column
 	flow    flow                // where the next text goes in a box that clips
+	cuts    int                 // how many pieces of text such a box cut off
+	moved   bool                // the box being read has them in an order that is not known here
 }
 
 // link is an a element with an address that can be shown.
@@ -155,6 +173,42 @@ type link struct {
 	url   string
 	label []byte // the text shown in the link
 	image bool   // the link shows an image
+}
+
+// readAsks notes what the style attributes and the meta elements of a part ask about, and
+// returns the themes that its meta elements allow.
+func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		if n.Data == "meta" {
+			name, _ := attrOf(n, "name")
+			if name = asciiLower(cssTrim(name)); name == "color-scheme" || name == "supported-color-schemes" {
+				content, _ := attrOf(n, "content")
+				ask.add(decl{p: pScheme, v: strings.ReplaceAll(content, ",", " ")})
+				d, l := schemes(strings.ReplaceAll(content, ",", " "))
+				dark, light = dark || d, light || l
+			}
+		}
+		style, ok := attrOf(n, "style")
+		if !ok || !mayAsk(style) {
+			continue
+		}
+		for _, d := range parseDecls(stripComments(style), nil) {
+			ask.add(d)
+		}
+	}
+	return dark, light
+}
+
+// mayAsk is false for a style attribute that asks nothing, which is nearly every one.
+func mayAsk(s string) bool {
+	if strings.Contains(s, `\`) || (strings.Contains(s, "%") && strings.Contains(s, "(")) {
+		return true
+	}
+	s = asciiLower(s)
+	return strings.Contains(s, "color-scheme") || asksWindow(s)
 }
 
 // styleBlock is the text of one style element and its media query list.
@@ -383,7 +437,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		return
 	}
 	// The children of a flex box stand beside each other unless it is a column.
-	item := strings.Contains(parent.own[pDisplay], "flex") && !strings.Contains(parent.own[pFlexDirection], "column")
+	item := parent.kids == kidsRow
 	c, alts, hide := w.style(n, parent, alts)
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
@@ -393,6 +447,12 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		return
 	}
 
+	if w.flow.on && parent.kids != kidsFlow {
+		w.moved = w.moved || c.moved()
+		for i := range alts {
+			w.moved = w.moved || alts[i].moved()
+		}
+	}
 	switch n.Data {
 	case "br":
 		w.out.br()
@@ -405,9 +465,15 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}
+		if !seen {
+			w.cuts++
+		}
 		return
 	}
 	at := w.flow.enter(&c, n.Data, item)
+	if w.flow.on {
+		defer w.whole(&c, alts)()
+	}
 
 	kind := layoutOf(n.Data, c.own[pDisplay])
 	switch kind {
@@ -476,6 +542,33 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 }
 
+// whole starts a box that clips or is in one, and returns what ends it. When the order of
+// what is in the box is not known, and some of it is cut off, it is not known which: then
+// all of it is left out.
+func (w *walker) whole(c *computed, alts []computed) (end func()) {
+	out, cuts, moved, link := w.out, w.cuts, w.moved, w.link
+	var label int
+	var image bool
+	if link != nil {
+		label, image = len(link.label), link.image
+	}
+	if w.moved = c.moves(); !w.moved {
+		for i := range alts {
+			w.moved = w.moved || alts[i].moves()
+		}
+	}
+	return func() {
+		if w.moved && w.cuts > cuts {
+			w.out, w.removed = out, true
+			w.out.space()
+			if link != nil {
+				link.label, link.image = link.label[:label], image
+			}
+		}
+		w.moved = moved
+	}
+}
+
 // hasShadow is true when a template in n can take the place of everything else in n.
 func hasShadow(n *html.Node) bool {
 	for c := range n.ChildNodes() {
@@ -509,7 +602,10 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 	}
 	show := func(s string, shown bool) {
 		if !shown {
-			w.removed = w.removed || visibleText(s)
+			if visibleText(s) {
+				w.removed = true
+				w.cuts++
+			}
 			w.out.space()
 			return
 		}

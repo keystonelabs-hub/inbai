@@ -14,7 +14,7 @@ import (
 
 // slow is far more than any of these inputs takes. It only catches work that grows with
 // the square of the input.
-const slow = 20 * time.Second
+var slow = 20 * time.Second
 
 func timed(t *testing.T, src string) (text string, removed bool) {
 	t.Helper()
@@ -143,6 +143,9 @@ var fuzzSeeds = []string{
 	`<b><i><p>x</b></i></p><table><p>y<td>z</table>`,
 	dark + `<div class=b><p class=t>x</div>`, swap + `<a class=d href="https://a.example"><img></a>\tx y<p class=m>x<p>y`,
 	`<style>@media (400px<=width<1e9px),not (hover){p{float:left;padding:1px 2px;@media (dark){top:0}}}</style><p>x`,
+	`<style>:root{color-scheme:light dark}p{width:calc(50vw - 9em);height:min(9dvh,1cqw)}@media (min-width:50vw){p{color:canvastext}}</style><p>x`,
+	`<div style="display:inline-flex;flex-direction:column-reverse;gap:1px 2em;height:9px;overflow:hidden">x<p style=order:-1>y<ul><li>z</ul></div>`,
+	`<style>@media (max-width:9px){.x{display:none}}</style><table><tr><td>x<td class=x>y<td>z</table>`,
 	`<table><colgroup span=2 style=visibility:collapse><tr><td rowspan=0 colspan=3>x<td>y</table>`,
 	"<p>\u1820\u180B\u200D\u1820 \u180Fx</p>",
 }
@@ -292,6 +295,10 @@ func TestPartsWorkIsLimited(t *testing.T) {
 		{"many breakpoints", []string{fill(rules(5000, "@media (max-width:%dpx){.x{display:none}}"), "<p class=x>one</p>", "")}, false},
 		{"breakpoints on every axis", []string{fill(rules(30, "@media (max-width:%[1]dpx){.x{color:red}}@media (max-height:%[1]dpx){.x{color:red}}@media (max-device-width:%[1]dpx){.x{color:red}}"), "<p class=x>one</p>", "")}, false},
 		{"as many screens as allowed", []string{fill(rules(100, "@media (max-width:%dpx){.x{color:red}}"), "<p class=x>one</p>", "")}, false},
+		{"sizes of the window", []string{usual + "<table width=100% style='width:100vw;min-height:100vh'>" + strings.Repeat(row, 200_000/len(row)) + "</table>"}, true},
+		{"sizes of the window, many rules", []string{fill(rules(2000, "@media (max-width:%[1]dpx){.x{width:%[1]dvw;height:calc(9px + %[1]dvh)}}"), "<p class=x>one</p>", "")}, false},
+		{"both colour schemes", []string{fill(usual+"<style>:root{color-scheme:light dark}p{color:canvastext;width:calc(1vmin + 1vmax)}</style>", "<p>one</p>", "")}, false},
+		{"boxes in another order", []string{fill("", `<div style="display:flex;flex-direction:column-reverse;height:9px;overflow:hidden">a<p style="order:2">b</p>`, "")}, false},
 		{"many parts", split(1000, usual, row), false},
 		{"many small parts", split(50_000, "", "<p>one</p>"), true},
 		{"many elements", []string{fill("", "<p>a", "")}, true},
