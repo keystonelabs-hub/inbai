@@ -369,7 +369,7 @@ func TestUpgradeRefusesAHostItCannotUpgrade(t *testing.T) {
 			setEnv(t, func(sh *serviceHost) { sh.goos = "windows" })
 		}},
 		"other architecture": {"there is no release for riscv64", func(*testing.T, *upgradeHost) { upgradeArch = "riscv64" }},
-		"no Docker stack": {"works only for the Docker stack of inbai init. Install the new programs with the install script, then run inbai init with the same --url or --no-docker. See docs/guides/install.md#upgrade", func(_ *testing.T, h *upgradeHost) {
+		"no Docker stack": {"works only for the Docker stack of inbai init. Install the new programs with the install script, then run inbai init with the same --url or --no-docker. See docs/guides/install.md#upgrade-with-the-install-script", func(_ *testing.T, h *upgradeHost) {
 			h.write(h.config, `{"domain":"agents.example.com","databaseUrl":"postgres://made-up"}`, 0o600)
 		}},
 		"no config": {"read config", func(t *testing.T, h *upgradeHost) {
@@ -384,7 +384,7 @@ func TestUpgradeRefusesAHostItCannotUpgrade(t *testing.T) {
 			movePrograms(t, h, "copy/bin")
 			h.write(filepath.Join(filepath.Dir(h.programs), manifestName), "{}", 0o600)
 		}},
-		"no inbaid in the folder": {"there is no inbaid next to", func(t *testing.T, h *upgradeHost) {
+		"no inbaid in the folder": {"inbai upgrade replaces both programs in one folder. See docs/guides/install.md#upgrade-with-the-install-script", func(t *testing.T, h *upgradeHost) {
 			setEnv(t, func(sh *serviceHost) { sh.isFile = func(string) bool { return false } })
 		}},
 		"inbaid serve in a terminal": {"Stop inbaid serve", func(_ *testing.T, h *upgradeHost) { h.active, h.byHand = false, true }},
@@ -496,6 +496,46 @@ func TestUpgradeStopsWhenTheBackupFails(t *testing.T) {
 	if strings.Contains(stderr, "Roll back with") || strings.Contains(stderr, "Nothing was changed") {
 		t.Errorf("stderr: %s", stderr)
 	}
+}
+
+func TestUpgradeAfterARunInTheSameMinute(t *testing.T) {
+	t.Run("backup that did not finish", func(t *testing.T) {
+		h := newUpgradeHost(t)
+		h.fail["pg_dump"] = errors.New("made-up failure")
+		if code, _, stderr := h.upgrade("--yes"); code != 1 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		delete(h.fail, "pg_dump")
+		code, _, stderr := h.upgrade("--yes")
+		if code != 1 || h.childEnv != nil {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		dir := h.backups()[0]
+		assertInOrder(t, stderr, "could not back up: "+dir+" is left from a run in this same minute and is not a complete backup. Delete that folder, or run inbai upgrade again in a minute\nThis run changed nothing.\n")
+		if strings.Contains(stderr, "--dir") || strings.Contains(stderr, "Roll back with") || strings.Contains(stderr, "were not replaced") {
+			t.Errorf("stderr: %s", stderr)
+		}
+		h.wantPrograms("inbai program", "inbaid program")
+	})
+	t.Run("complete backup", func(t *testing.T) {
+		h := newUpgradeHost(t)
+		h.childErr["version"] = errors.New("exec format error")
+		if code, _, stderr := h.upgrade("--yes"); code != 1 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		delete(h.childErr, "version")
+		calls := len(h.calls)
+		code, _, stderr := h.upgrade("--yes")
+		// The second run stops nothing: it only asks Docker for the image of the stack.
+		if code != 1 || !slices.Equal(h.calls[calls:], []string{"docker compose -f compose.yaml images -q postgres"}) {
+			t.Fatalf("exit %d, commands %v: %s", code, h.calls[calls:], stderr)
+		}
+		dir := h.backups()[0]
+		assertInOrder(t, stderr, "could not back up: "+dir+" already holds a full backup from a run in this same minute. Run inbai upgrade again in a minute. To go back to that backup instead: "+dir+"/bin/inbai restore --full "+dir+" --config "+h.config+"\nThis run changed nothing.\n")
+		if strings.Contains(stderr, "--dir") || strings.Contains(stderr, "were not replaced") || len(h.backups()) != 1 {
+			t.Errorf("backups %v, stderr: %s", h.backups(), stderr)
+		}
+	})
 }
 
 func TestUpgradeUsesSudoForTheProgramFolder(t *testing.T) {

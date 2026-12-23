@@ -331,7 +331,7 @@ It shows a plan and asks first. Then it downloads the newest release and checks 
 - `--yes` skips the question.
 - `--no-backup` skips the backup. There is no one-command rollback then.
 
-If a step fails, the command says what state the server is in. If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
+If a step fails, the command says what state the server is in. Wait a minute before you run it again: the name of the backup folder holds the minute, and the command does not write into a folder that exists. If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
 
 ### Upgrade with the install script
 

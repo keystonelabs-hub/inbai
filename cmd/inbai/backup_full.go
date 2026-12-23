@@ -612,6 +612,13 @@ func stackImage(ctx context.Context, stack fullStack) (string, error) {
 	return ids[0], nil
 }
 
+// backupDirTakenError says that the backup folder holds files already.
+type backupDirTakenError struct{ dir string }
+
+func (e *backupDirTakenError) Error() string {
+	return e.dir + " already exists and is not empty. Choose another folder with --dir"
+}
+
 // makeBackupDir creates the backup folder, or takes an empty one, with mode 0700.
 func makeBackupDir(dir string, now time.Time) (string, error) {
 	if dir == "" {
@@ -626,7 +633,7 @@ func makeBackupDir(dir string, now time.Time) (string, error) {
 		return "", fmt.Errorf("backup folder: %w", err)
 	}
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
-		return "", fmt.Errorf("%s already exists and is not empty. Choose another folder with --dir", dir)
+		return "", &backupDirTakenError{dir}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("backup folder: %w", err)
 	}

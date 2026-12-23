@@ -21,7 +21,7 @@ import (
 
 const (
 	upgradeUsage     = "inbai upgrade [--version X.Y.Z] [--dry-run] [--yes] [--no-backup] [--config path]"
-	upgradeByScript  = "docs/guides/install.md#upgrade"
+	upgradeByScript  = "docs/guides/install.md#upgrade-with-the-install-script"
 	upgradeChangelog = "https://github.com/keystonelabs-hub/inbai/blob/main/CHANGELOG.md"
 	noBackupMade     = "No backup was made, so there is no one-command rollback."
 )
@@ -328,6 +328,10 @@ func (u *upgrade) backup(ctx context.Context, getenv func(string) string) error 
 		return nil
 	}
 	res, err := fullBackup(ctx, fullBackupOptions{ConfigPath: u.configPath, Progress: u.stderr}, getenv)
+	var taken *backupDirTakenError
+	if errors.As(err, &taken) {
+		return u.backupDirTaken(taken.dir)
+	}
 	if err != nil {
 		if context.Cause(ctx) != nil {
 			// The step reports the signal only. This error says what runs again.
@@ -341,6 +345,17 @@ func (u *upgrade) backup(ctx context.Context, getenv func(string) string) error 
 		writef(u.stdout, "The Stalwart volume holds files. They are in %s. inbai restore does not put them back.\n", res.VolumeArchive)
 	}
 	return nil
+}
+
+// backupDirTaken is the error for a backup folder that a run in the same minute left. The
+// folder name holds the minute, and inbai upgrade has no flag for another folder.
+func (u *upgrade) backupDirTaken(dir string) error {
+	// An earlier run can have replaced a program, so this says only what this run did.
+	u.state = "This run changed nothing."
+	if _, err := os.Stat(filepath.Join(dir, manifestName)); err != nil {
+		return fmt.Errorf("%s is left from a run in this same minute and is not a complete backup. Delete that folder, or run inbai upgrade again in a minute", dir)
+	}
+	return fmt.Errorf("%s already holds a full backup from a run in this same minute. Run inbai upgrade again in a minute. To go back to that backup instead: %s", dir, u.restoreLine(dir))
 }
 
 // replacePrograms puts the new inbaid and inbai in the program folder. inbai is last, so
@@ -442,9 +457,14 @@ func (u *upgrade) rollback() string {
 	if u.backupDir == "" {
 		return noBackupMade + "\n"
 	}
+	return fmt.Sprintf("Backup: %s\nRoll back with: %s\n", u.backupDir, u.restoreLine(u.backupDir))
+}
+
+// restoreLine is the command that goes back to the backup in dir.
+func (u *upgrade) restoreLine(dir string) string {
 	configFlag := ""
 	if u.opts.ConfigPath != "" {
 		configFlag = u.configPath
 	}
-	return fmt.Sprintf("Backup: %s\nRoll back with: %s\n", u.backupDir, restoreCommand(u.backupDir, false, configFlag))
+	return restoreCommand(dir, false, configFlag)
 }
