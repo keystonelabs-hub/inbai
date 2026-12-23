@@ -51,6 +51,7 @@ var commands = []cli.Command{
 			"so inbaid runs as a service and starts at boot. --no-service skips that. If the service cannot be installed, " +
 			"init still succeeds and says why. With --json, init does not prompt: it installs the service only when it is root or sudo needs no password.\n\n" +
 			"On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. " +
+			"When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. " +
 			"Give --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared " +
 			"(a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. " +
 			"--local on a host that is not public changes nothing.\n\n" +
