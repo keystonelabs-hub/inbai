@@ -223,7 +223,29 @@ func checkBackupDir(dir string, withMail bool) error {
 			return fmt.Errorf("%s is writable by other users. Check that nobody changed the backup, then run: chmod -R go-w %s", path, shellWord(dir))
 		}
 	}
-	return nil
+	return checkFoldersAbove(dir)
+}
+
+// checkFoldersAbove refuses a backup folder that another user could swap for their own while
+// the restore runs: every folder above it must belong to this user or to root, and only its
+// owner may write to it, unless it is sticky like /tmp.
+func checkFoldersAbove(dir string) error {
+	const move = "Move the backup to a folder that only you can write to, such as your home folder"
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		info, err := os.Lstat(parent)
+		if err != nil {
+			return err
+		}
+		if uid, ok := fileOwner(info); !ok || (uid != 0 && uid != serviceEnv.euid()) {
+			return fmt.Errorf("%s, a folder above the backup, belongs to another user, who could swap the backup while the restore runs. %s", parent, move)
+		}
+		if info.Mode().Perm()&0o022 != 0 && info.Mode()&os.ModeSticky == 0 {
+			return fmt.Errorf("%s, a folder above the backup, is writable by other users, who could swap the backup while the restore runs. %s", parent, move)
+		}
+		if parent == filepath.Dir(parent) {
+			return nil
+		}
+	}
 }
 
 func readManifest(path string) (backupManifest, error) {
@@ -252,6 +274,7 @@ func (r *fullRestore) describe() string {
 	} else {
 		b.WriteString("It does not replace the Stalwart database, so mail and inboxes stay.\n")
 	}
+	b.WriteString("Keys, tokens and secrets that you revoked or replaced after the backup work again. If one of them had leaked, replace it again after the restore.\n")
 	b.WriteString("inbaid is stopped while it runs, and Stalwart restarts.\n")
 	return b.String()
 }

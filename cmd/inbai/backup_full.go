@@ -321,7 +321,9 @@ func runHost(ctx context.Context, out io.Writer, privileged bool, args ...string
 type fullStack struct {
 	dir string
 	dsn string
-	out io.Writer
+	// secrets are the passwords and keys in the stack's .env.
+	secrets []string
+	out     io.Writer
 }
 
 func newFullStack(cfg config.File, out io.Writer) (fullStack, error) {
@@ -332,7 +334,33 @@ func newFullStack(cfg config.File, out io.Writer) (fullStack, error) {
 	if _, err := os.Stat(filepath.Join(dir, "compose.yaml")); err != nil {
 		return fullStack{}, fmt.Errorf("stack folder: %w", err)
 	}
-	return fullStack{dir: dir, dsn: cfg.DatabaseURL, out: out}, nil
+	return fullStack{dir: dir, dsn: cfg.DatabaseURL, secrets: envSecrets(filepath.Join(dir, ".env")), out: out}, nil
+}
+
+// envSecrets returns the values in an env file whose name says they are secret.
+func envSecrets(path string) []string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var secrets []string
+	for line := range strings.Lines(string(raw)) {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || strings.HasPrefix(key, "#") {
+			continue
+		}
+		// A shorter value is no secret, and hiding it would garble the message.
+		if value = strings.TrimSpace(value); len(value) < 6 {
+			continue
+		}
+		for _, word := range []string{"PASSWORD", "SECRET", "TOKEN", "KEY"} {
+			if strings.Contains(strings.ToUpper(key), word) {
+				secrets = append(secrets, value)
+				break
+			}
+		}
+	}
+	return secrets
 }
 
 // compose prints and runs a docker compose command whose output matters only when it fails.
@@ -355,14 +383,18 @@ func (s fullStack) stream(ctx context.Context, stdin io.Reader, stdout io.Writer
 	return nil
 }
 
-// failure describes a failed docker command without the database password, which Compose can
-// quote from .env, and without the row that PostgreSQL quotes from a dump.
+// failure describes a failed docker command without the passwords, which Compose can quote
+// from .env, and without the row that PostgreSQL quotes from a dump.
 func (s fullStack) failure(line string, err error) error {
 	msg := err.Error()
 	for _, detail := range []string{"\nDETAIL:", "\nCONTEXT:"} {
 		msg, _, _ = strings.Cut(msg, detail)
 	}
-	return fmt.Errorf("docker %s failed: %s", line, trimTail(redactDatabaseURL(msg, s.dsn), 1000))
+	msg = redactDatabaseURL(msg, s.dsn)
+	for _, secret := range s.secrets {
+		msg = strings.ReplaceAll(msg, secret, "[redacted]")
+	}
+	return fmt.Errorf("docker %s failed: %s", line, trimTail(msg, 1000))
 }
 
 // fullStep is one step of a full backup or restore. do is what the step does, as a verb phrase.
@@ -404,6 +436,10 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 	if err != nil {
 		return fullBackupResult{}, err
 	}
+	project, err := stackProject(in)
+	if err != nil {
+		return fullBackupResult{}, err
+	}
 	// The image of the running stack is on this host, so the volume check pulls nothing.
 	image, err := stackImage(ctx, in.stack)
 	if err != nil {
@@ -441,7 +477,7 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 			})
 		}},
 		{"check the Stalwart volume", func() error {
-			archived, err := archiveVolume(ctx, in, image, file(volumeArchiveName))
+			archived, err := archiveVolume(ctx, in, project, image, file(volumeArchiveName))
 			if archived {
 				res.VolumeArchive = volumeArchiveName
 			}
@@ -591,17 +627,27 @@ func runSnapshot(name, file string, in fullInstall) error {
 	return nil
 }
 
-// archiveVolume copies the Stalwart volume to file when the volume holds files. Stalwart keeps
-// its data in PostgreSQL in this stack, so the volume is normally empty.
-func archiveVolume(ctx context.Context, in fullInstall, image, file string) (bool, error) {
+// stackProject returns the Compose project name of the stack, which starts the name of its
+// volumes.
+func stackProject(in fullInstall) (string, error) {
 	// Compose takes the project name from the environment first, then from .env.
 	project := strings.TrimSpace(in.getenv("COMPOSE_PROJECT_NAME"))
 	if project == "" {
 		project = readEnvValue(filepath.Join(in.stack.dir, ".env"), "COMPOSE_PROJECT_NAME")
 	}
 	if project == "" {
-		return false, fmt.Errorf("there is no COMPOSE_PROJECT_NAME in %s", filepath.Join(in.stack.dir, ".env"))
+		return "", fmt.Errorf("there is no COMPOSE_PROJECT_NAME in %s", filepath.Join(in.stack.dir, ".env"))
 	}
+	// The name becomes part of a docker argument. These are the names Compose allows.
+	if strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" || strings.ContainsAny(project[:1], "_-") {
+		return "", errors.New("COMPOSE_PROJECT_NAME may hold only lowercase letters, digits, - and _, and must start with a letter or a digit")
+	}
+	return project, nil
+}
+
+// archiveVolume copies the Stalwart volume to file when the volume holds files. Stalwart keeps
+// its data in PostgreSQL in this stack, so the volume is normally empty.
+func archiveVolume(ctx context.Context, in fullInstall, project, image, file string) (bool, error) {
 	run := func(w io.Writer, program string, args ...string) error {
 		argv := []string{"run", "--rm", "--pull", "never", "--network", "none", "-v", project + "_stalwart:/data:ro", "--entrypoint", program, image}
 		return in.stack.stream(ctx, nil, w, append(argv, args...)...)

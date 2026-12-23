@@ -512,6 +512,10 @@ func TestFullBackupRefusals(t *testing.T) {
 		{"inbaid by hand", func(h *fullHost) { h.active, h.installed, h.byHand = false, false, true }, nil, 1, "Stop inbaid serve"},
 		{"no sudo", func(h *fullHost) { h.noSudo = true }, nil, 1, "sudo is not installed"},
 		{"no inbaid", func(h *fullHost) { _ = os.Remove(filepath.Join(h.programs, "inbaid")) }, nil, 1, "there is no inbaid next to"},
+		{"no project name", func(h *fullHost) { h.write(filepath.Join(h.stack, ".env"), "PG_PASSWORD="+fullPGWord+"\n", 0o644) }, nil, 1, "there is no COMPOSE_PROJECT_NAME"},
+		{"odd project name", func(h *fullHost) {
+			h.write(filepath.Join(h.stack, ".env"), "COMPOSE_PROJECT_NAME=/etc:/x\nPG_PASSWORD="+fullPGWord+"\n", 0o644)
+		}, nil, 1, "COMPOSE_PROJECT_NAME may hold only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newFullHost(t)
@@ -556,6 +560,21 @@ func TestDockerFailureHidesTheRow(t *testing.T) {
 	s := fullStack{dsn: fullDSN}
 	err := s.failure("compose exec", fmt.Errorf("exit status 3: ERROR:  duplicate key\nDETAIL:  Key (id)=(private)\nCONTEXT:  COPY mail"))
 	if got := err.Error(); got != "docker compose exec failed: exit status 3: ERROR:  duplicate key" {
+		t.Fatalf("error %q", got)
+	}
+}
+
+func TestDockerFailureHidesTheSecretsInEnv(t *testing.T) {
+	env := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(env, []byte("# PG_PASSWORD=comment\nCOMPOSE_PROJECT_NAME=mailbox\nPG_PASSWORD=pg-secret-1\nSMTP_BIND=127.0.0.1:2525\nRELAY_API_KEY = relay-secret-2\nSHORT_TOKEN=abc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := fullStack{dsn: fullDSN, secrets: envSecrets(env)}
+	if want := []string{"pg-secret-1", "relay-secret-2"}; !slices.Equal(s.secrets, want) {
+		t.Fatalf("secrets %v, want %v", s.secrets, want)
+	}
+	err := s.failure("compose up", errors.New("exit status 1: mailbox on 127.0.0.1:2525: pg-secret-1 and relay-secret-2 and abc"))
+	if got := err.Error(); got != "docker compose up failed: exit status 1: mailbox on 127.0.0.1:2525: [redacted] and [redacted] and abc" {
 		t.Fatalf("error %q", got)
 	}
 }

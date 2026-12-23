@@ -61,10 +61,14 @@ It shows what it replaces and asks first. `--yes` skips the question. Then it st
 
 > [!WARNING]
 > A rollback loses what happened after the backup. Agents, keys, grants, and events made after it are gone. With `--with-mail`, inboxes and mail made after it are gone too.
+>
+> Keys, tokens, and secrets that you revoked or replaced after the backup work again. If you replaced a leaked secret after the backup, replace it again after the restore; see [Replace a leaked secret](leaked-secrets.md).
 
 Without `--with-mail`, the Stalwart database stays as it is. Add `--with-mail` when you also [upgraded Stalwart](public-host.md#upgrade-stalwart) and the older version does not work with it, or when you want mail back as it was at the backup. It puts `config.json` and the Stalwart database back too.
 
-The folder and the files in it must belong to you, and no other user may be able to write to them. When a step fails, the command says which step, what is stopped or replaced, and what to run next. It does not undo anything.
+The folder and the files in it must belong to you, and no other user may be able to write to them or to a folder above them. A folder like `/tmp`, where only the owner can rename a file, is fine. The command also refuses a backup made by another version than the program you run, or a `--with-mail` backup from another install, and it refuses when it cannot tell whether the host is public. With `--with-mail`, it refuses a backup of a public install when the host is local now. Each refusal says what to do, and nothing is changed.
+
+When a step fails, the command says which step, what is stopped or replaced, and what to run next. It does not undo anything.
 
 Every hosted MCP client must sign in again; see [What a restore keeps](#what-a-restore-keeps).
 
@@ -254,6 +258,8 @@ Use these steps for a backup you made by hand. Install the previous version and 
 
 > [!WARNING]
 > A rollback loses what happened after the backup. Restoring the inbAI database drops agents, keys, grants, and events made after it. Restoring Stalwart's database also drops inboxes and mail made after it.
+>
+> Keys, tokens, and secrets that you revoked or replaced after the backup work again. If you replaced a leaked secret after the backup, replace it again after the restore; see [Replace a leaked secret](leaked-secrets.md).
 
 Run all rollback steps in one shell. Set the two variables first:
 

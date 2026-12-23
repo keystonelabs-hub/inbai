@@ -35,6 +35,10 @@ func newRestoreHost(t *testing.T) (*fullHost, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Whatever the umask is: the restore refuses a folder above the backup that others can write.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	dir = filepath.Join(dir, "copy")
 	if code, _, stderr := h.backup("--dir", dir); code != 0 {
 		t.Fatalf("backup: exit %d: %s", code, stderr)
@@ -68,6 +72,7 @@ func TestFullRestoreWithoutMail(t *testing.T) {
 		t.Errorf("init %v, want %v", h.initArgs, want)
 	}
 	assertInOrder(t, stdout, "Agents, keys, grants and events made after the backup are lost", "mail and inboxes stay",
+		"Keys, tokens and secrets that you revoked or replaced after the backup work again",
 		"Restored the programs and the inbAI database of inbAI "+version.Version+" from "+dir+". Every hosted MCP client must sign in again.\n")
 }
 
@@ -181,6 +186,16 @@ func TestFullRestoreRefusals(t *testing.T) {
 				return fullUID, true
 			}
 		}, yes, 1, "is not owned by the user"},
+		{"group-writable folder above", mode("..", 0o775), yes, 1, "is writable by other users, who could swap the backup"},
+		{"folder above of another owner", func(_ *fullHost, dir string) {
+			above := filepath.Base(filepath.Dir(dir))
+			fileOwner = func(info os.FileInfo) (int, bool) {
+				if info.Name() == above {
+					return fullUID + 1, true
+				}
+				return fullUID, true
+			}
+		}, yes, 1, "belongs to another user, who could swap the backup"},
 		{"another version", func(_ *fullHost, dir string) {
 			old := version.Version
 			version.Version = "9.9.9"
@@ -217,6 +232,25 @@ func TestFullRestoreRefusals(t *testing.T) {
 				t.Error("the program changed")
 			}
 		})
+	}
+}
+
+// A folder like /tmp is fine above the backup: only the owner of an entry can rename it there.
+// A folder of root is fine too.
+func TestFullRestoreFromAStickyFolder(t *testing.T) {
+	h, dir := newRestoreHost(t)
+	if err := os.Chmod(filepath.Dir(dir), os.ModeSticky|0o777); err != nil {
+		t.Fatal(err)
+	}
+	above := filepath.Base(filepath.Dir(dir))
+	fileOwner = func(info os.FileInfo) (int, bool) {
+		if info.Name() == above {
+			return 0, true
+		}
+		return fullUID, true
+	}
+	if code, _, stderr := h.run("restore", "--full", dir, "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
 	}
 }
 
