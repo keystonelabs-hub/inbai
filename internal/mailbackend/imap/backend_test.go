@@ -85,10 +85,10 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 					"Authentication-Results: mail.example.com; spf=pass; dkim=pass; dmarc=fail\r\nFrom: Ada <ada@example.com>\r\nReply-To: Help <help@example.com>\r\n\r\n"
 				say(write, "* 1 FETCH (UID 8 FLAGS (\\Junk) BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH") && strings.Contains(cmd, "HEADER"):
-				header := "Subject: Hello\r\n\r\n"
+				header := "Subject: =?utf-8?Q?Hel=E2=80=8Blo?=\r\n =?utf-8?Q?_you?=\r\n\r\n"
 				say(write, "* 1 FETCH (UID 8 BODY[HEADER.FIELDS (SUBJECT)] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH"):
-				say(write, "* 1 FETCH (UID 8 BODY[TEXT] {4}\r\nbody)\r\n%s OK\r\n", tag)
+				say(write, "* 1 FETCH (UID 8 BODY[]<0> {6}\r\n\r\nbody)\r\n%s OK\r\n", tag)
 			case strings.HasPrefix(cmd, "UID EXPUNGE"):
 				say(write, "* 1 EXPUNGE\r\n%s OK\r\n", tag)
 			case strings.HasPrefix(cmd, "STATUS"):
@@ -108,11 +108,11 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 	backend := &Backend{imap: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}, authservID: "mail.example.com"}
 	ctx := context.Background()
 	messages, _, err := backend.List(ctx, "ada", mailbackend.Page{})
-	if err != nil || len(messages) != 1 || messages[0].ID != "8" || messages[0].Subject != "Hello" {
+	if err != nil || len(messages) != 1 || messages[0].ID != "8" || messages[0].Subject != "Hello you" || !messages[0].HiddenTextRemoved {
 		t.Fatalf("list %+v err %v", messages, err)
 	}
 	found, _, err := backend.Search(ctx, "ada", "Hello", mailbackend.Page{})
-	if err != nil || len(found) != 1 {
+	if err != nil || len(found) != 1 || found[0].Subject != "Hello you" || !found[0].HiddenTextRemoved {
 		t.Fatalf("search %+v err %v", found, err)
 	}
 	for _, entry := range append(append([]mailbackend.Message{}, messages...), found...) {
@@ -263,7 +263,7 @@ func getWithHeader(t *testing.T, authservID, header string) mailbackend.Authenti
 			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
 				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH"):
-				say(write, "* 1 FETCH (UID 8 BODY[TEXT] {4}\r\nbody)\r\n%s OK\r\n", tag)
+				say(write, "* 1 FETCH (UID 8 BODY[]<0> {6}\r\n\r\nbody)\r\n%s OK\r\n", tag)
 			case strings.HasPrefix(cmd, "LOGOUT"):
 				say(write, "* BYE\r\n%s OK\r\n", tag)
 				_ = write.Flush()

@@ -1,0 +1,435 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package imap
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"mime/quotedprintable"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/net/html/charset"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/visible"
+)
+
+// messageText returns the text a person sees when a mail app shows the message
+// raw. Only its first limit bytes are read. The rules for which part is shown
+// are those of visibleBody in package stalwart, repeated here on purpose: that
+// one reads a JMAP body, where the server split and decoded the message.
+//
+// truncated reports that text is missing because of a size limit. removed
+// reports that something was left out that a person would not see, or may not.
+//
+// When a part cannot be read for certain, no HTML part gives any text. Its
+// style may hide text in the others. A text/plain part that was read still does.
+func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
+	cut := len(raw) > limit
+	if cut {
+		raw = raw[:limit]
+	}
+	root := parseMessage(raw, cut)
+	settled := root.settle()
+	// While sure is true, every part that can change what is shown was read.
+	sure := settled && !cut
+	var html, plain []*node
+	choose([]*node{root}, "multipart/mixed", false, &html, &plain)
+	root.markShown(true)
+	leaves := root.leaves(nil)
+
+	// A plain part cut at the limit is only shorter. In any other message the
+	// missing end could change what is shown.
+	truncated, removed = cut, !settled || (cut && root.media != "text/plain")
+	seesHTML := slices.ContainsFunc(html, func(n *node) bool { return n.media == "text/html" })
+	var shown []*node
+	texts := map[*node]string{}
+	var pages []string
+	size := 0
+	for _, n := range leaves {
+		if !n.text() || !n.inline() {
+			continue
+		}
+		listed, other := slices.Contains(html, n), slices.Contains(plain, n)
+		// A plain part next to the HTML is its alternative, which is not shown.
+		lost := !listed && (!other || !seesHTML)
+		removed = removed || lost || (listed && n.drop)
+		if n.media == "text/plain" {
+			if !listed || n.drop {
+				continue
+			}
+			value, over, err := n.decode()
+			if err != nil {
+				sure, removed = false, true
+				continue
+			}
+			value, gone := visible.Clean(value)
+			truncated, removed = truncated || over, removed || gone
+			shown, texts[n] = append(shown, n), value
+			continue
+		}
+		if (!listed && !lost) || !sure {
+			continue
+		}
+		// A part that is not shown is read as well: a mail app that shows all
+		// parts as one page can use its styles in the others.
+		value, over, err := n.decode()
+		if size += len(value); over || size > mailbackend.MaxTextBytes {
+			truncated, sure, removed = true, false, true
+			continue
+		}
+		if err != nil {
+			sure, removed = false, true
+			continue
+		}
+		pages = append(pages, value)
+		n.page = len(pages)
+		if listed && !n.drop {
+			shown = append(shown, n)
+		}
+	}
+	if !sure {
+		pages = make([]string, len(pages))
+	} else if len(pages) > 0 {
+		var gone bool
+		pages, gone = visible.Parts(pages)
+		removed = removed || gone
+	}
+	var out []string
+	for _, n := range shown {
+		value := texts[n]
+		if n.page > 0 {
+			value = pages[n.page-1]
+		}
+		if strings.TrimSpace(value) != "" {
+			out = append(out, value)
+		}
+	}
+	for i := range len(out) - 1 {
+		out[i] = strings.TrimRight(out[i], "\r\n")
+	}
+	text, over := capText([]byte(strings.Join(out, "\n\n")))
+	return text, truncated || over, removed
+}
+
+// settle drops what is inside a part that is in doubt, and returns whether
+// there is none. Doubt inside a multipart/alternative is doubt about all of it:
+// the part that cannot be read may be the one a mail app shows.
+func (n *node) settle() bool {
+	if n.multipart() {
+		sure := len(n.subs) > 0
+		for _, sub := range n.subs {
+			sure = sub.settle() && sure
+		}
+		// The part a multipart/related starts with is the one shown (RFC 2387
+		// section 3.2). Not every mail app looks for another than the first.
+		other := n.media == "multipart/related" && n.start != "" && len(n.subs) > 0 && n.subs[0].id != n.start
+		n.doubt = n.doubt || other || (n.alternative() && !sure)
+		if n.doubt {
+			n.subs = nil
+		}
+		return sure && !n.doubt
+	}
+	return !n.doubt
+}
+
+// choose fills html and plain with the parts a mail app shows when it prefers
+// HTML and when it prefers plain text. It is parseStructure of RFC 8621 section
+// 4.1.4 without the list of attachments.
+func choose(parts []*node, within string, inAlternative bool, html, plain *[]*node) {
+	count := func(list *[]*node) int {
+		if list == nil {
+			return -1
+		}
+		return len(*list)
+	}
+	add := func(list *[]*node, n *node) {
+		if list != nil {
+			*list = append(*list, n)
+		}
+	}
+	hadHTML, hadPlain := count(html), count(plain)
+	for i, n := range parts {
+		if n.multipart() {
+			choose(n.subs, n.media, inAlternative || n.alternative(), html, plain)
+			continue
+		}
+		kind, _, _ := strings.Cut(n.media, "/")
+		medium := kind == "image" || kind == "audio" || kind == "video"
+		if n.doubt || !n.inline() || (!n.text() && !medium) ||
+			(i > 0 && (within == "multipart/related" || (!medium && n.named))) {
+			continue
+		}
+		if within == "multipart/alternative" {
+			switch n.media {
+			case "text/plain":
+				add(plain, n)
+			case "text/html":
+				add(html, n)
+			}
+			continue
+		}
+		if inAlternative && n.media == "text/plain" {
+			html = nil
+		}
+		if inAlternative && n.media == "text/html" {
+			plain = nil
+		}
+		add(plain, n)
+		add(html, n)
+	}
+	if within == "multipart/alternative" && html != nil && plain != nil {
+		newHTML, newPlain := (*html)[hadHTML:], (*plain)[hadPlain:]
+		if len(newPlain) == 0 {
+			*plain = append(*plain, newHTML...)
+		} else if len(newHTML) == 0 {
+			*html = append(*html, newPlain...)
+		}
+	}
+}
+
+// markShown sets drop on each part that has a later alternative with text, and
+// returns whether n holds text. shows is false when n itself has one. Mail apps
+// do not agree on which of the two they show.
+func (n *node) markShown(shows bool) (text bool) {
+	if !n.multipart() {
+		n.drop = !shows
+		return n.disposition != "attachment" && n.text()
+	}
+	for _, sub := range slices.Backward(n.subs) {
+		superseded := n.alternative() && text
+		text = sub.markShown(shows && !superseded) || text
+	}
+	return text
+}
+
+// leaves appends the parts of n that hold no others to list.
+func (n *node) leaves(list []*node) []*node {
+	if !n.multipart() {
+		return append(list, n)
+	}
+	for _, sub := range n.subs {
+		list = sub.leaves(list)
+	}
+	return list
+}
+
+// maxDecoded is the most bytes read of one part before its charset is decoded.
+// UTF-16 has two bytes for each one of English text in UTF-8.
+const maxDecoded = 4 * mailbackend.MaxTextBytes
+
+var errUnreadable = errors.New("imap: part cannot be read")
+
+// decode returns the text of a text part in UTF-8, with LF line breaks, and
+// whether it was cut to mailbackend.MaxTextBytes.
+func (n *node) decode() (text string, over bool, err error) {
+	if n.doubt {
+		return "", false, errUnreadable
+	}
+	var data []byte
+	switch n.encoding {
+	case "":
+		data = n.body[:min(len(n.body), maxDecoded+1)]
+	case "base64":
+		data, err = decodeBase64(n.body, n.partial)
+	case "quoted-printable":
+		data, err = decodeQuotedPrintable(n.body)
+	default:
+		err = errUnreadable
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if over = len(data) > maxDecoded; over || n.partial {
+		data = wholeRunes(data[:min(len(data), maxDecoded)])
+	}
+	if text, err = decodeCharset(data, n.charset, n.media == "text/html"); err != nil {
+		return "", over, err
+	}
+	text, long := capText([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
+	return text, over || long, nil
+}
+
+// wholeRunes returns data without a UTF-8 sequence that its end cuts in two.
+func wholeRunes(data []byte) []byte {
+	for back := 1; back < utf8.UTFMax && back <= len(data); back++ {
+		if tail := data[len(data)-back:]; utf8.RuneStart(tail[0]) {
+			if !utf8.FullRune(tail) {
+				return data[:len(data)-back]
+			}
+			break
+		}
+	}
+	return data
+}
+
+// decodeBase64 decodes up to a little over maxDecoded bytes. Characters outside
+// the alphabet are ignored (RFC 2045 section 6.8). Data after the padding is an
+// error: some mail apps stop at the padding and some read on.
+func decodeBase64(body []byte, partial bool) ([]byte, error) {
+	const most = (maxDecoded/3 + 2) * 4
+	digits := make([]byte, 0, min(len(body), most))
+	padded := false
+	for _, c := range body {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/':
+			if padded {
+				return nil, errUnreadable
+			}
+			if digits = append(digits, c); len(digits) == most {
+				return base64.StdEncoding.DecodeString(string(digits))
+			}
+		case c == '=':
+			padded = true
+		}
+	}
+	if partial && len(digits)%4 == 1 {
+		digits = digits[:len(digits)-1]
+	}
+	return base64.RawStdEncoding.DecodeString(string(digits))
+}
+
+// decodeQuotedPrintable decodes up to maxDecoded+1 bytes.
+func decodeQuotedPrintable(body []byte) ([]byte, error) {
+	// The reader needs a buffer that holds the longest line. RFC 2045 allows 76
+	// characters, but not every sender keeps to it.
+	longest := 0
+	for rest := body; len(rest) > 0; {
+		line := bytes.IndexByte(rest, '\n') + 1
+		if line == 0 {
+			line = len(rest)
+		}
+		longest, rest = max(longest, line), rest[line:]
+	}
+	buffered := bufio.NewReaderSize(bytes.NewReader(body), min(longest+1, 3*maxDecoded))
+	return io.ReadAll(io.LimitReader(quotedprintable.NewReader(buffered), maxDecoded+1))
+}
+
+// lookup returns the decoder of a charset, or an error when it is not known or
+// a mail app may read it in another way.
+func lookup(label string) (func(io.Reader) io.Reader, string, error) {
+	enc, name := charset.Lookup(label)
+	if enc == nil || name == "replacement" || name == "x-user-defined" {
+		return nil, "", fmt.Errorf("imap: unknown charset %q", label)
+	}
+	return func(r io.Reader) io.Reader { return enc.NewDecoder().Reader(r) }, name, nil
+}
+
+// charsetReader decodes an encoded word in a header field.
+func charsetReader(label string, input io.Reader) (io.Reader, error) {
+	decoder, _, err := lookup(label)
+	if err != nil {
+		return nil, err
+	}
+	return decoder(input), nil
+}
+
+// metaCharset finds the charsets an HTML part names itself.
+var metaCharset = regexp.MustCompile(`(?i)<meta[^>]*charset\s*=\s*["']?\s*([^\s"'/>;]+)`)
+
+const (
+	bomUTF8    = "\xef\xbb\xbf"
+	bomUTF16LE = "\xff\xfe"
+	bomUTF16BE = "\xfe\xff"
+)
+
+// decodeCharset returns data in UTF-8. label is the charset in the header of the
+// part, which goes before the one an HTML part names itself.
+//
+// An error means that a mail app could read other tags in an HTML part than we
+// do. A plain part has no tags, so it is read as UTF-8 then.
+func decodeCharset(data []byte, label string, html bool) (string, error) {
+	text, err := decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), html)
+	if html {
+		// Both draw nothing. They are what is left of a charset that has other
+		// characters in place of the ASCII ones, when nothing names it.
+		if err == nil && strings.ContainsAny(text, "\x00\x1b") {
+			err = errUnreadable
+		}
+		return text, err
+	}
+	if err != nil {
+		text = string(data)
+	}
+	return strings.ToValidUTF8(text, "\uFFFD"), nil
+}
+
+func decodeLabel(data []byte, label string, html bool) (string, error) {
+	has := func(bom string) bool { return bytes.HasPrefix(data, []byte(bom)) }
+	name := ""
+	if label != "" {
+		var err error
+		if _, name, err = lookup(label); err != nil {
+			return "", err
+		}
+	}
+	switch {
+	case has(bomUTF16LE) || has(bomUTF16BE):
+		// A byte order mark that does not fit the label is not looked into.
+		order := "utf-16le"
+		if has(bomUTF16BE) {
+			order = "utf-16be"
+		}
+		if name != order && (!strings.HasPrefix(name, "utf-16") || label == name) {
+			return "", errUnreadable
+		}
+		data, name = data[2:], order
+	case (strings.HasPrefix(name, "utf-16") && label != name) || (has(bomUTF8) && (strings.HasPrefix(name, "utf-16") || name == "iso-2022-jp")):
+		// UTF-16 without a byte order mark: mail apps do not agree on the order.
+		return "", errUnreadable
+	case has(bomUTF8):
+		data, name = data[len(bomUTF8):], "utf-8"
+	case label == "" || label == "us-ascii" || label == "ascii":
+		var err error
+		if name, err = guessCharset(data, html && label == ""); err != nil {
+			return "", err
+		}
+	}
+	if name == "utf-8" {
+		return strings.ToValidUTF8(string(data), "\uFFFD"), nil
+	}
+	decoder, _, err := lookup(name)
+	if err != nil {
+		return "", err
+	}
+	text, err := io.ReadAll(decoder(bytes.NewReader(data)))
+	return strings.ToValidUTF8(string(text), "\uFFFD"), err
+}
+
+// guessCharset returns the charset of a part whose header names none: UTF-8 when
+// data is valid UTF-8, else the one an HTML part names, else windows-1252.
+func guessCharset(data []byte, html bool) (string, error) {
+	name := "windows-1252"
+	if html {
+		ascii := !slices.ContainsFunc(data, func(c byte) bool { return c >= utf8.RuneSelf })
+		for i, meta := range metaCharset.FindAllSubmatch(data, -1) {
+			_, named, err := lookup(string(meta[1]))
+			if err != nil || strings.HasPrefix(named, "utf-16") {
+				return "", errUnreadable
+			}
+			switch named {
+			case "gbk", "gb18030", "big5", "euc-kr", "shift_jis", "iso-2022-jp":
+				// A byte of a character can be an ASCII one here, such as a
+				// quote or a bracket. Not every mail app looks at this tag.
+				if !ascii {
+					return "", errUnreadable
+				}
+			}
+			if i == 0 {
+				name = named
+			}
+		}
+	}
+	if utf8.Valid(data) {
+		return "utf-8", nil
+	}
+	return name, nil
+}

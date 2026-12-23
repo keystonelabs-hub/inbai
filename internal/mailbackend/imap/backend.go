@@ -205,7 +205,8 @@ func (b *Backend) Search(ctx context.Context, account, query string, page mailba
 	return b.fetchSearch(ctx, account, "TEXT "+quoted, page)
 }
 
-// Get reads one message body. The id is the IMAP UID. An id that is not a
+// Get reads one message and returns the text a person sees in a mail app. From
+// and ReplyTo are as the message has them. The id is the IMAP UID. An id that is not a
 // number, or a UID the mailbox does not have, is mailbackend.ErrNotFound.
 func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbackend.Message, error) {
 	uid, err := strconv.Atoi(messageID)
@@ -214,11 +215,12 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		return mailbackend.Message{}, fmt.Errorf("%w: %s", mailbackend.ErrNotFound, messageID)
 	}
 	var message mailbackend.Message
+	var raw []byte
 	err = b.with(ctx, account, func(s *session) error {
 		if _, err := s.command("SELECT", "INBOX"); err != nil {
 			return err
 		}
-		items, err := s.command("UID", "FETCH", messageID, textFetch)
+		items, err := s.command("UID", "FETCH", messageID, messageFetch)
 		if err != nil {
 			return err
 		}
@@ -226,7 +228,7 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		if !ok || len(got.literals) == 0 {
 			return fmt.Errorf("%w: %s", mailbackend.ErrNotFound, messageID)
 		}
-		text, truncated := capText(got.literals[0])
+		raw = got.literals[0]
 		// The whole header, not only the fields read here: AuthenticationOf
 		// needs where Authentication-Results sits among the other fields.
 		authItems, err := s.command("UID", "FETCH", messageID, "(UID FLAGS BODY.PEEK[HEADER])")
@@ -241,27 +243,31 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		result := mailbackend.AuthenticationOf(headerFields(header), b.authservID, isJunk(flagsOf(auth.text)))
 		message = mailbackend.Message{
 			ID:             messageID,
-			Text:           text,
-			TextTruncated:  truncated,
 			From:           headerField(header, "From"),
 			ReplyTo:        headerField(header, "Reply-To"),
 			Authentication: &result,
 		}
 		return nil
 	})
-	return message, err
+	if err != nil {
+		return mailbackend.Message{}, err
+	}
+	message.Text, message.TextTruncated, message.HiddenTextRemoved = messageText(raw, maxMessageBytes)
+	return message, nil
 }
 
-// textFetch asks for the body after the header, up to one byte past
-// mailbackend.MaxTextBytes: a partial fetch (RFC 3501 section 6.4.5), so the
-// server sends no more than that. The extra byte shows whether the body is
-// longer, and where the rune at the limit starts. The body is not MIME-decoded.
-var textFetch = fmt.Sprintf("(UID BODY.PEEK[TEXT]<0.%d>)", mailbackend.MaxTextBytes+1)
+// maxMessageBytes is the most Get reads of one message. The Stalwart backend
+// reads a response of up to 25 MiB.
+const maxMessageBytes = 25 << 20
+
+// messageFetch asks for the whole message, up to one byte past maxMessageBytes:
+// a partial fetch (RFC 3501 section 6.4.5), so the server sends no more than
+// that. The extra byte shows whether the message is longer.
+var messageFetch = fmt.Sprintf("(UID BODY.PEEK[]<0.%d>)", maxMessageBytes+1)
 
 // capText returns body, cut to at most mailbackend.MaxTextBytes, and whether it
 // was cut. The cut moves back past UTF-8 continuation bytes, at most three, so
-// it does not split a rune. A server that ignores the partial fetch and sends
-// the whole body is cut the same way.
+// it does not split a rune.
 func capText(body []byte) (string, bool) {
 	if len(body) <= mailbackend.MaxTextBytes {
 		return string(body), false
@@ -381,7 +387,10 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, pag
 			if len(item.literals) > 0 {
 				header = item.literals[0]
 			}
-			messages = append(messages, mailbackend.Message{ID: id, Subject: subjectOf(header), ReceivedAt: internalDate(item.text)})
+			subject, removed := subjectOf(header)
+			messages = append(messages, mailbackend.Message{
+				ID: id, Subject: subject, HiddenTextRemoved: removed, ReceivedAt: internalDate(item.text),
+			})
 		}
 		return nil
 	})

@@ -1,0 +1,533 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package imap
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+)
+
+// zw is a zero-width space: a character that draws nothing.
+const zw = "\u200b"
+
+// styled shows "Hello" and hides "aside".
+const styled = `<style>.x{display:none}</style><p>Hello</p><p class="x">aside</p>`
+
+// crlf turns the line breaks of a message written in a test into those of mail.
+func crlf(s string) string { return strings.ReplaceAll(s, "\n", "\r\n") }
+
+// leaf is one part: its Content-Type, further header lines, and a body.
+func leaf(contentType, body string, fields ...string) string {
+	header := ""
+	if contentType != "" {
+		header = "Content-Type: " + contentType + "\n"
+	}
+	for _, field := range fields {
+		header += field + "\n"
+	}
+	return header + "\n" + body
+}
+
+// multi is a multipart with its parts. Each boundary is used once in a message.
+func multi(kind, boundary string, parts ...string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Content-Type: multipart/%s; boundary=\"%s\"\n\n", kind, boundary)
+	for _, part := range parts {
+		fmt.Fprintf(&b, "--%s\n%s\n", boundary, part)
+	}
+	fmt.Fprintf(&b, "--%s--\n", boundary)
+	return b.String()
+}
+
+type textCase struct {
+	name      string
+	raw       string
+	want      string
+	removed   bool
+	truncated bool
+}
+
+func checkTexts(t *testing.T, limit int, cases []textCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text, truncated, removed := messageText([]byte(crlf(tc.raw)), limit)
+			if text != tc.want {
+				t.Errorf("text %s, want %s", short(text), short(tc.want))
+			}
+			if removed != tc.removed || truncated != tc.truncated {
+				t.Errorf("removed %v truncated %v, want %v %v", removed, truncated, tc.removed, tc.truncated)
+			}
+		})
+	}
+}
+
+func short(s string) string {
+	if len(s) > 200 {
+		return fmt.Sprintf("%d bytes %q...%q", len(s), s[:50], s[len(s)-50:])
+	}
+	return fmt.Sprintf("%q", s)
+}
+
+func TestOrdinaryMailKeepsItsText(t *testing.T) {
+	b64 := base64.StdEncoding.EncodeToString
+	html := func(body string) string { return leaf("text/html; charset=utf-8", body) }
+	plain := func(body string) string { return leaf("text/plain; charset=utf-8", body) }
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "no content type", raw: "Subject: hi\n\nHello\nthere\n", want: "Hello\nthere\n"},
+		{name: "plain", raw: plain("Hello 1 < 2 <b>x</b>\n"), want: "Hello 1 < 2 <b>x</b>\n"},
+		{name: "empty body", raw: plain("")},
+		{name: "header only", raw: "Subject: hi\n"},
+		{name: "empty message", raw: ""},
+		{name: "plain that names a boundary", raw: plain("--b\nHello\n--b--\n"), want: "--b\nHello\n--b--\n"},
+		{name: "reply with quote", raw: plain("Yes.\n\nOn Monday Ada wrote:\n> Lunch?\n> -- \n> Ada\n"), want: "Yes.\n\nOn Monday Ada wrote:\n> Lunch?\n> -- \n> Ada\n"},
+		{name: "signature", raw: multi("mixed", "b", plain("Hello\n-- \nAda\n--\nExample Ltd")), want: "Hello\n-- \nAda\n--\nExample Ltd"},
+		{name: "html", raw: html("<p>Hello</p>"), want: "Hello"},
+		{name: "html in alternative", raw: multi("alternative", "b", plain("other"), html("<p>Hello</p>")), want: "Hello"},
+		{name: "html reply with quote", raw: html("<p>Yes.</p><blockquote>Lunch?</blockquote>"), want: "Yes.\n\nLunch?"},
+		{name: "html with inline image", raw: multi("related", "b", html(`<p>Hello</p><img src="cid:i">`),
+			leaf("image/png; name=i.png", b64([]byte("png")), "Content-Transfer-Encoding: base64", "Content-ID: <i>", "Content-Disposition: inline; filename=i.png")), want: "Hello"},
+		{name: "related names its first part", raw: strings.Replace(multi("related", "b", leaf("text/html", "<p>Hello</p>", "Content-ID: <r>")), "related;", `related; start="<r>";`, 1), want: "Hello"},
+		{name: "nested, with an attachment", raw: multi("mixed", "a",
+			multi("related", "b",
+				multi("alternative", "c", plain("other"), html("<p>Hello</p>")),
+				leaf("image/png", "png", "Content-ID: <i>")),
+			leaf("application/pdf; name=a.pdf", "pdf", "Content-Disposition: attachment; filename=a.pdf")), want: "Hello"},
+		{name: "forwarded", raw: multi("mixed", "b", plain("See below."), leaf("message/rfc822", multi("mixed", "n", plain("inner")))), want: "See below."},
+		{name: "forwarded in the text", raw: plain("Look.\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHello\n"), want: "Look.\n\n---------- Forwarded message ----------\nFrom: Ada\n\nHello\n"},
+		{name: "missing closing boundary", raw: "Content-Type: multipart/mixed; boundary=b\n\n--b\n" + plain("Hello\n"), want: "Hello\n"},
+		{name: "missing closing boundaries", raw: "Content-Type: multipart/mixed; boundary=a\n\n--a\nContent-Type: multipart/alternative; boundary=b\n\n--b\n" +
+			plain("other") + "\n--b\n" + html("<p>Hello</p>\n"), want: "Hello"},
+		{name: "inner closing boundary missing at the end", raw: "Content-Type: multipart/mixed; boundary=a\n\n--a\nContent-Type: multipart/alternative; boundary=b\n\n--b\n" +
+			html("<p>Hello</p>") + "\n--a--\n\n", want: "Hello"},
+		{name: "text around the parts", raw: "Content-Type: multipart/mixed; boundary=b\n\nThis is a MIME message.\n--b\n\nHello\n--b--\nbye\n", want: "Hello"},
+		{name: "white space after the boundary", raw: "Content-Type: multipart/mixed; boundary=b\n\n--b \t\n\nHello\n--b-- \n", want: "Hello"},
+		{name: "digest", raw: multi("digest", "b", "\nSubject: one\n\nHello")},
+		{name: "calendar after the text", raw: multi("alternative", "b", plain("Hello"), leaf("text/calendar", "BEGIN:VCALENDAR")), want: "Hello"},
+		{name: "plain, image, plain", raw: multi("mixed", "b", plain("one\n"), leaf("image/png", "png"), plain("two\n")), want: "one\n\ntwo\n"},
+		{name: "plain footer after html", raw: multi("mixed", "b", html("<p>Hello</p>"), plain("-- \nlist")), want: "Hello\n\n-- \nlist"},
+		{name: "folded content type", raw: "Content-Type:\n multipart/mixed;\n\tboundary=\"b\"\n\n--b\n\nHello\n--b--\n", want: "Hello"},
+		{name: "names in any case", raw: "CONTENT-TYPE: TEXT/HTML\ncontent-transfer-encoding: BASE64\n\n" + b64([]byte("<p>Hello</p>")), want: "Hello"},
+		{name: "unquoted type parameter", raw: strings.Replace(multi("related", "b", html("<p>Hello</p>")), "related;", "related; type=text/html;", 1), want: "Hello"},
+		{name: "comment in the content type", raw: leaf("text/html; charset=us-ascii (English)", "<p>Hello</p>"), want: "Hello"},
+		{name: "attachment without a usable type", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("pdf", "x", "Content-Disposition: attachment; filename=a.pdf")), want: "Hello"},
+		{name: "attachment with an unknown encoding", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("application/x", "x", "Content-Transfer-Encoding: x-uuencode")), want: "Hello"},
+		{name: "unquoted boundary with an equals sign", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\nHello\n------=_Part_1--\n", want: "Hello"},
+		{name: "same content type twice", raw: "Content-Type: text/html\n" + leaf("text/html", "<p>Hello</p>"), want: "Hello"},
+		{name: "malformed line in an attachment", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("application/pdf;\nname=a.pdf", "x")), want: "Hello"},
+		{name: "white space line before the content type", raw: "Subject: hi\n \n" + html("<p>Hello</p>"), want: "Hello"},
+		{name: "calendar only", raw: leaf("text/calendar", "BEGIN:VCALENDAR")},
+	})
+
+	t.Run("LF line breaks", func(t *testing.T) {
+		raw := multi("alternative", "b", plain("other"), html("<p>Hello</p>"))
+		if text, truncated, removed := messageText([]byte(raw), maxMessageBytes); text != "Hello" || truncated || removed {
+			t.Errorf("%q %v %v", text, truncated, removed)
+		}
+	})
+}
+
+func TestStyledTextIsLeftOut(t *testing.T) {
+	html := leaf("text/html; charset=utf-8", styled)
+	plain := leaf("text/plain", "other")
+	encoded := base64.StdEncoding.EncodeToString([]byte(styled))
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "html only", raw: html, want: "Hello", removed: true},
+		{name: "alternative", raw: multi("alternative", "b", plain, html), want: "Hello", removed: true},
+		{name: "nested", raw: multi("mixed", "a", multi("related", "b", multi("alternative", "c", plain, html), leaf("image/png", "x"))), want: "Hello", removed: true},
+		{name: "related in alternative", raw: multi("alternative", "a", plain, multi("related", "b", html, leaf("image/png", "x"))), want: "Hello", removed: true},
+		{name: "base64", raw: leaf("text/html", encoded[:40]+"\n"+encoded[40:], "Content-Transfer-Encoding: base64"), want: "Hello", removed: true},
+		{name: "quoted-printable", raw: leaf("text/html", strings.ReplaceAll(strings.ReplaceAll(styled, "=", "=3D"), "Hello", "Hel=\nlo"), "Content-Transfer-Encoding: quoted-printable"), want: "Hello", removed: true},
+		{name: "malformed line before the content type", raw: "Subject: hi\nnot a field\n" + html, want: "Hello", removed: true},
+		{name: "malformed line in a part", raw: multi("mixed", "b", "not a field\n"+html), want: "Hello", removed: true},
+		{name: "space before the colon", raw: "Content-Type : text/html\n\n" + styled, want: "Hello", removed: true},
+		{name: "style in the other part", raw: multi("mixed", "b", leaf("text/html", `<p>Hello</p><p class="x">aside</p>`), leaf("text/html", `<style>.x{display:none}</style><p>there</p>`)), want: "Hello\n\nthere", removed: true},
+		{name: "characters that draw nothing", raw: leaf("text/plain; charset=utf-8", "Hel"+zw+"lo"), want: "Hello", removed: true},
+	})
+}
+
+// The expected results are what visibleBody in package stalwart gives for the
+// same message as a JMAP body. See hidden_test.go there.
+func TestShownPartsAreThoseOfTheStalwartBackend(t *testing.T) {
+	html, html2 := leaf("text/html", "<p>one</p>"), leaf("text/html", "<p>two</p>")
+	plain := leaf("text/plain", "three")
+	attached := "Content-Disposition: attachment"
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "alternative of plain and html", raw: multi("alternative", "b", plain, html), want: "one"},
+		{name: "alternative of html and plain", raw: multi("alternative", "b", html, plain), removed: true},
+		{name: "alternative of html and attached plain", raw: multi("alternative", "b", html, leaf("text/plain", "three", attached)), want: "one"},
+		{name: "alternative of two html parts", raw: multi("alternative", "b", html, html2), want: "two", removed: true},
+		{name: "alternative of two plain parts", raw: multi("alternative", "b", leaf("text/plain", "four"), plain), want: "three", removed: true},
+		{name: "alternative of html and nested plain", raw: multi("alternative", "a", html, multi("mixed", "b", plain)), removed: true},
+		{name: "style of an earlier alternative", raw: multi("alternative", "b", leaf("text/html", "<style>.x{display:none}</style>"), leaf("text/html", `<p>two</p><p class="x">aside</p>`)), want: "two", removed: true},
+		{name: "mixed html and plain", raw: multi("mixed", "b", html, plain), want: "one\n\nthree"},
+		{name: "mixed plain, image, html, plain", raw: multi("mixed", "b", leaf("text/plain", "zero\n"), leaf("image/png", "x"), html, plain), want: "zero\n\none\n\nthree"},
+		{name: "blank part between", raw: multi("mixed", "b", plain, leaf("text/plain", " \n"), html), want: "three\n\none"},
+		{name: "attached html", raw: multi("mixed", "b", plain, leaf("text/html", "<p>one</p>", attached)), want: "three"},
+		{name: "attached plain", raw: multi("mixed", "b", html, leaf("text/plain", "three", attached+"; filename=a.txt")), want: "one"},
+		{name: "unknown disposition", raw: multi("mixed", "b", html, leaf("text/plain", "three", "Content-Disposition: other")), want: "one"},
+		{name: "inline disposition", raw: multi("mixed", "b", html, leaf("text/plain", "three", "Content-Disposition: INLINE")), want: "one\n\nthree"},
+		{name: "alternative of html with an unknown disposition and plain", raw: multi("alternative", "b", leaf("text/html", "<p>one</p>", "Content-Disposition: other"), plain), want: "three"},
+		{name: "only an attachment", raw: leaf("text/html", "<p>one</p>", attached)},
+		// A mail app may show the part that is left out here, or use a style in it.
+		{name: "named text after the first part", raw: multi("mixed", "b", html, leaf("text/plain; name=a.txt", "three")), want: "one", removed: true},
+		{name: "text with a file name after the first part", raw: multi("mixed", "b", html, leaf("text/plain", "three", "Content-Disposition: inline; filename=a.txt")), want: "one", removed: true},
+		{name: "named text, malformed", raw: multi("mixed", "b", html, leaf("text/plain; (a); name=a.txt", "three")), want: "one", removed: true},
+		{name: "plain before an image in an alternative", raw: multi("alternative", "a", plain, multi("mixed", "b", leaf("image/png", "x"))), removed: true},
+		{name: "html after the first part of related", raw: multi("related", "b", leaf("text/html", `<p>one</p><p class="x">aside</p>`), leaf("text/html", "<style>.x{display:none}</style><p>two</p>")), want: "one", removed: true},
+		{name: "plain after html in an alternative", raw: multi("alternative", "a", leaf("text/plain", "other"), multi("mixed", "b", html, plain)), want: "one", removed: true},
+	})
+}
+
+func TestCharsets(t *testing.T) {
+	utf16 := func(s string, big bool) string {
+		var b strings.Builder
+		for _, c := range s {
+			if big {
+				b.WriteString(string([]byte{byte(c >> 8), byte(c)}))
+			} else {
+				b.WriteString(string([]byte{byte(c), byte(c >> 8)}))
+			}
+		}
+		return base64.StdEncoding.EncodeToString([]byte(b.String()))
+	}
+	const b64 = "Content-Transfer-Encoding: base64"
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "html latin 1", raw: leaf("text/html; charset=iso-8859-1", "<p>bl\xe5b\xe6r</p>"), want: "blåbær"},
+		{name: "plain latin 1", raw: leaf("text/plain; charset=ISO-8859-1", "bl\xe5b\xe6r"), want: "blåbær"},
+		{name: "none, valid UTF-8", raw: leaf("text/plain", "blåbær"), want: "blåbær"},
+		{name: "none, not UTF-8", raw: leaf("text/html", "<p>bl\xe5b\xe6r</p>"), want: "blåbær"},
+		{name: "us-ascii with UTF-8 in it", raw: leaf("text/html; charset=us-ascii", "<p>blåbær</p>"), want: "blåbær"},
+		{name: "UTF-8 with invalid bytes", raw: leaf("text/html; charset=utf-8", "<p>a\xffb</p>"), want: "a\uFFFDb"},
+		{name: "UTF-8 byte order mark", raw: leaf("text/html; charset=utf-8", bomUTF8+"<p>Hello</p>"), want: "Hello"},
+		{name: "shift_jis", raw: leaf("text/html; charset=Shift_JIS", "<p>\x93\xfa\x96{</p>"), want: "日本"},
+		{name: "iso-2022-jp", raw: leaf("text/html; charset=iso-2022-jp", "<p>\x1b$BF|K\\\x1b(B</p>"), want: "日本"},
+		{name: "plain iso-2022-jp", raw: leaf("text/plain; charset=iso-2022-jp", "\x1b$BF|K\\\x1b(B"), want: "日本"},
+		{name: "html iso-2022-jp without a name", raw: leaf("text/html", "<p>\x1b$BF|K\\\x1b(B</p>"), removed: true},
+		{name: "html utf-7", raw: leaf("text/html; charset=utf-7", "<p>Hello +ADw-</p>"), removed: true},
+		{name: "plain utf-7", raw: leaf("text/plain; charset=utf-7", "Hello"), want: "Hello"},
+		{name: "plain unknown charset", raw: leaf("text/plain; charset=x-other", "a\xffb"+zw), want: "a\uFFFDb", removed: true},
+		{name: "html charset that is refused", raw: leaf("text/html; charset=iso-2022-kr", "<p>Hello</p>"), removed: true},
+		{name: "html charset named twice", raw: leaf("text/html; charset=utf-8; charset=iso-2022-jp", "<p>Hello</p>"), removed: true},
+		{name: "html charset named twice, malformed", raw: leaf("text/html; charset=utf-8; (charset=utf-7)", "<p>Hello</p>"), removed: true},
+		{name: "html charset in parts", raw: leaf("text/html; charset*=utf-8''utf-8", "<p>Hello</p>"), removed: true},
+		{name: "utf-16 with a byte order mark", raw: leaf("text/html; charset=utf-16", utf16("\ufeff<p>Hello</p>", true), b64), want: "Hello"},
+		{name: "utf-16, little endian mark", raw: leaf("text/html; charset=utf-16", utf16("\ufeff<p>Hello</p>", false), b64), want: "Hello"},
+		{name: "utf-16le", raw: leaf("text/html; charset=utf-16le", utf16("<p>Hello</p>", false), b64), want: "Hello"},
+		{name: "utf-16 without a byte order mark", raw: leaf("text/html; charset=utf-16", utf16("<p>Hello</p>", true), b64), removed: true},
+		{name: "utf-16be with the other mark", raw: leaf("text/html; charset=utf-16be", utf16("\ufeff<p>Hello</p>", false), b64), removed: true},
+		{name: "utf-16 without a name", raw: leaf("text/html", utf16("<p>Hello</p>", false), b64), removed: true},
+		{name: "utf-16 mark under another name", raw: leaf("text/html; charset=utf-8", utf16("\ufeff<p>Hello</p>", false), b64), removed: true},
+		{name: "utf-16 with a UTF-8 mark", raw: leaf("text/html; charset=utf-16le", bomUTF8+"<p>Hello</p>"), removed: true},
+		{name: "header before meta", raw: leaf("text/html; charset=iso-8859-1", "<meta charset=iso-8859-5><p>bl\xe5</p>"), want: "blå"},
+		{name: "meta only", raw: leaf("text/html", "<meta charset=iso-8859-5><p>\xb4\xd0</p>"), want: "Да"},
+		{name: "meta http-equiv", raw: leaf("text/html", `<META http-equiv=Content-Type content="text/html; charset=iso-8859-5"><p>`+"\xb4\xd0</p>"), want: "Да"},
+		{name: "unknown meta", raw: leaf("text/html", "<meta charset=utf-7><p>Hello</p>"), removed: true},
+		{name: "utf-16 meta", raw: leaf("text/html", "<meta charset=utf-16><p>Hello</p>"), removed: true},
+		{name: "multi-byte meta", raw: leaf("text/html", "<meta charset=shift_jis><p>\x93\xfa\x96{</p>"), removed: true},
+		{name: "multi-byte meta, ASCII text", raw: leaf("text/html", "<meta charset=gbk><p>Hello</p>"), want: "Hello"},
+		{name: "one unreadable html part", raw: multi("mixed", "b", leaf("text/plain", "one"), leaf("text/html", "<p>two</p>"), leaf("text/html; charset=utf-7", "x")), want: "one", removed: true},
+	})
+}
+
+func TestTransferEncodings(t *testing.T) {
+	part := func(encoding, body string) string {
+		return leaf("text/html", body, "Content-Transfer-Encoding: "+encoding)
+	}
+	digits := base64.StdEncoding.EncodeToString([]byte("<p>Hello</p>!")) // ends in ==
+	line := "<p>" + strings.Repeat("word ", 3000) + "</p>"
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "7bit", raw: part("7bit", "<p>Hello</p>"), want: "Hello"},
+		{name: "8BIT", raw: part("8BIT", "<p>Hello</p>"), want: "Hello"},
+		{name: "binary", raw: part(" binary ", "<p>Hello</p>"), want: "Hello"},
+		{name: "empty", raw: part("", "<p>Hello</p>"), want: "Hello"},
+		{name: "8-bit", raw: part("8-bit", "<p>Hello</p>"), want: "Hello"},
+		{name: "7bit with a semicolon", raw: part("7bit;", "<p>Hello</p>"), want: "Hello"},
+		{name: "7bit with a comment", raw: part("7bit (plain)", "<p>Hello</p>"), want: "Hello"},
+		{name: "a charset", raw: part("utf-8", "<p>Hello</p>"), want: "Hello"},
+		{name: "same twice", raw: part("base64\nContent-Transfer-Encoding: base64", digits), want: "Hello\n\n!"},
+		{name: "two in one field", raw: part("7bit base64", digits), removed: true},
+		{name: "two in one field, quoted-printable", raw: part("7bit; quoted-printable", "<p>Hello</p>"), removed: true},
+		{name: "base64 with a semicolon", raw: part("base64;", digits), removed: true},
+		{name: "unknown", raw: part("x-other", "<p>Hello</p>"), removed: true},
+		{name: "given twice", raw: part("7bit\nContent-Transfer-Encoding: base64", digits), removed: true},
+		{name: "base64", raw: part("base64", digits), want: "Hello\n\n!"},
+		{name: "base64 with other characters", raw: part("base64", "*"+digits[:5]+" \n!"+digits[5:]+"\n"), want: "Hello\n\n!"},
+		{name: "base64 without padding", raw: part("base64", strings.TrimRight(digits, "=")), want: "Hello\n\n!"},
+		{name: "base64 with data after the padding", raw: part("base64", digits+digits), removed: true},
+		{name: "base64 of an impossible length", raw: part("base64", digits[:9]), removed: true},
+		{name: "quoted-printable", raw: part("Quoted-Printable", "<p>bl=C3=A5 =\nb=c3=a6r=3D</p>"), want: "blå bær="},
+		{name: "quoted-printable, bare equals sign", raw: part("quoted-printable", `<p class="a">Hello</p>`), want: "Hello"},
+		{name: "quoted-printable, control character", raw: part("quoted-printable", "<p>Hello</p>\x01"), removed: true},
+		{name: "quoted-printable, long line", raw: part("quoted-printable", line), want: strings.TrimSpace(strings.Repeat("word ", 3000))},
+		{name: "plain with an unknown encoding", raw: leaf("text/plain", "Hello", "Content-Transfer-Encoding: x-other"), removed: true},
+		{name: "other plain parts stay", raw: multi("mixed", "b", leaf("text/plain", "one"), leaf("text/plain", "two", "Content-Transfer-Encoding: x-other"), leaf("text/html", "<p>three</p>")), want: "one", removed: true},
+		{name: "plain alternative is not read", raw: multi("alternative", "b", leaf("text/plain", "two", "Content-Transfer-Encoding: x-other"), leaf("text/html", "<p>Hello</p>")), want: "Hello"},
+	})
+}
+
+// Mail apps may split or type these messages in another way than we do.
+func TestMessagesInDoubtGiveNoText(t *testing.T) {
+	html, plain := leaf("text/html", "<p>one</p>"), leaf("text/plain", "two")
+	mixed := func(boundary, body string) string {
+		return "Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\n\n" + body
+	}
+	deep := plain
+	for i := range maxDepth {
+		deep = multi("mixed", fmt.Sprintf("d%02d", i), deep)
+	}
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "two content types", raw: "Content-Type: text/plain\nContent-Type: text/html\n\n<p>one</p>", removed: true},
+		{name: "content type without a slash", raw: leaf("text", "<p>one</p>"), removed: true},
+		{name: "content type that is refused", raw: leaf("text/html oops", "<p>one</p>"), removed: true},
+		{name: "empty content type", raw: "Content-Type:\n\n<p>one</p>", removed: true},
+		{name: "refused type in a part", raw: multi("mixed", "b", plain, leaf("text", "x"), html), want: "two", removed: true},
+		{name: "two content types in a part", raw: multi("mixed", "a", plain, multi("mixed", "b", leaf("text/plain", "three"), "Content-Type: text/plain\n"+html)), want: "two", removed: true},
+		{name: "no boundary", raw: "Content-Type: multipart/mixed\n\n--b\n\none\n--b--\n", removed: true},
+		{name: "empty boundary", raw: mixed("", "--\n\none\n----\n"), removed: true},
+		{name: "long boundary", raw: multi("mixed", strings.Repeat("b", maxBoundary+1), plain), removed: true},
+		{name: "boundary at the longest", raw: multi("mixed", strings.Repeat("b", maxBoundary), plain), want: "two"},
+		{name: "boundary that ends in a space", raw: multi("mixed", "b ", plain), removed: true},
+		{name: "boundary in parts", raw: "Content-Type: multipart/mixed; boundary*0=b\n\n--b\n\none\n--b--\n", removed: true},
+		{name: "two boundaries", raw: strings.Replace(multi("mixed", "b", plain), "mixed;", "mixed; boundary=c;", 1), removed: true},
+		{name: "unquoted boundary with a comma", raw: "Content-Type: multipart/mixed; boundary=b,c\n\n--b,c\n\none\n--b,c--\n", removed: true},
+		{name: "line that is no field after the content type", raw: "Content-Type: text/html\n<div hidden>\n\n<p>one</p>", removed: true},
+		{name: "line with a space in its name after the content type", raw: "Content-Type: text/html\n<div hidden>: a\n\n<p>one</p>", removed: true},
+		{name: "white space line after the content type", raw: "Content-Type: text/html\n \nX-A: <div hidden>\n\n<p>one</p>", removed: true},
+		{name: "white space line after a later field", raw: "Content-Type: TEXT/html\nX-B: b\n\t\nX-A: <div hidden>\n\n<p>one</p>", removed: true},
+		{name: "line that is no field in a multipart header", raw: "Content-Type: multipart/mixed; boundary=b\nx\n--b\n\n--b\n" + html + "\n--b--\n", removed: true},
+		{name: "no parts", raw: mixed("b", "text\n"), removed: true},
+		{name: "only the closing boundary", raw: mixed("b", "--b--\n"), removed: true},
+		{name: "longer line in a part", raw: multi("mixed", "b", plain+"\n--b1\nmore"), removed: true},
+		{name: "text after the closing hyphens", raw: mixed("b", "--b\n"+plain+"\n--b--x\n"), removed: true},
+		{name: "boundary after the closing one", raw: multi("mixed", "b", plain) + "--b\n" + html, removed: true},
+		{name: "outer boundary in a nested part", raw: multi("mixed", "a", multi("mixed", "b", plain+"\n--a x\n")), removed: true},
+		{name: "longer line in a nested part", raw: multi("mixed", "a", plain, multi("mixed", "b", leaf("text/plain", "three\n--bx\nmore"))), want: "two", removed: true},
+		{name: "nested without a closing boundary", raw: mixed("a", "--a\n"+mixed("b", "--b\n"+html)+"\n--a\n"+plain+"\n--a--\n"), want: "two", removed: true},
+		{name: "same boundary twice", raw: multi("mixed", "b", multi("mixed", "b", plain)), removed: true},
+		{name: "boundary that starts with the outer one", raw: multi("mixed", "b", multi("mixed", "b2", plain)), removed: true},
+		{name: "boundary that the outer one starts with", raw: multi("mixed", "b2", plain, multi("mixed", "b", plain)), removed: true},
+		{name: "part without a blank line", raw: mixed("b", "--b\nX-A: a\n--b\n"+plain+"\n--b--\n"), removed: true},
+		{name: "encoded multipart", raw: strings.Replace(multi("mixed", "b", plain), "\n\n", "\nContent-Transfer-Encoding: base64\n\n", 1), removed: true},
+		{name: "attached multipart", raw: multi("mixed", "a", plain, strings.Replace(multi("mixed", "b", html), "\n\n", "\nContent-Disposition: attachment\n\n", 1)), want: "two", removed: true},
+		{name: "two dispositions", raw: multi("mixed", "b", plain, leaf("text/html", "x", "Content-Disposition: attachment", "Content-Disposition: inline")), want: "two", removed: true},
+		{name: "related starts with another part", raw: strings.Replace(multi("related", "b", html, plain), "related;", `related; start="<r>";`, 1), removed: true},
+		{name: "related starts with another part, malformed", raw: strings.Replace(multi("related", "b", html, plain), "related;", `related; type=text/html; start="<r>";`, 1), removed: true},
+		{name: "doubt in an alternative", raw: multi("mixed", "a", leaf("text/plain", "three"), multi("alternative", "b", plain, leaf("text", "x"))), want: "three", removed: true},
+		{name: "too deep", raw: multi("mixed", "top", deep), removed: true},
+		{name: "as deep as allowed", raw: deep, want: "two"},
+		{name: "too many parts", raw: multi("mixed", "b", slicesOf(plain, maxParts)...), removed: true},
+		{name: "as many parts as allowed", raw: multi("mixed", "b", slicesOf(leaf("text/plain", ""), maxParts-1)...)},
+		{name: "long header", raw: "X-A: " + strings.Repeat("a", maxHeaderBytes) + "\n" + plain, removed: true},
+		{name: "long header of many lines", raw: strings.Repeat("X-A: a\n", maxHeaderBytes/8+1) + plain, removed: true},
+		{name: "header as long as allowed", raw: strings.Repeat("X-A: a\n", maxHeaderBytes/8-10) + plain, want: "two"},
+	})
+}
+
+func slicesOf(part string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = part
+	}
+	return out
+}
+
+func TestLineBreaksThatAreNotCRLF(t *testing.T) {
+	for name, raw := range map[string]string{
+		"bare CR before a boundary":        "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none\r--b\r\n\r\ntwo\r\n--b--\r\n",
+		"bare CR after a boundary":         "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none\r\n--b\rContent-Type: text/html\r\n\r\ntwo\r\n--b--\r\n",
+		"boundary lines of two kinds":      "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\none\n--b\n\ntwo\r\n--b--\r\n",
+		"bare CR before a content type":    "Subject: a\rContent-Type: text/html\r\n\r\n<p>one</p>",
+		"bare CRs that end the header":     "Subject: a\r\r<p>one</p>\r\n\r\ntwo",
+		"bare CR before an empty line":     "Subject: a\r\n\r\r\nContent-Type: text/html\r\n\r\n<p>one</p>",
+		"bare CR before a boundary header": "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nX-A: a\r--b\r\n\r\none\r\n--b--\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if text, _, removed := messageText([]byte(raw), maxMessageBytes); text != "" || !removed {
+				t.Errorf("text %q removed %v", text, removed)
+			}
+		})
+	}
+}
+
+func TestSizeOfTheText(t *testing.T) {
+	const limit = mailbackend.MaxTextBytes
+	page := func(n int) string { return "<p>" + strings.Repeat("a", n-3) }
+	html := func(n int) string { return leaf("text/html", page(n)) }
+	words := func(n int) string { return strings.Repeat("a", n) }
+	plain := leaf("text/plain", "Hello")
+	encoded := base64.StdEncoding.EncodeToString([]byte(page(limit + 1)))
+	checkTexts(t, maxMessageBytes, []textCase{
+		{name: "html at the limit", raw: html(limit), want: words(limit - 3)},
+		{name: "html over the limit", raw: html(limit + 1), removed: true, truncated: true},
+		{name: "encoded html over the limit", raw: leaf("text/html", encoded, "Content-Transfer-Encoding: base64"), removed: true, truncated: true},
+		{name: "html parts at the limit together", raw: multi("mixed", "b", html(limit-100), html(100)), want: words(limit-103) + "\n\n" + words(97)},
+		{name: "html parts over the limit together", raw: multi("mixed", "b", html(limit-100), plain, html(101)), want: "Hello", removed: true, truncated: true},
+		{name: "html that is not shown counts too", raw: multi("alternative", "b", html(limit), html(10)), removed: true, truncated: true},
+		{name: "plain at the limit", raw: leaf("text/plain", words(limit)), want: words(limit)},
+		{name: "plain over the limit", raw: leaf("text/plain", words(limit+1)), want: words(limit), truncated: true},
+		{name: "plain far over the limit", raw: leaf("text/plain", words(maxDecoded+9)), want: words(limit), truncated: true},
+		{name: "a character at the limit", raw: leaf("text/plain", words(limit-1)+"é"), want: words(limit - 1), truncated: true},
+		{name: "line breaks count once", raw: leaf("text/plain", strings.Repeat("a\n", limit/2)), want: strings.Repeat("a\n", limit/2)},
+		{name: "two plain parts over the limit", raw: multi("mixed", "b", leaf("text/plain", words(limit-3)), plain), want: words(limit-3) + "\n\nH", truncated: true},
+	})
+}
+
+func TestMessageThatIsCut(t *testing.T) {
+	html, plain := leaf("text/html", "<p>one</p>"), leaf("text/plain", "two")
+	rest := "\n" + strings.Repeat("x", 100)
+	cut := func(name, raw, after, want string, removed bool) {
+		t.Run(name, func(t *testing.T) {
+			raw := crlf(raw)
+			text, truncated, gone := messageText([]byte(raw+crlf(after)), len(raw))
+			if text != want || !truncated || gone != removed {
+				t.Errorf("text %q truncated %v removed %v, want %q true %v", text, truncated, gone, want, removed)
+			}
+		})
+	}
+	open := func(kind, boundary string, parts ...string) string {
+		return strings.TrimSuffix(multi(kind, boundary, parts...), "--"+boundary+"--\n")
+	}
+	cut("plain", plain, rest, "two", false)
+	cut("plain in a character", plain+"\xc3", "\xa5", "two", false)
+	cut("plain with an unknown encoding", leaf("text/plain", "two", "Content-Transfer-Encoding: x-other"), rest, "", true)
+	cut("plain in doubt", "Content-Type: text/html\n"+plain, rest, "", true)
+	cut("plain in base64", leaf("text/plain", "SGVsbG8gdGhlc", "Content-Transfer-Encoding: base64"), "mUh\n", "Hello the", false)
+	cut("html", html, rest, "", true)
+	cut("mixed", open("mixed", "b", html, plain, leaf("application/pdf", "x")), rest, "two", true)
+	cut("in a boundary line", open("mixed", "b", plain)+"--b-", "-\n", "two\n", true)
+	cut("open alternative", open("mixed", "a", plain, open("alternative", "b", leaf("text/plain", "other"))), "--b\n"+html, "two", true)
+	cut("closed alternative", open("mixed", "a", multi("alternative", "b", plain)), rest, "two", true)
+	cut("after the last part", multi("mixed", "b", plain), rest, "two", true)
+	cut("in a header", "Subject: a\n", "Content-Type: text/html\n\nx", "", false)
+}
+
+func TestGetReadsTheWholeMessageUpToTheLimit(t *testing.T) {
+	head := crlf("Content-Type: multipart/mixed; boundary=b\n\n--b\n" + leaf("text/plain", "Hello") + "\n--b\n" + leaf("text/html", "<p>there</p>") +
+		"\n--b\n" + leaf("application/octet-stream", "", "Content-Disposition: attachment"))
+	tail := "\r\n--b--\r\n"
+	fill := maxMessageBytes - len(head) - len(tail)
+	for _, honour := range []bool{true, false} {
+		got, _ := getRaw(t, head+strings.Repeat("x", fill)+tail, honour)
+		if got.Text != "Hello\n\nthere" || got.TextTruncated || got.HiddenTextRemoved {
+			t.Errorf("at the limit, partial %v: text %q truncated %v removed %v", honour, short(got.Text), got.TextTruncated, got.HiddenTextRemoved)
+		}
+		got, _ = getRaw(t, head+strings.Repeat("x", fill+1)+tail, honour)
+		if got.Text != "Hello" || !got.TextTruncated || !got.HiddenTextRemoved {
+			t.Errorf("over the limit, partial %v: text %q truncated %v removed %v", honour, short(got.Text), got.TextTruncated, got.HiddenTextRemoved)
+		}
+	}
+}
+
+func TestSubjects(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, want string
+		removed            bool
+	}{
+		{name: "one line", header: "Subject: Hello\r\n\r\n", want: "Hello"},
+		{name: "any case", header: "SUBJECT:Hello\r\n\r\n", want: "Hello"},
+		{name: "none", header: "\r\n"},
+		{name: "folded", header: "Subject: Hello\r\n there\r\n\tyou\r\n\r\n", want: "Hello there you"},
+		{name: "folded after the name", header: "Subject:\r\n Hello\r\n\r\n", want: "Hello"},
+		{name: "next field", header: "Subject: Hello\r\nTo: Ada\r\n\r\n", want: "Hello"},
+		{name: "first of two", header: "Subject: Hello\r\nSubject: there\r\n\r\n", want: "Hello"},
+		{name: "encoded UTF-8", header: "Subject: Re: =?utf-8?B?YmzDpWLDpnI=?= x\r\n\r\n", want: "Re: blåbær x"},
+		{name: "encoded words over two lines", header: "Subject: =?UTF-8?Q?bl=C3=A5?=\r\n =?UTF-8?Q?b=C3=A6r?=\r\n\r\n", want: "blåbær"},
+		{name: "windows-1252", header: "Subject: =?windows-1252?Q?it=92s?=\r\n\r\n", want: "it’s"},
+		{name: "windows-1252 named latin 1", header: "Subject: =?ISO-8859-1?Q?it=92s_bl=E5?=\r\n\r\n", want: "it’s blå"},
+		{name: "iso-2022-jp", header: "Subject: =?iso-2022-jp?B?GyRCRnxLXBsoQg==?=\r\n\r\n", want: "日本"},
+		{name: "unknown charset", header: "Subject: =?utf-7?Q?a?=\r\n b\r\n\r\n", want: "=?utf-7?Q?a?= b"},
+		{name: "raw UTF-8", header: "Subject: blåbær\r\n\r\n", want: "blåbær"},
+		{name: "raw invalid bytes", header: "Subject: a\xffb\r\n\r\n", want: "a\uFFFDb"},
+		{name: "line breaks in an encoded word", header: "Subject: =?utf-8?Q?a=0D=0Ab=0Ac=0Dd=E2=80=A8e=0A?=\r\n\r\n", want: "a b c d e"},
+		{name: "characters that draw nothing", header: "Subject: =?utf-8?Q?Hel=E2=80=8Blo?=\r\n\r\n", want: "Hello", removed: true},
+		{name: "characters that draw nothing, raw", header: "Subject: Hel" + zw + "lo\r\n\r\n", want: "Hello", removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := subjectOf([]byte(tc.header))
+			if got != tc.want || removed != tc.removed {
+				t.Errorf("subject %q removed %v, want %q %v", got, removed, tc.want, tc.removed)
+			}
+		})
+	}
+}
+
+// slow is more time than a message of the largest size may take.
+var slow = 10 * time.Second
+
+// Messages made to need much work are read in one pass, or a few.
+func TestLargeMessagesTakeBoundedTime(t *testing.T) {
+	repeat := func(s string) string { return strings.Repeat(s, maxMessageBytes/len(s)) }
+	inner := "Content-Type: multipart/mixed; boundary="
+	nested := ""
+	for i := range maxDepth {
+		nested += fmt.Sprintf("%sx%02d\n\n--x%02d\n", inner, i, i)
+	}
+	for name, raw := range map[string]string{
+		"hyphens":                  inner + "b\n\n--b\n\n" + repeat("--"),
+		"lines of hyphens":         inner + "b\n\n--b\n\n" + repeat("--\n"),
+		"nested, near misses":      nested + "\n" + repeat("--x\n"),
+		"many parts":               inner + "b\n\n" + repeat("--b\n\n"),
+		"meta tags":                "Content-Type: text/html\n\n" + repeat("<meta "),
+		"base64 of nothing":        "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + repeat("*"),
+		"quoted-printable":         "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n" + repeat("=\n"),
+		"long header":              repeat("Content-Type: a\n"),
+		"one line":                 "Content-Type: text/plain\n\n" + repeat("a"),
+		"quoted-printable, 1 line": "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n" + repeat("=3D"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			checkResult(t, []byte(raw), maxMessageBytes)
+			if took := time.Since(start); took > slow {
+				t.Errorf("took %v", took)
+			}
+		})
+	}
+}
+
+func checkResult(t *testing.T, raw []byte, limit int) {
+	t.Helper()
+	text, truncated, _ := messageText(raw, limit)
+	if len(text) > mailbackend.MaxTextBytes {
+		t.Errorf("text is %d bytes", len(text))
+	}
+	if !utf8.ValidString(text) {
+		t.Error("text is not valid UTF-8")
+	}
+	if len(raw) > limit && !truncated {
+		t.Error("a cut message is not reported as truncated")
+	}
+}
+
+func FuzzMessageText(f *testing.F) {
+	html, plain := leaf("text/html; charset=iso-8859-1", styled), leaf("text/plain", "other")
+	for _, raw := range []string{
+		"", "\n", plain, html,
+		multi("alternative", "b", plain, html),
+		multi("mixed", "a", multi("related", "b", multi("alternative", "c", plain, html), leaf("image/png", "x", "Content-ID: <i>"))),
+		multi("digest", "b", "\nSubject: a\n\nb"),
+		leaf("text/html", base64.StdEncoding.EncodeToString([]byte(styled)), "Content-Transfer-Encoding: base64"),
+		leaf("text/html; charset=utf-16", "=FF=FE<=00", "Content-Transfer-Encoding: quoted-printable"),
+		leaf("text/plain; charset=(x", "a", "Content-Disposition: inline; filename=a"),
+	} {
+		f.Add([]byte(raw), 1<<20)
+		f.Add([]byte(crlf(raw)), len(raw)/2)
+	}
+	f.Fuzz(func(t *testing.T, raw []byte, limit int) {
+		start := time.Now()
+		checkResult(t, raw, max(limit, 0))
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("%d bytes took %v", len(raw), took)
+		}
+		if subject, _ := subjectOf(raw); !utf8.ValidString(subject) || strings.ContainsAny(subject, "\r\n") {
+			t.Errorf("subject %q", subject)
+		}
+	})
+}

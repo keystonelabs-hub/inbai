@@ -58,7 +58,7 @@ When the SMTP server refuses the sender, a recipient, or the message, the API er
 
 The event cursor is `uidvalidity:uidnext`. A new UID is a created event. A message that is deleted is not reported, because a UIDNEXT cursor cannot see it. If the server changes UIDVALIDITY, the feed records a `resync` event and moves the cursor to the mailbox's current state. List the inbox to catch up. See [Events](../../docs/agents/events.md#feed).
 
-Message ids are IMAP UIDs. List and search return the subject. Get returns the body after the header, as the server stores it, and the `From` and `Reply-To` headers. The body is not MIME-decoded: a multipart, base64, or quoted-printable message comes back in that form. It is at most 1 MiB. A longer body is cut, and the message has `textTruncated` set to true. Hidden text is not left out in this mode, and `hiddenTextRemoved` is never set: see [Hidden text](../../docs/agents/untrusted-mail.md#hidden-text). An attachment on send is a MIME part.
+Message ids are IMAP UIDs. List and search return the decoded subject. Get returns the text a person sees in a mail app, and the `From` and `Reply-To` headers as the server stores them. The text is at most 1 MiB. A longer one is cut, and the message has `textTruncated` set to true. Text that a person would not see is left out, and the message then has `hiddenTextRemoved` set to true: see [IMAP mode](../../docs/agents/untrusted-mail.md#imap-mode). Attachments of a received message are not listed. An attachment on send is a MIME part.
 
 Mail is sent as the account's `user`, so `user` must be an email address. This backend has no alias list. A `from` other than `user` is refused with `403`.
 
