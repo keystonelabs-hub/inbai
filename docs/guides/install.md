@@ -72,7 +72,17 @@ What the script does:
 - Compares the archive's SHA-256 with its line in `checksums.txt` before it extracts anything. A mismatch, or a missing line, stops the script and installs nothing. The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release.
 - Checks for Docker Engine and the Compose plugin. When they are missing, it prints the next step and still installs the programs. It installs Docker only with `--docker`, and then it downloads Docker's script to a temporary file and runs that file.
 
-Expected: the last lines are `installed inbai and inbaid <version> in /usr/local/bin` and `Next: inbai init --public --domain <your-domain>`. On Linux, a third line follows: `To run inbaid as a service, see docs/guides/install.md.` On macOS the output ends after the two lines. That `Next` line is for a public server. For a trial on a Linux computer, follow the [Quickstart](quickstart.md) instead.
+Expected on a first install: the last lines are `installed inbai and inbaid <version> in /usr/local/bin` and `Next: inbai init --public --domain <your-domain>`. On Linux, a third line follows: `To run inbaid as a service, see docs/guides/install.md.` On macOS the output ends after the two lines. That `Next` line is for a public server. For a trial on a Linux computer, follow the [Quickstart](quickstart.md) instead.
+
+When `inbai` is already in the install directory, the script says that it upgrades. It prints `upgrading inbai <old> to <new>` before the download. The last lines on Linux are:
+
+```text
+Upgraded inbai and inbaid from <old> to <new>.
+Next: inbai init (applies this version's settings)
+On a public host, init also restarts the inbaid service. On any other install, restart inbaid yourself.
+```
+
+On macOS the last line is `If inbaid serve is running, stop it and start it again.` When the script cannot read the old version, it prints `(unknown version)` in its place. When the old and the new version are the same, it says `reinstalling` and `Reinstalled` instead. The next steps are in [Upgrade](#upgrade).
 
 ### Homebrew
 
@@ -312,8 +322,8 @@ Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every ver
 
 1. Back up first with `inbai backup --full`. `v0.1.0-beta.3` and older do not have it. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
 2. Install the newer programs the same way you installed the old ones. The install script replaces both in place.
-3. Run `inbai init` again with the same domain. It keeps your domain, accounts, passwords, operator token, and retention period, and it adds any Stalwart permission or setting that the new version needs. A flag you leave out keeps its stored value, such as the mail host name, the API host name, or a port. A flag you give changes it, and `init` prints one line that says what changes.
-4. Restart `inbaid`: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.
+3. Run `inbai init`, as the user that ran it the first time. It needs no flags: it uses the stored domain, and a public host stays public. If you set up inbAI with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. `init` keeps your domain, accounts, passwords, operator token, and retention period, and it adds any Stalwart permission or setting that the new version needs. A flag you leave out keeps its stored value, such as the mail host name, the API host name, or a port. A flag you give changes it, and `init` prints one line that says what changes.
+4. Restart `inbaid`, unless `init` did it. On a public host, `init` restarts a running `inbaid` service and prints `+ sudo systemctl restart inbaid`. As root, the line has no `sudo`. On any other install, restart it yourself: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.
 
 If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
 

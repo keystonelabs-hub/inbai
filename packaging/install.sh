@@ -62,6 +62,20 @@ latest_version() {
     head -n 1
 }
 
+# installed_version prints the version of the inbai program in PREFIX. It prints
+# nothing when the program fails or its output is not "inbai <version>".
+installed_version() {
+  old="$("$PREFIX/inbai" version </dev/null)" || return 0
+  case "$old" in
+    "inbai "*) old="${old#inbai }" ;;
+    *) return 0 ;;
+  esac
+  case "$old" in
+    *[!0-9A-Za-z.+-]*) ;;
+    [0-9]*) say "$old" ;;
+  esac
+}
+
 cleanup() {
   if [ -n "$TMP" ]; then
     rm -rf "$TMP"
@@ -162,6 +176,20 @@ main() {
     fi
   fi
 
+  # A program in PREFIX makes this an upgrade. Its version is read now, before the
+  # new one replaces it.
+  UPGRADE=0
+  OLD_VERSION=""
+  if [ -f "$PREFIX/inbai" ]; then
+    UPGRADE=1
+    OLD_VERSION="$(installed_version 2>/dev/null)"
+    if [ "$OLD_VERSION" = "$VERSION" ]; then
+      say "reinstalling inbai ${VERSION}"
+    else
+      say "upgrading inbai ${OLD_VERSION:-(unknown version)} to ${VERSION}"
+    fi
+  fi
+
   ARCHIVE="inbai_${VERSION}_${OS}_${ARCH}.tar.gz"
   RELEASE_URL="${BASE_URL}/v${VERSION}"
 
@@ -258,8 +286,22 @@ main() {
   say ""
   if [ "$DRY_RUN" -eq 1 ]; then
     say "dry run complete."
+  elif [ "$UPGRADE" -eq 1 ] && [ "$OLD_VERSION" = "$VERSION" ]; then
+    say "Reinstalled inbai and inbaid ${VERSION}."
+  elif [ "$UPGRADE" -eq 1 ]; then
+    say "Upgraded inbai and inbaid from ${OLD_VERSION:-(unknown version)} to ${VERSION}."
   else
     say "installed inbai and inbaid ${VERSION} in ${PREFIX}"
+  fi
+  if [ "$UPGRADE" -eq 1 ]; then
+    say "Next: inbai init (applies this version's settings)"
+    # init restarts inbaid only on a public Docker install that runs it with systemd.
+    if [ "$OS" = linux ]; then
+      say "On a public host, init also restarts the inbaid service. On any other install, restart inbaid yourself."
+    else
+      say "If inbaid serve is running, stop it and start it again."
+    fi
+    return 0
   fi
   say "Next: inbai init --public --domain <your-domain>"
   if [ "$OS" = linux ]; then

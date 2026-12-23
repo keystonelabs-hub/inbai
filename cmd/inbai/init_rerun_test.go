@@ -562,7 +562,7 @@ func TestInitKeepsRetentionOnRerun(t *testing.T) {
 			cfgPath := filepath.Join(t.TempDir(), "config.json")
 			writeStored(t, cfgPath, storedConfig{File: config.File{Domain: "example.com", APIKey: "key", RetentionDays: days}})
 			var stdout, stderr bytes.Buffer
-			code := run([]string{"init", "--url", recovery.URL, "--domain", "example.com", "--config", cfgPath}, &stdout, &stderr, func(key string) string {
+			code := run([]string{"init", "--url", recovery.URL, "--config", cfgPath}, &stdout, &stderr, func(key string) string {
 				if key == recoveryPasswordEnv {
 					return "recovery-secret"
 				}
@@ -888,13 +888,14 @@ func TestInitRerunKeepsTheStoredMailHostName(t *testing.T) {
 	assertNoSecrets(t, cfgPath, stdout.String()+stderr.String())
 }
 
+// It gives no --domain, so the domain comes from the config too.
 func TestInitExternalRerunKeepsTheStoredMailHostName(t *testing.T) {
 	st := &recoveryState{accountsExist: true}
 	recovery := fakeRecovery(t, st)
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	writeStored(t, cfgPath, storedConfig{File: config.File{Domain: "example.com", Hostname: "mx.example.com", APIKey: "key", RetentionDays: 30}})
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"init", "--url", recovery.URL, "--domain", "example.com", "--config", cfgPath}, &stdout, &stderr, func(key string) string {
+	code := run([]string{"init", "--url", recovery.URL, "--config", cfgPath}, &stdout, &stderr, func(key string) string {
 		if key == recoveryPasswordEnv {
 			return "recovery-secret"
 		}
@@ -906,8 +907,8 @@ func TestInitExternalRerunKeepsTheStoredMailHostName(t *testing.T) {
 	if st.defaultHostname != "mx.example.com" {
 		t.Fatalf("defaultHostname %q", st.defaultHostname)
 	}
-	if cfg, _ := readConfig(cfgPath); cfg.Hostname != "mx.example.com" {
-		t.Fatalf("hostname %q", cfg.Hostname)
+	if cfg, _ := readConfig(cfgPath); cfg.Hostname != "mx.example.com" || cfg.Domain != "example.com" || cfg.StackDir != "" {
+		t.Fatalf("hostname %q domain %q stackDir %q", cfg.Hostname, cfg.Domain, cfg.StackDir)
 	}
 }
 
@@ -1160,5 +1161,105 @@ func TestKeepStackPortsSkipsPortsThatDoNotFit(t *testing.T) {
 		if got := [4]int{pg, https, smtp, recovery}; got != tc.want || out.Len() != 0 {
 			t.Errorf("public %v: ports %v, want %v; printed %q", tc.public, got, tc.want, out.String())
 		}
+	}
+}
+
+// A rerun with no flag at all writes the same files as the first run and as a rerun with
+// --domain and --public. Every host name and port differs from its default, so each one
+// must come from what the first run stored.
+func TestInitBareRerunKeepsTheInstall(t *testing.T) {
+	for name, first := range map[string][]string{
+		"public": {"--public", "--api-host", "mcp.example.com"},
+		"local":  {"--smtp-port", "2626"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+			https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+			fakeCompose(t, "")
+			dir := t.TempDir()
+			cfgPath := filepath.Join(dir, "config.json")
+			files := func() map[string]string {
+				got := map[string]string{"config.json": readFile(t, cfgPath)}
+				for _, name := range []string{".env", "Caddyfile"} {
+					raw, err := os.ReadFile(filepath.Join(dir, "stack", name))
+					if err != nil && !os.IsNotExist(err) {
+						t.Fatal(err)
+					}
+					got[name] = string(raw)
+				}
+				return got
+			}
+			var stdout, stderr bytes.Buffer
+			args := dockerInitArgs(cfgPath, recovery, https, append(first, "--hostname", "mx.example.com", "--pg-port", "5544")...)
+			if code := run(args, &stdout, &stderr, noEnv); code != 0 {
+				t.Fatalf("exit %d stderr %s", code, stderr.String())
+			}
+			want := files()
+
+			withFlags := []string{"init", "--domain", "example.com", "--config", cfgPath}
+			if name == "public" {
+				withFlags = append(withFlags, "--public")
+			}
+			for _, args := range [][]string{withFlags, {"init", "--config", cfgPath}} {
+				stdout.Reset()
+				stderr.Reset()
+				if code := run(args, &stdout, &stderr, noEnv); code != 0 {
+					t.Fatalf("%v: exit %d stderr %s", args, code, stderr.String())
+				}
+				if !maps.Equal(files(), want) {
+					t.Fatalf("%v changed a file", args)
+				}
+				if lines := changeLines(stderr.String()); len(lines) != 0 {
+					t.Fatalf("%v printed %q", args, lines)
+				}
+			}
+			if got := strings.Contains(stderr.String(), keepPublicNotice); got != (name == "public") {
+				t.Fatalf("notice %v, stderr %s", got, stderr.String())
+			}
+			if public := strings.Contains(want[".env"], "COMPOSE_PROFILES=public"); public != (name == "public") {
+				t.Fatalf("public profile %v", public)
+			}
+			assertNoSecrets(t, cfgPath, stdout.String()+stderr.String())
+		})
+	}
+}
+
+// A refused run writes nothing and starts nothing.
+func TestInitDomainRefusals(t *testing.T) {
+	docker := config.File{Domain: "example.com", StackDir: "stack"}
+	for _, tc := range []struct {
+		name   string
+		stored *config.File
+		args   []string
+		code   int
+		want   string
+	}{
+		{"first run", nil, nil, 2, "init needs --domain\n"},
+		{"config without a domain", &config.File{APIURL: "http://127.0.0.1:8787"}, nil, 2, "init needs --domain\n"},
+		{"empty domain", &docker, []string{"--domain", ""}, 2, "init needs --domain\n"},
+		{"domain without the flag", &docker, []string{"other.example"}, 2, "init needs --domain\n"},
+		{"other domain", &docker, []string{"--domain", "other.example"}, 1, "config already records domain example.com\n"},
+		{"external config", &config.File{Domain: "example.com", StalwartURL: "https://mail.example.com"}, nil, 2, externalRerunRefusal},
+		{"external config with --public", &config.File{Domain: "example.com"}, []string{"--public"}, 2, externalRerunRefusal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := fakeCompose(t, "")
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			if tc.stored != nil {
+				writeStored(t, cfgPath, storedConfig{File: *tc.stored})
+			}
+			before := stackSnapshot(t, cfgPath)
+			var stdout, stderr bytes.Buffer
+			code := run(append([]string{"init", "--config", cfgPath}, tc.args...), &stdout, &stderr, noEnv)
+			if code != tc.code || stdout.Len() != 0 || stderr.String() != tc.want {
+				t.Fatalf("exit %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+			}
+			if len(*calls) != 0 {
+				t.Fatalf("docker compose ran: %+v", *calls)
+			}
+			if !maps.Equal(stackSnapshot(t, cfgPath), before) {
+				t.Fatal("a refused init changed a file")
+			}
+		})
 	}
 }

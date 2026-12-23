@@ -10,6 +10,11 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - `inbai backup --full` backs up a Docker-mode install with one command: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again, also when a step fails. `<folder>/bin/inbai restore --full <folder>` rolls back to that folder. Mail stays as it is, unless you add `--with-mail`. See [Backup](docs/guides/backup.md#back-up-an-install-made-by-inbai-init).
 
+### Changed
+
+- `inbai init` needs no flags on a host that is already set up. Without `--domain` it uses the stored domain, and a first run still needs `--domain`. On a public host it keeps the public install without `--public`, where it stopped with an error before, and prints one line that says so. `--local` still switches the host back to a local trial. On an install made with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. See [Run init again](docs/guides/cli.md#run-init-again).
+- `install.sh` says when it upgrades: it prints the old and the new version, and that `inbai init` is the next step. The output of a first install is unchanged. See [Upgrade](docs/guides/install.md#upgrade).
+
 ## v0.1.0-beta.3 (2026-12-23)
 
 Beta release. Changes since `v0.1.0-beta.2`. No upgrade steps.

@@ -476,13 +476,13 @@ An install made by an older `inbai` has no restart policy. Run `inbai init` agai
 Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every version you skip.
 
 1. Back up first with `inbai backup --full`. `v0.1.0-beta.3` and older do not have it. See [Back up an install made by `inbai init`](backup.md#back-up-an-install-made-by-inbai-init).
-2. Upgrade the programs as in [Install](install.md#upgrade), and run `inbai init --public --domain agents.example.com` again with the same domain.
+2. Upgrade the programs as in [Install](install.md#upgrade), and run `inbai init`. It needs no flags.
 
-   You do not need to repeat `--hostname`, `--api-host`, or a port flag: a flag you leave out keeps its stored value. A flag you give changes it, and `init` prints one line that says what changes, such as `init: mail host name changes from mx.agents.example.com to mail.agents.example.com`.
+   `init` uses the stored domain and keeps the host public. The mail host name, the API host name, and the ports keep their stored values too. A flag you give changes it, and `init` prints one line that says what changes, such as `init: mail host name changes from mx.agents.example.com to mail.agents.example.com`.
 
 If the new version does not work, see [Roll back an upgrade](backup.md#roll-back-an-upgrade).
 
-A public install made by an earlier version of `inbai` published Stalwart's HTTPS on port 443 of every interface. Running `init` again with `--public` and the same domain fixes that. The new run:
+A public install made by an earlier version of `inbai` published Stalwart's HTTPS on port 443 of every interface. Running `inbai init` again fixes that. The new run:
 
 - rewrites `<config-dir>/stack`
 - moves Stalwart's HTTPS to `127.0.0.1:8443`
@@ -498,24 +498,23 @@ Anything Stalwart served on port 443, such as an MTA-STS policy, is no longer re
 The stack pins the image `stalwartlabs/stalwart:v1.3.1`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: a newer `inbai` may pin a newer tag, and its `inbai init` then pulls that image and recreates the Stalwart container.
 
 1. Stop `inbaid`, and back up both the inbAI database (`inbai backup`) and Stalwart's `stalwart` database and volume. See [Backup](backup.md).
-2. Run `inbai init` again with the same flags, as in [Upgrade](install.md#upgrade). It writes the pinned tag to `<config-dir>/stack/compose.yaml`, pulls the image, and recreates the Stalwart container.
+2. Run `inbai init` again, as in [Upgrade](install.md#upgrade). It writes the pinned tag to `<config-dir>/stack/compose.yaml`, pulls the image, and recreates the Stalwart container.
 3. Start `inbaid`. Check `https://api.agents.example.com/healthz`, `curl http://127.0.0.1:8787/readyz` on the server, and `inbai doctor`.
 
 Do not edit `<config-dir>/stack/compose.yaml` to change the tag. Every `inbai init` rewrites that file from the copy inside the `inbai` program.
 
 ## Switch back to a local trial
 
-`inbai init` without `--public` refuses to run on a public host. It stops before it writes or starts anything:
+`inbai init` without `--public` keeps a public host public, and says so:
 
 ```text
-init: this host is a public install; add --public to keep it, or --local to switch it back to a local trial.
-Nothing was written or changed.
+init: this host is a public install and stays public; give --local to switch it back to a local trial
 ```
 
-So an upgrade or a repair that forgets `--public` cannot take the server offline. To switch the host back on purpose, run `init` with the same domain and `--local`:
+So an upgrade or a repair that leaves out `--public` cannot take the server offline. To switch the host back on purpose, run `init` with `--local`:
 
 ```sh
-inbai init --domain agents.example.com --local
+inbai init --local
 ```
 
 It rewrites the stack without the `public` profile, so Stalwart's SMTP port goes back to `127.0.0.1:2525` and mail from outside no longer arrives. It stops and removes the Caddy container, so ports 80 and 443 are free and the API host is no longer served.

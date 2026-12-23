@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,8 +15,6 @@ import (
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
 )
-
-const refusal = "init: this host is a public install; add --public to keep it, or --local to switch it back to a local trial.\nNothing was written or changed.\n"
 
 // initOut runs a Docker-mode init against fakes and returns stdout and stderr apart.
 func initOut(t *testing.T, cfgPath string, extra ...string) (code int, stdout, stderr string) {
@@ -60,32 +59,81 @@ func publicHost(t *testing.T, st *caddyStack) (cfgPath, stack string) {
 	return cfgPath, filepath.Join(dir, "stack")
 }
 
-func TestInitWithoutPublicOnAPublicHostIsRefused(t *testing.T) {
-	for _, extra := range [][]string{nil, {"--json"}} {
+func TestInitWithoutPublicOnAPublicHostStaysPublic(t *testing.T) {
+	for _, extra := range [][]string{nil, {"--json"}, {"--stack-dir", "other"}} {
 		t.Run(strings.Join(append([]string{"plain"}, extra...), " "), func(t *testing.T) {
 			st := &caddyStack{}
 			calls := fakeCaddy(t, st)
-			cfgPath, _ := publicHost(t, st)
-			before := stackSnapshot(t, cfgPath)
-			n := len(*calls)
+			cfgPath, stack := publicHost(t, st)
+			if len(extra) == 2 {
+				stack = filepath.Join(t.TempDir(), extra[1])
+				extra = []string{extra[0], stack}
+			}
 
 			code, stdout, stderr := initOut(t, cfgPath, extra...)
-			if code != 2 || stdout != "" || stderr != refusal {
+			if code != 0 || strings.Count(stderr, keepPublicNotice) != 1 || strings.Contains(stdout, keepPublicNotice) {
 				t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
 			}
-			if len(*calls) != n {
-				t.Fatalf("a refused init ran docker compose: %+v", (*calls)[n:])
+			env := filepath.Join(stack, ".env")
+			if got := readEnvValue(env, "COMPOSE_PROFILES"); got != "public" {
+				t.Errorf("COMPOSE_PROFILES=%q", got)
 			}
-			after := stackSnapshot(t, cfgPath)
-			if len(after) != len(before) {
-				t.Fatalf("files before %d, after %d", len(before), len(after))
+			if got := readEnvValue(env, "SMTP_BIND"); got != "25" {
+				t.Errorf("SMTP_BIND=%q", got)
 			}
-			for path, was := range before {
-				if after[path] != was {
-					t.Fatalf("a refused init changed %s", path)
-				}
+			if cfg, _ := readConfig(cfgPath); cfg.PublicURL != "https://api.example.com" {
+				t.Errorf("publicUrl %q", cfg.PublicURL)
+			}
+			if len(caddyCalls(*calls, "rm")) != 0 || !st.present {
+				t.Error("init removed Caddy")
 			}
 		})
+	}
+}
+
+// A host that went back to local keeps its Caddyfile. When its publicUrl is later set by
+// hand to the same host, the config says public and the stack says local. A run without
+// --public and --local then changes nothing, and never publishes the stack.
+func TestInitRefusesWhenConfigAndStackDisagree(t *testing.T) {
+	st := &caddyStack{}
+	fakeCaddy(t, st)
+	cfgPath, stack := publicHost(t, st)
+	if code, _, stderr := initOut(t, cfgPath, "--local"); code != 0 {
+		t.Fatalf("--local exit %d stderr %s", code, stderr)
+	}
+	stored, err := readStoredConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.PublicURL != "" {
+		t.Fatalf("--local left publicUrl %q", stored.PublicURL)
+	}
+	stored.PublicURL = "https://api.example.com"
+	writeStored(t, cfgPath, stored)
+	before := stackSnapshot(t, cfgPath)
+
+	for _, extra := range [][]string{nil, {"--api-host", "api.example.com"}} {
+		code, stdout, stderr := initOut(t, cfgPath, extra...)
+		if code != 2 || stdout != "" || stderr != unclearModeRefusal {
+			t.Fatalf("%v: exit %d stdout %q stderr %q", extra, code, stdout, stderr)
+		}
+		if !maps.Equal(stackSnapshot(t, cfgPath), before) {
+			t.Fatalf("%v: a refused init changed a file", extra)
+		}
+	}
+
+	// An explicit flag settles it.
+	if code, _, stderr := initOut(t, cfgPath, "--local"); code != 0 {
+		t.Fatalf("--local exit %d stderr %s", code, stderr)
+	}
+	if got := readEnvValue(filepath.Join(stack, ".env"), "COMPOSE_PROFILES"); got != "" {
+		t.Fatalf("COMPOSE_PROFILES=%q after --local", got)
+	}
+	if code, _, stderr := initOut(t, cfgPath, "--public"); code != 0 {
+		t.Fatalf("--public exit %d stderr %s", code, stderr)
+	}
+	if got := readEnvValue(filepath.Join(stack, ".env"), "COMPOSE_PROFILES"); got != "public" {
+		t.Fatalf("COMPOSE_PROFILES=%q after --public", got)
 	}
 }
 
@@ -150,7 +198,7 @@ func TestInitLocalSwitchesAPublicHostBack(t *testing.T) {
 
 	// The host is local now, so a plain rerun is a normal local init.
 	code, stdout, stderr = initOut(t, cfgPath)
-	if code != 0 || strings.Contains(stdout, "local trial again") {
+	if code != 0 || strings.Contains(stdout, "local trial again") || strings.Contains(stderr, keepPublicNotice) {
 		t.Fatalf("plain rerun after --local: exit %d stdout %s stderr %s", code, stdout, stderr)
 	}
 }
@@ -212,10 +260,6 @@ func TestInitLocalKeepsAPublicURLSetByHand(t *testing.T) {
 	stored.PublicURL = "https://own-proxy.example.com"
 	writeStored(t, cfgPath, stored)
 
-	// The stack's .env still has the public profile, so this is a public host.
-	if code, stdout, stderr := initOut(t, cfgPath); code != 2 || stderr != refusal {
-		t.Fatalf("plain rerun: exit %d stdout %q stderr %q", code, stdout, stderr)
-	}
 	code, stdout, stderr := initOut(t, cfgPath, "--local")
 	if code != 0 {
 		t.Fatalf("exit %d stderr %s", code, stderr)
@@ -299,8 +343,7 @@ func TestInitLocalInExternalModeIsAUsageError(t *testing.T) {
 // An install made before init used Caddy has no public profile and no
 // publicUrl. Its .env publishes SMTP on every interface.
 func TestInitRecognisesAPublicInstallOlderThanCaddy(t *testing.T) {
-	st := &caddyStack{}
-	calls := fakeCaddy(t, st)
+	fakeCaddy(t, &caddyStack{})
 	dir := t.TempDir()
 	stack := filepath.Join(dir, "stack")
 	if err := os.MkdirAll(stack, 0o700); err != nil {
@@ -309,6 +352,9 @@ func TestInitRecognisesAPublicInstallOlderThanCaddy(t *testing.T) {
 	oldEnv := "COMPOSE_PROJECT_NAME=inbai\nPG_PASSWORD=old-pg\nPG_PORT=5433\nSMTP_BIND=25\nHTTPS_BIND=127.0.0.1:8443\nRECOVERY_PORT=8080\nSTALWART_RECOVERY_MODE=0\n"
 	if err := os.WriteFile(filepath.Join(stack, ".env"), []byte(oldEnv), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if keep, unclear := keepsPublic(config.File{}, stack); !keep || unclear {
+		t.Fatalf("init without --public would not keep this host public: keep %v unclear %v", keep, unclear)
 	}
 	cfgPath := filepath.Join(dir, "config.json")
 	writeStored(t, cfgPath, storedConfig{File: config.File{
@@ -319,22 +365,8 @@ func TestInitRecognisesAPublicInstallOlderThanCaddy(t *testing.T) {
 		StackDir:      stack,
 		RetentionDays: 7,
 	}, OperatorPassword: "op-secret"})
-	before := stackSnapshot(t, cfgPath)
 
-	code, stdout, stderr := initOut(t, cfgPath)
-	if code != 2 || stdout != "" || stderr != refusal {
-		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("docker compose ran: %+v", *calls)
-	}
-	for path, was := range stackSnapshot(t, cfgPath) {
-		if before[path] != was {
-			t.Fatalf("a refused init changed %s", path)
-		}
-	}
-
-	code, stdout, stderr = initOut(t, cfgPath, "--local")
+	code, stdout, stderr := initOut(t, cfgPath, "--local")
 	if code != 0 {
 		t.Fatalf("--local exit %d stderr %s", code, stderr)
 	}

@@ -61,11 +61,11 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		writef(stderr, "usage: inbai init --domain name [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]\n")
+		writef(stderr, "usage: inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]\n")
 		fs.PrintDefaults()
 	}
 	url := fs.String("url", "http://127.0.0.1:8080", "Stalwart recovery API, reachable on the host (skips local Docker setup)")
-	domain := fs.String("domain", "", "DNS domain to create")
+	domain := fs.String("domain", "", "DNS domain to create (required on a first run; default on a rerun: keep the stored one)")
 	hostname := fs.String("hostname", "", "mail hostname (default: keep the stored one, else mail.<domain>)")
 	apiURLFlag := fs.String("api-url", "", "inbaid API URL to store for later commands (default: keep the stored one, else http://127.0.0.1:8787)")
 	stalwartURL := fs.String("stalwart-url", "", "Stalwart URL to store for later commands")
@@ -88,10 +88,6 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
-		return 2
-	}
-	if *domain == "" {
-		writef(stderr, "init needs --domain\n")
 		return 2
 	}
 	apiURL := strings.TrimSpace(*apiURLFlag)
@@ -149,10 +145,6 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	// apiHost is set only when this run serves the API publicly with Caddy. Without
 	// --api-host it is set after the config is read, because a rerun keeps the stored one.
 	apiHost := normalHostName(*apiHostFlag)
-	if visited["api-host"] && (!*public || useExternal) {
-		writef(stderr, "init: --api-host needs --public in Docker mode\n")
-		return 2
-	}
 	if apiHost != "" && !validHostName(apiHost) {
 		writef(stderr, "init: --api-host must be a DNS host name such as api.example.com, got %q\n", apiHost)
 		return 2
@@ -176,6 +168,22 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		writef(stderr, "read config: %s\n", err)
 		return 1
 	}
+	// A rerun without --domain uses the stored one. An empty --domain or a stray argument
+	// is a mistake in the command, so it still fails.
+	useStoredDomain := !visited["domain"] && fs.NArg() == 0
+	if useStoredDomain {
+		*domain = existing.Domain
+	}
+	if *domain == "" {
+		writef(stderr, "init needs --domain\n")
+		return 2
+	}
+	// Docker mode always stores a stack directory. A config without one was made in external
+	// mode, and a bare init must not start a Docker stack for it.
+	if useStoredDomain && !useExternal && existing.StackDir == "" {
+		writef(stderr, "%s", externalRerunRefusal)
+		return 2
+	}
 	if apiURL != "" {
 		// The stored API URL decides where Caddy proxies with --public.
 		existing.APIURL = apiURL
@@ -193,11 +201,22 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		return 1
 	}
 	stackPath := initStackDir(*stackDir, existing.File, path)
-	toLocal, ok := planLocalSwitch(existing.File, stackPath, !useExternal, *public, *local)
-	if !ok {
-		writef(stderr, "%s", publicRerunRefusal)
+	if !useExternal && !*public && !*local {
+		keep, unclear := keepsPublic(existing.File, stackPath)
+		if unclear {
+			writef(stderr, "%s", unclearModeRefusal)
+			return 2
+		}
+		if keep {
+			*public = true
+			writef(stderr, "%s", keepPublicNotice)
+		}
+	}
+	if visited["api-host"] && (!*public || useExternal) {
+		writef(stderr, "init: --api-host needs --public in Docker mode\n")
 		return 2
 	}
+	toLocal := planLocalSwitch(existing.File, stackPath, *local)
 	// A rerun keeps what the first run stored. A flag that is given wins, and init
 	// says when it changes a stored value. A first run has nothing stored. This comes
 	// before the public preflight, which checks the mail host name and the SMTP port.
