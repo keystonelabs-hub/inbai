@@ -82,13 +82,8 @@ func restoreFullCmd(opts fullRestoreOptions, stdout, stderr io.Writer, getenv fu
 		return 2
 	}
 	writef(stdout, "%s", r.describe())
-	if !opts.Yes {
-		writef(stdout, "Type yes to continue: ")
-		answer, _ := bufio.NewReader(confirmInput).ReadString('\n')
-		if strings.TrimSpace(answer) != "yes" {
-			writef(stdout, "\nNothing was changed.\n")
-			return 1
-		}
+	if !opts.Yes && !confirmed(stdout) {
+		return 1
 	}
 	// Only from here on, so Ctrl-C at the question stops the command at once.
 	ctx, stop := interruptible(context.Background())
@@ -109,6 +104,17 @@ func restoreFullCmd(opts fullRestoreOptions, stdout, stderr io.Writer, getenv fu
 	}
 	writef(stdout, "Restored %s of inbAI %s from %s. Every hosted MCP client must sign in again.\n", what, r.manifest.Version, r.dir)
 	return 0
+}
+
+// confirmed asks the user to type yes, and says that nothing was changed when they do not.
+func confirmed(stdout io.Writer) bool {
+	writef(stdout, "Type yes to continue: ")
+	answer, _ := bufio.NewReader(confirmInput).ReadString('\n')
+	if strings.TrimSpace(answer) != "yes" {
+		writef(stdout, "\nNothing was changed.\n")
+		return false
+	}
+	return true
 }
 
 // planFullRestore checks the backup folder and the host. It changes nothing.

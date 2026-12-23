@@ -201,6 +201,18 @@ func loadFullInstall(ctx context.Context, configFlag string, progressOut io.Writ
 	if serviceEnv.goos == "windows" {
 		return fullInstall{}, errors.New("--full needs Linux or macOS")
 	}
+	in, err := loadStackInstall(configFlag, progressOut, getenv)
+	if err != nil {
+		return fullInstall{}, err
+	}
+	if in.service, err = findInbaidService(ctx, in.cfg.APIURL); err != nil {
+		return fullInstall{}, err
+	}
+	return in, nil
+}
+
+// loadStackInstall is loadFullInstall without the look at the inbaid service.
+func loadStackInstall(configFlag string, progressOut io.Writer, getenv func(string) string) (fullInstall, error) {
 	path, err := configFilePath(configFlag)
 	if err == nil {
 		path, err = filepath.Abs(path)
@@ -216,10 +228,14 @@ func loadFullInstall(ctx context.Context, configFlag string, progressOut io.Writ
 	if in.stack, err = newFullStack(cfg, progressOut); err != nil {
 		return fullInstall{}, err
 	}
-	if in.service, err = findInbaidService(ctx, cfg.APIURL); err != nil {
-		return fullInstall{}, err
-	}
 	return in, nil
+}
+
+// noStackError says that a config file has no stackDir.
+type noStackError struct{ path string }
+
+func (e noStackError) Error() string {
+	return fmt.Sprintf("%s has no stackDir, so inbai init did not set up the Docker stack of this install. --full works only for that stack. Follow %s", e.path, backupByHand)
 }
 
 // readFullConfig reads a config file that inbai init wrote in Docker mode.
@@ -233,7 +249,7 @@ func readFullConfig(path string) (config.File, error) {
 		return config.File{}, fmt.Errorf("read config %s: it cannot be read as a config file", path)
 	}
 	if cfg.StackDir == "" {
-		return config.File{}, fmt.Errorf("%s has no stackDir, so inbai init did not set up the Docker stack of this install. --full works only for that stack. Follow %s", path, backupByHand)
+		return config.File{}, noStackError{path}
 	}
 	if strings.TrimSpace(cfg.DatabaseURL) == "" || cfg.Domain == "" {
 		return config.File{}, fmt.Errorf("%s has no databaseUrl or no domain, so the setup is not finished. Run inbai init again first", path)
@@ -261,10 +277,7 @@ type inbaidService struct {
 // findInbaidService looks for the unit and refuses when inbaid runs without it, because this
 // command cannot stop that process.
 func findInbaidService(ctx context.Context, apiURL string) (inbaidService, error) {
-	h := serviceEnv
-	var s inbaidService
-	s.installed = h.checkHost() == nil && h.isFile(serviceUnitPath)
-	s.active = s.installed && inbaidActive(ctx)
+	s := inbaidServiceState(ctx)
 	if s.active {
 		return s, nil
 	}
@@ -273,6 +286,15 @@ func findInbaidService(ctx context.Context, apiURL string) (inbaidService, error
 		return s, fmt.Errorf("inbaid answers at %s but is not an active systemd service, so this command cannot stop it. Stop inbaid serve, then run this command again", apiURL)
 	}
 	return s, nil
+}
+
+// inbaidServiceState looks for the unit and asks systemd whether it runs.
+func inbaidServiceState(ctx context.Context) inbaidService {
+	h := serviceEnv
+	var s inbaidService
+	s.installed = h.checkHost() == nil && h.isFile(serviceUnitPath)
+	s.active = s.installed && inbaidActive(ctx)
+	return s
 }
 
 func apiURLOrDefault(apiURL string) string {
@@ -434,7 +456,7 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 	}
 	inbai, inbaid, err := installedPrograms()
 	if err != nil {
-		return fullBackupResult{}, err
+		return fullBackupResult{}, fmt.Errorf("%w. A full backup holds both programs from one folder. Follow %s", err, backupByHand)
 	}
 	project, err := stackProject(in)
 	if err != nil {
@@ -572,7 +594,7 @@ func installedPrograms() (inbai, inbaid string, err error) {
 		inbaid, err = filepath.EvalSymlinks(inbaid)
 	}
 	if err != nil || filepath.Dir(inbaid) != filepath.Dir(inbai) {
-		return "", "", fmt.Errorf("there is no inbaid next to %s. A full backup holds both programs from one folder. Follow %s", inbai, backupByHand)
+		return "", "", fmt.Errorf("there is no inbaid next to %s", inbai)
 	}
 	return inbai, inbaid, nil
 }
@@ -590,6 +612,13 @@ func stackImage(ctx context.Context, stack fullStack) (string, error) {
 	return ids[0], nil
 }
 
+// backupDirTakenError says that the backup folder holds files already.
+type backupDirTakenError struct{ dir string }
+
+func (e *backupDirTakenError) Error() string {
+	return e.dir + " already exists and is not empty. Choose another folder with --dir"
+}
+
 // makeBackupDir creates the backup folder, or takes an empty one, with mode 0700.
 func makeBackupDir(dir string, now time.Time) (string, error) {
 	if dir == "" {
@@ -604,7 +633,7 @@ func makeBackupDir(dir string, now time.Time) (string, error) {
 		return "", fmt.Errorf("backup folder: %w", err)
 	}
 	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 {
-		return "", fmt.Errorf("%s already exists and is not empty. Choose another folder with --dir", dir)
+		return "", &backupDirTakenError{dir}
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("backup folder: %w", err)
 	}

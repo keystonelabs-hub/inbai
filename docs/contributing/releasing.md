@@ -114,4 +114,4 @@ Only the newest beta gets security fixes. Upgrade to get a fix.
 
 ### Before an upgrade
 
-Back up first. The steps are in the [backup guide](../guides/backup.md).
+`inbai upgrade` backs up first; see [Upgrade](../guides/install.md#upgrade). For an upgrade by hand, the backup steps are in the [backup guide](../guides/backup.md).

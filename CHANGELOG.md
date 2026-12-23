@@ -8,6 +8,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Added
 
+- `inbai upgrade` upgrades a Docker-mode install on Linux or macOS with one command. It downloads the newest release and checks it, makes a full backup, replaces `inbai` and `inbaid`, runs `inbai init`, waits until `inbaid` answers, and runs `inbai doctor`. `--version` chooses a release, `--dry-run` prints the plan, `--yes` skips the question, and `--no-backup` skips the backup. It works from this version on: to get to this version, use the install script once more. See [Upgrade](docs/guides/install.md#upgrade).
 - `inbai backup --full` backs up a Docker-mode install with one command: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again, also when a step fails. `<folder>/bin/inbai restore --full <folder>` rolls back to that folder. Mail stays as it is, unless you add `--with-mail`. See [Backup](docs/guides/backup.md#back-up-an-install-made-by-inbai-init).
 
 ### Changed
