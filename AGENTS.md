@@ -50,6 +50,7 @@ A change is done when those commands pass, the diff is small enough for a person
 | `internal/mailbackend` | The mail interface. |
 | `internal/mailbackend/stalwart` | The Stalwart implementation of that interface. |
 | `internal/mailbackend/imap` | The IMAP and SMTP implementation, used with `INBAI_MAIL=imap`. |
+| `internal/mailbackend/visible` | The text of a message as a person sees it in a mail app. It leaves out text that HTML hides and characters that draw nothing. |
 | `internal/store` | PostgreSQL state. Message bodies do not belong here. |
 | `internal/jobs` | Background jobs. |
 | `internal/events` | Cursors, the event feed, and webhooks. |

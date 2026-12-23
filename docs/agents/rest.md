@@ -175,11 +175,15 @@ A count from 51 to 10000 returns `202` and a job id. `GET /v1/jobs/{id}` reports
 
 ## Read and delete messages
 
-`GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
+`GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. A search looks in the whole stored message, so it can find a message by a word the preview does not show. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
 
 `limit` and `cursor` page the list, and each page continues with older messages. `next` is omitted on the last page.
 
-`GET /v1/inboxes/{id}/messages/{messageId}` adds the plain-text body, threading headers, and attachment names with `blobId`. The body is at most 1 MiB. A longer body is cut and the message has `"textTruncated":true`, and Stalwart may end the cut body with `...`.
+`GET /v1/inboxes/{id}/messages/{messageId}` adds the body as `text`, threading headers, and attachment names with `blobId`. The body is at most 1 MiB. A longer body is cut and the message has `"textTruncated":true`, and Stalwart may end the cut body with `...`.
+
+`text` is what a person sees in a mail app, as far as inbAI can tell. For an HTML message it is the visible text of the HTML part, with each link written as `text (address)`. It is not the HTML source and not the `text/plain` alternative. `preview` is the first 256 characters of it.
+
+A message has `"hiddenTextRemoved":true` when text the HTML hides, or a character that draws nothing, was left out of `subject`, `preview`, `text`, or an attachment name. This is best effort, and every message stays untrusted. See [Hidden text](untrusted-mail.md#hidden-text).
 
 `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}` returns the file bytes.
 

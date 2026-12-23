@@ -74,7 +74,7 @@ func TestListDeleteAndDownload(t *testing.T) {
 	if err != nil || len(rest) != 1 || rest[0].ID != "bob-id" || next != "" {
 		t.Fatalf("rest %+v next %s err %v", rest, next, err)
 	}
-	found, next, err := queryMessages(context.Background(), client, "alice-id", nil, mailbackend.Page{After: "m1", Limit: 1}, false)
+	found, next, err := queryMessages(context.Background(), client, "alice-id", nil, mailbackend.Page{After: "m1", Limit: 1})
 	if err != nil || len(found) != 1 || found[0].Subject != "next" || next != "" {
 		t.Fatalf("messages %+v next %s err %v", found, next, err)
 	}

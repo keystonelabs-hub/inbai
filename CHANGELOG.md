@@ -4,6 +4,23 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Security
+
+- A message no longer gives an agent text that a person does not see in a mail app. Before, `text` of an HTML message was the HTML source, hidden elements included. `text` of a message with an HTML and a text part was the text part, which a mail app does not show. `preview` could hold hidden text, and characters that draw nothing passed through. A sender could use each of these to give an agent instructions its user never saw. Now `text` and `preview` are the visible text of the part a mail app shows, and such characters are left out of `subject`, `preview`, `text`, and attachment names. This is best effort, and every message is still untrusted. IMAP mode is not covered yet. See [Hidden text](docs/agents/untrusted-mail.md#hidden-text).
+
+### Added
+
+- A message has `hiddenTextRemoved` set to true when something a person would not see was left out. It is in the REST API, in the MCP tools, and in `inbai message get`, which prints a note. Many newsletters hide a line of preview text, so the field is a notice, not an alarm.
+
+### Changed
+
+- `text` of an HTML message is its visible text, with each link written as `text (address)`. It was the HTML source for a message without a text part, and the text part for a message with both. A client that parsed HTML out of `text` gets plain text now. No upgrade steps.
+- `preview` is the first 256 characters of `text`, on one line. It was the preview Stalwart made.
+- An HTML part over 1 MiB is left out of `text` whole, with `textTruncated` and `hiddenTextRemoved` set, and an HTML part over 256 KiB has an empty `preview` in list and search results. What such a part shows is not known until all of it is read.
+- The first list or search of a message reads its body from Stalwart to make the preview. `inbaid` keeps the preview in memory after that.
+
 ## v0.1.0-beta.4 (2026-12-23)
 
 Beta release. Changes since `v0.1.0-beta.3`. Read the **Upgrade** line under Changed before upgrading.

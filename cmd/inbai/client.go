@@ -37,17 +37,20 @@ type apiInbox struct {
 }
 
 type apiMessage struct {
-	ID            string    `json:"id"`
-	Subject       string    `json:"subject"`
-	Preview       string    `json:"preview"`
-	Text          string    `json:"text,omitempty"`
-	TextTruncated bool      `json:"textTruncated,omitempty"`
-	MessageID     []string  `json:"messageId,omitempty"`
-	InReplyTo     []string  `json:"inReplyTo,omitempty"`
-	References    []string  `json:"references,omitempty"`
-	ReceivedAt    time.Time `json:"receivedAt,omitempty"`
-	From          string    `json:"from,omitempty"`
-	ReplyTo       string    `json:"replyTo,omitempty"`
+	ID            string `json:"id"`
+	Subject       string `json:"subject"`
+	Preview       string `json:"preview"`
+	Text          string `json:"text,omitempty"`
+	TextTruncated bool   `json:"textTruncated,omitempty"`
+	// HiddenTextRemoved tells an agent that the sender hid something from a
+	// person. Dropping it hides that signal.
+	HiddenTextRemoved bool      `json:"hiddenTextRemoved,omitempty"`
+	MessageID         []string  `json:"messageId,omitempty"`
+	InReplyTo         []string  `json:"inReplyTo,omitempty"`
+	References        []string  `json:"references,omitempty"`
+	ReceivedAt        time.Time `json:"receivedAt,omitempty"`
+	From              string    `json:"from,omitempty"`
+	ReplyTo           string    `json:"replyTo,omitempty"`
 	// Authentication and SenderAllowed are how an agent judges untrusted mail. Dropping them hides that signal.
 	Authentication *mailbackend.Authentication `json:"authentication,omitempty"`
 	SenderAllowed  *bool                       `json:"senderAllowed,omitempty"`

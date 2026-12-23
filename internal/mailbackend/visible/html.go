@@ -1,0 +1,628 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/net/html"
+)
+
+const (
+	// maxSteps is the work HTML does on selectors and on rules that may or may not apply.
+	// A message that needs more is not read: HTML returns no text and removed is true.
+	maxSteps = 2_000_000
+	// maxDepth is deeper than the parser lets elements nest.
+	maxDepth = 1024
+	// maxUnsure is how many rules that may or may not apply one element can match.
+	maxUnsure = 8
+	// maxAlts is how many styles an element can have at once because of such rules.
+	maxAlts = 4
+	// altCost is the work one more style of an element is counted as.
+	altCost = 16
+)
+
+var (
+	// skipTags are never shown in a mail app. Dropping one is not a removal.
+	skipTags = words("head style script template title rp")
+	// dropTags show something other than their text, or nothing. Text in one is hidden text.
+	dropTags = words("iframe noembed noframes object svg math canvas audio video applet embed datalist " +
+		"progress meter")
+	// Each kind of element below starts on a new line. A paragraph also has a blank line
+	// before and after it.
+	blockTags = words("address article aside body caption center dd details dialog dir div dt fieldset " +
+		"figcaption footer form header hgroup html legend main menu nav optgroup option section summary " +
+		"table tbody tfoot thead tr")
+	paraTags = words("blockquote dl figure h1 h2 h3 h4 h5 h6 hr listing ol p plaintext pre ul xmp")
+)
+
+// HTML returns the text of an HTML message part that a person would see in a mail app.
+// removed is true when text was left out because styling hides it, or because it is made
+// of invisible characters. Text in a comment, a style or a script is left out without
+// setting removed. A link is written as its text and then its address in brackets.
+//
+// HTML is best effort. It reads the style in the message and nothing from the network. A
+// message it cannot read in full gives no text and removed true.
+func HTML(src string) (text string, removed bool) {
+	texts, removed := Parts([]string{src})
+	return texts[0], removed
+}
+
+// Parts returns the text of each HTML part of one message, as HTML does for one part.
+//
+// Some mail apps show all the parts of a message as one page, where a style block in one
+// part also applies to the others. Other mail apps show each part alone. So a style block
+// of another part is read as rules that may or may not apply: it can hide text in this
+// part and never show it.
+//
+// All parts share one budget of work. When one part cannot be read in full, what its
+// style does to the others is not known either: every text is empty and removed is true.
+func Parts(srcs []string) (texts []string, removed bool) {
+	texts = make([]string, len(srcs))
+	docs := make([]*html.Node, len(srcs))
+	blocks := make([][]styleBlock, len(srcs))
+	for i, src := range srcs {
+		doc, err := html.ParseWithOptions(
+			strings.NewReader(strings.ToValidUTF8(src, "\uFFFD")),
+			html.ParseOptionEnableScripting(false), // a mail app runs no script, so it shows noscript
+		)
+		if err != nil {
+			return texts, true
+		}
+		docs[i], blocks[i] = doc, styleBlocks(doc)
+	}
+	// One sheet holds the rules of every part, in the order of the parts, which is their
+	// order on one page. Each rule knows its part.
+	all := newSheet()
+	for i, part := range blocks {
+		all.part = i
+		for _, b := range part {
+			all.parse(b.css, b.cond, 0)
+		}
+	}
+	if all.tooBig {
+		return texts, true
+	}
+	m := matcher{steps: maxSteps}
+	for i, doc := range docs {
+		w := &walker{sheet: all, part: i, m: m}
+		for n := doc.FirstChild; n != nil; n = n.NextSibling {
+			if n.Type == html.ElementNode {
+				w.element(n, &rootStyle, nil, 0)
+			}
+		}
+		if w.m.spent || w.m.steps < 0 {
+			return make([]string, len(srcs)), true
+		}
+		m = w.m
+		text, cleaned := Clean(w.out.b.String())
+		texts[i] = tidy(text)
+		removed = removed || w.removed || cleaned
+	}
+	return texts, removed
+}
+
+type walker struct {
+	sheet   *sheet
+	part    int // the part being read: a rule of another part may or may not apply
+	m       matcher
+	out     writer
+	removed bool
+	link    *link // the link being read, or nil
+}
+
+// link is an a element with an address that can be shown.
+type link struct {
+	url   string
+	label strings.Builder // the text shown in the link
+	image bool            // the link shows an image
+}
+
+// styleBlock is the text of one style element and whether it applies on a screen.
+type styleBlock struct {
+	css  string
+	cond tri
+}
+
+// styleBlocks reads every style element in a part, wherever it is.
+func styleBlocks(doc *html.Node) []styleBlock {
+	var out []styleBlock
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode || n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg") {
+			continue
+		}
+		if inTemplate(n) {
+			continue
+		}
+		if kind, ok := attrOf(n, "type"); ok && cssTrim(kind) != "" && asciiLower(cssTrim(kind)) != "text/css" {
+			continue
+		}
+		cond := yes
+		if media, ok := attrOf(n, "media"); ok {
+			cond = mediaList(stripComments(media))
+		}
+		if cond == no {
+			continue
+		}
+		var css strings.Builder
+		for c := range n.Descendants() {
+			if c.Type == html.TextNode {
+				css.WriteString(c.Data)
+			}
+		}
+		out = append(out, styleBlock{stripComments(css.String()), cond})
+	}
+	return out
+}
+
+func inTemplate(n *html.Node) bool {
+	for p := n.Parent; p != nil; p = p.Parent {
+		if p.Type == html.ElementNode && p.Data == "template" && p.Namespace == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// visibleText is true when s has a character a person can see.
+func visibleText(s string) bool {
+	for _, r := range s {
+		switch r {
+		case zwnj, zwj, textStyle, emojiStyle, brailleFill:
+			continue
+		}
+		if !unicode.IsSpace(r) && !dropQuietly(r) && !dropAndTell(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// drop leaves n and all in it out of the text, and notes it when that hides text.
+func (w *walker) drop(n *html.Node) {
+	if w.removed {
+		return
+	}
+	if n.Type == html.TextNode {
+		w.removed = visibleText(n.Data)
+		return
+	}
+	for c := range n.Descendants() {
+		if c.Type == html.TextNode && visibleText(c.Data) && !unshown(c, n) {
+			w.removed = true
+			return
+		}
+	}
+}
+
+// unshown is true when text node c is in a style, a script or the like below root.
+func unshown(c, root *html.Node) bool {
+	p := c.Parent
+	return p != nil && p != root && p.Type == html.ElementNode && p.Namespace == "" && skipTags[p.Data]
+}
+
+// style works out the style of n. alts are the other styles its parent may have, and the
+// result has the other styles n may have. hide is true when n is not shown in one of them.
+func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c computed, own []computed, hide bool) {
+	// p[0] is the style as the standard has it. p[1] also has the declarations that are
+	// valid only as a quirk: a mail app may read a message the way old pages are read.
+	var p [2]props
+	hints(n, &p[0])
+	p[1] = p[0]
+	quirky := false
+	var unsure []ruleSel
+	w.sheet.each(n, func(list []ruleSel) {
+		for _, rs := range list {
+			w.m.loose = false
+			if w.m.spent || !w.m.matches(rs.s, n) {
+				continue
+			}
+			quirky = quirky || rs.r.quirky
+			if rs.r.unsure || w.m.loose || rs.r.part != w.part {
+				unsure = append(unsure, rs)
+				continue
+			}
+			p[0].apply(rs.r.decls, rulePrio(rs), false)
+			p[1].apply(rs.r.decls, rulePrio(rs), true)
+		}
+	})
+	if style, ok := attrOf(n, "style"); ok {
+		decls := parseDecls(stripComments(style), nil)
+		for _, d := range decls {
+			quirky = quirky || d.quirk
+		}
+		p[0].apply(decls, prioInline, false)
+		p[1].apply(decls, prioInline, true)
+	}
+	if c, hide = resolve(n, &p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
+		return c, nil, hide
+	}
+	if len(unsure) > maxUnsure {
+		return c, nil, true
+	}
+
+	// A rule that may or may not apply is tried alone, with each other such rule, and with
+	// all of them. If the element is hidden in one of those cases, it is hidden here.
+	try := func(from *computed, quirks bool, with ...ruleSel) bool {
+		if w.m.steps -= altCost; w.m.steps < 0 {
+			w.m.spent = true
+			return true
+		}
+		q := p[0]
+		if quirks {
+			q = p[1]
+		}
+		for _, rs := range with {
+			q.apply(rs.r.decls, rulePrio(rs), quirks)
+		}
+		alt, hidden := resolve(n, &q, from)
+		if hidden {
+			return true
+		}
+		alt.quirk = quirks
+		if alt.sameText(&c) {
+			return false
+		}
+		for i := range own {
+			if alt.sameText(&own[i]) {
+				// The one without quirks stands for both: quirks are tried on it below.
+				own[i].quirk = own[i].quirk && quirks
+				return false
+			}
+		}
+		own = append(own, alt)
+		return len(own) > maxAlts
+	}
+	from := []*computed{parent}
+	for i := range alts {
+		from = append(from, &alts[i])
+	}
+	for at, f := range from {
+		for _, quirks := range []bool{false, true} {
+			// A style with quirks stays with quirks. One without gets them where a
+			// declaration here needs them.
+			if quirks != f.quirk && (f.quirk || !quirky) {
+				continue
+			}
+			if (at > 0 || quirks) && try(f, quirks) {
+				return c, nil, true
+			}
+			if len(unsure) > 1 && try(f, quirks, unsure...) {
+				return c, nil, true
+			}
+			for i := range unsure {
+				if try(f, quirks, unsure[i]) {
+					return c, nil, true
+				}
+				for j := i + 1; j < len(unsure) && len(unsure) > 2; j++ {
+					if try(f, quirks, unsure[i], unsure[j]) {
+						return c, nil, true
+					}
+				}
+			}
+		}
+	}
+	return c, own, false
+}
+
+func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth int) {
+	if depth > maxDepth {
+		w.m.spent = true
+	}
+	if w.m.spent || (n.Namespace == "" && skipTags[n.Data]) {
+		return
+	}
+	_, hidden := attrOf(n, "hidden")
+	_, open := attrOf(n, "open")
+	if n.Namespace != "" || dropTags[n.Data] || hidden || (n.Data == "dialog" && !open) {
+		w.drop(n)
+		return
+	}
+	c, alts, hide := w.style(n, parent, alts)
+	if hide {
+		w.drop(n)
+		return
+	}
+
+	switch n.Data {
+	case "br":
+		w.out.br()
+		return
+	case "img":
+		if w.link != nil && !tinyImage(n) {
+			w.link.image = true
+		}
+		return
+	}
+
+	kind := layoutOf(n.Data, c.own[pDisplay])
+	switch kind {
+	case layoutPara:
+		w.out.brk(2)
+	case layoutBlock:
+		w.out.brk(1)
+	case layoutItem:
+		w.out.brk(1)
+		w.out.prefix = "- "
+	case layoutCell:
+		w.out.gap = '\t'
+	case layoutBox:
+		w.out.space()
+	}
+	var lk *link
+	outer := w.link
+	if n.Data == "a" {
+		if url, ok := w.target(n); ok {
+			lk = &link{url: url}
+			w.link = lk
+		}
+	}
+
+	// A details element that is not open shows its first summary and nothing else.
+	closed, summary := n.Data == "details" && !open, false
+	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
+		if closed {
+			if summary || ch.Type != html.ElementNode || ch.Data != "summary" {
+				w.drop(ch)
+				continue
+			}
+			summary = true
+		}
+		switch ch.Type {
+		case html.TextNode:
+			w.text(ch, &c, alts)
+		case html.ElementNode:
+			w.element(ch, &c, alts, depth+1)
+		}
+	}
+
+	if lk != nil {
+		w.link = outer
+		w.closeLink(lk)
+	}
+	switch kind {
+	case layoutPara:
+		w.out.brk(2)
+	case layoutBlock:
+		w.out.brk(1)
+	case layoutItem:
+		w.out.prefix = ""
+		w.out.brk(1)
+	case layoutBox:
+		w.out.space()
+	}
+}
+
+func (w *walker) text(n *html.Node, c *computed, alts []computed) {
+	hidden := textHidden(c)
+	for i := range alts {
+		hidden = hidden || textHidden(&alts[i])
+	}
+	if hidden {
+		w.removed = w.removed || visibleText(n.Data)
+		// Text that is not shown still takes up room, unless its font has no size.
+		if c.font >= tinyFont && !c.fontUnknown {
+			w.out.space()
+		}
+		return
+	}
+	w.out.text(n.Data, c.space)
+	if w.link != nil {
+		w.link.label.WriteString(n.Data)
+	}
+}
+
+// tinyImage is true for an image of one pixel or none, which a person does not see.
+func tinyImage(n *html.Node) bool {
+	for _, name := range []string{"width", "height"} {
+		if v, ok := attrOf(n, name); ok {
+			if d, ok := dimension(v); ok && (d == "0px" || d == "1px" || d == "0%") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// target returns the address of a link when it is one a mail app opens: http, https or
+// mailto. No other kind of address is ever written.
+func (w *walker) target(n *html.Node) (string, bool) {
+	href, _ := attrOf(n, "href")
+	// A browser drops tabs and line breaks anywhere in an address.
+	href = strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return -1
+		}
+		return r
+	}, href)
+	href = strings.Trim(href, " \f")
+	rest := ""
+	for _, scheme := range []string{"http:", "https:", "mailto:"} {
+		if len(href) > len(scheme) && strings.EqualFold(href[:len(scheme)], scheme) {
+			rest = href[len(scheme):]
+		}
+	}
+	if strings.Trim(rest, "/") == "" {
+		return "", false
+	}
+	href, cleaned := Clean(href)
+	w.removed = w.removed || cleaned
+	var b strings.Builder
+	for _, r := range href {
+		if !unicode.IsSpace(r) {
+			b.WriteRune(r)
+			continue
+		}
+		var buf [utf8.UTFMax]byte
+		for _, c := range buf[:utf8.EncodeRune(buf[:], r)] {
+			const digits = "0123456789ABCDEF"
+			b.WriteString("%" + digits[c>>4:c>>4+1] + digits[c&15:c&15+1])
+		}
+	}
+	return b.String(), true
+}
+
+// closeLink writes the address of a link after its text, unless the text already says it.
+func (w *walker) closeLink(l *link) {
+	label, _ := Clean(l.label.String())
+	label = strings.Join(strings.Fields(label), " ")
+	if label == "" && !l.image {
+		return // nothing of the link is seen, so its address is not written either
+	}
+	if label != "" && sameTarget(label, l.url) {
+		return
+	}
+	w.out.space()
+	w.out.word("(" + l.url + ")")
+}
+
+func sameTarget(label, url string) bool {
+	if strings.EqualFold(label, url) || strings.EqualFold(label+"/", url) {
+		return true
+	}
+	if len(url) > 7 && strings.EqualFold(url[:7], "mailto:") {
+		address, _, _ := strings.Cut(url[7:], "?")
+		return strings.EqualFold(label, address)
+	}
+	return false
+}
+
+type layout uint8
+
+const (
+	layoutInline layout = iota
+	layoutBox           // inline, with a space around it
+	layoutBlock
+	layoutPara
+	layoutItem
+	layoutCell
+)
+
+// layoutOf says how an element is laid out, from its tag and its display value.
+func layoutOf(tag, display string) layout {
+	byTag := layoutInline
+	switch {
+	case paraTags[tag]:
+		byTag = layoutPara
+	case blockTags[tag]:
+		byTag = layoutBlock
+	case tag == "li":
+		byTag = layoutItem
+	case tag == "td" || tag == "th":
+		byTag = layoutCell
+	}
+	first, _, _ := strings.Cut(display, " ")
+	switch first {
+	case "":
+		return byTag
+	case "inline", "contents", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container":
+		return layoutInline
+	case "inline-block", "inline-flex", "inline-grid", "inline-table":
+		return layoutBox
+	case "table-cell":
+		return layoutCell
+	case "list-item":
+		return layoutItem
+	}
+	if byTag == layoutPara {
+		return layoutPara
+	}
+	return layoutBlock
+}
+
+// writer builds the text. It owes line breaks and spaces until the next visible character,
+// so that none are written at the start or the end of a line.
+type writer struct {
+	b       strings.Builder
+	breaks  int    // line breaks owed
+	gap     byte   // a space or a tab owed, or 0
+	prefix  string // a list marker owed
+	started bool
+}
+
+func (w *writer) brk(n int) {
+	w.breaks = max(w.breaks, n)
+	w.gap = 0
+}
+
+func (w *writer) br() {
+	w.breaks = min(w.breaks+1, 2)
+	w.gap = 0
+}
+
+func (w *writer) space() {
+	if w.gap == 0 {
+		w.gap = ' '
+	}
+}
+
+// flush writes what is owed before a visible character.
+func (w *writer) flush() {
+	lineStart := !w.started || w.breaks > 0
+	if w.started {
+		w.b.WriteString("\n\n"[:w.breaks])
+	}
+	w.breaks, w.started = 0, true
+	switch {
+	case w.prefix != "":
+		w.b.WriteString(w.prefix)
+	case w.gap != 0 && !lineStart:
+		w.b.WriteByte(w.gap)
+	}
+	w.prefix, w.gap = "", 0
+}
+
+func (w *writer) word(s string) {
+	w.flush()
+	w.b.WriteString(s)
+}
+
+func (w *writer) text(s string, space uint8) {
+	for _, r := range s {
+		switch {
+		case r == '\n' && space != spaceNormal:
+			w.br()
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' || r == 0xA0:
+			if space != spacePre {
+				w.space()
+			} else if r != '\r' {
+				w.flush()
+				if r == '\t' {
+					w.b.WriteByte('\t')
+				} else {
+					w.b.WriteByte(' ')
+				}
+			}
+		case r == zwnj || r == zwj || r == textStyle || r == emojiStyle || dropQuietly(r) || dropAndTell(r):
+			// Clean decides about this one later. It must not start a line or use up a space.
+			w.b.WriteRune(r)
+		default:
+			w.flush()
+			w.b.WriteRune(r)
+		}
+	}
+}
+
+// tidy trims each line and the whole text, and leaves at most one blank line in a row.
+func tidy(s string) string {
+	var b strings.Builder
+	blank := 0
+	for line := range strings.SplitSeq(s, "\n") {
+		line = strings.TrimRightFunc(line, unicode.IsSpace)
+		if line == "" {
+			blank++
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n"[:min(blank+1, 2)])
+		} else {
+			line = strings.TrimLeftFunc(line, unicode.IsSpace)
+		}
+		blank = 0
+		b.WriteString(line)
+	}
+	return b.String()
+}

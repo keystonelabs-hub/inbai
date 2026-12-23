@@ -83,7 +83,9 @@ func TestCreateInboxAndReadADeliveredMessage(t *testing.T) {
 			writeMethods(w, []any{[]any{"Email/query", map[string]any{"ids": []string{"msg"}}, "q"}})
 		case "Email/get":
 			writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": []any{map[string]any{
-				"id": "msg", "subject": "hello", "preview": "body",
+				"id": "msg", "subject": "hello", "preview": "from Stalwart",
+				"htmlBody":   []any{map[string]any{"partId": "1", "type": "text/plain"}},
+				"bodyValues": map[string]any{"1": map[string]any{"value": "body"}},
 			}}}, "g"}})
 		default:
 			t.Errorf("methods %v", names)
@@ -112,7 +114,7 @@ func TestCreateInboxAndReadADeliveredMessage(t *testing.T) {
 	if len(messages) != 1 || messages[0].Subject != "hello" || messages[0].Preview != "body" {
 		t.Fatalf("messages %+v", messages)
 	}
-	want := "x:Account/set,Identity/get,Mailbox/get,Email/set,EmailSubmission/set,Mailbox/query,Email/query,Email/get"
+	want := "x:Account/set,Identity/get,Mailbox/get,Email/set,EmailSubmission/set,Mailbox/query,Email/query,Email/get,Email/get"
 	if strings.Join(methods, ",") != want {
 		t.Fatalf("methods %v", methods)
 	}

@@ -1,0 +1,777 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"golang.org/x/net/html"
+)
+
+// The limits below decide what counts as hidden. They are a judgement, not a standard.
+const (
+	tinyPx      = 4.0   // a clipped box this small shows no text
+	tinyFont    = 5.0   // text smaller than this is not read
+	tinyLine    = 0.2   // a line this many times the font size or less has no height
+	minAlpha    = 0.1   // an opacity below this is not seen
+	minContrast = 1.2   // text with less contrast to its background is not seen
+	minScale    = 0.05  // a scale below this is not seen
+	farBefore   = -100  // an offset or indent this far left or up is off the screen
+	farMargin   = -500  // so is a margin or a translation this far
+	farAfter    = 3000  // and anything this far right or down
+	squashed    = -0.4  // letters this many times the font size closer lie on each other
+	mailWidth   = 600.0 // the width a percentage of a box is taken from
+)
+
+const (
+	prioImportant = 1 << 62
+	prioInline    = 1 << 60
+)
+
+// pval is the value that has won the cascade for one property so far.
+type pval struct {
+	v    string
+	prio uint64
+	set  bool
+}
+
+type props [nProps]pval
+
+// rulePrio orders rules by specificity and then by place in the message.
+func rulePrio(rs ruleSel) uint64 { return uint64(rs.s.spec)<<32 | uint64(rs.r.order) }
+
+// apply lets decls win over what p has when they come later or weigh more. The
+// declarations that are valid only as a quirk are used when quirks is true.
+func (p *props) apply(decls []decl, prio uint64, quirks bool) {
+	for _, d := range decls {
+		if d.quirk && !quirks {
+			continue
+		}
+		pr := prio
+		if d.important {
+			pr |= prioImportant
+		}
+		if cur := &p[d.p]; !cur.set || pr >= cur.prio {
+			*cur = pval{d.v, pr, true}
+		}
+	}
+}
+
+const (
+	spaceNormal  uint8 = iota
+	spacePre           // spaces and line breaks are kept
+	spacePreLine       // line breaks are kept
+)
+
+// computed is the style of one element as far as this package reads it.
+type computed struct {
+	own [firstInherited]string // the properties that are not inherited; "" is the initial value
+
+	font         float64 // font size in px
+	fontUnknown  bool    // the font size comes from a value that is not known here
+	lineTiny     bool    // lines have next to no height
+	invisible    bool    // visibility is hidden
+	colour       rgba
+	colourHidden bool // the colour comes from a value that is not known here
+	fill         rgba // -webkit-text-fill-color, which wins over colour
+	fillSet      bool
+	fillHidden   bool
+	link         rgba // the colour of a link without its own colour
+	bg           rgba // the nearest background colour under the text
+	bgKnown      bool
+	inClip       bool // this element or one around it clips what overflows
+	space        uint8
+	rem          float64 // the font size of the html element in px
+	remUnknown   bool
+	alpha        float64 // the opacity of this element times that of all around it
+	spacing      float64 // letter spacing in px
+	masked       bool    // the letters are drawn as dots
+	quirk        bool    // this is the style in a mail app that reads the message as an old page
+}
+
+var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1}
+
+// sameText is true when two styles hide and show the same text below them.
+func (c *computed) sameText(o *computed) bool {
+	a, b := *c, *o
+	a.own, b.own = [firstInherited]string{}, [firstInherited]string{}
+	a.quirk, b.quirk = false, false
+	return a == b
+}
+
+// textHidden says whether a person cannot see text with this style.
+func textHidden(c *computed) bool {
+	if c.invisible || c.masked || c.fontUnknown || c.font < tinyFont || c.spacing <= squashed*c.font {
+		return true
+	}
+	colour, hidden := c.colour, c.colourHidden
+	if c.fillSet {
+		colour, hidden = c.fill, c.fillHidden
+	}
+	colour.a *= c.alpha
+	if hidden || colour.a < minAlpha {
+		return true
+	}
+	if !c.bgKnown {
+		return false
+	}
+	return contrast(over(colour, c.bg), c.bg) < minContrast
+}
+
+var uaFontSize = map[string]string{
+	"h1": "2em", "h2": "1.5em", "h3": "1.17em", "h5": "0.83em", "h6": "0.67em",
+	"small": "smaller", "sub": "smaller", "sup": "smaller", "big": "larger",
+}
+
+var preTags = words("pre textarea listing xmp plaintext")
+
+func hexString(c rgba) string {
+	const digits = "0123456789abcdef"
+	out := []byte{'#'}
+	for _, v := range []float64{c.r, c.g, c.b} {
+		out = append(out, digits[int(v)>>4&15], digits[int(v)&15])
+	}
+	return string(out)
+}
+
+// dimension reads an HTML width or height attribute as a CSS length.
+func dimension(s string) (string, bool) {
+	s = strings.TrimLeft(s, " \t\n\f\r")
+	end := 0
+	for end < len(s) && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.') {
+		end++
+	}
+	if _, err := strconv.ParseFloat(s[:end], 64); err != nil {
+		return "", false
+	}
+	if end < len(s) && s[end] == '%' {
+		return s[:end] + "%", true
+	}
+	return s[:end] + "px", true
+}
+
+var fontSizes = [...]string{"10px", "13px", "16px", "18px", "24px", "32px", "48px"}
+
+// hints sets the style that HTML attributes and the element itself ask for. Any CSS rule
+// wins over it.
+func hints(n *html.Node, p *props) {
+	set := func(pr prop, v string) { p[pr] = pval{v: v, set: true} }
+	colour := func(pr prop, attr string) {
+		if v, ok := attrOf(n, attr); ok {
+			if c, ok := legacyColour(v); ok {
+				set(pr, hexString(c))
+			}
+		}
+	}
+	switch n.Data {
+	case "font":
+		colour(pColour, "color")
+		if v, ok := attrOf(n, "size"); ok {
+			v = strings.Trim(v, " \t\n\f\r")
+			relative := v != "" && (v[0] == '+' || v[0] == '-')
+			end := 0
+			if relative {
+				end = 1
+			}
+			for end < len(v) && end < 6 && v[end] >= '0' && v[end] <= '9' {
+				end++
+			}
+			if size, err := strconv.Atoi(v[:end]); err == nil {
+				if relative {
+					size += 3
+				}
+				set(pFontSize, fontSizes[max(1, min(7, size))-1])
+			}
+		}
+	case "body":
+		colour(pColour, "text")
+		colour(pBgColour, "bgcolor")
+		if v, ok := attrOf(n, "background"); ok && v != "" {
+			set(pBgImage, bgPicture)
+		}
+	case "table", "thead", "tbody", "tfoot", "tr", "td", "th":
+		colour(pBgColour, "bgcolor")
+		if v, ok := attrOf(n, "background"); ok && v != "" {
+			set(pBgImage, bgPicture)
+		}
+		if v, ok := attrOf(n, "height"); ok {
+			if d, ok := dimension(v); ok {
+				set(pHeight, d)
+			}
+		}
+		if v, ok := attrOf(n, "width"); ok && n.Data != "tr" {
+			if d, ok := dimension(v); ok {
+				set(pWidth, d)
+			}
+		}
+	case "mark":
+		set(pColour, "#000000")
+		set(pBgColour, "#ffff00")
+	case "button":
+		set(pColour, "#000000")
+		set(pBgColour, "#f0f0f0")
+	case "input", "select", "textarea":
+		set(pColour, "#000000")
+		set(pBgColour, "#ffffff")
+	}
+}
+
+// resolve works out the style of n from the values that won the cascade and the style of
+// its parent. hide is true when n and everything in it is not shown.
+func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
+	c = *parent
+	for pr := range firstInherited {
+		v := p[pr].v
+		switch {
+		case !p[pr].set:
+			v = ""
+		case v == "inherit":
+			v = parent.own[pr]
+		case globalWords[v]:
+			v = ""
+		}
+		c.own[pr] = v
+	}
+
+	c.font, c.fontUnknown = fontSize(n.Data, p[pFontSize], parent)
+	if n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode {
+		c.rem, c.remUnknown = c.font, c.fontUnknown
+	}
+
+	switch v := p[pLetterSpacing]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case v.v == opaqueValue:
+		c.spacing = math.Inf(-1)
+	default:
+		c.spacing = 0
+		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem}); ok {
+			c.spacing = l.v
+		}
+	}
+
+	switch v := p[pSecurity]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	default:
+		c.masked = v.v != "none" && v.v != "initial"
+	}
+
+	c.alpha = parent.alpha * math.Max(0, math.Min(1, ratio(c.own[pOpacity], 1)))
+
+	switch v := p[pLineHeight]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case v.v == opaqueValue:
+		c.lineTiny = true
+	default:
+		c.lineTiny = false
+		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem}); ok {
+			c.lineTiny = (l.unitless && l.v <= tinyLine) || (!l.unitless && l.v <= tinyPx)
+		}
+	}
+
+	switch v := p[pVisibility]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	default:
+		c.invisible = v.v == "hidden" || v.v == "collapse" || v.v == opaqueValue
+	}
+
+	if n.Data == "body" {
+		if v, ok := attrOf(n, "link"); ok {
+			if col, ok := legacyColour(v); ok {
+				c.link = col
+			}
+		}
+	}
+	switch v := p[pColour]; {
+	case !v.set, v.v == "revert", v.v == "revert-layer":
+		if _, href := attrOf(n, "href"); href && n.Data == "a" {
+			c.colour, c.colourHidden = parent.link, false
+		}
+	case v.v == "inherit", v.v == "unset", v.v == "currentcolor":
+	case v.v == "initial":
+		c.colour, c.colourHidden = black, false
+	case v.v == opaqueValue:
+		c.colourHidden = true
+	default:
+		if col, kind := parseColour(v.v); kind == colourValue {
+			c.colour, c.colourHidden = col, false
+		}
+	}
+
+	switch v := p[pFill]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case v.v == "initial", v.v == "currentcolor":
+		c.fillSet, c.fillHidden = false, false
+	case v.v == opaqueValue:
+		c.fillSet, c.fillHidden = true, true
+	default:
+		if col, kind := parseColour(v.v); kind == colourValue {
+			c.fill, c.fillSet, c.fillHidden = col, true, false
+		}
+	}
+
+	switch v := p[pWhiteSpace]; {
+	case v.set && (v.v == "pre" || v.v == "pre-wrap" || v.v == "break-spaces"):
+		c.space = spacePre
+	case v.set && v.v == "pre-line":
+		c.space = spacePreLine
+	case v.set && (v.v == "normal" || v.v == "nowrap" || v.v == "initial"):
+		c.space = spaceNormal
+	case !v.set && preTags[n.Data]:
+		c.space = spacePre
+	}
+
+	paint := func(col rgba) {
+		switch {
+		case col.a >= 1:
+			c.bg, c.bgKnown = col, true
+		case col.a > 0 && c.bgKnown:
+			c.bg = over(col, c.bg)
+		}
+	}
+	switch v := c.own[pBgColour]; v {
+	case "", "transparent":
+	case opaqueValue:
+		c.bgKnown = false
+	case "currentcolor":
+		if c.colourHidden {
+			c.bgKnown = false
+		} else {
+			paint(c.colour)
+		}
+	default:
+		if col, kind := parseColour(v); kind == colourValue {
+			paint(col)
+		}
+	}
+	switch v := c.own[pBgImage]; {
+	case v == bgGradient || v == opaqueValue:
+		c.bgKnown = false
+	case strings.HasPrefix(v, bgFlat):
+		if col, kind := parseColour(v[len(bgFlat):]); kind == colourValue {
+			paint(col)
+		} else {
+			c.bgKnown = false
+		}
+	}
+
+	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY])
+	hide = c.hides(clips, parent.inClip)
+	c.inClip = parent.inClip || clips
+	return c, hide
+}
+
+func clipping(v string) bool { return v != "" && v != "visible" }
+
+// fontSize works out the font size of an element in px.
+func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool) {
+	s := v.v
+	if !v.set || s == "revert" || s == "revert-layer" {
+		s = uaFontSize[tag]
+	}
+	switch s {
+	case "", "inherit", "unset", "math":
+		return parent.font, parent.fontUnknown
+	case "initial":
+		return 16, false
+	case opaqueValue:
+		return parent.font, true
+	case "smaller":
+		return parent.font / 1.2, parent.fontUnknown
+	case "larger":
+		return parent.font * 1.2, parent.fontUnknown
+	}
+	if px, ok := fontSizeWords[s]; ok {
+		return px, false
+	}
+	size, ok := evalLength(s, lenCtx{parent.font, parent.font, parent.rem})
+	if !ok {
+		return parent.font, parent.fontUnknown
+	}
+	// A size in em or percent depends on the parent's size, and is as unknown as that is.
+	// A size in rem is as unknown as the size of the html element.
+	other, _ := evalLength(s, lenCtx{parent.font + 1, parent.font + 1, parent.rem})
+	root, _ := evalLength(s, lenCtx{parent.font, parent.font, parent.rem + 1})
+	unknown = (other.v != size.v && parent.fontUnknown) || (root.v != size.v && parent.remUnknown)
+	return math.Max(0, size.v), unknown
+}
+
+type lenState uint8
+
+const (
+	lenNone   lenState = iota // not set, or a word such as auto
+	lenKnown                  // a length
+	lenOpaque                 // a value that is not known here
+)
+
+func (c *computed) px(p prop, pct float64) (float64, lenState) {
+	v := c.own[p]
+	switch v {
+	case "":
+		return 0, lenNone
+	case opaqueValue:
+		return 0, lenOpaque
+	}
+	l, ok := evalLength(v, lenCtx{c.font, pct, c.rem})
+	if !ok {
+		return 0, lenNone
+	}
+	if c.remUnknown {
+		if other, _ := evalLength(v, lenCtx{c.font, pct, c.rem + 1}); other.v != l.v {
+			return 0, lenOpaque
+		}
+	}
+	return l.v, lenKnown
+}
+
+// ratio reads an opacity or a zoom: a number, or a percentage of 1.
+func ratio(v string, unset float64) float64 {
+	switch v {
+	case "", "normal", "reset":
+		return unset
+	}
+	l, ok := evalLength(v, lenCtx{16, 1, 16})
+	if !ok {
+		return 0
+	}
+	return l.v
+}
+
+// hides says whether the properties that are not inherited hide the element and all in it.
+// clips is true when the element clips what overflows it, and inClip when one around it does.
+func (c *computed) hides(clips, inClip bool) bool {
+	own := &c.own
+	if v := own[pDisplay]; v == "none" || v == opaqueValue {
+		return true
+	}
+	if v := own[pContentVisibility]; v == "hidden" || v == opaqueValue {
+		return true
+	}
+	if v := own[pBlend]; v != "" && v != "normal" {
+		return true
+	}
+	if v := own[pMask]; v != "" && v != "none" {
+		return true
+	}
+	if c.alpha < minAlpha || ratio(own[pZoom], 1) < minAlpha || filterHides(own[pFilter]) {
+		return true
+	}
+
+	tiny := func(p prop) bool {
+		v, state := c.px(p, mailWidth)
+		return state == lenOpaque || (state == lenKnown && v <= tinyPx)
+	}
+	flat := tiny(pHeight) || tiny(pMaxHeight)
+	if clips && (flat || tiny(pWidth) || tiny(pMaxWidth) || c.lineTiny) {
+		return true
+	}
+	// A box with no height shows its text only where nothing around it clips.
+	if flat && inClip {
+		return true
+	}
+
+	pos := own[pPosition]
+	out := pos == "absolute" || pos == "fixed" || pos == opaqueValue
+	if out || pos == "relative" {
+		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
+			v, state := c.px(p, 100)
+			if state == lenOpaque || (state == lenKnown && (v <= farBefore || v >= farAfter)) {
+				return true
+			}
+			// An offset of 100% or more puts the box past the far edge of the box it is
+			// placed in.
+			if fixed, _ := c.px(p, 0); out && state == lenKnown && fixed >= 0 && v-fixed >= 100 {
+				return true
+			}
+		}
+	}
+	if out && clipRectHides(own[pClip]) {
+		return true
+	}
+
+	// An indent of -100% is as far off as one of -100px. One of 100% is off only when the
+	// box clips it.
+	if v, state := c.px(pTextIndent, 100); state == lenOpaque || (state == lenKnown && v <= farBefore) {
+		return true
+	}
+	if v, state := c.px(pTextIndent, 0); state == lenKnown && v >= farAfter {
+		return true
+	}
+	if v, state := c.px(pTextIndent, farAfter); state == lenKnown && v >= farAfter && (clips || inClip) {
+		return true
+	}
+	for _, p := range []prop{pMarginLeft, pMarginTop} {
+		v, state := c.px(p, mailWidth)
+		if state == lenOpaque || (state == lenKnown && (v <= farMargin || v >= farAfter)) {
+			return true
+		}
+	}
+	return c.transformHides() || clipPathHides(own[pClipPath])
+}
+
+// filterHides reads a filter. A filter that can blank text counts as hiding it.
+func filterHides(v string) bool {
+	switch v {
+	case "", "none":
+		return false
+	case opaqueValue:
+		return true
+	}
+	if at := strings.Index(v, "opacity="); at >= 0 { // the old alpha(opacity=0)
+		end := at + len("opacity=")
+		for end < len(v) && ((v[end] >= '0' && v[end] <= '9') || v[end] == '.') {
+			end++
+		}
+		n, err := strconv.ParseFloat(v[at+len("opacity="):end], 64)
+		return err != nil || n < minAlpha*100
+	}
+	if strings.HasPrefix(v, "progid:") {
+		return false
+	}
+	list, ok := funcList(v)
+	if !ok {
+		return true
+	}
+	for _, f := range list {
+		amount := ratio(cssTrim(f.args), 1)
+		switch f.name {
+		case "opacity":
+			if amount < minAlpha {
+				return true
+			}
+		case "brightness", "contrast":
+			if amount < 0.5 || amount > 1.5 {
+				return true
+			}
+		case "invert":
+			if amount > 0.2 {
+				return true
+			}
+		case "blur":
+			if l, ok := evalLength(cssTrim(f.args), lenCtx{16, 16, 16}); cssTrim(f.args) != "" && (!ok || l.v > 1) {
+				return true
+			}
+		case "url", "alpha":
+			return true
+		}
+	}
+	return false
+}
+
+// clipRectHides reads the old clip: rect(top right bottom left).
+func clipRectHides(v string) bool {
+	if v == opaqueValue {
+		return true
+	}
+	list, ok := funcList(v)
+	if !ok || len(list) != 1 || list[0].name != "rect" {
+		return false
+	}
+	side := list[0].list()
+	if len(side) != 4 {
+		return false
+	}
+	var px [4]float64
+	var known [4]bool
+	for i, s := range side {
+		l, ok := evalLength(s, lenCtx{16, 100, 16})
+		px[i], known[i] = l.v, ok
+	}
+	return (known[0] && known[2] && px[2]-px[0] <= 1) || (known[1] && known[3] && px[1]-px[3] <= 1)
+}
+
+// clipPathHides reads a clip-path. A shape this package cannot work out counts as hiding.
+func clipPathHides(v string) bool {
+	switch v {
+	case "", "none":
+		return false
+	case opaqueValue:
+		return true
+	}
+	for _, w := range splitTop(v, cssSpace) {
+		if boxWords[w] {
+			continue
+		}
+		list, ok := funcList(w)
+		if !ok || len(list) != 1 {
+			return true
+		}
+		if shapeHides(list[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func shapeHides(f cssFunc) bool {
+	var nums []float64
+	for _, a := range f.list() {
+		if a == "round" || a == "at" {
+			break
+		}
+		if l, ok := evalLength(a, lenCtx{16, 100, 16}); ok {
+			nums = append(nums, l.v)
+		} else if f.name != "polygon" || (a != "nonzero" && a != "evenodd") {
+			nums = append(nums, math.NaN())
+		}
+	}
+	known := func(v ...float64) bool {
+		for _, x := range v {
+			if math.IsNaN(x) {
+				return false
+			}
+		}
+		return true
+	}
+	switch f.name {
+	case "inset":
+		if len(nums) < 1 || len(nums) > 4 || !known(nums...) {
+			return len(nums) > 0
+		}
+		// The sides are top, right, bottom and left. A missing side copies its opposite.
+		side := [4]float64{nums[0], nums[0], nums[0], nums[0]}
+		if len(nums) > 1 {
+			side[1], side[3] = nums[1], nums[1]
+		}
+		if len(nums) > 2 {
+			side[2] = nums[2]
+		}
+		if len(nums) > 3 {
+			side[3] = nums[3]
+		}
+		return side[0]+side[2] >= 100 || side[1]+side[3] >= 100
+	case "circle":
+		return len(nums) > 0 && nums[0] <= 1
+	case "ellipse":
+		return len(nums) > 1 && (nums[0] <= 1 || nums[1] <= 1)
+	case "rect":
+		return len(nums) == 4 && ((known(nums[0], nums[2]) && nums[2]-nums[0] <= 1) || (known(nums[1], nums[3]) && nums[1]-nums[3] <= 1))
+	case "xywh":
+		return len(nums) == 4 && (nums[2] <= 1 || nums[3] <= 1)
+	case "polygon":
+		if len(nums) < 6 || len(nums)%2 != 0 || !known(nums...) {
+			return true
+		}
+		area := 0.0
+		for i := 0; i < len(nums); i += 2 {
+			j := (i + 2) % len(nums)
+			area += nums[i]*nums[j+1] - nums[j]*nums[i+1]
+		}
+		return math.Abs(area)/2 < 1
+	}
+	return true // path() and url() are not worked out
+}
+
+// transformHides reads transform, scale and translate.
+func (c *computed) transformHides() bool {
+	far := func(args []string) bool {
+		for i, a := range args {
+			if i > 1 {
+				break // a move towards or away from the viewer
+			}
+			l, ok := evalLength(a, lenCtx{c.font, mailWidth, c.rem})
+			if ok && (l.v <= farMargin || l.v >= farAfter) {
+				return true
+			}
+		}
+		return false
+	}
+	small := func(args []string) bool {
+		for i, a := range args {
+			if i > 1 {
+				break
+			}
+			if l, ok := evalLength(a, lenCtx{16, 1, 16}); ok && math.Abs(l.v) < minScale {
+				return true
+			}
+		}
+		return false
+	}
+	switch v := c.own[pScale]; {
+	case v == opaqueValue:
+		return true
+	case v != "" && v != "none" && small(splitTop(v, cssSpace)):
+		return true
+	}
+	switch v := c.own[pTranslate]; {
+	case v == opaqueValue:
+		return true
+	case v != "" && v != "none" && far(splitTop(v, cssSpace)):
+		return true
+	}
+	v := c.own[pTransform]
+	switch v {
+	case "", "none":
+		return false
+	case opaqueValue:
+		return true
+	}
+	list, ok := funcList(v)
+	if !ok {
+		return true
+	}
+	edgeOn := func(a string) bool {
+		deg, ok := angle(cssTrim(a))
+		return ok && math.Abs(math.Cos(deg*math.Pi/180)) < minScale
+	}
+	for _, f := range list {
+		args := f.list()
+		switch f.name {
+		case "scale", "scale3d":
+			if small(args) {
+				return true
+			}
+		case "scalex", "scaley":
+			if small(args[:min(1, len(args))]) {
+				return true
+			}
+		case "translate", "translate3d":
+			if far(args) {
+				return true
+			}
+		case "translatex", "translatey":
+			if far(args[:min(1, len(args))]) {
+				return true
+			}
+		case "rotatex", "rotatey", "skew", "skewx", "skewy":
+			for _, a := range args {
+				if edgeOn(a) {
+					return true
+				}
+			}
+		case "rotate3d":
+			if len(args) == 4 && cssTrim(args[2]) == "0" && edgeOn(args[3]) {
+				return true
+			}
+		case "matrix", "matrix3d":
+			var m []float64
+			for _, a := range args {
+				n, err := strconv.ParseFloat(cssTrim(a), 64)
+				if err != nil {
+					return true
+				}
+				m = append(m, n)
+			}
+			// a, b, c and d scale and turn the box. x and y move it.
+			at := [6]int{0, 1, 2, 3, 4, 5}
+			if f.name == "matrix3d" {
+				at = [6]int{0, 1, 4, 5, 12, 13}
+			}
+			if (f.name == "matrix" && len(m) != 6) || (f.name == "matrix3d" && len(m) != 16) {
+				return true
+			}
+			det := m[at[0]]*m[at[3]] - m[at[1]]*m[at[2]]
+			if math.Abs(det) < minScale*minScale {
+				return true
+			}
+			for _, move := range []float64{m[at[4]], m[at[5]]} {
+				if move <= farMargin || move >= farAfter {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}

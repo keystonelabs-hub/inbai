@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
 
 func TestGetMessageReadsResponseOverOneMiB(t *testing.T) {
@@ -18,15 +20,15 @@ func TestGetMessageReadsResponseOverOneMiB(t *testing.T) {
 		if _, ok := args[0]["fetchAllBodyValues"]; ok {
 			t.Error("get fetched every body value")
 		}
-		if args[0]["fetchTextBodyValues"] != true {
-			t.Error("get did not ask for the text body")
+		if args[0]["fetchHTMLBodyValues"] != true {
+			t.Error("get did not ask for the body")
 		}
 		if got, _ := args[0]["maxBodyValueBytes"].(float64); got != maxBodyValueBytes {
 			t.Errorf("maxBodyValueBytes = %v", args[0]["maxBodyValueBytes"])
 		}
 		writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": []any{map[string]any{
 			"id": "msg", "subject": "big",
-			"textBody":   []any{map[string]any{"partId": "p"}},
+			"htmlBody":   []any{map[string]any{"partId": "p", "type": "text/plain"}},
 			"bodyValues": map[string]any{"p": map[string]any{"value": body, "isTruncated": true}},
 		}}}, "g"}})
 	}))
@@ -35,8 +37,9 @@ func TestGetMessageReadsResponseOverOneMiB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Text != body {
-		t.Fatalf("text length %d, want %d", len(got.Text), len(body))
+	// The fake ignores maxBodyValueBytes. The text is cut all the same.
+	if got.Text != body[:mailbackend.MaxTextBytes] || !got.TextTruncated {
+		t.Fatalf("text length %d truncated %v, want %d and true", len(got.Text), got.TextTruncated, mailbackend.MaxTextBytes)
 	}
 }
 
