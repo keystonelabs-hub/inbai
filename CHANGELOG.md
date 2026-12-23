@@ -4,7 +4,9 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
-## Unreleased
+## v0.1.0-beta.5 (2026-12-24)
+
+Beta release. Changes since `v0.1.0-beta.4`. No upgrade steps.
 
 ### Security
 
