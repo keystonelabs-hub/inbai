@@ -20,6 +20,8 @@ const (
 	maxHeaderBytes = 1 << 20
 	// maxBoundary is the longest boundary RFC 2046 section 5.1.1 allows.
 	maxBoundary = 70
+	// maxValues is how many values one field may have in a header.
+	maxValues = 8
 	// unknown stands for a charset or a transfer encoding that cannot be told.
 	unknown = "?"
 )
@@ -31,6 +33,7 @@ const (
 type node struct {
 	media       string // the type in lower case, such as text/html
 	boundary    string
+	cut         string // the boundary up to an equals sign that should be quoted
 	charset     string // as the header names it, or unknown
 	start       string // the start parameter of a multipart/related
 	id          string // the Content-ID
@@ -97,9 +100,12 @@ func parseMessage(raw []byte, cut bool) *node {
 		}
 		if k := s.match(at); k >= 0 {
 			at = s.boundary(at, k)
-		} else {
-			at += 2
+			continue
 		}
+		if k := s.matchCut(at); k >= 0 {
+			s.giveUp(k)
+		}
+		at += 2
 	}
 	if s.leaf != nil {
 		s.leaf.body, s.leaf.partial = s.raw[s.from:], cut
@@ -138,6 +144,40 @@ func (s *splitter) match(at int) int {
 		}
 	}
 	return -1
+}
+
+// matchCut returns the innermost open multipart that the line at at would be a
+// boundary line of if its boundary ended at the equals sign, or -1. Some mail
+// apps read it so. A longer line is one too, as in match, but not when that
+// boundary is only hyphens: many people write such lines.
+func (s *splitter) matchCut(at int) int {
+	for k := len(s.open) - 1; k >= 0; k-- {
+		if s.open[k].cut == "" {
+			continue
+		}
+		rest, ok := bytes.CutPrefix(s.raw[at:], []byte("--"+s.open[k].cut))
+		if !ok {
+			continue
+		}
+		if strings.Trim(s.open[k].cut, "-") != "" {
+			return k
+		}
+		rest = bytes.TrimPrefix(rest, []byte("--"))
+		for len(rest) > 0 && (rest[0] == ' ' || rest[0] == '\t') {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 || rest[0] == '\r' || rest[0] == '\n' {
+			return k
+		}
+	}
+	return -1
+}
+
+// cutMatches is matchCut for the boundary of another multipart. One that has the
+// same start and the equals sign too is fine: mail apps make them so.
+func cutMatches(cut, boundary string) bool {
+	rest, ok := strings.CutPrefix(boundary, cut)
+	return ok && cut != "" && (rest == "" || (rest[0] != '=' && strings.Trim(cut, "-") != ""))
 }
 
 // line returns the line at at without its line break, and where the next starts.
@@ -235,7 +275,8 @@ func (s *splitter) part(at int) int {
 	}
 	for k, outer := range s.open {
 		// The lines of one would be boundary lines of the other too.
-		if bytes.HasPrefix(dash, outer.dash) || bytes.HasPrefix(outer.dash, dash) {
+		if bytes.HasPrefix(dash, outer.dash) || bytes.HasPrefix(outer.dash, dash) ||
+			cutMatches(outer.cut, n.boundary) || cutMatches(n.cut, outer.boundary) {
 			s.giveUp(k)
 			return body
 		}
@@ -247,8 +288,9 @@ func (s *splitter) part(at int) int {
 // header holds the fields of one header that say how to read the part.
 type header struct {
 	types, encodings, dispositions, ids []string
-	// broken is set when the header is too long, has no end, or has a line that
-	// some mail apps read as two.
+	// broken is set when the header is too long, has no end, has one field with
+	// too many values, starts with an indented line, or has a line that some mail
+	// apps read as two.
 	broken bool
 	// stray is set when a line that is not a field comes after a Content-Type.
 	stray bool
@@ -279,8 +321,10 @@ func (s *splitter) header(at int) (h *header, body int) {
 	start, from := at, 0
 	flush := func(end int) {
 		if field != nil {
-			value := strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(string(s.raw[from:end])))
-			if !slices.Contains(*field, value) {
+			value := strings.TrimSpace(unfold.Replace(string(s.raw[from:end])))
+			if len(*field) == maxValues {
+				h.broken = true
+			} else if !slices.Contains(*field, value) {
 				*field = append(*field, value)
 			}
 			field = nil
@@ -299,7 +343,7 @@ func (s *splitter) header(at int) (h *header, body int) {
 			flush(at)
 			return h, next
 		}
-		if s.match(at) >= 0 {
+		if s.match(at) >= 0 || s.matchCut(at) >= 0 {
 			h.broken = true
 			return h, at
 		}
@@ -316,11 +360,17 @@ func (s *splitter) header(at int) (h *header, body int) {
 			// Not every mail app takes white space alone for a folded line.
 			h.stray = h.stray || len(h.types) > 0 || field == &h.types
 		}
+		if at == start && (line[0] == ' ' || line[0] == '\t') {
+			// It continues no field. Some mail apps read it as one.
+			h.broken = true
+		}
 		at = next
 	}
 	flush(at)
 	return h, at
 }
+
+var unfold = strings.NewReplacer("\r", "", "\n", "")
 
 // splitsHeader reports whether a header line holds a CR that would change how
 // the message is read if it were a line break.
@@ -427,7 +477,19 @@ func (n *node) contentType(value string) {
 	if broken {
 		// No parameter is returned when one of them is malformed.
 		n.named = strings.Contains(lower, "name")
-		n.start, n.charset, n.boundary = looseParam(value, "start"), looseParam(value, "charset"), looseParam(value, "boundary")
+		n.start, _ = looseParam(value, "start")
+		n.charset, _ = looseParam(value, "charset")
+		var quoted bool
+		n.boundary, quoted = looseParam(value, "boundary")
+		if cut, _, ok := strings.Cut(n.boundary, "="); ok && !quoted {
+			if n.cut = cut; cut == "" {
+				n.boundary = ""
+			}
+		}
+	}
+	if strings.Contains(value, `\`) || (strings.Contains(value, "=?") && strings.Contains(value, "?=")) {
+		// Not every mail app undoes these in a boundary, or in the same way.
+		n.boundary = ""
 	}
 	n.start = strings.Trim(n.start, "<> ")
 	// Not every mail app knows the parameter forms of RFC 2231.
@@ -442,33 +504,38 @@ func (n *node) contentType(value string) {
 // looseParam returns a parameter of a Content-Type value that has a malformed
 // parameter. It is "" when there is none, and unknown when it is there more
 // than once or cannot be read in only one way.
-func looseParam(value, name string) string {
+func looseParam(value, name string) (param string, quoted bool) {
 	lower := strings.ToLower(value)
-	if !strings.Contains(lower, name) {
-		return ""
+	at := strings.Index(lower, name)
+	if at < 0 {
+		return "", false
 	}
 	if strings.Count(lower, name) > 1 || len(lower) != len(value) {
-		return unknown
+		return unknown, false
 	}
-	rest := strings.TrimSpace(value[strings.Index(lower, name)+len(name):])
+	// The name may be the end of another one, or be in a comment.
+	if before := value[:at]; !strings.HasSuffix(strings.TrimSpace(before), ";") || strings.Contains(before, "(") {
+		return unknown, false
+	}
+	rest := strings.TrimSpace(value[at+len(name):])
 	if !strings.HasPrefix(rest, "=") {
-		return unknown
+		return unknown, false
 	}
 	rest = strings.TrimSpace(rest[1:])
 	if strings.HasPrefix(rest, `"`) {
 		quoted, _, ok := strings.Cut(rest[1:], `"`)
 		if !ok || strings.Contains(quoted, `\`) {
-			return unknown
+			return unknown, false
 		}
-		return quoted
+		return quoted, true
 	}
 	end := strings.IndexAny(rest, "; \t")
 	if end < 0 {
 		end = len(rest)
 	}
-	// An equals sign must be quoted, but many senders do not. Mail apps read on.
+	// An equals sign must be quoted, but many senders do not. See matchCut.
 	if strings.ContainsAny(rest[:end], `()<>@,:\"/[]?`) {
-		return unknown
+		return unknown, false
 	}
-	return rest[:end]
+	return rest[:end], false
 }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"golang.org/x/net/html"
 	"golang.org/x/net/html/charset"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
@@ -67,11 +68,12 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 				continue
 			}
 			value, over, err := n.decode()
-			if err != nil {
+			if err != nil && !errors.Is(err, errCharset) {
 				sure, removed = false, true
 				continue
 			}
 			value, gone := visible.Clean(value)
+			gone = gone || err != nil
 			truncated, removed = truncated || over, removed || gone
 			shown, texts[n] = append(shown, n), value
 			continue
@@ -229,7 +231,7 @@ const maxDecoded = 4 * mailbackend.MaxTextBytes
 var errUnreadable = errors.New("imap: part cannot be read")
 
 // decode returns the text of a text part in UTF-8, with LF line breaks, and
-// whether it was cut to mailbackend.MaxTextBytes.
+// whether it was cut to mailbackend.MaxTextBytes. With errCharset there is text.
 func (n *node) decode() (text string, over bool, err error) {
 	if n.doubt {
 		return "", false, errUnreadable
@@ -251,11 +253,9 @@ func (n *node) decode() (text string, over bool, err error) {
 	if over = len(data) > maxDecoded; over || n.partial {
 		data = wholeRunes(data[:min(len(data), maxDecoded)])
 	}
-	if text, err = decodeCharset(data, n.charset, n.media == "text/html"); err != nil {
-		return "", over, err
-	}
+	text, err = decodeCharset(data, n.charset, n.media == "text/html")
 	text, long := capText([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
-	return text, over || long, nil
+	return text, over || long, err
 }
 
 // wholeRunes returns data without a UTF-8 sequence that its end cuts in two.
@@ -320,6 +320,10 @@ func lookup(label string) (func(io.Reader) io.Reader, string, error) {
 	if enc == nil || name == "replacement" || name == "x-user-defined" {
 		return nil, "", fmt.Errorf("imap: unknown charset %q", label)
 	}
+	if name == "gbk" {
+		// Browsers read both in the same way.
+		enc, name = charset.Lookup("gb18030")
+	}
 	return func(r io.Reader) io.Reader { return enc.NewDecoder().Reader(r) }, name, nil
 }
 
@@ -341,36 +345,91 @@ const (
 	bomUTF16BE = "\xfe\xff"
 )
 
+// errCharset is returned with the text of a plain part whose charset cannot be
+// used. A mail app may show other characters.
+var errCharset = errors.New("imap: charset cannot be used")
+
 // decodeCharset returns data in UTF-8. label is the charset in the header of the
 // part, which goes before the one an HTML part names itself.
 //
-// An error means that a mail app could read other tags in an HTML part than we
-// do. A plain part has no tags, so it is read as UTF-8 then.
-func decodeCharset(data []byte, label string, html bool) (string, error) {
-	text, err := decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), html)
-	if html {
-		// Both draw nothing. They are what is left of a charset that has other
-		// characters in place of the ASCII ones, when nothing names it.
-		if err == nil && strings.ContainsAny(text, "\x00\x1b") {
-			err = errUnreadable
+// For an HTML part, an error means that a mail app could read other tags or
+// other names in it than we do. A plain part has none, so it is read as UTF-8
+// then, and the error is errCharset.
+func decodeCharset(data []byte, label string, page bool) (string, error) {
+	text, sure, err := decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), page)
+	if !page {
+		if err != nil {
+			return strings.ToValidUTF8(string(data), "\uFFFD"), errCharset
 		}
-		return text, err
+		return text, nil
 	}
 	if err != nil {
-		text = string(data)
+		return "", err
 	}
-	return strings.ToValidUTF8(text, "\uFFFD"), nil
+	// Both draw nothing. They are what is left of a charset that has other
+	// characters in place of the ASCII ones, when nothing names it.
+	if strings.ContainsAny(text, "\x00\x1b") {
+		return "", errUnreadable
+	}
+	// In the text of a page an unclear character is only drawn in another way.
+	// In a name it decides which style rule applies.
+	unclear := func(c rune) bool { return c == utf8.RuneError }
+	if !sure {
+		unclear = func(c rune) bool { return c >= utf8.RuneSelf }
+	}
+	if inMarkup(text, unclear) {
+		return "", errUnreadable
+	}
+	return text, nil
 }
 
-func decodeLabel(data []byte, label string, html bool) (string, error) {
+// inMarkup reports whether a character for which unclear is true is in a tag or
+// a style of an HTML page, as opposed to its text.
+func inMarkup(page string, unclear func(rune) bool) bool {
+	if strings.IndexFunc(page, unclear) < 0 {
+		return false
+	}
+	// A character reference such as &eacute; is clear, so the ones that are not
+	// get a mark before the page is parsed. It is from a private use area.
+	const mark = "\ue000"
+	page = strings.Map(func(c rune) rune {
+		if unclear(c) {
+			return []rune(mark)[0]
+		}
+		return c
+	}, page)
+	doc, err := html.ParseWithOptions(strings.NewReader(page), html.ParseOptionEnableScripting(false))
+	if err != nil {
+		return true
+	}
+	for n := range doc.Descendants() {
+		switch n.Type {
+		case html.ElementNode:
+			if strings.Contains(n.Data, mark) || slices.ContainsFunc(n.Attr, func(a html.Attribute) bool {
+				return strings.Contains(a.Key, mark) || strings.Contains(a.Val, mark)
+			}) {
+				return true
+			}
+		case html.TextNode:
+			if n.Parent.Data == "style" && strings.Contains(n.Data, mark) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decodeLabel decodes data. sure is false when nothing names its charset, or two
+// names do not fit together, and it matters: data is not all ASCII.
+func decodeLabel(data []byte, label string, page bool) (text string, sure bool, err error) {
 	has := func(bom string) bool { return bytes.HasPrefix(data, []byte(bom)) }
 	name := ""
 	if label != "" {
-		var err error
 		if _, name, err = lookup(label); err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
+	sure = true
 	switch {
 	case has(bomUTF16LE) || has(bomUTF16BE):
 		// A byte order mark that does not fit the label is not looked into.
@@ -379,49 +438,120 @@ func decodeLabel(data []byte, label string, html bool) (string, error) {
 			order = "utf-16be"
 		}
 		if name != order && (!strings.HasPrefix(name, "utf-16") || label == name) {
-			return "", errUnreadable
+			return "", false, errUnreadable
 		}
 		data, name = data[2:], order
 	case (strings.HasPrefix(name, "utf-16") && label != name) || (has(bomUTF8) && (strings.HasPrefix(name, "utf-16") || name == "iso-2022-jp")):
 		// UTF-16 without a byte order mark: mail apps do not agree on the order.
-		return "", errUnreadable
+		return "", false, errUnreadable
 	case has(bomUTF8):
+		sure = name == "" || name == "utf-8"
 		data, name = data[len(bomUTF8):], "utf-8"
 	case label == "" || label == "us-ascii" || label == "ascii":
-		var err error
-		if name, err = guessCharset(data, html && label == ""); err != nil {
-			return "", err
+		sure = !slices.ContainsFunc(data, func(c byte) bool { return c >= utf8.RuneSelf })
+		if name, err = guessCharset(data, page && label == "", sure); err != nil {
+			return "", false, err
 		}
 	}
 	if name == "utf-8" {
-		return strings.ToValidUTF8(string(data), "\uFFFD"), nil
+		return strings.ToValidUTF8(string(data), "\uFFFD"), sure, nil
+	}
+	if page && !strict(data, name) {
+		return "", false, errUnreadable
 	}
 	decoder, _, err := lookup(name)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	text, err := io.ReadAll(decoder(bytes.NewReader(data)))
-	return strings.ToValidUTF8(string(text), "\uFFFD"), err
+	decoded, err := io.ReadAll(decoder(bytes.NewReader(data)))
+	text = strings.ToValidUTF8(string(decoded), "\uFFFD")
+	if page && multiByte[name] && strings.ContainsRune(text, utf8.RuneError) {
+		// Some mail apps take the ASCII character after a bad byte as part of it.
+		return "", false, errUnreadable
+	}
+	if page && name == "big5" && strings.ContainsAny(text, "\u0304\u030c") {
+		// Four pairs of bytes are a letter and an accent. Chromium reads them as
+		// something else.
+		return "", false, errUnreadable
+	}
+	return text, sure, err
+}
+
+// multiByte are the charsets where a byte of a character can be an ASCII one,
+// such as a quote or a bracket.
+var multiByte = map[string]bool{
+	"gb18030": true, "big5": true, "euc-kr": true, "euc-jp": true, "shift_jis": true,
+	"iso-2022-jp": true, "utf-16le": true, "utf-16be": true,
+}
+
+// strict is false when data has bytes that are not valid in the charset name
+// and that its decoder does not tell about.
+func strict(data []byte, name string) bool {
+	switch name {
+	case "gb18030":
+		for i := 0; i+1 < len(data); i++ {
+			if data[i] <= 0x80 || data[i] == 0xff {
+				continue
+			}
+			// Of a character of four bytes, the last two look like one of two.
+			if i++; data[i] >= 0x3a && data[i] <= 0x3f {
+				return false
+			}
+		}
+	case "iso-2022-jp":
+		return strictJIS(data)
+	}
+	return true
+}
+
+// strictJIS checks the escape sequences of ISO-2022-JP, and the bytes that its
+// decoder does not refuse in the character set they switch to.
+func strictJIS(data []byte) bool {
+	set, escaped := byte('B'), false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if c == 0x1b {
+			// Browsers draw a character between two sequences with nothing between.
+			if escaped || i+2 >= len(data) {
+				return false
+			}
+			switch string(data[i+1 : i+3]) {
+			case "(B", "(J", "(I":
+				set = data[i+2]
+			case "$B", "$@":
+				set = '$'
+			default:
+				return false
+			}
+			i, escaped = i+2, true
+			continue
+		}
+		escaped = false
+		switch set {
+		case '$':
+			if i++; i >= len(data) || c < 0x21 || c > 0x7e || data[i] < 0x21 || data[i] > 0x7e {
+				return false
+			}
+		default:
+			// In JIS X 0201, which is J, two characters are not those of ASCII.
+			if c == 0x0e || c == 0x0f || (set == 'J' && (c == '\\' || c == '~')) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // guessCharset returns the charset of a part whose header names none: UTF-8 when
 // data is valid UTF-8, else the one an HTML part names, else windows-1252.
-func guessCharset(data []byte, html bool) (string, error) {
+func guessCharset(data []byte, page, ascii bool) (string, error) {
 	name := "windows-1252"
-	if html {
-		ascii := !slices.ContainsFunc(data, func(c byte) bool { return c >= utf8.RuneSelf })
+	if page {
 		for i, meta := range metaCharset.FindAllSubmatch(data, -1) {
 			_, named, err := lookup(string(meta[1]))
-			if err != nil || strings.HasPrefix(named, "utf-16") {
+			// Not every mail app looks at this tag.
+			if err != nil || strings.HasPrefix(named, "utf-16") || (multiByte[named] && !ascii) {
 				return "", errUnreadable
-			}
-			switch named {
-			case "gbk", "gb18030", "big5", "euc-kr", "shift_jis", "iso-2022-jp":
-				// A byte of a character can be an ASCII one here, such as a
-				// quote or a bracket. Not every mail app looks at this tag.
-				if !ascii {
-					return "", errUnreadable
-				}
 			}
 			if i == 0 {
 				name = named

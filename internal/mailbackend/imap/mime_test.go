@@ -120,6 +120,10 @@ func TestOrdinaryMailKeepsItsText(t *testing.T) {
 		{name: "attachment without a usable type", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("pdf", "x", "Content-Disposition: attachment; filename=a.pdf")), want: "Hello"},
 		{name: "attachment with an unknown encoding", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("application/x", "x", "Content-Transfer-Encoding: x-uuencode")), want: "Hello"},
 		{name: "unquoted boundary with an equals sign", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\nHello\n------=_Part_1--\n", want: "Hello"},
+		{name: "unquoted boundary with an equals sign, forwarded", raw: "Content-Type: multipart/mixed; boundary=----=_Part_1\n\n------=_Part_1\n\n---------- Forwarded message\n-----\n--\n------=_Part_1--\n", want: "---------- Forwarded message\n-----\n--"},
+		{name: "quoted boundary with an equals sign, malformed type", raw: strings.Replace(multi("related", "a=b", plain("--a\nHello")), "related;", "related; type=text/html;", 1), want: "--a\nHello"},
+		{name: "nested unquoted boundaries with an equals sign", raw: "Content-Type: multipart/mixed; boundary=M=1\n\n--M=1\nContent-Type: multipart/mixed; boundary=M=2\n\n--M=2\n\nHello\n--M=2--\n--M=1--\n", want: "Hello"},
+		{name: "quoted boundary with an equals sign", raw: multi("mixed", "a=b", plain("--a\nHello")), want: "--a\nHello"},
 		{name: "same content type twice", raw: "Content-Type: text/html\n" + leaf("text/html", "<p>Hello</p>"), want: "Hello"},
 		{name: "malformed line in an attachment", raw: multi("mixed", "b", html("<p>Hello</p>"), leaf("application/pdf;\nname=a.pdf", "x")), want: "Hello"},
 		{name: "white space line before the content type", raw: "Subject: hi\n \n" + html("<p>Hello</p>"), want: "Hello"},
@@ -212,7 +216,7 @@ func TestCharsets(t *testing.T) {
 		{name: "plain iso-2022-jp", raw: leaf("text/plain; charset=iso-2022-jp", "\x1b$BF|K\\\x1b(B"), want: "日本"},
 		{name: "html iso-2022-jp without a name", raw: leaf("text/html", "<p>\x1b$BF|K\\\x1b(B</p>"), removed: true},
 		{name: "html utf-7", raw: leaf("text/html; charset=utf-7", "<p>Hello +ADw-</p>"), removed: true},
-		{name: "plain utf-7", raw: leaf("text/plain; charset=utf-7", "Hello"), want: "Hello"},
+		{name: "plain utf-7", raw: leaf("text/plain; charset=utf-7", "Hello"), want: "Hello", removed: true},
 		{name: "plain unknown charset", raw: leaf("text/plain; charset=x-other", "a\xffb"+zw), want: "a\uFFFDb", removed: true},
 		{name: "html charset that is refused", raw: leaf("text/html; charset=iso-2022-kr", "<p>Hello</p>"), removed: true},
 		{name: "html charset named twice", raw: leaf("text/html; charset=utf-8; charset=iso-2022-jp", "<p>Hello</p>"), removed: true},
@@ -234,6 +238,64 @@ func TestCharsets(t *testing.T) {
 		{name: "multi-byte meta", raw: leaf("text/html", "<meta charset=shift_jis><p>\x93\xfa\x96{</p>"), removed: true},
 		{name: "multi-byte meta, ASCII text", raw: leaf("text/html", "<meta charset=gbk><p>Hello</p>"), want: "Hello"},
 		{name: "one unreadable html part", raw: multi("mixed", "b", leaf("text/plain", "one"), leaf("text/html", "<p>two</p>"), leaf("text/html; charset=utf-7", "x")), want: "one", removed: true},
+	})
+}
+
+// Bytes that mail apps read in more than one way are kept in the text of a page,
+// but not where they could decide which style rule applies.
+func TestUnclearBytesInAPage(t *testing.T) {
+	const rest = "{display:none}</style><p>Hello</p>"
+	page := func(charset, body string) string {
+		if charset != "" {
+			charset = "; charset=" + charset
+		}
+		return leaf("text/html"+charset, body)
+	}
+	gone := func(name, charset, body string) textCase {
+		return textCase{name: name, raw: page(charset, body), removed: true}
+	}
+	kept := func(name, charset, body, want string, removed bool) textCase {
+		return textCase{name: name, raw: page(charset, body), want: want, removed: removed}
+	}
+	checkTexts(t, maxMessageBytes, []textCase{
+		gone("utf-8, style", "utf-8", "<style>.\xff\xff"+rest+"<div class='&#xfffd;&#xfffd;'>aside</div>"),
+		gone("utf-8, cut characters", "utf-8", "<style>.\xe2\x82\xe2\x82"+rest+"<div class='&#xfffd;&#xfffd;'>aside</div>"),
+		gone("utf-8, attribute", "utf-8", "<p class='\xff'>Hello</p>"),
+		gone("utf-8, attribute name", "utf-8", "<p \xff=a>Hello</p>"),
+		gone("utf-8, tag name", "utf-8", "<p\xff>Hello</p>"),
+		gone("utf-8, style in svg", "utf-8", "<svg><style>.\xff{display:none}</style></svg><p>Hello</p>"),
+		kept("utf-8, text", "utf-8", "<p class='&#xfffd;&eacute;é'>a\xff\xffb</p>", "a\uFFFDb", false),
+		kept("utf-8, comment", "utf-8", "<!-- \xff --><p>Hello</p>", "Hello", false),
+		kept("utf-8, valid class", "utf-8", "<style>.é"+rest+"<div class='&eacute;'>aside</div>", "Hello", true),
+		gone("windows-1252, undefined byte", "windows-1252", "<style>.x\x81"+rest+"<div class='x&#x81;'>aside</div>"),
+		kept("windows-1252, undefined byte in text", "windows-1252", "<p>a\x81b</p>", "a\uFFFDb", false),
+		kept("windows-1252, class", "windows-1252", "<style>.\xe9"+rest+"<div class='&eacute;'>aside</div>", "Hello", true),
+		gone("shift_jis, bad pair", "shift_jis", "<style>.a\x82{}.b"+rest+"<div class=b>aside</div>"),
+		gone("shift_jis, bad pair in text", "shift_jis", "<p>a\x82<</p>"),
+		gone("big5, bad pair", "big5", "<style>.a\x81{}.b"+rest+"<div class=b>aside</div>"),
+		gone("big5, letter and accent", "big5", "<p class='\x88\x62'>Hello</p>"),
+		gone("iso-2022-jp, half a character", "iso-2022-jp", "<p>Hello</p>\x1b$B!\x1b(B<div style=\"display:none\">\x1b(Baside</div>"),
+		gone("iso-2022-jp, two escapes in a row", "iso-2022-jp", "<p>Hello</p>\x1b$B\x1b(B"),
+		gone("iso-2022-jp, other escape", "iso-2022-jp", "<p>Hello</p>\x1b(Hx"),
+		gone("iso-2022-jp, cut escape", "iso-2022-jp", "<p>Hello</p>\x1b("),
+		gone("iso-2022-jp, line break in a character", "iso-2022-jp", "<p>Hello</p>\x1b$B\n!\x1b(B"),
+		gone("iso-2022-jp, line break after half a character", "iso-2022-jp", "<p>Hello</p>\x1b$B!\n\x1b(B"),
+		gone("iso-2022-jp, shift out", "iso-2022-jp", "<p>Hello\x0e</p>"),
+		gone("iso-2022-jp, eight bits", "iso-2022-jp", "<p>Hello\xb1</p>"),
+		gone("iso-2022-jp, yen sign", "iso-2022-jp", "<p>\x1b(J\\\x1b(B</p>"),
+		gone("iso-2022-jp, outside of katakana", "iso-2022-jp", "<p>\x1b(Ia\x1b(B</p>"),
+		kept("iso-2022-jp, katakana and roman", "iso-2022-jp", "<p>\x1b(I1\x1b(Ja\x1b(B\\</p>", "ｱa\\", false),
+		gone("gb18030, bad pair", "gb18030", "<p>Hello</p><p title=\x81>\xa11<style>.b"+rest+"<div class=b>aside</div>"),
+		gone("gbk, bad pair", "gbk", "<p>Hello</p><p title=\x81>\xa11</p>"),
+		kept("gbk, four bytes", "gbk", "<style>.\x81\x30\x84\x36"+rest+"<div class='&yen;'>aside</div>", "Hello", true),
+		kept("gbk", "gb2312", "<p>\xc4\xe3\xba\xc3</p>", "你好", false),
+		gone("no charset, style", "", "<meta charset=windows-1252><style>.\xc3\xa9"+rest+"<div class='&#xc3;&#xa9;'>aside</div>"),
+		gone("us-ascii, style", "us-ascii", "<style>.\xc3\xa9"+rest+"<div class='&#xc3;&#xa9;'>aside</div>"),
+		gone("us-ascii, attribute", "us-ascii", "<p class='\xe9'>Hello</p>"),
+		kept("no charset, text", "", "<p class='&eacute;'>blåbær</p>", "blåbær", false),
+		gone("UTF-8 mark under another name, style", "windows-1252", bomUTF8+"<style>.é"+rest),
+		kept("UTF-8 mark under another name, text", "windows-1252", bomUTF8+"<p>é</p>", "é", false),
+		kept("UTF-8 mark and no charset", "", bomUTF8+"<style>.é"+rest+"<div class='&eacute;'>aside</div>", "Hello", true),
 	})
 }
 
@@ -303,6 +365,27 @@ func TestMessagesInDoubtGiveNoText(t *testing.T) {
 		{name: "white space line after the content type", raw: "Content-Type: text/html\n \nX-A: <div hidden>\n\n<p>one</p>", removed: true},
 		{name: "white space line after a later field", raw: "Content-Type: TEXT/html\nX-B: b\n\t\nX-A: <div hidden>\n\n<p>one</p>", removed: true},
 		{name: "line that is no field in a multipart header", raw: "Content-Type: multipart/mixed; boundary=b\nx\n--b\n\n--b\n" + html + "\n--b--\n", removed: true},
+		{name: "indented first line", raw: " Content-Type: text/plain\n" + leaf("text/html", "<p>one</p>"), removed: true},
+		{name: "indented first line, tab", raw: "\tX-A: a\n" + leaf("text/html", "<p>one</p>"), removed: true},
+		{name: "indented first line of a part", raw: multi("mixed", "b", plain, " X-A: a\n"+html), removed: true},
+		{name: "many values of one field", raw: slicesText("Content-ID: <%d>\n", maxValues+1) + html, removed: true},
+		{name: "as many values of one field as allowed", raw: slicesText("Content-ID: <%d>\n", maxValues) + html, want: "one"},
+		{name: "backslash in the boundary", raw: "Content-Type: multipart/mixed; boundary=\"a\\b\"\n\n--ab\n" + plain + "\n--ab--\n", removed: true},
+		{name: "backslash in another parameter", raw: "Content-Type: multipart/mixed; x=\"a\\b\"; boundary=b\n\n--b\n" + plain + "\n--b--\n", removed: true},
+		{name: "encoded word in the boundary", raw: multi("mixed", "=?us-ascii?q?ab?=", plain), removed: true},
+		{name: "end of another name", raw: "Content-Type: multipart/mixed; xboundary=b; (\n\n--b\n" + plain + "\n--b--\n", removed: true},
+		{name: "boundary in a comment", raw: "Content-Type: multipart/mixed; (; boundary=b; )\n\n--b\n" + plain + "\n--b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n" + plain + "\n--a\n" + html + "\n--a=b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut, closing", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n" + plain + "\n--a-- \t\n\n--a=b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut, longer line", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n" + plain + "\n--ac\n\n--a=b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut, only hyphens", raw: "Content-Type: multipart/mixed; boundary=--=b\n\n----=b\n" + plain + "\n----\n\n----=b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut, only hyphens, closing", raw: "Content-Type: multipart/mixed; boundary=--=b\n\n----=b\n" + plain + "\n------ \t\n\n----=b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut, before the parts", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a\n" + html + "\n--a=b\n" + plain + "\n--a=b--\n", removed: true},
+		{name: "unquoted boundary with an equals sign, cut, in a header", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n--a\n" + plain + "\n--a=b--\n", removed: true},
+		{name: "inner boundary is the cut outer one", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n" + multi("mixed", "a", plain) + "\n--a=b--\n", removed: true},
+		{name: "inner boundary starts with the cut outer one", raw: "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n" + multi("mixed", "ac", plain) + "\n--a=b--\n", removed: true},
+		{name: "outer boundary starts with the cut inner one", raw: multi("mixed", "ac", "Content-Type: multipart/mixed; boundary=a=b\n\n--a=b\n"+plain+"\n--a=b--\n"), removed: true},
+		{name: "unquoted boundary that starts with an equals sign", raw: "Content-Type: multipart/mixed; boundary==b\n\n--=b\n" + plain + "\n--=b--\n", removed: true},
 		{name: "no parts", raw: mixed("b", "text\n"), removed: true},
 		{name: "only the closing boundary", raw: mixed("b", "--b--\n"), removed: true},
 		{name: "longer line in a part", raw: multi("mixed", "b", plain+"\n--b1\nmore"), removed: true},
@@ -329,6 +412,14 @@ func TestMessagesInDoubtGiveNoText(t *testing.T) {
 		{name: "long header of many lines", raw: strings.Repeat("X-A: a\n", maxHeaderBytes/8+1) + plain, removed: true},
 		{name: "header as long as allowed", raw: strings.Repeat("X-A: a\n", maxHeaderBytes/8-10) + plain, want: "two"},
 	})
+}
+
+func slicesText(format string, n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, format, i)
+	}
+	return b.String()
 }
 
 func slicesOf(part string, n int) []string {
@@ -437,7 +528,13 @@ func TestSubjects(t *testing.T) {
 		{name: "folded", header: "Subject: Hello\r\n there\r\n\tyou\r\n\r\n", want: "Hello there you"},
 		{name: "folded after the name", header: "Subject:\r\n Hello\r\n\r\n", want: "Hello"},
 		{name: "next field", header: "Subject: Hello\r\nTo: Ada\r\n\r\n", want: "Hello"},
-		{name: "first of two", header: "Subject: Hello\r\nSubject: there\r\n\r\n", want: "Hello"},
+		{name: "first of two", header: "Subject: Hello\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
+		{name: "first of two, folded", header: "Subject: Hello\r\nTo: Ada\r\nSubject:\r\n there\r\n\r\n", want: "Hello", removed: true},
+		{name: "empty, then another", header: "Subject:\r\nSubject: there\r\n\r\n", removed: true},
+		{name: "same twice", header: "Subject: Hello\r\nX-A: a\r\nsubject:\r\n Hello\r\n\r\n", want: "Hello"},
+		{name: "after the header", header: "Subject: Hello\r\n\r\nSubject: there\r\n", want: "Hello"},
+		{name: "folded line of another field", header: "Subject: Hello\r\nX-A: a\r\n there\r\n\r\n", want: "Hello"},
+		{name: "long header", header: "Subject: Hello\r\nX-A: " + strings.Repeat("a", maxHeaderBytes) + "\r\n\r\n", want: "Hello", removed: true},
 		{name: "encoded UTF-8", header: "Subject: Re: =?utf-8?B?YmzDpWLDpnI=?= x\r\n\r\n", want: "Re: blåbær x"},
 		{name: "encoded words over two lines", header: "Subject: =?UTF-8?Q?bl=C3=A5?=\r\n =?UTF-8?Q?b=C3=A6r?=\r\n\r\n", want: "blåbær"},
 		{name: "windows-1252", header: "Subject: =?windows-1252?Q?it=92s?=\r\n\r\n", want: "it’s"},
@@ -479,6 +576,10 @@ func TestLargeMessagesTakeBoundedTime(t *testing.T) {
 		"base64 of nothing":        "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + repeat("*"),
 		"quoted-printable":         "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n" + repeat("=\n"),
 		"long header":              repeat("Content-Type: a\n"),
+		"different values":         inner + "b\n\n" + strings.Repeat("--b\n"+slicesText("Content-ID: %d\nContent-Type: %[1]d\n", 25000)+"\n", 24),
+		"unclear bytes":            "Content-Type: text/html\n\n" + repeat("<p a=b>\xff"),
+		"escapes":                  "Content-Type: text/html; charset=iso-2022-jp\n\n" + repeat("\x1b$B!!\x1b(Ba"),
+		"cut boundary":             inner + "a=b\n\n--a=b\n\n" + repeat("--a "),
 		"one line":                 "Content-Type: text/plain\n\n" + repeat("a"),
 		"quoted-printable, 1 line": "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n" + repeat("=3D"),
 	} {
