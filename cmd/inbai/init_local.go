@@ -63,12 +63,21 @@ type localSwitch struct {
 	caddy string
 }
 
-// keepsPublic reports whether a Docker-mode run without --public and --local must keep the
-// host public. Without it, one forgotten flag would move SMTP back to loopback and remove
-// Caddy, and the live server would stop taking mail and stop serving the API. The stored
-// stack directory counts too, so a new --stack-dir does not turn a public host local.
-func keepsPublic(existing config.File, stackDir string) bool {
-	return alreadyPublicInstall(existing, stackDir) || alreadyPublicInstall(existing, existing.StackDir)
+// unclearModeRefusal is init's answer to a run without --public and --local when the
+// config and the stack disagree about whether the host is public.
+const unclearModeRefusal = "init: cannot tell whether this host is public or local: config.json has the publicUrl of a public install, but the stack does not publish its ports. Give --public or --local.\nNothing was written or changed.\n"
+
+// keepsPublic decides what a Docker-mode run without --public and --local does. keep is
+// true when the stack publishes its ports: the host stays public. Without it, one forgotten
+// flag would move SMTP back to loopback and remove Caddy, and the live server would stop
+// taking mail and stop serving the API. The stored stack directory counts too, so a new
+// --stack-dir does not turn a public host local. unclear is true when only the publicUrl
+// says public: init then asks for --public or --local and changes nothing.
+func keepsPublic(existing config.File, stackDir string) (keep, unclear bool) {
+	if stackEnvPublic(stackDir) || stackEnvPublic(existing.StackDir) {
+		return true, false
+	}
+	return false, alreadyPublicInstall(existing, stackDir) || alreadyPublicInstall(existing, existing.StackDir)
 }
 
 // planLocalSwitch runs before init writes anything. It is the zero value unless --local is

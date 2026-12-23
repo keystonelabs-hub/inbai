@@ -169,6 +169,8 @@ A host counts as public when one of these is true:
 - The stack's `.env` has the `public` profile.
 - The stack's `.env` publishes SMTP or HTTPS on every interface, as an install older than Caddy does.
 
+When only the first is true, the config says public and the stack does not publish its ports. Init without `--public` and `--local` then stops (exit 2, nothing written) and asks for one of the two flags.
+
 `--local` states that you mean to switch back. Init then:
 
 - writes a local stack

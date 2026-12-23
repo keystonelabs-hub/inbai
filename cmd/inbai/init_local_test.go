@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -87,6 +88,52 @@ func TestInitWithoutPublicOnAPublicHostStaysPublic(t *testing.T) {
 				t.Error("init removed Caddy")
 			}
 		})
+	}
+}
+
+// A host that went back to local keeps its Caddyfile. When its publicUrl is later set by
+// hand to the same host, the config says public and the stack says local. A run without
+// --public and --local then changes nothing, and never publishes the stack.
+func TestInitRefusesWhenConfigAndStackDisagree(t *testing.T) {
+	st := &caddyStack{}
+	fakeCaddy(t, st)
+	cfgPath, stack := publicHost(t, st)
+	if code, _, stderr := initOut(t, cfgPath, "--local"); code != 0 {
+		t.Fatalf("--local exit %d stderr %s", code, stderr)
+	}
+	stored, err := readStoredConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.PublicURL != "" {
+		t.Fatalf("--local left publicUrl %q", stored.PublicURL)
+	}
+	stored.PublicURL = "https://api.example.com"
+	writeStored(t, cfgPath, stored)
+	before := stackSnapshot(t, cfgPath)
+
+	for _, extra := range [][]string{nil, {"--api-host", "api.example.com"}} {
+		code, stdout, stderr := initOut(t, cfgPath, extra...)
+		if code != 2 || stdout != "" || stderr != unclearModeRefusal {
+			t.Fatalf("%v: exit %d stdout %q stderr %q", extra, code, stdout, stderr)
+		}
+		if !maps.Equal(stackSnapshot(t, cfgPath), before) {
+			t.Fatalf("%v: a refused init changed a file", extra)
+		}
+	}
+
+	// An explicit flag settles it.
+	if code, _, stderr := initOut(t, cfgPath, "--local"); code != 0 {
+		t.Fatalf("--local exit %d stderr %s", code, stderr)
+	}
+	if got := readEnvValue(filepath.Join(stack, ".env"), "COMPOSE_PROFILES"); got != "" {
+		t.Fatalf("COMPOSE_PROFILES=%q after --local", got)
+	}
+	if code, _, stderr := initOut(t, cfgPath, "--public"); code != 0 {
+		t.Fatalf("--public exit %d stderr %s", code, stderr)
+	}
+	if got := readEnvValue(filepath.Join(stack, ".env"), "COMPOSE_PROFILES"); got != "public" {
+		t.Fatalf("COMPOSE_PROFILES=%q after --public", got)
 	}
 }
 
@@ -306,8 +353,8 @@ func TestInitRecognisesAPublicInstallOlderThanCaddy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stack, ".env"), []byte(oldEnv), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !keepsPublic(config.File{}, stack) {
-		t.Fatal("init without --public would not keep this host public")
+	if keep, unclear := keepsPublic(config.File{}, stack); !keep || unclear {
+		t.Fatalf("init without --public would not keep this host public: keep %v unclear %v", keep, unclear)
 	}
 	cfgPath := filepath.Join(dir, "config.json")
 	writeStored(t, cfgPath, storedConfig{File: config.File{

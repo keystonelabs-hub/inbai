@@ -201,9 +201,16 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		return 1
 	}
 	stackPath := initStackDir(*stackDir, existing.File, path)
-	if !useExternal && !*public && !*local && keepsPublic(existing.File, stackPath) {
-		*public = true
-		writef(stderr, "%s", keepPublicNotice)
+	if !useExternal && !*public && !*local {
+		keep, unclear := keepsPublic(existing.File, stackPath)
+		if unclear {
+			writef(stderr, "%s", unclearModeRefusal)
+			return 2
+		}
+		if keep {
+			*public = true
+			writef(stderr, "%s", keepPublicNotice)
+		}
 	}
 	if visited["api-host"] && (!*public || useExternal) {
 		writef(stderr, "init: --api-host needs --public in Docker mode\n")
