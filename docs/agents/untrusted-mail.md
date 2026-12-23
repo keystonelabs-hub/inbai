@@ -84,7 +84,7 @@ IMAP mode, which is experimental, does the same for `text` on a message read and
 - **No attachments.** Attachments are not listed, so their names are not covered. Their content is never part of `text`.
 - **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text.
 - **Broken messages.** Mail apps read a malformed message in different ways. When inbAI cannot tell what a person sees, it leaves text out and sets `hiddenTextRemoved`. See the table below. It never returns the source of the message instead.
-- **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set. It is also set when the first header line is indented, because some mail apps read a subject there.
+- **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set. It is also set when the first header line is indented, because some mail apps read a subject there. For list and search results inbAI asks the mail server only for the subject, and some servers leave such a line out. Then the flag is not set.
 - **From and Reply-To.** `from` and `replyTo` are returned as stored: not decoded, and with characters that draw nothing left in. The sender allowlist is matched against `from`, so inbAI does not change it.
 
 | What inbAI cannot read | Result |

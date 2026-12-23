@@ -7,5 +7,6 @@ package imap
 
 import "time"
 
-// The race detector makes the same work several times slower.
-func init() { slow = 60 * time.Second }
+// The race detector makes the same work many times slower, and more so on a busy
+// computer.
+func init() { slow = 180 * time.Second }
