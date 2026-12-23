@@ -49,6 +49,11 @@ func (s ServiceBox) Get(ctx context.Context, inbox, messageID string) (mailbacke
 	return message, s.public(err)
 }
 
+func (s ServiceBox) Attachment(ctx context.Context, inbox, messageID, blobID string) ([]byte, mailbackend.Attachment, error) {
+	data, meta, err := s.Service.Attachment(ctx, s.Caller, inbox, messageID, blobID)
+	return data, meta, s.public(err)
+}
+
 func (s ServiceBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound) error {
 	msg.AccountID = inbox
 	return s.public(s.Service.Deliver(ctx, s.Caller, msg, ""))

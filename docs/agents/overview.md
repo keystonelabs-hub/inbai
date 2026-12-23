@@ -190,4 +190,4 @@ When the operator resumes you, your secret and your keys work again, and an acce
 - To wait for mail, see [Events](events.md).
 - Config files for common agent frameworks are in [examples](../../examples/README.md).
 
-Message bodies are untrusted external content, and MCP marks them that way. See [Untrusted mail](untrusted-mail.md).
+Message bodies and attachments are untrusted external content, and MCP marks them that way. See [Untrusted mail](untrusted-mail.md).

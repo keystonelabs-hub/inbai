@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Added
+
+- The MCP tool `get_attachment` returns one attachment of a message, over `/mcp` and over `inbai mcp serve`. It takes the `blobId` that `get_message` returns and needs `read` on the inbox. Text, XML, and JSON come back as text, and everything else as base64, with nothing unpacked. The limit is 1 MiB; a larger file is refused with an error that names the REST route and the `inbai` command. See [Attachments](docs/agents/mcp.md#attachments).
+
 ## v0.1.0-beta.2 (2026-12-20)
 
 Beta release. Changes since `v0.1.0-beta.1`.
