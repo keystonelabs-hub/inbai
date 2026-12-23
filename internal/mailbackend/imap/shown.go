@@ -54,7 +54,7 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 	var shown []*node
 	texts := map[*node]string{}
 	var pages []string
-	size := 0
+	size, vague := 0, false
 	for _, n := range leaves {
 		if !n.text() || !n.inline() {
 			continue
@@ -92,11 +92,16 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 			sure, removed = false, true
 			continue
 		}
-		pages = append(pages, value)
+		pages, vague = append(pages, value), vague || n.vague
 		n.page = len(pages)
 		if listed && !n.drop {
 			shown = append(shown, n)
 		}
+	}
+	// A mail app that shows all parts as one page can use the styles of one part
+	// for the attributes of another.
+	if vague && sure && testsAside(pages) {
+		sure, removed = false, true
 	}
 	if !sure {
 		pages = make([]string, len(pages))
@@ -253,7 +258,7 @@ func (n *node) decode() (text string, over bool, err error) {
 	if over = len(data) > maxDecoded; over || n.partial {
 		data = wholeRunes(data[:min(len(data), maxDecoded)])
 	}
-	text, err = decodeCharset(data, n.charset, n.media == "text/html")
+	text, n.vague, err = decodeCharset(data, n.charset, n.media == "text/html")
 	text, long := capText([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
 	return text, over || long, err
 }
@@ -357,21 +362,24 @@ var errCharset = errors.New("imap: charset cannot be used")
 // For an HTML part, an error means that a mail app could read other tags or
 // other names in it than we do. A plain part has none, so it is read as UTF-8
 // then, and the error is errCharset.
-func decodeCharset(data []byte, label string, page bool) (string, error) {
+//
+// vague is true when an unclear character is in an attribute that only a style
+// can make matter. See aside.
+func decodeCharset(data []byte, label string, page bool) (text string, vague bool, err error) {
 	text, sure, err := decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), page)
 	if !page {
 		if err != nil {
-			return strings.ToValidUTF8(string(data), "\uFFFD"), errCharset
+			return strings.ToValidUTF8(string(data), "\uFFFD"), false, errCharset
 		}
-		return text, nil
+		return text, false, nil
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// Both draw nothing. They are what is left of a charset that has other
 	// characters in place of the ASCII ones, when nothing names it.
 	if strings.ContainsAny(text, "\x00\x1b") {
-		return "", errUnreadable
+		return "", false, errUnreadable
 	}
 	// In the text of a page an unclear character is only drawn in another way.
 	// In a name it decides which style rule applies.
@@ -379,17 +387,19 @@ func decodeCharset(data []byte, label string, page bool) (string, error) {
 	if !sure {
 		unclear = func(c rune) bool { return c >= utf8.RuneSelf }
 	}
-	if inMarkup(text, unclear) {
-		return "", errUnreadable
+	bad, vague := inMarkup(text, unclear)
+	if bad {
+		return "", false, errUnreadable
 	}
-	return text, nil
+	return text, vague, nil
 }
 
 // inMarkup reports whether a character for which unclear is true is in a tag or
-// a style of an HTML page, as opposed to its text.
-func inMarkup(page string, unclear func(rune) bool) bool {
+// a style of an HTML page, as opposed to its text. vague is true when one is in
+// an attribute that aside allows.
+func inMarkup(page string, unclear func(rune) bool) (bad, vague bool) {
 	if strings.IndexFunc(page, unclear) < 0 {
-		return false
+		return false, false
 	}
 	// A character reference such as &eacute; is clear, so the ones that are not
 	// get a mark before the page is parsed. It is from a private use area.
@@ -402,27 +412,95 @@ func inMarkup(page string, unclear func(rune) bool) bool {
 	}, page)
 	doc, err := html.ParseWithOptions(strings.NewReader(page), html.ParseOptionEnableScripting(false))
 	if err != nil {
-		return true
+		return true, false
 	}
 	for n := range doc.Descendants() {
-		switch n.Type {
-		case html.ElementNode:
-			if strings.Contains(n.Data, mark) || slices.ContainsFunc(n.Attr, func(a html.Attribute) bool {
-				return strings.Contains(a.Key, mark) || strings.Contains(a.Val, mark)
-			}) {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		if strings.Contains(n.Data, mark) || strings.Contains(styleText(n), mark) {
+			return true, false
+		}
+		for _, a := range n.Attr {
+			if strings.Contains(a.Key, mark) || (strings.Contains(a.Val, mark) && !aside(n, a)) {
+				return true, false
+			}
+			vague = vague || strings.Contains(a.Val, mark)
+		}
+	}
+	return false, vague
+}
+
+// styleText returns all text in the style element n, or "" when n is another
+// element or in a style itself: the text of the outer one has all of it.
+func styleText(n *html.Node) string {
+	if n.Type != html.ElementNode || n.Data != "style" {
+		return ""
+	}
+	for p := n.Parent; p != nil; p = p.Parent {
+		if p.Data == "style" {
+			return ""
+		}
+	}
+	var b strings.Builder
+	for c := range n.Descendants() {
+		if c.Type == html.TextNode {
+			b.WriteString(c.Data)
+		}
+	}
+	return b.String()
+}
+
+// aside is true for an attribute whose value does not change which text is
+// shown, unless a style tests it: a description or an address. Ordinary mail has
+// letters such as å there. The title of a style sheet can switch it off.
+func aside(n *html.Node, a html.Attribute) bool {
+	if n.Namespace != "" || a.Namespace != "" {
+		return false
+	}
+	switch a.Key {
+	case "alt", "aria-label", "title":
+		return n.Data != "style" && n.Data != "link"
+	case "href":
+		return n.Data == "a" || n.Data == "area"
+	case "src":
+		return n.Data == "img"
+	}
+	return false
+}
+
+// plainTest is an attribute test in a style, with its name written out.
+var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
+
+// testsAside reports whether a style in one of the pages tests an attribute that
+// aside allows. A test that is not plain counts as one. The function attr() does
+// not: package visible takes any value for it.
+func testsAside(pages []string) bool {
+	for _, page := range pages {
+		doc, err := html.ParseWithOptions(strings.NewReader(page), html.ParseOptionEnableScripting(false))
+		if err != nil {
+			return true
+		}
+		for n := range doc.Descendants() {
+			css := styleText(n)
+			plain := plainTest.FindAllStringSubmatch(css, -1)
+			if len(plain) != strings.Count(css, "[") {
 				return true
 			}
-		case html.TextNode:
-			if n.Parent.Data == "style" && strings.Contains(n.Data, mark) {
-				return true
+			for _, test := range plain {
+				switch strings.ToLower(test[1]) {
+				case "alt", "aria-label", "title", "href", "src":
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
 
-// decodeLabel decodes data. sure is false when nothing names its charset, or two
-// names do not fit together, and it matters: data is not all ASCII.
+// decodeLabel decodes data. sure is false when the header does not name its
+// charset, or two names do not fit together, and it matters: data is not all
+// ASCII. A page may name one itself, but not every mail app looks there.
 func decodeLabel(data []byte, label string, page bool) (text string, sure bool, err error) {
 	has := func(bom string) bool { return bytes.HasPrefix(data, []byte(bom)) }
 	name := ""

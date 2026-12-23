@@ -45,8 +45,9 @@ type node struct {
 	partial     bool // the message was cut in this part
 	doubt       bool
 
-	drop bool // set by markShown: a later alternative has text
-	page int  // which HTML page it is, from 1, or 0 when it is none
+	drop  bool // set by markShown: a later alternative has text
+	page  int  // which HTML page it is, from 1, or 0 when it is none
+	vague bool // set by decode: see decodeCharset
 }
 
 func (n *node) multipart() bool { return strings.HasPrefix(n.media, "multipart/") }
@@ -322,9 +323,11 @@ func (s *splitter) header(at int) (h *header, body int) {
 	flush := func(end int) {
 		if field != nil {
 			value := strings.TrimSpace(unfold.Replace(string(s.raw[from:end])))
-			if len(*field) == maxValues {
+			switch {
+			case slices.Contains(*field, value):
+			case len(*field) == maxValues:
 				h.broken = true
-			} else if !slices.Contains(*field, value) {
+			default:
 				*field = append(*field, value)
 			}
 			field = nil

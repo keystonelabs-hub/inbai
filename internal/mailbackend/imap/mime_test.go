@@ -299,6 +299,74 @@ func TestUnclearBytesInAPage(t *testing.T) {
 	})
 }
 
+// Ordinary mail has letters in descriptions and addresses. They matter only when
+// a style tests them.
+func TestUnclearBytesInADescription(t *testing.T) {
+	const image, tail = "<img alt='Bl\u00e5b\u00e6r'><p>Hello</p>", "{display:none}"
+	style := func(css string) string { return "<style>" + css + "</style>" }
+	for name, body := range map[string]string{
+		"page names its charset":      "<meta charset=utf-8>" + image,
+		"page names it in http-equiv": "<meta http-equiv=Content-Type content='text/html; charset=utf-8'><a title='K\u00f8b'>Hello</a>",
+		"nothing names it":            image,
+		"label":                       "<p aria-label='\u00e5'>Hello</p>",
+		"image address":               "<img src='http://x.example/\u00e5.png'><p>Hello</p>",
+		"area":                        "<area href='\u00e5'><p>Hello</p>",
+		"tests of other attributes":   style("a[ x-apple-data-detectors ],[class*=a],[lang|=en],[id = title]"+tail) + image,
+		"Outlook style":               style("v\\:* {behavior:url(#default#VML)} .title{src:a}") + image,
+		"style attribute":             "<p style='color:red'>Hello</p><img alt='\u00e5'>",
+	} {
+		for kind, raw := range map[string]string{
+			"utf-8":        leaf("text/html", body),
+			"us-ascii":     leaf("text/html; charset=us-ascii", body),
+			"bad byte":     leaf("text/html; charset=utf-8", strings.NewReplacer("\u00e5", "\xe5", "\u00f8", "\xc3").Replace(body)),
+			"windows-1252": leaf("text/html; charset=windows-1252", strings.NewReplacer("\u00e5", "\x81", "\u00f8", "\x81").Replace(body)),
+			"alternative":  multi("alternative", "b", leaf("text/plain", "other"), leaf("text/html", body)),
+		} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				checkTexts(t, maxMessageBytes, []textCase{{name: "text", raw: raw, want: "Hello"}})
+			})
+		}
+	}
+	var gone []textCase
+	for name, body := range map[string]string{
+		"style, letter":          style("[title=\u00e5]"+tail) + "<p title='\u00e5'>Hello</p>",
+		"style, escape":          style(`[title='\c3\a5']`+tail) + "<p title='\u00e5'>Hello</p>",
+		"style, dropped byte":    style("[title=ab]"+tail) + "<p title='a\u00e5b'>Hello</p>",
+		"style, name in capital": style("[TITLE=ab]"+tail) + "<p title='a\u00e5b'>Hello</p>",
+		"style, escaped name":    style(`[\74itle=ab]`+tail) + "<p title='a\u00e5b'>Hello</p>",
+		"style, comment":         style("[/*]*/title=ab]"+tail) + "<p title='a\u00e5b'>Hello</p>",
+		"style, namespace":       style("[*|title=ab]"+tail) + "<p title='a\u00e5b'>Hello</p>",
+		"style, named space":     style("[a|title=ab]"+tail) + "<p title='a\u00e5b'>Hello</p>",
+		"style, no end":          style("[title") + "<p title='a\u00e5b'>Hello</p>",
+		"style, alt":             style("[alt=ab]"+tail) + "<img alt='a\u00e5b'><p>Hello</p>",
+		"style, label":           style("[aria-label=ab]"+tail) + "<p aria-label='a\u00e5b'>Hello</p>",
+		"style, href":            style("[href=ab]"+tail) + "<a href='a\u00e5b'>Hello</a>",
+		"style, src":             style("[src=ab]"+tail) + "<img src='a\u00e5b'><p>Hello</p>",
+		"style in svg":           "<svg><style>[title<a>=ab]</a>" + tail + "</style></svg><p title='a\u00e5b'>Hello</p>",
+		"letter in svg style":    "<svg><style><a>.\u00e5</a>" + tail + "</style></svg><p>Hello</p>",
+		"value in a style":       "<p title='none\u00e5' style='display:attr(title type(*))'>Hello</p>",
+		"value, escaped name":    style(`p{display:\61 ttr(title type(*))}`) + "<p title='none\u00e5'>Hello</p>",
+		"title of a style":       "<style title='\u00e5'></style><p>Hello</p>",
+		"title of a link":        "<link title='\u00e5'><p>Hello</p>",
+		"address of a link":      "<link href='\u00e5'><p>Hello</p>",
+		"address in svg":         "<svg><a href='\u00e5'></a></svg><p>Hello</p>",
+		"address of another":     "<iframe src='\u00e5'></iframe><p>Hello</p>",
+		"style, then a class":    style("[title=ab]"+tail) + "<p title='a\u00e5b' class=a>Hello</p>",
+		"class":                  "<p class='\u00e5'>Hello</p>",
+	} {
+		gone = append(gone,
+			textCase{name: name, raw: leaf("text/html", body), removed: true},
+			textCase{name: name + ", bad byte", raw: leaf("text/html; charset=utf-8", strings.ReplaceAll(body, "\u00e5", "\xe5")), removed: true})
+	}
+	plain, page := leaf("text/plain", "two"), leaf("text/html", image)
+	other := leaf("text/html; charset=utf-8", style("[alt=ab]"+tail)+"<p>one</p>")
+	gone = append(gone,
+		textCase{name: "style in a later part", raw: multi("mixed", "b", plain, page, other), want: "two", removed: true},
+		textCase{name: "style in an earlier part", raw: multi("mixed", "b", other, plain, page), want: "two", removed: true},
+		textCase{name: "style in an alternative", raw: multi("alternative", "b", other, page), removed: true})
+	checkTexts(t, maxMessageBytes, gone)
+}
+
 func TestTransferEncodings(t *testing.T) {
 	part := func(encoding, body string) string {
 		return leaf("text/html", body, "Content-Transfer-Encoding: "+encoding)
@@ -369,6 +437,7 @@ func TestMessagesInDoubtGiveNoText(t *testing.T) {
 		{name: "indented first line, tab", raw: "\tX-A: a\n" + leaf("text/html", "<p>one</p>"), removed: true},
 		{name: "indented first line of a part", raw: multi("mixed", "b", plain, " X-A: a\n"+html), removed: true},
 		{name: "many values of one field", raw: slicesText("Content-ID: <%d>\n", maxValues+1) + html, removed: true},
+		{name: "many values of one field, one of them twice", raw: slicesText("Content-ID: <%d>\n", maxValues) + "Content-ID: <0>\n" + html, want: "one"},
 		{name: "as many values of one field as allowed", raw: slicesText("Content-ID: <%d>\n", maxValues) + html, want: "one"},
 		{name: "backslash in the boundary", raw: "Content-Type: multipart/mixed; boundary=\"a\\b\"\n\n--ab\n" + plain + "\n--ab--\n", removed: true},
 		{name: "backslash in another parameter", raw: "Content-Type: multipart/mixed; x=\"a\\b\"; boundary=b\n\n--b\n" + plain + "\n--b--\n", removed: true},
@@ -580,6 +649,8 @@ func TestLargeMessagesTakeBoundedTime(t *testing.T) {
 		"long header":              repeat("Content-Type: a\n"),
 		"different values":         inner + "b\n\n" + strings.Repeat("--b\n"+slicesText("Content-ID: %d\nContent-Type: %[1]d\n", 25000)+"\n", 24),
 		"unclear bytes":            "Content-Type: text/html\n\n" + repeat("<p a=b>\xff"),
+		"nested styles":            "Content-Type: text/html\n\n" + "<img alt=\xff><svg>" + strings.Repeat("<style>", 400) + strings.Repeat("a<g/>", 200000),
+		"style tests":              "Content-Type: text/html\n\n" + "<img alt=\xff><style>" + strings.Repeat("[a]\\a", 200000),
 		"escapes":                  "Content-Type: text/html; charset=iso-2022-jp\n\n" + repeat("\x1b$B!!\x1b(Ba"),
 		"cut boundary":             inner + "a=b\n\n--a=b\n\n" + repeat("--a "),
 		"one line":                 "Content-Type: text/plain\n\n" + repeat("a"),

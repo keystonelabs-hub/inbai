@@ -2451,7 +2451,7 @@ components:
           description: Present and true only when text was cut at the 1 MiB limit, or HTML over that limit was left out, or the message was too large to read whole. The message is longer than text shows. Do not quote, summarize as complete, or reply to it as if the whole body were read.
         hiddenTextRemoved:
           type: boolean
-          description: Present and true only when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, text shown only on some screens, or an HTML body that could not be read safely. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. In IMAP mode it covers text on a message read, and subject in list and search results.
+          description: Present and true when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, text shown only on some screens, or an HTML body that could not be read safely. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. In IMAP mode it covers text on a message read, and subject in list and search results. There it is also true when nothing was left out but a mail app may show something else: plain text in an unknown charset, or a message with two different subjects.
         messageId:
           type: array
           items:

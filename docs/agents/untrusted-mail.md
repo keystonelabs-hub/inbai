@@ -33,7 +33,7 @@ inbAI returns what a person sees, as far as it can tell.
 
 ### hiddenTextRemoved
 
-A message has `hiddenTextRemoved` set to true when something was left out because a person would not see it. The field is absent when nothing was.
+A message has `hiddenTextRemoved` set to true when something was left out because a person would not see it. The field is absent when nothing was, except in two cases in [IMAP mode](#imap-mode): plain text in an unknown charset, and a message with two different subjects.
 
 | Result | The flag covers |
 | --- | --- |
@@ -89,10 +89,12 @@ IMAP mode, which is experimental, does the same for `text` on a message read and
 
 | What inbAI cannot read | Result |
 | --- | --- |
-| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, or one with characters in its tags or styles that mail apps read in different ways | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
-| A multipart whose boundary is missing or unclear, that has a part with two content types, an indented first header line, or a malformed header line after its content type, or whose parts could be split in more than one way | `text` has nothing from that multipart, and nothing from any HTML part. |
+| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles that mail apps read in different ways, or one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
+| A multipart whose boundary is missing or unclear, that has a part with two content types, more than eight values for one content field, an indented first header line, or a malformed header line after its content type, or whose parts could be split in more than one way | `text` has nothing from that multipart, and nothing from any HTML part. |
 | One form of the content in a message with several | `text` has nothing from any of the forms. |
-| A message with more than 1000 parts, a header over 1 MiB, or a header with more than eight values for one content field | `text` is empty. |
+| A message with more than 1000 parts, a header over 1 MiB, or more than eight values for one content field in the header of the message itself | `text` is empty. |
+
+Such characters in the description of an image, a `title`, or the address of a link or an image do not count, unless a style in the message tests one of these attributes.
 
 A plain-text part in an unknown charset is read as UTF-8, and `hiddenTextRemoved` is set. A message that only lacks its closing boundary is read as usual.
 
