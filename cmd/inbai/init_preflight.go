@@ -173,7 +173,7 @@ type preflightOptions struct {
 // not. An older inbai wrote no public URL, so the stack's .env is read too:
 // the public profile, or an SMTP or HTTPS port published on every interface,
 // means the same. A local install binds both to 127.0.0.1. init without
-// --public uses the same test to refuse to switch a public host to local.
+// --public uses the same test to keep a public host public.
 func alreadyPublicInstall(existing config.File, stackDir string) bool {
 	if stackDir == "" {
 		return false

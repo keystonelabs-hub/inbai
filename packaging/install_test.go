@@ -183,12 +183,7 @@ func fixture(t *testing.T, checksumOf string) (baseURL, archive string) {
 }
 
 func TestInstallFromFixture(t *testing.T) {
-	requireSh(t)
-	for _, tool := range []string{"curl", "tar", "install"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s not found", tool)
-		}
-	}
+	requireInstallTools(t)
 	tests := []struct {
 		name      string
 		checksum  string
@@ -368,4 +363,183 @@ func TestInstallDryRunNamesNewestRelease(t *testing.T) {
 			t.Errorf("output lacks the archive name:\n%s", out)
 		}
 	})
+}
+
+// installEnv is the environment of a run that installs the fixture release into prefix.
+func installEnv(t *testing.T, prefix string) []string {
+	t.Helper()
+	baseURL, _ := fixture(t, "good")
+	return []string{
+		"INBAI_OS=Linux", "INBAI_ARCH=x86_64", "INBAI_VERSION=1.2.3",
+		"INBAI_BASE_URL=" + baseURL, "INBAI_PREFIX=" + prefix, "TMPDIR=" + t.TempDir(),
+	}
+}
+
+func requireInstallTools(t *testing.T) {
+	t.Helper()
+	requireSh(t)
+	for _, tool := range []string{"curl", "tar", "install"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not found", tool)
+		}
+	}
+}
+
+// writeOldInbai puts a shell script in place of an installed inbai.
+func writeOldInbai(t *testing.T, prefix, body string) string {
+	t.Helper()
+	path := filepath.Join(prefix, "inbai")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const (
+	firstInstallEnd = "Next: inbai init --public --domain <your-domain>\n" +
+		"To run inbaid as a service, see docs/guides/install.md.\n"
+	upgradeEnd = "Next: inbai init (applies this version's settings)\n" +
+		"On a public host, init also restarts the inbaid service. On any other install, restart inbaid yourself.\n"
+	upgradeEndDarwin = "Next: inbai init (applies this version's settings)\n" +
+		"If inbaid serve is running, stop it and start it again.\n"
+)
+
+func TestInstallFirstInstallLines(t *testing.T) {
+	requireInstallTools(t)
+	prefix := filepath.Join(t.TempDir(), "bin")
+	env := installEnv(t, prefix)
+	for _, tt := range []struct {
+		args []string
+		end  string
+	}{
+		{[]string{"--dry-run"}, "\n\ndry run complete.\n" + firstInstallEnd},
+		{nil, "\n\ninstalled inbai and inbaid 1.2.3 in " + prefix + "\n" + firstInstallEnd},
+	} {
+		out, err := runInstall(t, env, tt.args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", tt.args, err, out)
+		}
+		if !strings.HasSuffix(out, tt.end) {
+			t.Errorf("%v: output does not end with %q:\n%s", tt.args, tt.end, out)
+		}
+		if strings.Contains(strings.ToLower(out), "upgrad") {
+			t.Errorf("%v: a first install mentions an upgrade:\n%s", tt.args, out)
+		}
+	}
+}
+
+func TestInstallUpgradeLines(t *testing.T) {
+	requireInstallTools(t)
+	prefix := t.TempDir()
+	env := installEnv(t, prefix)
+	// The script fails when it is not called as "inbai version".
+	old := writeOldInbai(t, prefix, `[ "$*" = version ] && echo "inbai 0.1.0-beta.3"`)
+	was, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = "upgrading inbai 0.1.0-beta.3 to 1.2.3\n"
+
+	for osName, end := range map[string]string{"Linux": upgradeEnd, "Darwin": upgradeEndDarwin} {
+		out, err := runInstall(t, append(env, "INBAI_OS="+osName), "--dry-run")
+		if err != nil {
+			t.Fatalf("dry run: %v\n%s", err, out)
+		}
+		if i := strings.Index(out, start); i < 0 || i > strings.Index(out, "would download") {
+			t.Errorf("dry run does not print %q before the download:\n%s", start, out)
+		}
+		if !strings.HasSuffix(out, "\n\ndry run complete.\n"+end) || strings.Contains(out, "Upgraded") {
+			t.Errorf("%s dry run ends wrong:\n%s", osName, out)
+		}
+	}
+	entries, err := os.ReadDir(prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := os.ReadFile(old); !bytes.Equal(now, was) || len(entries) != 1 {
+		t.Fatal("dry run changed the install directory")
+	}
+
+	out, err := runInstall(t, env)
+	if err != nil {
+		t.Fatalf("upgrade: %v\n%s", err, out)
+	}
+	if i := strings.Index(out, start); i < 0 || i > strings.Index(out, "downloading") {
+		t.Errorf("upgrade does not print %q before the download:\n%s", start, out)
+	}
+	if !strings.HasSuffix(out, "\n\nUpgraded inbai and inbaid from 0.1.0-beta.3 to 1.2.3.\n"+upgradeEnd) {
+		t.Errorf("upgrade ends wrong:\n%s", out)
+	}
+	if now, _ := os.ReadFile(old); bytes.Equal(now, was) {
+		t.Error("the upgrade did not replace inbai")
+	}
+}
+
+// The same version again is not an upgrade, but init is still the next step.
+func TestInstallSameVersionLines(t *testing.T) {
+	requireInstallTools(t)
+	prefix := t.TempDir()
+	env := installEnv(t, prefix)
+	writeOldInbai(t, prefix, `echo "inbai 1.2.3"`)
+	for _, tt := range []struct {
+		args []string
+		end  string
+	}{
+		{[]string{"--dry-run"}, "\n\ndry run complete.\n" + upgradeEnd},
+		{nil, "\n\nReinstalled inbai and inbaid 1.2.3.\n" + upgradeEnd},
+	} {
+		out, err := runInstall(t, env, tt.args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", tt.args, err, out)
+		}
+		if !strings.Contains(out, "reinstalling inbai 1.2.3\n") || !strings.HasSuffix(out, tt.end) {
+			t.Errorf("%v: output is wrong:\n%s", tt.args, out)
+		}
+		if strings.Contains(strings.ToLower(out), "upgrad") {
+			t.Errorf("%v: the same version is called an upgrade:\n%s", tt.args, out)
+		}
+	}
+}
+
+func TestInstallUpgradeFromAnUnknownVersion(t *testing.T) {
+	requireInstallTools(t)
+	for name, body := range map[string]string{
+		"control characters":   `printf 'inbai 1.0\033[31m\007\n'`,
+		"null byte":            `printf 'inbai \000\033[2J\n'`,
+		"second line":          `printf 'inbai 1.0\njunk\n'`,
+		"other program":        `echo "SHOULD-NOT-SHOW 1.0"`,
+		"not a version":        `echo "inbai SHOULD-NOT-SHOW"`,
+		"no output":            `:`,
+		"fails":                `echo "inbai 1.0"; echo SHOULD-NOT-SHOW >&2; exit 1`,
+		"reads standard input": `cat; exit 1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			prefix := t.TempDir()
+			env := installEnv(t, prefix)
+			writeOldInbai(t, prefix, body)
+			for _, args := range [][]string{{"--dry-run"}, nil} {
+				out, err := runInstall(t, env, args...)
+				if err != nil {
+					t.Fatalf("%v: %v\n%s", args, err, out)
+				}
+				want := []string{"upgrading inbai (unknown version) to 1.2.3\n", upgradeEnd}
+				if args == nil {
+					want = append(want, "Upgraded inbai and inbaid from (unknown version) to 1.2.3.\n")
+				}
+				for _, w := range want {
+					if !strings.Contains(out, w) {
+						t.Errorf("%v: output lacks %q:\n%s", args, w, out)
+					}
+				}
+				if strings.Contains(out, "SHOULD-NOT-SHOW") || strings.Contains(out, "junk") {
+					t.Errorf("%v: output shows what the old program printed:\n%s", args, out)
+				}
+				for _, r := range out {
+					if r != '\n' && (r < ' ' || r == 0x7f) {
+						t.Fatalf("%v: control character %q in %q", args, r, out)
+					}
+				}
+			}
+		})
+	}
 }

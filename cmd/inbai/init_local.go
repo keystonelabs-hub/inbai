@@ -12,11 +12,12 @@ import (
 	"github.com/keystonelabs-hub/inbai/internal/config"
 )
 
-// publicRerunRefusal is init's answer to a run without --public on a host that
-// is a public install. Without it, one forgotten flag would move SMTP back to
-// loopback and remove Caddy, and the live server would stop taking mail and
-// stop serving the API.
-const publicRerunRefusal = "init: this host is a public install; add --public to keep it, or --local to switch it back to a local trial.\nNothing was written or changed.\n"
+// keepPublicNotice is what init prints when it keeps a public install public without --public.
+const keepPublicNotice = "init: this host is a public install and stays public; give --local to switch it back to a local trial\n"
+
+// externalRerunRefusal is init's answer to a run without --domain, --url and --no-docker
+// when the config was made in external mode.
+const externalRerunRefusal = "init: this config was made without Docker. To run init again, set " + recoveryPasswordEnv + " and give --url or --no-docker.\nNothing was written or changed.\n"
 
 // What stopCaddy found and did. initDockerStack reports it in dockerInitResult.
 const (
@@ -62,23 +63,26 @@ type localSwitch struct {
 	caddy string
 }
 
-// planLocalSwitch runs before init writes anything. On a public install, a
-// Docker-mode run without --public goes ahead only with --local. The test of
-// a public install is alreadyPublicInstall, the one the --public preflight uses.
-// ok is false when init must refuse with publicRerunRefusal.
-func planLocalSwitch(existing config.File, stackDir string, docker, public, local bool) (s localSwitch, ok bool) {
-	if !docker || public || !alreadyPublicInstall(existing, stackDir) {
-		return localSwitch{}, true
-	}
-	if !local {
-		return localSwitch{}, false
+// keepsPublic reports whether a Docker-mode run without --public and --local must keep the
+// host public. Without it, one forgotten flag would move SMTP back to loopback and remove
+// Caddy, and the live server would stop taking mail and stop serving the API. The stored
+// stack directory counts too, so a new --stack-dir does not turn a public host local.
+func keepsPublic(existing config.File, stackDir string) bool {
+	return alreadyPublicInstall(existing, stackDir) || alreadyPublicInstall(existing, existing.StackDir)
+}
+
+// planLocalSwitch runs before init writes anything. It is the zero value unless --local is
+// given on a public install.
+func planLocalSwitch(existing config.File, stackDir string, local bool) localSwitch {
+	if !local || !alreadyPublicInstall(existing, stackDir) {
+		return localSwitch{}
 	}
 	return localSwitch{
 		active:    true,
 		stackDir:  stackDir,
 		publicURL: existing.PublicURL,
 		cleared:   initWrotePublicURL(existing.PublicURL, stackDir),
-	}, true
+	}
 }
 
 // apply removes the publicUrl that init --public wrote. A publicUrl set by hand,

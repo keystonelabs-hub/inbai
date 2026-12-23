@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -131,6 +132,38 @@ func TestInitRejectsAPIHostMisuse(t *testing.T) {
 				t.Fatalf("docker compose ran: %+v", *calls)
 			}
 		})
+	}
+}
+
+// On a public host, --api-host works without --public, because init keeps the host public.
+func TestInitAPIHostWithoutPublic(t *testing.T) {
+	st := &caddyStack{}
+	fakeCaddy(t, st)
+	cfgPath, stack := publicHost(t, st)
+	const refused = "init: --api-host needs --public in Docker mode\n"
+	before := stackSnapshot(t, cfgPath)
+	if code, _, stderr := initOut(t, cfgPath, "--local", "--api-host", "mcp.example.com"); code != 2 || stderr != refused {
+		t.Fatalf("--local exit %d stderr %q", code, stderr)
+	}
+	if !maps.Equal(stackSnapshot(t, cfgPath), before) {
+		t.Fatal("a refused init changed a file")
+	}
+	if code, _, stderr := initOut(t, cfgPath, "--api-host", "mcp.example.com"); code != 0 {
+		t.Fatalf("exit %d stderr %s", code, stderr)
+	}
+	if cfg, _ := readConfig(cfgPath); cfg.PublicURL != "https://mcp.example.com" {
+		t.Errorf("publicUrl %q", cfg.PublicURL)
+	}
+	if got := readFile(t, filepath.Join(stack, "Caddyfile")); !strings.Contains(got, "\nmcp.example.com {\n") {
+		t.Errorf("Caddyfile:\n%s", got)
+	}
+
+	// The host is local after --local, so --api-host needs --public again.
+	if code, _, stderr := initOut(t, cfgPath, "--local"); code != 0 {
+		t.Fatalf("--local exit %d stderr %s", code, stderr)
+	}
+	if code, _, stderr := initOut(t, cfgPath, "--api-host", "mcp.example.com"); code != 2 || stderr != refused {
+		t.Fatalf("local host exit %d stderr %q", code, stderr)
 	}
 }
 

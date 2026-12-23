@@ -90,10 +90,13 @@ Docker mode is the default and prints no such line. A variable left in your shel
 
 In external mode, `--public`, `--stack-dir`, `--pg-port`, `--https-port`, `--smtp-port`, and `--recovery-port` are an error (exit 2, nothing written). Only Docker mode uses them.
 
+A rerun in external mode needs `--url` or `--no-docker`, and `INBAI_RECOVERY_PASSWORD`, like the first run. Without them and without `--domain`, init stops (exit 2, nothing written), so it does not start a Docker stack for an external install.
+
 ### Flags
 
 | Flag | What it does |
 | --- | --- |
+| `--domain` | The DNS domain to create. A first run needs it. A rerun uses the stored domain when you leave it out, and refuses a different one. |
 | `--hostname` | The mail host name. It defaults to `mail.<domain>` on a first run. A rerun keeps the stored mail host name unless you pass the flag. |
 | `--stalwart-url` | The HTTPS URL stored for later commands: `https://127.0.0.1:8443` in Docker mode, with or without `--public`, and `https://127.0.0.1` in external mode. |
 | `--api-url` | The address of `inbaid` that every later command uses (`http://127.0.0.1:8787` when you do not set it). It must be an http or https URL with a host. A rerun keeps the stored address unless you pass the flag. |
@@ -158,7 +161,7 @@ External mode prints one line per fact instead. It ends with `Set STALWART_RECOV
 
 ### Public and local hosts
 
-On a host that is a public install, init without `--public` refuses before it writes or starts anything, and exits 2: `this host is a public install; add --public to keep it, or --local to switch it back to a local trial.`
+On a host that is a public install, init without `--public` keeps the host public, as if you gave `--public`. It prints one line on standard error: `init: this host is a public install and stays public; give --local to switch it back to a local trial`. A local host stays local until you give `--public`.
 
 A host counts as public when one of these is true:
 
@@ -177,6 +180,8 @@ A `publicUrl` set by hand stays. The `inbaid` service stays installed; `inbai se
 `--local` on a host that is not public changes nothing. `--local` with `--public`, and `--local` in external mode, are usage errors. See [Switch back to a local trial](public-host.md#switch-back-to-a-local-trial).
 
 ### Run init again
+
+A rerun needs no flags in Docker mode: `inbai init`. A flag you leave out keeps its stored value.
 
 Running init again reuses what is already saved on disk: the domain, the roles, the accounts, the PostgreSQL password, the operator password, the operator token, and the retention period.
 
