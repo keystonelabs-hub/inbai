@@ -13,7 +13,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Changed
 
-- **Upgrade:** inbAI now runs Stalwart 1.3.2: both Compose stacks name `stalwartlabs/stalwart:v1.3.2`. Stalwart has withdrawn 1.3.1 and names 1.3.2 as its replacement. An existing install moves to it when you upgrade to this version: the `inbai init` after the install script pulls the image and recreates the Stalwart container. Back up first, as in [Upgrade Stalwart](docs/guides/public-host.md#upgrade-stalwart). A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
+- **Upgrade:** inbAI now runs Stalwart 1.3.2: both Compose stacks name `stalwartlabs/stalwart:v1.3.2`. Stalwart has withdrawn 1.3.1 and names 1.3.2 as its replacement. An existing install moves to it when you upgrade to this version: the `inbai init` after the install script pulls the image and recreates the Stalwart container. Back up first, as in [Backup](docs/guides/backup.md). A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
 - `inbai init` needs no flags on a host that is already set up. Without `--domain` it uses the stored domain, and a first run still needs `--domain`. On a public host it keeps the public install without `--public`, where it stopped with an error before, and prints one line that says so. `--local` still switches the host back to a local trial. On an install made with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. See [Run init again](docs/guides/cli.md#run-init-again).
 - `install.sh` says when it upgrades: it prints the old and the new version, and that `inbai init` is the next step. The output of a first install is unchanged. See [Upgrade](docs/guides/install.md#upgrade).
 
