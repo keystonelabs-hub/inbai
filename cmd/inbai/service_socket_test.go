@@ -91,7 +91,7 @@ func TestInstallServiceSaysThatTheAddressIsTaken(t *testing.T) {
 	}
 }
 
-// signalSelf sends this process a signal and gives it a moment to arrive.
+// signalSelf sends this process a signal and waits until interruptible has it.
 func signalSelf(t *testing.T, sig os.Signal) {
 	t.Helper()
 	ch := make(chan os.Signal, 1)
@@ -106,7 +106,17 @@ func signalSelf(t *testing.T, sig os.Signal) {
 		return
 	}
 	<-ch
-	time.Sleep(20 * time.Millisecond)
+	// The goroutine of interruptible ends when it has cancelled its context.
+	stacks := make([]byte, 1<<20)
+	for limit := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if !bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte(".interruptible.func1(")) {
+			return
+		}
+		if time.Now().After(limit) {
+			t.Error("the signal did not arrive")
+			return
+		}
+	}
 }
 
 // The install from before comes back as it was when a step fails or a signal ends it.
