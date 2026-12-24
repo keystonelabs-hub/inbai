@@ -270,13 +270,16 @@ func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 			values[by] = append(values[by], v)
 		}
 	}
-	tests := 1
+	tests := 1 + len(sh.conds)/16
 	for i, c := range sh.conds {
 		if !depends[i] {
 			continue
 		}
 		tests++
 		for _, q := range c.list {
+			if len(q.tests) == 0 {
+				tests++
+			}
 			for _, t := range q.tests {
 				tests++
 				// A test changes at its two ends. The first value of each stretch between two

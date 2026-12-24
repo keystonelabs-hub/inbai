@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// maxSteps is the work HTML does on selectors and on rules that may or may not apply.
-	// A message that needs more is not read: HTML returns no text and removed is true.
+	// maxSteps is the work HTML does on selectors, on the values that rules set, and on rules
+	// that may or may not apply. A message that needs more is not read: HTML returns no text
+	// and removed is true.
 	maxSteps = 2_000_000
 	// maxDepth is deeper than the parser lets elements nest.
 	maxDepth = 1024
@@ -137,7 +138,10 @@ func Parts(srcs []string) (texts []string, removed bool) {
 			switch {
 			case v > 0:
 				if !m.spent && m.steps >= 0 {
-					pages[i].keep(newPage(&w.out), &m.steps)
+					// The texts are paid for in keep, and the lines without any here.
+					if p := newPage(&w.out); m.pay(len(p.lines) / 8) {
+						pages[i].keep(p, &m.steps)
+					}
 				}
 			case len(views) > 1:
 				pages[i] = newPage(&w.out)
@@ -285,6 +289,9 @@ func (w *walker) drop(n *html.Node) {
 		return
 	}
 	for c := range n.Descendants() {
+		if w.seen != nil && !w.m.pay(1+len(c.Data)/32) {
+			return
+		}
 		if c.Type == html.TextNode && visibleText(c.Data) && !unshown(c, n) {
 			w.removed = true
 			return
@@ -317,6 +324,7 @@ func (w *walker) match(n *html.Node) *matched {
 	}
 	f := &matched{}
 	w.sheet.each(n, func(list []ruleSel) {
+		w.m.steps -= len(list) / 8
 		for _, rs := range list {
 			w.m.loose = false
 			if w.m.spent || (w.seen == nil && w.state[rs.r.cond] == no) || !w.m.matches(rs.s, n) {
@@ -345,9 +353,21 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	quirky := false
 	var unsure []ruleSel
 	f := w.match(n)
+	// apply and settle pay for what they read.
+	apply := func(p *props, rs ruleSel, quirks bool) {
+		w.m.steps -= len(rs.r.decls) / 16
+		p.apply(rs.r.decls, rulePrio(rs), quirks)
+	}
+	settle := func(p *props, from *computed) (computed, bool) {
+		// resolve reads the attributes of n again.
+		if !w.m.pay(p.cost(from)+len(n.Attr)/8) || (n.Data == "body" && !w.m.read(n)) {
+			return *from, true
+		}
+		return resolve(n, p, from)
+	}
 	for _, rs := range f.rules {
 		state := w.state[rs.r.cond]
-		if state == no {
+		if state == no || !w.m.pay(0) {
 			continue
 		}
 		quirky = quirky || rs.r.quirky
@@ -355,15 +375,15 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			unsure = append(unsure, rs.ruleSel)
 			continue
 		}
-		p[0].apply(rs.r.decls, rulePrio(rs.ruleSel), false)
-		p[1].apply(rs.r.decls, rulePrio(rs.ruleSel), true)
+		apply(&p[0], rs.ruleSel, false)
+		apply(&p[1], rs.ruleSel, true)
 	}
 	for _, d := range f.inline {
 		quirky = quirky || d.quirk
 	}
 	p[0].apply(f.inline, prioInline, false)
 	p[1].apply(f.inline, prioInline, true)
-	if c, hide = resolve(n, &p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
+	if c, hide = settle(&p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
 		return c, nil, hide
 	}
 	if len(unsure) > maxUnsure {
@@ -382,9 +402,9 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			q = p[1]
 		}
 		for _, rs := range with {
-			q.apply(rs.r.decls, rulePrio(rs), quirks)
+			apply(&q, rs, quirks)
 		}
-		alt, hidden := resolve(n, &q, from)
+		alt, hidden := settle(&q, from)
 		if hidden {
 			return true
 		}
@@ -439,7 +459,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	if depth > maxDepth {
 		w.m.spent = true
 	}
-	if w.m.spent || (n.Namespace == "" && skipTags[n.Data]) {
+	if w.m.spent || (n.Namespace == "" && skipTags[n.Data]) || !w.m.read(n) {
 		return
 	}
 	_, hidden := attrOf(n, "hidden")
@@ -686,6 +706,9 @@ func (w *walker) target(n *html.Node) (string, bool) {
 
 // closeLink writes the address of a link after its text, unless the text already says it.
 func (w *walker) closeLink(l *link) {
+	if w.seen != nil {
+		w.m.steps -= len(l.url) / 16
+	}
 	label, _ := Clean(string(l.label))
 	label = strings.Join(strings.Fields(label), " ")
 	if label == "" && !l.image {

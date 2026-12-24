@@ -202,11 +202,11 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 }
 
 func (sh *sheet) index(r *rule, s *selector) {
-	if s.never {
-		return
-	}
 	if sh.selectors++; sh.selectors > maxSelectors {
 		sh.tooBig = true
+		return
+	}
+	if s.never {
 		return
 	}
 	rs := ruleSel{r, s}

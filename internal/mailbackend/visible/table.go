@@ -31,6 +31,7 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 		if g.Type != html.ElementNode || g.Data != "colgroup" {
 			continue
 		}
+		w.m.read(g)
 		group, groupAlts, hide := w.style(g, c, alts)
 		if hide {
 			continue // it makes no columns
@@ -41,6 +42,7 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 				continue
 			}
 			cols = true
+			w.m.read(col)
 			if own, ownAlts, hide := w.style(col, &group, groupAlts); !hide {
 				add(col, &own, ownAlts)
 			}
@@ -54,10 +56,13 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 	}
 	collapsed = collapsed[:min(len(collapsed), maxColumns)]
 	for part := range n.ChildNodes() {
+		if part.Type != html.ElementNode || !w.m.pay(len(collapsed)/16) {
+			continue
+		}
 		// taken is for how many more rows a cell from a row above fills each column.
 		taken := make([]int, len(collapsed))
 		for row := range part.ChildNodes() {
-			if row.Type != html.ElementNode || row.Data != "tr" {
+			if row.Type != html.ElementNode || row.Data != "tr" || !w.m.pay(len(taken)/16) {
 				continue
 			}
 			at := 0
@@ -88,7 +93,6 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 			for i := range taken {
 				taken[i] = max(0, taken[i]-1)
 			}
-			w.m.steps -= len(taken) / 16
 		}
 	}
 }

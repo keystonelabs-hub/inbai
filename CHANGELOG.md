@@ -61,6 +61,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - The `error` of a failed bulk job now gives inbAI's own reason or why the mail server refused. For any other failure it is `internal error, see the server log for job <id>`, and the full text is in the server log under that id. This also holds for jobs that failed before the upgrade.
 - A share, an unshare, an allowlist, or a storage quota call that changes nothing no longer writes an audit row.
 - `inbai backup --file` now copies the inbAI database as it was at one moment, also when `inbaid` is running. Before, a write during the backup could make `inbai restore` refuse the file. Still stop `inbaid` and Stalwart first when you back up the whole server by hand, so that all copies match. See [Back up by hand](docs/guides/backup.md#back-up-by-hand).
+- Reading an HTML message with a very long style value takes less time.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

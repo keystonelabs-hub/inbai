@@ -60,6 +60,35 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 	}
 }
 
+// mathParts counts the numbers after the first one in the sums and the products of v, and in
+// its lists for min(), max() and clamp().
+func mathParts(v string) int {
+	parts := strings.Count(v, "*") + strings.Count(v, "/") + strings.Count(v, " + ") + strings.Count(v, " - ")
+	if strings.Contains(v, "min(") || strings.Contains(v, "max(") || strings.Contains(v, "clamp(") {
+		parts += strings.Count(v, ",")
+	}
+	return parts
+}
+
+// cost is the work of reading the values in p, for an element in one with the style parent.
+// A function is worked out many times over, and each part of the math in it is as much work
+// as reading several letters more.
+func (p *props) cost(parent *computed) int {
+	words, funcs := len(parent.align), 0
+	for i := range p {
+		pr, v := prop(i), p[i].v
+		if v == "inherit" && pr < firstInherited {
+			v = parent.own[pr]
+		}
+		if strings.Contains(v, "(") {
+			funcs += len(v) + 8*mathParts(v)
+		} else {
+			words += len(v)
+		}
+	}
+	return funcs/4 + words/32
+}
+
 const (
 	spaceNormal  uint8 = iota
 	spacePre           // spaces and line breaks are kept
