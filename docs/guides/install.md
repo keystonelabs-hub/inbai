@@ -168,6 +168,30 @@ Add `--dry-run` to see the files and commands without changing anything. The opt
 
 Expected: `inbaid runs as the systemd service inbaid and starts at boot.` If it prints that `inbaid` did not answer, read the log with `journalctl -u inbaid -e`. The usual causes are the PostgreSQL and Stalwart containers not running, and a config that is missing a service API key (the message says to run `inbai init`).
 
+### Config on a shared server
+
+On a Linux server that other people or programs also use, keep `config.json` in a folder that root owns, such as `/etc/inbai`. The file itself belongs to the user that `inbaid` runs as, with mode `0600`. After `inbai init`, run this as that user:
+
+```sh
+sudo install -d -m 755 /etc/inbai
+sudo install -m 600 -o "$USER" ~/.config/inbai/config.json /etc/inbai/config.json
+sudo install -m 600 -o "$USER" /dev/null /etc/inbai/config.json.lock
+inbai service install --config /etc/inbai/config.json
+rm -f ~/.config/inbai/config.json ~/.config/inbai/config.json.lock
+```
+
+The lock file must be there first, because your user cannot make a file in that folder. Keep the `stack` folder in `<config-dir>`: the config still points to it. From now on, pass `--config /etc/inbai/config.json` to `inbai`, or set `INBAI_CONFIG` to that path in your shell.
+
+A command that changes `config.json` writes a new file next to it. This goes for `inbai init`, `upgrade`, `restore --full`, `login`, `inbox create`, `inbox delete`, `inbox generate`, and `retention --days`. Give your user the folder while such a command runs, and give it back to root afterwards:
+
+```sh
+sudo chown "$USER" /etc/inbai
+inbai upgrade --config /etc/inbai/config.json
+sudo chown root /etc/inbai
+```
+
+Run these commands as your user, not with `sudo`. With `sudo` the new file belongs to root, so `inbaid` cannot read it, and a command that installs the service sets it to run as root.
+
 ### By hand
 
 Use this on a host where you cannot run `inbai service install`, or to see what it does. Run these steps as a user who can use `sudo`.
