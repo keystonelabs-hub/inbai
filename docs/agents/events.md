@@ -7,7 +7,9 @@ Agents can wait for mail without a public inbound port. The durable record is a 
 `inbaid serve` opens the database named by `INBAI_DATABASE_URL`, or by `databaseUrl` in the config file when that variable is unset. The server creates the tables.
 
 - Docker-mode `inbai init` writes `databaseUrl`, and the repository Compose file sets the variable.
-- IMAP mode reads only the variable.
+- IMAP mode reads only the variable. Events need `INBAI_DATABASE_URL` there, and they start with the first successful check of an account, normally within 30 seconds after `inbaid` starts. Mail that arrives before the first successful check of an account ever gives no event.
+- IMAP mode, refused login: when the mail server refuses an account's login, `inbaid` leaves that account out of the 30 second sweep for 5 minutes. Each further refusal doubles the wait, up to 6 hours. Many mail servers ban an address after repeated failed logins. The account gives no events until a login works again, and the feed then goes on from its stored cursor. Other accounts are not affected. A restart of `inbaid` tries at once, so restart it after you correct the password. An answer that the mail server cannot check logins at the moment, such as `NO [UNAVAILABLE]`, starts no wait.
+- IMAP mode, shared database: an account whose id is also the id of a Stalwart inbox in the same database gets no events. `inbaid` prints the account id when it starts.
 
 > [!NOTE]
 > Without a database, the events, webhooks, suppressions, and ingest routes answer 503, and `wait_for_message` fails.

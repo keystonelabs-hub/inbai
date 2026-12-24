@@ -200,7 +200,7 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 - `to` may be omitted or set to that address.
 - A different `to` also needs `send` on the inbox, or the call is `403`.
 - A message with neither header is `400`.
-- An empty `subject` becomes `Re:` and the original subject.
+- An empty `subject` becomes the original subject, with `Re: ` added unless it already starts with `Re:` in any letter case.
 
 ## Webhooks
 

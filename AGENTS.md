@@ -8,7 +8,7 @@ An agent never reads `config.json` or any other inbAI or Stalwart config file, a
 
 ## Commands
 
-From the repository root, with Go 1.27.4 or newer:
+From the repository root, with Go 1.27.5 or newer:
 
 ```sh
 make build

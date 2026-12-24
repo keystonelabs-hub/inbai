@@ -419,11 +419,11 @@ func inMarkup(page string, unclear func(rune) bool) (bad, vague bool) {
 		}
 		return c
 	}, page)
-	doc, err := html.ParseWithOptions(strings.NewReader(page), html.ParseOptionEnableScripting(false))
+	docs, err := visible.Parse(page)
 	if err != nil {
 		return true, false
 	}
-	for n := range doc.Descendants() {
+	for n := range docs[0].Descendants() {
 		if n.Type != html.ElementNode {
 			continue
 		}
@@ -487,11 +487,11 @@ var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
 // aside allows. A test that is not plain counts as one. The function attr() does
 // not: package visible takes any value for it.
 func testsAside(pages []string) bool {
-	for _, page := range pages {
-		doc, err := html.ParseWithOptions(strings.NewReader(page), html.ParseOptionEnableScripting(false))
-		if err != nil {
-			return true
-		}
+	docs, err := visible.Parse(pages...)
+	if err != nil {
+		return true
+	}
+	for _, doc := range docs {
 		for n := range doc.Descendants() {
 			if n.Type != html.ElementNode || n.Data != "style" {
 				continue

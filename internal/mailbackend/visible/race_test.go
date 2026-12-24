@@ -8,4 +8,4 @@ package visible
 import "time"
 
 // The race detector makes the same work several times slower.
-func init() { slow = 60 * time.Second }
+func init() { slow, fullSize = 60*time.Second, 256<<10 }
