@@ -5,13 +5,17 @@ package imap
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"os"
 	"slices"
 	"sort"
@@ -161,6 +165,9 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 		if err := noLineBreaks("attachment type", file.Type); err != nil {
 			return err
 		}
+	}
+	if !oneAddress(msg.To) {
+		return fmt.Errorf("%w: to must be one address, without a name", mailbackend.ErrInvalid)
 	}
 	login, err := b.login(msg.AccountID)
 	if err != nil {
@@ -627,6 +634,46 @@ func bracketed(ids []string) []string {
 	return capIDs(out)
 }
 
+// oneAddress reports whether to is one address that can stand in a RCPT command and in
+// the To field as it is. The mail server decides if it exists.
+func oneAddress(to string) bool {
+	if !strings.ContainsAny(to, " \t<>,;") {
+		return true
+	}
+	parsed, err := mail.ParseAddress(to)
+	return err == nil && parsed.Name == "" && !strings.ContainsAny(to, "<>")
+}
+
+// textPart returns the header fields and the content of the text of a message. The
+// encoding keeps lines short, and letters outside ASCII whole.
+func textPart(text string) string {
+	var out strings.Builder
+	out.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	// A write to a strings.Builder does not fail.
+	encoder := quotedprintable.NewWriter(&out)
+	_, _ = io.WriteString(encoder, text)
+	_ = encoder.Close()
+	out.WriteString("\r\n")
+	return out.String()
+}
+
+// fileType returns the type an attachment is sent with. A type with a parameter that is
+// not valid is sent without parameters, and a value that is not a content type is sent as
+// application/octet-stream.
+func fileType(value string) string {
+	plain, _, _ := strings.Cut(value, ";")
+	for _, one := range []string{value, plain} {
+		kind, params, err := mime.ParseMediaType(one)
+		if err != nil || !strings.Contains(kind, "/") {
+			continue
+		}
+		if out := mime.FormatMediaType(kind, params); out != "" {
+			return out
+		}
+	}
+	return "application/octet-stream"
+}
+
 func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	var body strings.Builder
 	writeHeader := func(name, value string) {
@@ -661,28 +708,21 @@ func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	writeFolded("References", bracketed(msg.References))
 	writeHeader("MIME-Version", "1.0")
 	if len(msg.Attachments) == 0 {
-		writeHeader("Content-Type", "text/plain; charset=utf-8")
-		body.WriteString("\r\n")
-		body.WriteString(strings.ReplaceAll(msg.Body, "\n", "\r\n"))
-		body.WriteString("\r\n")
+		body.WriteString(textPart(msg.Body))
 		return []byte(body.String())
 	}
-	boundary := "inbai-boundary"
+	// A new separator for each message, so no text can hold it.
+	boundary := "inbai-" + rand.Text()
 	writeHeader("Content-Type", `multipart/mixed; boundary="`+boundary+`"`)
 	body.WriteString("\r\n")
 	body.WriteString("--" + boundary + "\r\n")
-	body.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
-	body.WriteString(strings.ReplaceAll(msg.Body, "\n", "\r\n"))
-	body.WriteString("\r\n")
+	body.WriteString(textPart(msg.Body))
 	for _, file := range msg.Attachments {
 		body.WriteString("--" + boundary + "\r\n")
-		kind := file.Type
-		if kind == "" {
-			kind = "application/octet-stream"
-		}
-		body.WriteString("Content-Type: " + kind + "\r\n")
+		body.WriteString("Content-Type: " + fileType(file.Type) + "\r\n")
 		body.WriteString("Content-Transfer-Encoding: base64\r\n")
-		body.WriteString("Content-Disposition: attachment; filename=\"" + strings.NewReplacer("\r", "", "\n", "", `"`, "").Replace(file.Name) + "\"\r\n\r\n")
+		name := map[string]string{"filename": dropLineBreaks.Replace(file.Name)}
+		body.WriteString("Content-Disposition: " + mime.FormatMediaType("attachment", name) + "\r\n\r\n")
 		encoded := base64.StdEncoding.EncodeToString(file.Data)
 		for len(encoded) > 76 {
 			body.WriteString(encoded[:76])

@@ -489,7 +489,7 @@ func TestDeliverSubmitsSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(data, "Subject: Hello") || !strings.Contains(data, "filename=\"note.txt\"") || !strings.Contains(data, "ZmlsZQ==") {
+	if !strings.Contains(data, "Subject: Hello") || !strings.Contains(data, "filename=note.txt") || !strings.Contains(data, "ZmlsZQ==") {
 		t.Fatalf("message %s", data)
 	}
 }
