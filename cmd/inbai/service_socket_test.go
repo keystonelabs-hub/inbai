@@ -800,22 +800,27 @@ func TestInitMovesAServiceWithoutTheSocket(t *testing.T) {
 	if err := os.Symlink(this, link); err != nil {
 		t.Skip(err)
 	}
+	const (
+		restart = "Restart inbaid so that it runs this version: sudo systemctl restart inbaid"
+		byHand  = "Run inbaid serve to start the API server."
+	)
 	for _, tc := range []struct {
 		name    string
 		service string // its config file
 		shown   string
 		flags   []string
 		moves   int
+		next    string // of the JSON output, and the first step of the summary when it is one
 	}{
-		{"a service without the socket", this, "ActiveState=inactive\n", nil, 1},
-		{"its config by another name", link, "ActiveState=inactive\n", nil, 1},
-		{"with --no-service", this, "ActiveState=inactive\n", []string{"--no-service"}, 0},
-		{"the socket was turned off", this, strings.Replace(held, "=active", "=inactive", 1), nil, 1},
-		{"a service with the socket", this, held, nil, 0},
-		{"a service of another config at another address", other, heldBySystemd(inbaidUpstream), nil, 0},
-		{"a service of another config without the socket", other, "ActiveState=inactive\n", nil, 0},
-		{"a config that this user cannot see", filepath.Join(dir, "none.json"), "ActiveState=inactive\n", nil, 0},
-		{"no service", "", "ActiveState=inactive\n", nil, 0},
+		{"a service without the socket", this, "ActiveState=inactive\n", nil, 1, serviceRunsText},
+		{"its config by another name", link, "ActiveState=inactive\n", nil, 1, serviceRunsText},
+		{"with --no-service", this, "ActiveState=inactive\n", []string{"--no-service"}, 0, restart},
+		{"the socket was turned off", this, strings.Replace(held, "=active", "=inactive", 1), nil, 1, serviceRunsText},
+		{"a service with the socket", this, held, nil, 0, restart},
+		{"a service of another config at another address", other, heldBySystemd(inbaidUpstream), nil, 0, byHand},
+		{"a service of another config without the socket", other, "ActiveState=inactive\n", nil, 0, byHand},
+		{"a config that this user cannot see", filepath.Join(dir, "none.json"), "ActiveState=inactive\n", nil, 0, byHand},
+		{"no service", "", "ActiveState=inactive\n", nil, 0, byHand},
 	} {
 		f := &fakeRun{exact: map[string]string{
 			showSocket: tc.shown, showConfig: "Environment=INBAI_CONFIG=" + tc.service + "\n",
@@ -835,6 +840,48 @@ func TestInitMovesAServiceWithoutTheSocket(t *testing.T) {
 		if got := strings.Contains(stderr.String(), "The inbaid service: "); got != (tc.moves == 1) {
 			t.Errorf("%s: stderr:\n%s", tc.name, stderr.String())
 		}
+		if strings.Contains(stdout.String(), "inbaid serve") != (tc.next == byHand) || strings.Contains(stdout.String(), restart) != (tc.next == restart) {
+			t.Errorf("%s: stdout:\n%s", tc.name, stdout.String())
+		}
+
+		stdout.Reset()
+		if code, stderr := serviceInit(t, h, stdout, append(tc.flags, "--json")...); code != 0 {
+			t.Fatalf("%s: --json: exit %d: %s", tc.name, code, stderr.String())
+		}
+		if got := decodePayload(t, stdout)["next"]; got != tc.next {
+			t.Errorf("%s: next %q, want %q", tc.name, got, tc.next)
+		}
+	}
+}
+
+// inbai upgrade restarts the service after init, so init says nothing about that.
+func TestInitInAnUpgradeLeavesTheRestartOut(t *testing.T) {
+	health := healthServer(t, 0)
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	h := fakeServiceHostValue("linux", &fakeRun{exact: map[string]string{
+		showSocket: heldBySystemd(strings.TrimPrefix(health.URL, "http://")), showConfig: "Environment=INBAI_CONFIG=" + cfg + "\n",
+	}})
+	h.isFile = func(p string) bool {
+		_, err := os.Stat(p)
+		return p == serviceUnitPath || err == nil
+	}
+	useServiceHost(t, h)
+	recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+	https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+	fakeCompose(t, "")
+	outputs := map[string]string{}
+	for _, marker := range []string{"", "1"} {
+		var stdout, stderr bytes.Buffer
+		code := run(dockerInitArgs(cfg, recovery, https, "--api-url", health.URL), &stdout, &stderr, func(name string) string {
+			return map[string]string{upgradeRunsInitEnv: marker}[name]
+		})
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		outputs[marker] = stdout.String()
+	}
+	if strings.Contains(outputs["1"], "Restart inbaid") || strings.Contains(outputs["1"], "inbaid serve") || !strings.Contains(outputs[""], "Restart inbaid") {
+		t.Errorf("stdout in an upgrade:\n%s\nalone:\n%s", outputs["1"], outputs[""])
 	}
 }
 

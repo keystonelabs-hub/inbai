@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -73,6 +74,63 @@ This setup is local: it cannot send to or receive from other mail servers. For a
 		"  Connect code: already set, not shown again. inbai connect-code rotate replaces it.\n",
 		"\nDo next\n  1. If inbaid runs, stop it. Then start it again so that it runs this version: inbaid serve\n\nServer\n",
 		"\nThis setup is local: ")
+}
+
+// When the service of this host runs with the config, nobody has to start inbaid by hand.
+func TestInitLocalWithTheService(t *testing.T) {
+	const (
+		byHand  = "If inbaid runs, stop it. Then start it again so that it runs this version: inbaid serve"
+		restart = "Restart inbaid so that it runs this version: "
+		healthy = "  inbaid: systemd service inbaid, healthy, starts at boot\n"
+	)
+	useServiceHost(t, fakeServiceHostValue("linux", &fakeRun{}))
+	asRoot := fakeServiceHostValue("linux", &fakeRun{})
+	asRoot.euid = func() int { return 0 }
+	moved := initService{installed: true, healthy: true, detail: "made-up detail"}
+	silent := initService{installed: true, detail: "made-up detail"}
+	for _, tc := range []struct {
+		name  string
+		local localService
+		root  bool
+		first bool
+		steps []string
+		has   string
+	}{
+		{name: "no service", steps: []string{byHand}},
+		{name: "restarted by this run", local: localService{uses: true, moved: moved}, has: healthy},
+		{name: "restarted by this run, in an upgrade", local: localService{uses: true, moved: moved, upgrading: true}, has: healthy},
+		{name: "restarted by this run, and it does not answer", local: localService{uses: true, moved: silent}, steps: []string{"Find out why inbaid does not answer: " + serviceLogCommand}, has: "  inbaid: made-up detail\n"},
+		{name: "not restarted", local: localService{uses: true}, steps: []string{restart + "sudo systemctl restart inbaid"}},
+		{name: "not restarted, as root", local: localService{uses: true}, root: true, steps: []string{restart + "systemctl restart inbaid"}},
+		{name: "could not be moved", local: localService{uses: true, moved: initService{detail: "made-up detail"}}, steps: []string{restart + "sudo systemctl restart inbaid"}},
+		{name: "in an upgrade, which restarts it", local: localService{uses: true, upgrading: true}},
+		{name: "first init", local: localService{uses: true}, first: true, steps: []string{
+			restart + "sudo systemctl restart inbaid", "Create an inbox: inbai inbox create alice",
+			"Send a test message: inbai message send --from alice@example.com --to alice@example.com --subject hello --body hello", "Read it: inbai message list alice@example.com",
+		}},
+	} {
+		if tc.root {
+			useServiceHost(t, asRoot)
+		} else {
+			useServiceHost(t, fakeServiceHostValue("linux", &fakeRun{}))
+		}
+		var out bytes.Buffer
+		initSummary{domain: "example.com", apiURL: "http://127.0.0.1:8787", connect: initConnect{exists: true}, rerun: !tc.first, local: tc.local}.renderLocal(&out)
+		want := "" // no Do next group
+		if len(tc.steps) > 0 {
+			want = "\nDo next\n"
+			for i, step := range tc.steps {
+				want += fmt.Sprintf("  %d. %s\n", i+1, step)
+			}
+		}
+		_, rest, _ := strings.Cut(out.String(), "inbai connect-code rotate replaces it.\n")
+		if got, _, _ := strings.Cut(rest, "\nServer\n"); got != want {
+			t.Errorf("%s: steps:\n%s\nwant:\n%s", tc.name, got, want)
+		}
+		if !strings.Contains(out.String(), tc.has) || tc.local.uses && strings.Contains(out.String(), "inbaid serve") {
+			t.Errorf("%s: stdout:\n%s", tc.name, out.String())
+		}
+	}
 }
 
 func TestInitLocalSaysHowToMakeACodeWhenItCannot(t *testing.T) {

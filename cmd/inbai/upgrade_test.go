@@ -48,8 +48,9 @@ type upgradeHost struct {
 	newVersion   string           // what the new inbai version prints
 	childErr     map[string]error // the first argument of a child -> its error
 	childEnv     []string
-	initRestarts bool // init restarts the service, as on a public host
-	noMove       bool // init cannot move the service to the socket
+	marked       []string // the first argument of each child that got upgradeRunsInitEnv
+	initRestarts bool     // init restarts the service, as on a public host
+	noMove       bool     // init cannot move the service to the socket
 	pid          int
 	downPath     string // the API answers 502 here
 }
@@ -131,6 +132,9 @@ func newUpgradeHost(t *testing.T) *upgradeHost {
 		h.event(strings.Join(append([]string{"inbai"}, args...), " "))
 		h.wantPrograms("new inbai", "new inbaid")
 		h.childEnv = env
+		if slices.Contains(env, upgradeRunsInitEnv+"=1") {
+			h.marked = append(h.marked, args[0])
+		}
 		if err := h.childErr[args[0]]; err != nil {
 			return err
 		}
@@ -241,6 +245,9 @@ func TestUpgradeRunsEveryStepInOrder(t *testing.T) {
 	env := strings.Join(h.childEnv, "\n")
 	if strings.Contains(env, "INBAI_DATABASE_URL") || strings.Contains(env, recoveryPasswordEnv) || !slices.Contains(h.childEnv, "UPGRADE_TEST_KEEP=kept") {
 		t.Error("the new programs got the wrong environment")
+	}
+	if !slices.Equal(h.marked, []string{"init"}) {
+		t.Errorf("told %v that upgrade runs it, want only init", h.marked)
 	}
 	assertInOrder(t, stdout, "This upgrades inbAI 0.1.0 to 0.2.0.", "agents.example.com", "local trial", h.programs+"\n", "Mail pauses", upgradeChangelog,
 		"Backed up inbAI 0.1.0 to "+dir+".", "printed by init", "printed by doctor", "Upgraded inbAI 0.1.0 to 0.2.0.\n", "Backup: "+dir+"\n",

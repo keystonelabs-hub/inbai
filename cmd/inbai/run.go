@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -449,6 +450,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		service *initService
 		mail    mailRecords
 		mailOK  bool
+		found   localService
 	)
 	// A closed terminal ends the service step in order, and then init.
 	hangup := make(chan os.Signal, 1)
@@ -460,9 +462,15 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		report := installInitService(*noService, *asJSON, path, stderr)
 		service = &report
 		mail, mailOK = readInitMailRecords(cfg)
-	} else if !*noService && serviceWithoutSocket(path, cfg.APIURL) {
-		report := installInitService(false, *asJSON, path, stderr)
-		writef(stderr, "The inbaid service: %s\n", report.detail)
+	} else if serviceUses(path) {
+		found.uses = true
+		// The service is from a version without the socket, or was rolled back to it. Init moves
+		// it in any mode, because inbai upgrade runs init.
+		if !*noService && !serviceEnv.socketHolds(context.Background(), socketAddr(cfg.APIURL)) {
+			found.moved = installInitService(false, *asJSON, path, stderr)
+			writef(stderr, "The inbaid service: %s\n", found.moved.detail)
+		}
+		found.upgrading = getenv != nil && getenv(upgradeRunsInitEnv) != ""
 	}
 	if len(hangup) > 0 {
 		writef(stderr, "init: stopped by SIGHUP. Run it again to finish.\n")
@@ -491,8 +499,11 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			if service != nil {
 				payload["service"] = map[string]any{"installed": service.installed, "detail": service.detail}
 				if service.installed {
-					payload["next"] = "inbaid runs as the systemd service inbaid and starts at boot."
+					payload["next"] = serviceRunsText
 				}
+			}
+			if found.uses {
+				payload["next"] = cmp.Or(found.step(), serviceRunsText)
 			}
 			if mailOK {
 				payload["mailDnsRecords"] = mail.initJSONChecks(cfg.Domain, mailHost)
@@ -521,6 +532,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			retentionDays: cfg.RetentionDays,
 			connect:       connect,
 			switched:      toLocal.active,
+			local:         found,
 			rerun:         rerun,
 		}
 		if installing {
@@ -601,17 +613,38 @@ type initService struct {
 	detail  string
 }
 
-// serviceWithoutSocket reports whether the inbaid service of this host runs with the config
-// at configPath and systemd does not hold its address: a service from a version without the
-// socket, or one that was rolled back to it. Then init moves it, in any mode, because inbai
-// upgrade runs init.
-func serviceWithoutSocket(configPath, apiURL string) bool {
-	h, ctx := serviceEnv, context.Background()
-	if h.checkHost() != nil {
+const serviceRunsText = "inbaid runs as the systemd service inbaid and starts at boot."
+
+// localService is what an init that is not public knows about the inbaid service of this host.
+type localService struct {
+	// uses is true when the service runs with the config of this init. The rest is empty without it.
+	uses bool
+	// moved is what this run did to give the service its socket, which restarts it.
+	moved initService
+	// upgrading is true when inbai upgrade runs this init. It restarts the service itself.
+	upgrading bool
+}
+
+// step is what the operator must do so that the service runs this version, or "".
+func (l localService) step() string {
+	switch {
+	case l.moved.healthy:
+		return ""
+	case l.moved.installed:
+		return "Find out why inbaid does not answer: " + serviceLogCommand
+	case l.upgrading:
+		return ""
+	}
+	return "Restart inbaid so that it runs this version: " + strings.Join(hostCommand(true, "systemctl", "restart", serviceName), " ")
+}
+
+// serviceUses reports whether the inbaid service of this host runs with the config at configPath.
+func serviceUses(configPath string) bool {
+	if serviceEnv.checkHost() != nil {
 		return false
 	}
-	uses, _ := h.usesConfig(ctx, configPath)
-	return uses && !h.socketHolds(ctx, socketAddr(apiURL))
+	uses, _ := serviceEnv.usesConfig(context.Background(), configPath)
+	return uses
 }
 
 // installInitService installs the inbaid service for a public init. It never fails init: it

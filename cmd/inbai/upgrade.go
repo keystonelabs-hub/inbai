@@ -415,15 +415,23 @@ func replaceFile(src, dst string) error {
 func (u *upgrade) runNew(ctx context.Context, stdout io.Writer, args ...string) error {
 	program := filepath.Join(u.programs, "inbai")
 	progress(u.stderr, "+ %s %s\n", program, strings.Join(args, " "))
-	return upgradeExec(ctx, upgradeChildEnv(), stdout, u.stderr, program, args...)
+	env := upgradeChildEnv()
+	if args[0] == "init" {
+		env = append(env, upgradeRunsInitEnv+"=1")
+	}
+	return upgradeExec(ctx, env, stdout, u.stderr, program, args...)
 }
+
+// upgradeRunsInitEnv tells init that inbai upgrade runs it. Upgrade restarts the service after
+// init, or says how to start a stopped one, so init leaves out its step for that. It is not a setting.
+const upgradeRunsInitEnv = "INBAI_INTERNAL_UPGRADE_RUNS_INIT"
 
 // upgradeChildEnv is the environment without the variables that point init at another
 // database or another Stalwart than the ones in the config file.
 func upgradeChildEnv() []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		key, _, _ := strings.Cut(kv, "=")
-		return key == "INBAI_DATABASE_URL" || key == recoveryPasswordEnv
+		return key == "INBAI_DATABASE_URL" || key == recoveryPasswordEnv || key == upgradeRunsInitEnv
 	})
 }
 
