@@ -76,6 +76,12 @@ func TestParseGivesTheTreeOfThePlainParser(t *testing.T) {
 		strings.Repeat("long text without a tag ", 5000) + "<p>x",
 		"<p title='" + strings.Repeat("long value > ", 5000) + "'>x",
 		numbered(30, "<b id=%d>") + strings.Repeat("<p>x", 20),
+		"<!-- a > b <p> --><p>1 > 2 > 3<b>x</b> > 4<!--> y > <i>z",
+		"<!-- a > b --!> <p>c<!----!> > d<!--a>--> > <b>e",
+		"<style>a > b > c{}</style><style><!-- a > b</style><p>x > y<b>--></b>z",
+		"<textarea><!-- a > b</textarea><p>x<b> > y --></b><svg><style><!-- > --><p>z</style>",
+		"<svg><![CDATA[ a > b > <c> ]]> > d<p>e",
+		"<!--" + strings.Repeat("<w:x a='>'/>", 5000) + "--><p>x",
 	}, fuzzSeeds...)
 	for _, row := range hiddenRows {
 		pages = append(pages, row.src)
@@ -118,8 +124,6 @@ var costlyPages = []struct{ name, head, unit string }{
 	{"open elements, unknown", strings.Repeat("<x>", 500), "</y>"},
 	{"open elements, svg", strings.Repeat("<div>", 500), "<svg></p>"},
 	{"open elements, text in a table", strings.Repeat("<div>", 480) + "<table>", "x<br>"},
-	{"open comment", "<!--", ">"},
-	{"open tag", "<b ", "a='>' "},
 	{"styles in a style", "<svg>" + strings.Repeat("<style>", 480), "a{color:red}"},
 }
 
@@ -174,6 +178,11 @@ func TestPartsReadsLargeOrdinaryMail(t *testing.T) {
 		"long chain of replies":        fillTo(1<<20, strings.Repeat("<blockquote type=cite><div>", 100), "<div>"+line+" <b>Ada</b></div>\n"),
 		"nested tables":                fillTo(1<<20, "", strings.Repeat("<table><tr><td>", 12)+line+strings.Repeat("</td></tr></table>", 12)),
 		"many cells":                   fillTo(1<<20, "<table>", "<tr><td>1</td><td>2</td></tr>"),
+		"comment of a word processor":  fillTo(1<<20, "<p>"+line+"<!--[if gte mso 9]><xml>", "<w:LsdException Locked=\"false\" Name=\"heading 1\"/>\n") + "</xml><![endif]--><p>",
+		"comment with short tags":      fillTo(1<<20, "<!--", "<o:p/>") + "--><p>",
+		"quoted lines":                 fillTo(1<<20, "<pre>", "> > "+line+"\n"),
+		"arrows in one text":           fillTo(1<<20, "<pre>", "a -> b > c\n"),
+		"style with child selectors":   fillTo(1<<20, "<style>", "table > tbody > tr > td > p > a, .note > b{color:#336699;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:20px;text-decoration:none}\n") + "</style><p>",
 		"line breaks":                  fillTo(1<<20, "<body bgcolor=white text=black>", "a<br>"),
 	} {
 		t.Run(name, func(t *testing.T) {
