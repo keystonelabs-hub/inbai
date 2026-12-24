@@ -34,6 +34,11 @@ var ErrNoInbox = errors.New("inbox was not found")
 // this sentinel's text.
 var ErrBusy = errors.New("the mail server is busy, try again")
 
+// ErrUnsure means a send ended without a clear answer from the mail server, for
+// example because the connection broke after the message went out. The mail
+// server may have taken the message, so the service counts it as sent.
+var ErrUnsure = errors.New("the mail server may have taken the message")
+
 // RefusedError means the mail server processed the request and refused one
 // operation in it, such as a send over quota or from a sender it does not
 // allow. Type and Description are the server's own reason, for example a JMAP
@@ -158,6 +163,8 @@ type Backend interface {
 	// CreateInboxes returns one id per spec, in order. An empty id means the
 	// address was already taken and the backend did not create that account.
 	CreateInboxes(context.Context, []InboxSpec) ([]string, error)
+	// Deliver submits one message. An error that wraps ErrUnsure means the mail server may
+	// have taken it. Any other error means it did not.
 	Deliver(context.Context, Outbound) error
 	// SenderAddresses returns the addresses the account may send as.
 	// The first is the account's own address. The service refuses any other sender.

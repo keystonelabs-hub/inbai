@@ -4,16 +4,25 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/stalwart"
 	"github.com/keystonelabs-hub/inbai/internal/store"
 )
 
@@ -129,6 +138,183 @@ func TestFailedSendGivesEveryCounterBack(t *testing.T) {
 		mail.sendErr = nil
 		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 			t.Fatal(err)
+		}
+	})
+}
+
+// hookMail is a fakeMail whose Deliver is the hook.
+type hookMail struct {
+	fakeMail
+	deliver func(ctx context.Context) error
+}
+
+func (m *hookMail) Deliver(ctx context.Context, _ mailbackend.Outbound) error { return m.deliver(ctx) }
+
+func TestCancelledSendGivesEveryCounterBack(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		mail := &hookMail{}
+		svc := open(mail)
+		now := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(1, 1, 1, 1)
+		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		// The caller goes away while the message is submitted.
+		mail.deliver = func(ctx context.Context) error {
+			cancel()
+			return ctx.Err()
+		}
+		if err := svc.Deliver(ctx, operator, msg, ""); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err %v, want context.Canceled", err)
+		}
+		if got := usedCounters(t, svc); len(got) != 0 {
+			t.Errorf("counters after a cancelled send %v", got)
+		}
+		mail.deliver = func(context.Context) error { return nil }
+		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+			t.Fatalf("send after a cancelled send: %v", err)
+		}
+	})
+}
+
+func TestSendWithoutAClearAnswerStaysCounted(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		svc := open(&hookMail{deliver: func(context.Context) error {
+			return fmt.Errorf("%w: connection reset", mailbackend.ErrUnsure)
+		}})
+		svc.SetSendLimits(1, 1, 1, 1)
+		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
+		if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, mailbackend.ErrUnsure) {
+			t.Fatalf("err %v, want ErrUnsure", err)
+		}
+		if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, ErrQuota) {
+			t.Fatalf("second send: %v, want the send limit", err)
+		}
+	})
+}
+
+// submitServer fakes a Stalwart that takes every message and counts them.
+// onSubmit runs before it answers a submission.
+func submitServer(t *testing.T, onSubmit func()) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	taken := &atomic.Int64{}
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		answer := `["Identity/get",{"list":[{"id":"i","email":"a@example.com"}]},"i"]`
+		switch {
+		case bytes.Contains(body, []byte("EmailSubmission/set")):
+			taken.Add(1)
+			onSubmit()
+			answer = `["Email/set",{"created":{"m":{"id":"m"}}},"e"],["EmailSubmission/set",{"created":{"s":{"id":"s"}}},"s"]`
+		case bytes.Contains(body, []byte("Mailbox/get")):
+			answer = `["Mailbox/get",{"list":[{"id":"sent","role":"sent"}]},"m"]`
+		}
+		_, _ = io.WriteString(w, `{"methodResponses":[`+answer+`]}`)
+	})), taken
+}
+
+func TestSendTakenAfterTheCallerLeftStaysCounted(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		var leave context.CancelFunc
+		srv, taken := submitServer(t, func() {
+			leave()
+			time.Sleep(20 * time.Millisecond)
+		})
+		defer srv.Close()
+		svc := open(stalwart.Mail{Client: &stalwart.Client{BaseURL: srv.URL, APIKey: "key"}})
+		now := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
+		svc.now = func() time.Time { return now }
+		svc.SetSendLimits(3, 10, 10, 10)
+		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
+		var refused int
+		for range 10 {
+			ctx, cancel := context.WithCancel(context.Background())
+			leave = cancel
+			if err := svc.Deliver(ctx, operator, msg, ""); errors.Is(err, ErrQuota) {
+				refused++
+			} else if err != nil {
+				t.Errorf("a send the mail server took: %v", err)
+			}
+			cancel()
+		}
+		if taken.Load() != 3 || refused != 7 {
+			t.Fatalf("the mail server took %d and %d were refused, want 3 and 7", taken.Load(), refused)
+		}
+	})
+}
+
+func TestFailedSendGivesBackTheWindowItWasCountedIn(t *testing.T) {
+	cases := []struct {
+		name          string
+		before, after time.Time
+	}{
+		{"day", time.Date(2026, 10, 4, 23, 59, 59, 0, time.UTC), time.Date(2026, 10, 5, 0, 0, 1, 0, time.UTC)},
+		{"minute", time.Date(2026, 10, 6, 9, 0, 59, 0, time.UTC), time.Date(2026, 10, 6, 9, 1, 1, 0, time.UTC)},
+	}
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				mail := &hookMail{deliver: func(context.Context) error { return nil }}
+				svc := open(mail)
+				now := tc.after
+				svc.now = func() time.Time { return now }
+				svc.SetSendLimits(10, 10, 10, 10)
+				msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
+				// The new window has a use of its own, which the refund must not take.
+				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+					t.Fatal(err)
+				}
+				want := usedCounters(t, svc)
+
+				now = tc.before
+				down := errors.New("down")
+				mail.deliver = func(context.Context) error {
+					if got := usedCounters(t, svc); reflect.DeepEqual(got, want) {
+						t.Error("the send was not counted before it was submitted")
+					}
+					now = tc.after
+					return down
+				}
+				if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, down) {
+					t.Fatalf("err %v, want the backend error", err)
+				}
+				if got := usedCounters(t, svc); !reflect.DeepEqual(got, want) {
+					t.Fatalf("counters after the failed send %v, want %v", got, want)
+				}
+			})
+		}
+	})
+}
+
+func TestFailedRefundIsLogged(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		mail := &hookMail{}
+		svc := open(mail)
+		if svc.db == nil {
+			t.Skip("a refund in memory cannot fail")
+		}
+		warnings := &bytes.Buffer{}
+		svc.notices = slog.New(slog.NewTextHandler(warnings, nil))
+		down := errors.New("down")
+		// The database goes away after the send was counted.
+		mail.deliver = func(context.Context) error {
+			svc.db.Close()
+			return down
+		}
+		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "private subject", Body: "private body"}
+		if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, down) {
+			t.Fatalf("err %v, want the backend error", err)
+		}
+		got := warnings.String()
+		if !strings.Contains(got, "level=WARN") || !strings.Contains(got, "send limits") || !strings.Contains(got, "inbox=inbox-a") {
+			t.Fatalf("log %q, want a warning that names the inbox", got)
+		}
+		if strings.Contains(got, "two.test") || strings.Contains(got, "private") {
+			t.Fatalf("the warning shows the recipient or the message: %q", got)
 		}
 	})
 }

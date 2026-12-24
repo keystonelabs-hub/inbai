@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
@@ -327,8 +328,8 @@ func TestDeliverFailsWhenTheSubmissionResultIsMissing(t *testing.T) {
 		[]any{"EmailSubmission/set", map[string]any{}, "s"},
 	}, destroyedMsg, &destroyed)
 	defer srv.Close()
-	if err := deliverTo(srv); err == nil || !strings.Contains(err.Error(), "missing result") {
-		t.Fatalf("deliver error %v", err)
+	if err := deliverTo(srv); !errors.Is(err, mailbackend.ErrUnsure) || !strings.Contains(err.Error(), "missing result") {
+		t.Fatalf("deliver error %v, want ErrUnsure for a missing result", err)
 	}
 	if strings.Join(destroyed, ",") != "msg" {
 		t.Fatalf("destroyed %v, want the stored copy", destroyed)
@@ -388,6 +389,114 @@ func TestDeliverSucceedsWhenTheSubmissionIsQueued(t *testing.T) {
 		if len(destroyed) != 0 {
 			t.Errorf("undoStatus %v: destroyed %v", undo, destroyed)
 		}
+	}
+}
+
+// submitHandler fakes Stalwart up to the submission, which submit answers.
+func submitHandler(t *testing.T, submit http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		names, _ := allCalls(t, r.Body)
+		switch names[0] {
+		case "Identity/get":
+			writeMethods(w, []any{[]any{"Identity/get", map[string]any{"list": []any{map[string]any{"id": "ident", "email": "alice@example.com"}}}, "i"}})
+		case "Mailbox/get":
+			writeMethods(w, []any{[]any{"Mailbox/get", map[string]any{"list": []any{map[string]any{"id": "sent-box", "role": "sent"}}}, "m"}})
+		default:
+			submit(w, r)
+		}
+	}
+}
+
+func TestDeliverSaysWhenTheMessageMayBeTaken(t *testing.T) {
+	problem := func(id, kind string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			writeMethods(w, []any{[]any{"error", map[string]any{"type": kind}, id}})
+		}
+	}
+	// stored answers that the message was stored and the submission failed.
+	stored := func(kind string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			writeMethods(w, []any{
+				[]any{"Email/set", map[string]any{"created": map[string]any{"m": map[string]any{"id": "e1"}}}, "e"},
+				[]any{"error", map[string]any{"type": kind}, "s"},
+			})
+		}
+	}
+	status := func(code int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
+	}
+	cases := []struct {
+		name   string
+		submit http.HandlerFunc
+		unsure bool
+	}{
+		{"connection closed", func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		{"answer cut off", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = io.WriteString(w, "{")
+		}, true},
+		{"not JSON", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }, true},
+		{"server error", status(http.StatusBadGateway), true},
+		{"partial failure", problem("s", "serverPartialFail"), true},
+		{"submission failed", stored("serverFail"), true},
+		{"submission unavailable", stored("serverUnavailable"), true},
+		{"submission error without a type", stored(""), true},
+		{"store failed in part", problem("e", "serverPartialFail"), true},
+		{"store refused", problem("e", "serverFail"), false},
+		{"sign-in refused", status(http.StatusUnauthorized), false},
+		{"busy", status(http.StatusTooManyRequests), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(submitHandler(t, tc.submit))
+			defer srv.Close()
+			err := deliverTo(srv)
+			if err == nil || errors.Is(err, mailbackend.ErrUnsure) != tc.unsure {
+				t.Fatalf("deliver error %v, want ErrUnsure %v", err, tc.unsure)
+			}
+		})
+	}
+}
+
+// droppedAt is a transport that cannot connect once the submission starts.
+type droppedAt struct{ submit bool }
+
+func (d *droppedAt) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(strings.NewReader(string(body)))
+	if strings.Contains(string(body), "EmailSubmission/set") {
+		d.submit = true
+		return nil, errors.New("connection refused")
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+func TestDeliverIsSureWhenItCannotConnect(t *testing.T) {
+	srv := httptest.NewServer(submitHandler(t, func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	dropped := &droppedAt{}
+	err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key", HTTP: &http.Client{Transport: dropped}}, Delivery{
+		AccountID: "alice-id", From: "alice@example.com", To: "bob@example.com", Subject: "hi", Body: "hi",
+	})
+	if !dropped.submit || err == nil || errors.Is(err, mailbackend.ErrUnsure) {
+		t.Fatalf("submission tried %v, deliver error %v, want an error that is not ErrUnsure", dropped.submit, err)
+	}
+}
+
+func TestDeliverStopsWaitingForTheSubmission(t *testing.T) {
+	old := submitTimeout
+	submitTimeout = 50 * time.Millisecond
+	defer func() { submitTimeout = old }()
+	release := make(chan struct{})
+	srv := httptest.NewServer(submitHandler(t, func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	if err := deliverTo(srv); !errors.Is(err, mailbackend.ErrUnsure) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deliver error %v, want ErrUnsure after the time limit", err)
 	}
 }
 

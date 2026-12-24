@@ -166,7 +166,13 @@ func accountExists(err error) bool {
 	return refused.Type == "primaryKeyViolation" || refused.Type == "alreadyExists"
 }
 
-// Deliver submits a message as the account. Stalwart delivers it.
+// submitTimeout is how long Deliver waits for Stalwart to take a message, and to
+// clean up after one it refused. The uploads before it are not part of it.
+// Tests make it shorter.
+var submitTimeout = time.Minute
+
+// Deliver submits a message as the account. Stalwart delivers it. A caller that
+// goes away before the submission stops it, and one that goes away later does not.
 func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
@@ -227,6 +233,13 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 		}
 		outbound["attachments"] = files
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// From here the mail server may take the message, so the answer is waited for even when
+	// the caller has gone away.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), submitTimeout)
+	defer cancel()
 	found, err := client.invokeMany(ctx, []jmapCall{
 		{Name: "Email/set", ID: "e", Args: map[string]any{
 			"accountId": msg.AccountID,
@@ -247,15 +260,15 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 		}},
 	})
 	if err != nil {
-		return err
+		return markUnsure(err)
 	}
 	emailID, err := createdOnly(found["e"], "m")
 	if err != nil {
-		return fmt.Errorf("stalwart did not store the message: %w", err)
+		return markUnsure(fmt.Errorf("stalwart did not store the message: %w", err))
 	}
 	submissionID, err := createdOnly(found["s"], "s")
 	if err != nil {
-		return removeCopy(ctx, client, msg.AccountID, emailID, fmt.Errorf("stalwart did not submit the message: %w", err))
+		return removeCopy(ctx, client, msg.AccountID, emailID, markUnsure(fmt.Errorf("stalwart did not submit the message: %w", err)))
 	}
 	// Stalwart answers created even when it refused every recipient and
 	// queued nothing. A queued send, also one with a later sendAt, is
@@ -265,6 +278,24 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 		return removeCopy(ctx, client, msg.AccountID, emailID, fmt.Errorf("stalwart did not queue the message: %w", refused))
 	}
 	return nil
+}
+
+// markUnsure returns the error of a submission, wrapped in
+// mailbackend.ErrUnsure unless it says that Stalwart did not take the message.
+// An error it does not know counts as unsure.
+func markUnsure(err error) error {
+	var notTaken notTakenError
+	var refused *mailbackend.RefusedError
+	var problem *methodError
+	switch {
+	case errors.Is(err, mailbackend.ErrBusy), errors.As(err, &notTaken), errors.As(err, &refused):
+		return err
+	case errors.As(err, &problem) && problem.CallID == "e" && problem.Type != "serverPartialFail":
+		// Without the stored message there was nothing to submit. An error on the
+		// submission itself can come after Stalwart queued the message.
+		return err
+	}
+	return fmt.Errorf("%w: %w", mailbackend.ErrUnsure, err)
 }
 
 // removeCopy deletes the stored copy of a send that failed and returns

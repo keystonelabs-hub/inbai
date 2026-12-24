@@ -19,6 +19,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode with `INBAI_DATABASE_URL`: the event feed, webhooks, and `wait_for_message` now report new mail for every account in the account file. Before, they never reported anything. Mail that arrives before the first successful check of an account, normally within 30 seconds after the first start, gives no event. An account removed from the file is no longer checked after the next start.
 - IMAP mode: when the mail server refuses an account's login, for example because of a wrong password, `inbaid` waits before it checks that account for new mail again: 5 minutes, then twice as long each time, up to 6 hours. The hourly deletion of old mail, if you turned it on, tries a refused login once an hour, not five times. Before, a wrong password could make the mail server ban `inbaid`, which cut off every account. After you correct the password, restart `inbaid`.
 - The hourly deletion of old mail goes on with the next inbox when one inbox fails, for example because of a wrong password in IMAP mode. Before, the inboxes after it kept their old mail. The log names each inbox that failed.
+- A failed send no longer uses up the send limits when the message was not sent, also when the caller has disconnected or the day or minute changes during the send. A send without a clear answer from the mail server counts, because the message may be on its way. If inbAI cannot give a use back, it logs a warning.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

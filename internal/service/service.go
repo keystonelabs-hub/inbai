@@ -602,16 +602,21 @@ func (s *Service) submit(ctx context.Context, msg mailbackend.Outbound) error {
 			return fmt.Errorf("%w: %s", ErrSuppressed, reason)
 		}
 	}
-	// Decided once, so the refund gives back exactly the counters consume counted.
 	local, err := s.ownDomain(ctx, msg.To)
 	if err != nil {
 		return err
 	}
-	if err := s.consume(ctx, msg, local); err != nil {
+	// Listed once, so the refund gives back exactly the counters consume counted, even when
+	// the day or the minute changes while the message is submitted.
+	limits := s.sendBuckets(msg, local)
+	if err := s.consume(ctx, limits); err != nil {
 		return err
 	}
 	if err := s.mail.Deliver(ctx, msg); err != nil {
-		s.refund(ctx, msg, local)
+		// Without a clear answer the message may be on its way, so the send stays counted.
+		if !errors.Is(err, mailbackend.ErrUnsure) {
+			s.refund(ctx, msg.AccountID, limits)
+		}
 		return err
 	}
 	return nil
@@ -1086,8 +1091,7 @@ func (s *Service) sendBuckets(msg mailbackend.Outbound, local bool) []sendLimit 
 }
 
 // consume counts one send in every bucket, or in none. A refusal names the limit that was hit.
-func (s *Service) consume(ctx context.Context, msg mailbackend.Outbound, local bool) error {
-	limits := s.sendBuckets(msg, local)
+func (s *Service) consume(ctx context.Context, limits []sendLimit) error {
 	buckets := make([]store.BucketLimit, len(limits))
 	for i, l := range limits {
 		buckets[i] = l.bucket
@@ -1127,16 +1131,24 @@ func (s *Service) consumeMemory(buckets []store.BucketLimit) int {
 	return -1
 }
 
-// refund gives back one use of every counter consume counted. local must be the value
-// consume was given.
-func (s *Service) refund(ctx context.Context, msg mailbackend.Outbound, local bool) {
-	limits := s.sendBuckets(msg, local)
+// refundTimeout is how long refund waits for the database.
+const refundTimeout = 10 * time.Second
+
+// refund gives back one use of every counter consume counted. limits must be the value
+// consume was given. It runs even when the caller has gone away, because the send was already
+// counted. A failure is logged as a warning, and the use then stays until the limit resets.
+func (s *Service) refund(ctx context.Context, inbox string, limits []sendLimit) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundTimeout)
+	defer cancel()
 	if s.db != nil {
 		keys := make([]string, len(limits))
 		for i, l := range limits {
 			keys[i] = l.bucket.Key
 		}
-		_ = s.db.RefundBuckets(ctx, keys)
+		if err := s.db.RefundBuckets(ctx, keys); err != nil {
+			s.logger().Warn("send failed, but giving its use of the send limits back failed; it counts until the limits reset",
+				"inbox", inbox, "error", err.Error())
+		}
 		return
 	}
 	s.mu.Lock()
