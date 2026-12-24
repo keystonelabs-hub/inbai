@@ -41,7 +41,31 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if getenv != nil && getenv("INBAI_MAIL") == "imap" {
+	passed, err := passedListener(getenv)
+	if err == nil {
+		*addr, err = listenAddr(fs, *addr, passed)
+	}
+	if err != nil {
+		writef(stderr, "%s\n", err)
+		return 2
+	}
+	imapMode := getenv != nil && getenv("INBAI_MAIL") == "imap"
+	path, err := configPathOf(*configPath)
+	if err == nil {
+		// Before the config is read, because a restore can replace it.
+		ready, err := waitForLock(path, passed != nil, stderr)
+		if err != nil {
+			writef(stderr, "%s\n", err)
+			return 1
+		}
+		if !ready {
+			return 0
+		}
+	} else if !imapMode || passed != nil { // IMAP mode reads no config file.
+		writef(stderr, "config: %s\n", err)
+		return 1
+	}
+	if imapMode {
 		token := strings.TrimSpace(getenv("INBAI_OPERATOR_TOKEN"))
 		if token == "" {
 			writef(stderr, "INBAI_OPERATOR_TOKEN is required\n")
@@ -51,12 +75,7 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 			writef(stderr, "%s\n", err)
 			return 2
 		}
-		return serveIMAP(*addr, stdout, stderr, getenv)
-	}
-	path, err := configPathOf(*configPath)
-	if err != nil {
-		writef(stderr, "config: %s\n", err)
-		return 1
+		return serveIMAP(*addr, passed, stdout, stderr, getenv)
 	}
 	explicit := *configPath != ""
 	cfg, cfgErr := readConfig(path)
@@ -187,7 +206,7 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 	for _, line := range listenWarnings(*addr, public) {
 		writef(stderr, "%s\n", line)
 	}
-	if err := newHTTPServer(*addr, handler).ListenAndServe(); err != nil {
+	if err := listenAndServe(newHTTPServer(*addr, handler), passed); err != nil {
 		writef(stderr, "serve: %s\n", err)
 		return 1
 	}
@@ -197,10 +216,10 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 // newHTTPServer is the listener for both mail modes.
 //
 // ReadTimeout bounds reading a whole request, body included, so a client cannot
-// hold a connection by sending slowly. Go also cancels the request context when
-// it passes while the handler runs, so it must exceed the longest handler: a
-// 25 second long poll on GET /v1/events or an MCP wait. Two minutes also lets
-// a 16 MiB JSON upload arrive at about 1 Mbit/s.
+// hold a connection by sending slowly. It does not cancel the context of a
+// request whose handler is already running. Two minutes lets a 16 MiB JSON
+// upload arrive at about 1 Mbit/s, and is well over the longest wait, 25 seconds
+// on GET /v1/events or an MCP wait.
 //
 // WriteTimeout runs from the end of the request headers to the end of the
 // response. It is longer than ReadTimeout so a 25 MB attachment download to a
@@ -230,7 +249,7 @@ func reserveAccounts(svc *service.Service, cfg config.File) {
 
 func retainLoop(svc *service.Service, days int, stderr io.Writer) {
 	sweep := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), sweepLimit)
 		defer cancel()
 		if _, err := svc.Sweep(ctx, service.Caller{Operator: true}, days); err != nil {
 			writef(stderr, "retention: %s\n", err)

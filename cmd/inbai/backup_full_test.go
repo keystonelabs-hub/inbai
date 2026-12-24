@@ -47,9 +47,11 @@ type fullHost struct {
 	// onCall runs before the result of a call is decided.
 	onCall func(call string)
 
-	active      bool // systemd runs inbaid
-	installed   bool // the unit file is there
-	byHand      bool // inbaid serve runs in a terminal
+	active      bool   // systemd runs inbaid
+	installed   bool   // the unit file is there
+	byHand      bool   // inbaid serve runs in a terminal
+	socket      bool   // systemd holds the port, and the socket unit is there
+	unitConfig  string // the config path of the service, when it is another name
 	noSudo      bool
 	crashing    bool // inbaid does not answer after a start
 	volumeFiles string
@@ -88,8 +90,8 @@ func newFullHost(t *testing.T) *fullHost {
 	sh.euid = func() int { return fullUID }
 	sh.executable = func() (string, error) { return filepath.Join(h.programs, "inbai"), nil }
 	sh.isFile = func(p string) bool {
-		if p == serviceUnitPath {
-			return h.installed
+		if p == serviceUnitPath || p == socketUnitPath {
+			return h.installed && (h.socket || p == serviceUnitPath)
 		}
 		info, err := os.Stat(p)
 		return err == nil && info.Mode().IsRegular()
@@ -202,8 +204,18 @@ func (h *fullHost) record(ctx context.Context, call string) error {
 	return nil
 }
 
-func (h *fullHost) runHost(ctx context.Context, _ io.Writer, name string, args ...string) error {
+func (h *fullHost) runHost(ctx context.Context, out io.Writer, name string, args ...string) error {
 	call := strings.Join(append([]string{name}, args...), " ")
+	switch call {
+	case "systemctl show --property=Environment inbaid":
+		writef(out, "Environment=INBAI_CONFIG=%s\n", h.unitConfig)
+		return nil
+	case "systemctl show --property=ActiveState,Listen inbaid.socket":
+		if h.socket {
+			writef(out, "Listen=%s (Stream)\nActiveState=active\n", strings.TrimPrefix(h.api.URL, "http://"))
+		}
+		return nil
+	}
 	if strings.Contains(call, "is-active") {
 		if !h.active {
 			return errors.New("exit status 3")
@@ -216,7 +228,7 @@ func (h *fullHost) runHost(ctx context.Context, _ io.Writer, name string, args .
 	switch {
 	case strings.HasSuffix(call, "systemctl stop inbaid"):
 		h.active = false
-	case strings.HasSuffix(call, "systemctl start inbaid"):
+	case strings.HasSuffix(call, "systemctl start inbaid"), strings.HasSuffix(call, "systemctl restart inbaid"):
 		h.active = true
 	case strings.Contains(call, "install -m 0755 "):
 		h.write(args[len(args)-1], readFile(h.t, args[len(args)-2]), 0o755)
@@ -291,6 +303,7 @@ const (
 	callImage        = "docker compose -f compose.yaml images -q postgres"
 	callStopInbaid   = "sudo systemctl stop inbaid"
 	callStartInbaid  = "sudo systemctl start inbaid"
+	callRestart      = "sudo systemctl restart inbaid"
 	callStopStalwart = "docker compose -f compose.yaml stop stalwart"
 	callStart        = "docker compose -f compose.yaml start stalwart"
 	callDump         = "docker compose -f compose.yaml exec -T postgres pg_dump -U stalwart -d stalwart"
@@ -456,13 +469,118 @@ func TestFullBackupInterrupted(t *testing.T) {
 
 func TestFullBackupSaysHowToStartByHand(t *testing.T) {
 	h := newFullHost(t)
-	h.fail["start stalwart"] = errors.New("exit status 1")
 	h.fail["start inbaid"] = errors.New("exit status 1")
 	code, _, stderr := h.backup()
 	if code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is stopped", "In "+h.stack+", run: docker compose start stalwart", "inbaid is stopped", "Start it by hand: "+callStartInbaid)
+	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is started again", "inbaid is stopped", "Start it by hand: "+callStartInbaid)
+}
+
+// inbaid needs Stalwart, so it stays stopped until Stalwart runs, and the
+// error gives both commands in the right order.
+func TestFullBackupLeavesInbaidStoppedWithoutStalwart(t *testing.T) {
+	h := newFullHost(t)
+	h.fail["start stalwart"] = errors.New("exit status 1")
+	code, _, stderr := h.backup()
+	if code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if slices.Contains(h.calls, callStartInbaid) || h.active {
+		t.Errorf("inbaid was started without Stalwart: %v", h.calls)
+	}
+	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is stopped: ", "stop that program first",
+		"In "+h.stack+", run: docker compose start stalwart", "inbaid is stopped too", "it stays stopped", "start inbaid again with: "+serviceInstallCommand)
+	if reason, err := config.CheckLock(h.config); err != nil || reason != stalwartNote {
+		t.Errorf("inbaid does not stay stopped: %q %v", reason, err)
+	}
+	if strings.Contains(stderr, "started again") {
+		t.Errorf("the error says that something runs again: %s", stderr)
+	}
+}
+
+// A connection to the socket can start inbaid at any time, so inbaid finds the lock taken
+// from the stop until Stalwart runs again. The socket itself is never stopped.
+func TestFullBackupHoldsTheLockWhileInbaidIsStopped(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		h := newFullHost(t)
+		h.socket, h.active = true, active
+		if err := os.WriteFile(h.config+".lock", []byte(stalwartNote+"\n"), 0o600); err != nil { // of an earlier backup
+			t.Fatal(err)
+		}
+		h.onCall = func(call string) {
+			held := strings.Contains(call, "systemctl stop") || strings.Contains(call, "stalwart") || strings.Contains(call, "--file")
+			if reason, err := config.CheckLock(h.config); held && !strings.Contains(reason, "is at work") {
+				t.Errorf("active %v, %s: reason %q, error %v", active, call, reason, err)
+			}
+			if strings.Contains(call, "mask") || strings.Contains(call, "inbaid.socket") {
+				t.Errorf("ran %q", call)
+			}
+		}
+		if code, _, stderr := h.backup(); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr)
+		}
+		if !slices.Contains(h.calls, callStopInbaid) || slices.Contains(h.calls, callStartInbaid) != active {
+			t.Errorf("active %v: ran %v", active, h.calls)
+		}
+		if reason, err := config.CheckLock(h.config); err != nil || reason != "" {
+			t.Errorf("after the backup: %q %v", reason, err)
+		}
+	}
+}
+
+func TestFullBackupRefusesWhileAnotherCommandHoldsTheLock(t *testing.T) {
+	h := newFullHost(t)
+	// The service has another name for the same config file, and waits for the lock there.
+	h.unitConfig = filepath.Join(t.TempDir(), "config.json")
+	if err := os.Symlink(h.config, h.unitConfig); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := config.TakeLock(h.unitConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	code, _, stderr := h.backup()
+	if code != 1 || !strings.Contains(stderr, "another inbai command is at work on this install (it holds "+h.unitConfig+".lock)") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.untouched()
+}
+
+// A question to /healthz would start inbaid when systemd holds the port.
+func TestFullBackupDoesNotWakeAStoppedInbaid(t *testing.T) {
+	h := newFullHost(t)
+	h.active, h.socket, h.byHand = false, true, true // byHand: the API would answer
+	if code, _, stderr := h.backup(); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
+// The unit can name the address while nothing is open there. Then an inbaid outside the
+// service can answer, which this command cannot stop.
+func TestFullBackupAsksWhenSystemdDoesNotHoldTheAddress(t *testing.T) {
+	h := newFullHost(t)
+	h.active, h.socket, h.byHand = false, true, true
+	serviceEnv.rootListens = func(string) bool { return false }
+	if code, _, stderr := h.backup(); code != 1 || !strings.Contains(stderr, "is not an active systemd service") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.untouched()
+}
+
+// A host whose inbaid does not run as a service has nothing to say about it. A service that
+// was stopped stays stopped, and the error says how to start it.
+func TestFullBackupWithoutARunningServiceAndStalwart(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		h := newFullHost(t)
+		h.active, h.installed = false, installed
+		h.fail["start stalwart"] = errors.New("exit status 1")
+		code, _, stderr := h.backup()
+		if code != 1 || !strings.Contains(stderr, "Stalwart is stopped") || strings.Contains(stderr, "it stays stopped. When Stalwart runs, start inbaid again with: "+serviceInstallCommand) != installed {
+			t.Fatalf("installed %v: exit %d: %s", installed, code, stderr)
+		}
+	}
 }
 
 // A sudo that fails leaves inbaid running, so there is nothing to start.

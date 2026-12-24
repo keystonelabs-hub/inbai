@@ -18,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type composeCall struct {
@@ -216,6 +218,9 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 	dbURL, _ := cfg["databaseUrl"].(string)
 	if !strings.Contains(dbURL, pgPass) || !strings.Contains(dbURL, ":5433/inbai") {
 		t.Fatalf("databaseUrl %q does not match PG_PASSWORD/port", dbURL)
+	}
+	if db, err := pgconn.ParseConfig(dbURL); err != nil || db.RequireAuth != "scram-sha-256" {
+		t.Fatalf("databaseUrl %q does not name the sign-in method: %v", dbURL, err)
 	}
 	opToken, _ := cfg["operatorToken"].(string)
 	if !strings.HasPrefix(opToken, "inb_") {

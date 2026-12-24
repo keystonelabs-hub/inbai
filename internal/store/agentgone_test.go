@@ -27,7 +27,8 @@ var agentWrites = []agentWrite{
 		return err
 	}},
 	{"share", "access_grant", func(ctx context.Context, db *Postgres, agent string, mustExist bool) error {
-		return db.ShareGrant(ctx, "", "owner", agent, "inbox-shared", "read", mustExist)
+		_, err := db.ShareGrant(ctx, "", "owner", agent, "inbox-shared", "read", mustExist)
+		return err
 	}},
 	{"grant", "access_grant", func(ctx context.Context, db *Postgres, agent string, mustExist bool) error {
 		if !mustExist {

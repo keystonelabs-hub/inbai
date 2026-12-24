@@ -4,8 +4,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -13,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/keystonelabs-hub/inbai/internal/auth"
+	"github.com/keystonelabs-hub/inbai/internal/service"
 	"github.com/keystonelabs-hub/inbai/internal/store"
 )
 
@@ -131,4 +136,93 @@ func tokenStatus(t *testing.T, base string, cred testCredential) int {
 	}
 	_ = res.Body.Close()
 	return res.StatusCode
+}
+
+func exchangeCredential(t *testing.T, base string, cred testCredential) *http.Response {
+	t.Helper()
+	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {cred.ID}, "client_secret": {cred.Secret}}
+	res, err := http.Post(base+"/oauth/token", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// Only a refused credential is 401. When the store cannot be read, the answer says to retry, and
+// the request log has the cause.
+func TestTokenAnswersForARefusedAndForAnUncheckedCredential(t *testing.T) {
+	var logs bytes.Buffer
+	db := newCredentialStore()
+	srv, _ := keyServer(t, db, &logs)
+	cred := suspendTestAgentCredential(t, srv.URL, "ada")
+
+	wrong := exchangeCredential(t, srv.URL, testCredential{ID: cred.ID, Secret: "wrong"})
+	if body := readBody(t, wrong); wrong.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "invalid_client") {
+		t.Fatalf("wrong secret %d %s", wrong.StatusCode, body)
+	}
+	db.setErrors(nil, errors.New("connection refused"))
+	down := exchangeCredential(t, srv.URL, cred)
+	if body := readBody(t, down); down.StatusCode != http.StatusServiceUnavailable || !strings.Contains(body, `"error":"temporarily_unavailable"`) ||
+		strings.Contains(body, "connection refused") {
+		t.Fatalf("store down %d %s", down.StatusCode, body)
+	}
+	if log := logs.String(); !strings.Contains(log, "connection refused") || strings.Contains(log, cred.Secret) {
+		t.Fatalf("log %s", log)
+	}
+	db.setErrors(nil, nil)
+	exchangeTestToken(t, srv.URL, cred)
+	if res := operatorJSON(t, srv.URL, http.MethodPost, "/v1/agents/ada/suspend", ""); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("suspend %d", res.StatusCode)
+	}
+	if res := exchangeCredential(t, srv.URL, cred); res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("suspended agent %d %s", res.StatusCode, readBody(t, res))
+	}
+}
+
+func TestAnswersWithASecretAreNotStored(t *testing.T) {
+	h := newHookServer(t)
+	token := h.agent(t, "ada")
+	agent := operatorJSON(t, h.api.URL, http.MethodPost, "/v1/agents", `{"name":"bob"}`)
+	var cred testCredential
+	mustJSON(t, agent, &cred)
+	for name, res := range map[string]*http.Response{
+		"create agent":   agent,
+		"exchange":       exchangeCredential(t, h.api.URL, cred),
+		"create webhook": agentJSON(t, h.api.URL, token, http.MethodPost, "/v1/webhooks", `{"inbox":"inbox-a","url":"`+h.target.URL+`"}`),
+	} {
+		if res.StatusCode >= 300 || res.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: %d, Cache-Control %q", name, res.StatusCode, res.Header.Get("Cache-Control"))
+		}
+	}
+}
+
+// The credential is made even when its audit row cannot be written. The caller gets the secret,
+// and the operator finds the failure in the request log.
+func TestCreateAgentLogsAnAuditRowThatWasNotWritten(t *testing.T) {
+	dsn := os.Getenv("INBAI_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("INBAI_TEST_DATABASE is not set")
+	}
+	db, err := store.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	svc := service.New(&fakeMail{})
+	svc.SetDB(db)
+	var logs bytes.Buffer
+	srv := httptest.NewServer((&Server{
+		Service: svc, Directory: auth.NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787"),
+		Token: "operator-token", Issuer: "http://127.0.0.1:8787", Log: &logs,
+	}).Handler())
+	t.Cleanup(srv.Close)
+	res := operatorJSON(t, srv.URL, http.MethodPost, "/v1/agents", `{"name":"ada"}`)
+	var cred testCredential
+	mustJSON(t, res, &cred)
+	if res.StatusCode != http.StatusCreated || cred.Secret == "" {
+		t.Fatalf("create %d %+v", res.StatusCode, cred)
+	}
+	if log := logs.String(); !strings.Contains(log, `"error":`) || strings.Contains(log, cred.Secret) {
+		t.Fatalf("log %s", log)
+	}
 }

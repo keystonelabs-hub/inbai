@@ -36,7 +36,7 @@ curl -s -X POST \
 
 The response is JSON with `access_token`, `token_type` (`bearer`), and `expires_in` (`600` seconds). Pass `access_token` in `Authorization: Bearer <token>` on `/v1/*` and `/mcp` calls, and request a fresh token before it expires.
 
-If the credential is unknown or the agent has been suspended, `POST /oauth/token` answers `401` with `{"error":"invalid_client"}`.
+If the credential is unknown or the agent has been suspended, `POST /oauth/token` answers `401` with `{"error":"invalid_client"}`. If the server cannot check the credential, for example because its database is down, the answer is `503` with `"error":"temporarily_unavailable"`. The credential is not refused then: retry later with the same one.
 
 When an operator resumes the agent with `POST /v1/agents/{name}/resume`, the same credential is accepted again. So is an access token issued before the suspension that has not expired. A webhook the suspension disabled stays disabled.
 
@@ -173,6 +173,16 @@ A count from 51 to 10000 returns `202` and a job id. `GET /v1/jobs/{id}` reports
 - An agent can read a job it started while it holds `inbox:provision`.
 - Any other caller gets `404`, the same as for an unknown id.
 
+An agent may have 5 jobs waiting or running. One more is `429` with `job limit reached`, and nothing is created. An operator has no such limit.
+
+A job creates 200 inboxes at a time. Before each 200, inbAI checks that the agent that started the job is not suspended, still holds `inbox:provision`, and may still create inboxes in the domain. If not, the job ends as `failed` and `error` says why.
+
+A job that fails is not run again. The inboxes it already created stay, and the job lists them in `inboxes`.
+
+The `error` of a failed job is written for the agent: inbAI's own reason, or why the mail server refused. Any other failure reads `internal error, see the server log for job <id>`, and the operator finds the full text in the server log under that id.
+
+With a database, the result of a job can be read for 30 days after the job was started. After that `GET /v1/jobs/{id}` is `404`.
+
 ## Read and delete messages
 
 `GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. A search looks in the whole stored message, so it can find a message by a word the preview does not show. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
@@ -183,7 +193,7 @@ A count from 51 to 10000 returns `202` and a job id. `GET /v1/jobs/{id}` reports
 
 `text` is what a person sees in a mail app, as far as inbAI can tell. For an HTML message it is the visible text of the HTML part, with each link written as `text (address)`. It is not the HTML source and not the `text/plain` alternative. When a message has more than 1 MiB of HTML, all of it is left out, with `textTruncated` and `hiddenTextRemoved` set to true. `preview` is the first 256 characters of it.
 
-A message has `"hiddenTextRemoved":true` when text the HTML hides, text shown only on some screens, a character that draws nothing, or HTML that could not be read safely was left out of `subject`, `preview`, `text`, or an attachment name. In [IMAP mode](untrusted-mail.md#imap-mode) it is also true for plain text in an unknown charset, for a message that may have two different subjects, and for a multipart boundary with an equals sign outside quotes. This is best effort, and every message stays untrusted. See [Hidden text](untrusted-mail.md#hidden-text).
+A message has `"hiddenTextRemoved":true` when text the HTML hides, text shown only on some screens, a character that draws nothing, or HTML that could not be read safely was left out of `subject`, `preview`, `text`, or an attachment name. It is also true when the HTML names a style sheet that inbAI does not read. In [IMAP mode](untrusted-mail.md#imap-mode) it is true too for plain text in an unknown charset, for a message that may have two different subjects, and for a multipart boundary with an equals sign outside quotes. This is best effort, and every message stays untrusted. See [Hidden text](untrusted-mail.md#hidden-text).
 
 `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}` returns the file bytes.
 
@@ -191,7 +201,7 @@ A message has `"hiddenTextRemoved":true` when text the HTML hides, text shown on
 
 ## Send and reply
 
-`POST /v1/inboxes/{id}/messages` submits `to`, `subject`, `text`, optional `from`, and optional base64 `attachments`. Without `from` the message is sent as the inbox's own address.
+`POST /v1/inboxes/{id}/messages` submits `to`, `subject`, `text`, optional `from`, and optional base64 `attachments`. Without `from` the message is sent as the inbox's own address. `to` is one plain address such as `bob@example.com`: a name, angle brackets, white space inside the address, an invisible character before the `@`, or a second address is `400`. An IP address as the domain needs square brackets, as in `bob@[192.0.2.1]` or `bob@[IPv6:2001:db8::1]`. An international domain is sent in its ASCII form (`xn--`), and the suppression list and the limits count every spelling of a domain as one.
 
 Any other `from` must be an address the mail server lets that inbox send as, compared without case, or the call is `403`. That applies to the operator too.
 
@@ -209,6 +219,8 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 ## Idempotency keys
 
 Create, bulk generate, send, and reply take an optional `Idempotency-Key` header. Repeating a completed key with the same request returns the first result and does not create or send again. A repeated send does not use quota.
+
+A key is kept for 7 days after its first use, or for 24 hours when `inbaid` has no database. After that the same key counts as new, so a repeat creates or sends again.
 
 A repeated generate returns the same `inboxes` and `existing`, or `202` with the same `jobId` when the first call became a job.
 
@@ -232,8 +244,13 @@ The key is held from the moment the request starts.
 | A repeat while the first request is still running | `409` with `a request with this Idempotency-Key is still in progress; retry later`. |
 | The same key from the same caller, for the same inbox or `localPart`, with a different request | `422` with `this Idempotency-Key was used for a different request`. Nothing is created or sent. |
 | The first request failed | The key is given back, so a retry with that key runs again. |
-| A server stopped mid-request and left the key running | A retry takes the key over after 10 minutes. |
+| The mail server gave no clear answer to the first send or reply | The first answer is `502`, and its message may have gone out. The key stays in use: a retry with that key is `409` with the title `Message may have been sent`, and sends nothing. See below. |
+| A server stopped mid-request and left the key running | A retry takes the key over after 15 minutes. A send or reply that was already handed to the mail server is not sent again: the retry is then `409` with the title `Message may have been sent`. |
+| A send or reply still runs after 15 minutes | A repeat is `409` with the title `Message may have been sent`, and sends nothing. |
+| The database fails, so the key cannot be stored before a send or reply is handed to the mail server | The call is an error and nothing is sent. |
 | A key stored by an older server, before keys were bound to a request | The key still answers any repeat with its first result. |
+
+A send has no clear answer when, for example, the connection to the mail server breaks after the whole message went out. Check whether the message arrived before you send it again, and use a new key if you do. When the message went out but the database fails right after it, the answer is still `submitted`, and a retry with that key is `409`. With a database the old key stays in use for 7 days, also after `inbaid` restarts. Without one, `inbaid` forgets it after 24 hours and when it restarts.
 
 ## Send limits
 
@@ -275,7 +292,9 @@ With a database, the counters are in PostgreSQL and stay there after `inbaid` re
 - added, opened, or closed a mail domain
 - set a retention period or deleted mail by retention
 
-An agent that creates, deletes, or shares an inbox, or sets an allowlist or a quota, is recorded under its own id. A bulk generate is not recorded.
+An agent that creates, deletes, or shares an inbox, or sets an allowlist or a quota, is recorded under its own id. A bulk generate is not recorded. A share, an unshare, an allowlist, or a quota call that changes nothing is not recorded either.
+
+Audit rows are never deleted.
 
 `after` is the last id the caller has seen. The response includes `next` when another page remains. An agent token is `403`.
 
@@ -296,7 +315,9 @@ A JSON body may hold only the fields its route documents.
 | `404` | The mail server has no inbox with that id, on a grant, a share, a sender allowlist that is not empty, an inbox retention setting, or a new webhook, after the permission check. Nothing is stored. | `not found: no inbox has id <id>` |
 | `429` | A send is over a daily send limit. `Retry-After` is the seconds to the next 00:00 UTC. | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC`, or the same for `this sender domain` or `this server` |
 | `429` | A send is over the per-minute limit for its recipient domain. `Retry-After` is the seconds to the next UTC minute. | `send limit reached: 60 sends a minute to <domain>; try again in a minute` |
+| `429` | An agent already has 5 bulk jobs waiting or running. There is no `Retry-After`. | `job limit reached: an agent may have 5 bulk jobs waiting or running; wait until one ends` |
 | `429` | A send limit is `0`. There is no `Retry-After`. | `sending is turned off on this server` |
+| `429` | The agent already has 10 open calls that wait on [`GET /v1/events`](events.md#feed) or `wait_for_message`. There is no `Retry-After`. | `this agent already has 10 open waiting calls, the most it may have; wait for one to end, then call again` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |
 | `502` | Any other failure. | `internal error, see the server log for request id <id>` |
 | `503` | The mail server had too many calls at the same moment. It changed nothing, so a send was not sent or counted. Send the call again after `Retry-After: 2` seconds. | `the mail server is busy, try again` |

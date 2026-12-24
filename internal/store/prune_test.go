@@ -47,7 +47,7 @@ func checkPruneEvents(t *testing.T, log, restore prunableLog) {
 	}
 	claim := func() Delivery {
 		t.Helper()
-		delivery, ok, err := log.Claim(ctx, now.Add(time.Second))
+		delivery, ok, err := log.Claim(ctx, now.Add(time.Second), 0)
 		if err != nil || !ok {
 			t.Fatalf("claim ok %v err %v", ok, err)
 		}
@@ -93,7 +93,7 @@ func checkPruneEvents(t *testing.T, log, restore prunableLog) {
 	if head, err := log.Head(ctx, "inbox-a"); err != nil || head != pending.Event.ID {
 		t.Fatalf("head %d err %v", head, err)
 	}
-	if again, ok, err := log.Claim(ctx, now.Add(2*time.Hour)); err != nil || !ok || again.ID != pending.ID || again.Event.MessageID != "e4" {
+	if again, ok, err := log.Claim(ctx, now.Add(2*time.Hour), 0); err != nil || !ok || again.ID != pending.ID || again.Event.MessageID != "e4" {
 		t.Fatalf("pending delivery after pruning %+v ok %v err %v", again, ok, err)
 	}
 	if err := log.Ack(ctx, pending.ID, now.Add(2*time.Hour)); err != nil {
@@ -157,10 +157,10 @@ func checkPruneJobs(t *testing.T, queue prunableQueue) {
 		}
 	}
 	for _, finish := range []func(int64) error{
-		func(id int64) error { return queue.AckJob(ctx, id, now) },
-		func(id int64) error { return queue.FailJob(ctx, id, now, "broken") },
+		func(id int64) error { return queue.AckJob(ctx, id, 1, now) },
+		func(id int64) error { return queue.FailJob(ctx, id, 1, now, "broken") },
 	} {
-		job, ok, err := queue.ClaimJob(ctx, now, time.Minute)
+		job, ok, err := queue.ClaimJob(ctx, now, time.Minute, Kinds{})
 		if err != nil || !ok {
 			t.Fatalf("claim ok %v err %v", ok, err)
 		}
@@ -177,11 +177,11 @@ func checkPruneJobs(t *testing.T, queue prunableQueue) {
 	if got, err := queue.Prune(ctx, now.Add(8*day), testRetention); err != nil || got.Jobs != 1 {
 		t.Fatalf("after 8 days pruned %+v err %v", got, err)
 	}
-	open, ok, err := queue.ClaimJob(ctx, now.Add(9*day), time.Minute)
+	open, ok, err := queue.ClaimJob(ctx, now.Add(9*day), time.Minute, Kinds{})
 	if err != nil || !ok || open.UniqueKey != "open" {
 		t.Fatalf("open job %+v ok %v err %v", open, ok, err)
 	}
-	if _, ok, err := queue.ClaimJob(ctx, now.Add(10*day), time.Minute); err != nil || !ok {
+	if _, ok, err := queue.ClaimJob(ctx, now.Add(10*day), time.Minute, Kinds{}); err != nil || !ok {
 		t.Fatalf("only the open job is left, ok %v err %v", ok, err)
 	}
 }
@@ -305,7 +305,7 @@ func TestOldTablesGainEventTimeAndSendingColumns(t *testing.T) {
 	}
 	defer upgraded.Close()
 	now := time.Now()
-	claimed, ok, err := upgraded.Claim(ctx, now.Add(time.Second))
+	claimed, ok, err := upgraded.Claim(ctx, now.Add(time.Second), 0)
 	if err != nil || !ok || claimed.Event.MessageID != "old" {
 		t.Fatalf("claim after upgrade %+v ok %v err %v", claimed, ok, err)
 	}
@@ -318,5 +318,114 @@ func TestOldTablesGainEventTimeAndSendingColumns(t *testing.T) {
 	}
 	if got, err := upgraded.Prune(ctx, now.Add(31*day), testRetention); err != nil || got.Events != 1 {
 		t.Fatalf("31 days after the upgrade pruned %+v err %v", got, err)
+	}
+}
+
+func TestPostgresPrunesOldKeysAndEndedBulkJobs(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	keys := map[string]struct {
+		age  time.Duration
+		done bool
+		kept bool
+	}{
+		"old done":        {8 * day, true, false},
+		"old in progress": {8 * day, false, false},
+		"young done":      {6 * day, true, true},
+		"new in progress": {time.Minute, false, true},
+	}
+	for key, k := range keys {
+		at := now.Add(-k.age)
+		if reserved, _, err := db.ReserveIdempotency(ctx, "send", key, "hash", at, at); err != nil || !reserved {
+			t.Fatalf("reserve %q %v err %v", key, reserved, err)
+		}
+		if k.done {
+			if err := db.CompleteIdempotency(ctx, "send", key, at, "result"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	bulkJobs := map[string]struct {
+		age    time.Duration
+		status string
+		kept   bool
+	}{
+		"old-done":    {31 * day, "done", false},
+		"old-failed":  {31 * day, "failed", false},
+		"old-running": {31 * day, "running", true},
+		"young-done":  {29 * day, "done", true},
+	}
+	for id, job := range bulkJobs {
+		if err := db.SaveJob(ctx, JobRow{ID: id, Status: job.status, Total: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.pool.Exec(ctx, `UPDATE bulk_job SET started_at = $2 WHERE id = $1`, id, now.Add(-job.age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AppendAudit(ctx, "operator", "grant", "ada inbox-a read"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE audit_event SET at = $1`, now.Add(-1000*day)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A backup and a restore keep the ages.
+	snap, err := db.Export(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Import(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.Prune(ctx, now, Retention{})
+	if err != nil || got.Keys != 2 || got.BulkJobs != 2 {
+		t.Fatalf("pruned %+v err %v", got, err)
+	}
+	for key, k := range keys {
+		if _, found, err := db.Idempotency(ctx, "send", key); err != nil || found != k.kept {
+			t.Errorf("key %q found %v err %v, want %v", key, found, err, k.kept)
+		}
+	}
+	for id, job := range bulkJobs {
+		if _, found, err := db.Job(ctx, id); err != nil || found != job.kept {
+			t.Errorf("job %s found %v err %v, want %v", id, found, err, job.kept)
+		}
+	}
+	if rows, err := db.AuditSince(ctx, 0, 10); err != nil || len(rows) != 1 {
+		t.Fatalf("audit rows %+v err %v", rows, err)
+	}
+}
+
+func TestAnOlderTablesBulkJobsCountFromTheUpgrade(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`ALTER TABLE bulk_job DROP COLUMN started_at`,
+		`INSERT INTO bulk_job (id, status, total) VALUES ('old', 'done', 1)`,
+	} {
+		if _, err := db.pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	upgraded, err := Open(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	now := time.Now()
+	if got, err := upgraded.Prune(ctx, now.Add(29*day), Retention{}); err != nil || got.BulkJobs != 0 {
+		t.Fatalf("29 days after the upgrade pruned %+v err %v", got, err)
+	}
+	if got, err := upgraded.Prune(ctx, now.Add(31*day), Retention{}); err != nil || got.BulkJobs != 1 {
+		t.Fatalf("31 days after the upgrade pruned %+v err %v", got, err)
+	}
+	for _, index := range []string{"bulk_job_ended", "idempotency_reserved"} {
+		var found bool
+		if err := upgraded.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE indexname = $1)`, index).Scan(&found); err != nil || !found {
+			t.Fatalf("index %s found %v err %v", index, found, err)
+		}
 	}
 }

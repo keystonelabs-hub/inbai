@@ -5,18 +5,23 @@ package imap
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"os"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -64,6 +69,49 @@ type Backend struct {
 	dial         func(context.Context, string, string) (net.Conn, error)
 
 	authservID string
+
+	mu      sync.Mutex
+	refused map[string]refusal // by account
+}
+
+// refusedWait is how long a refused login is answered from memory. Many mail servers ban
+// an address after 5 refused logins in 10 minutes, or 100 in a day, and count all accounts
+// together. One try in 15 minutes stays below the first with four refused accounts and
+// below the second with one. There is no limit over all accounts, because it would also
+// hold back an account that was not tried yet and has the right password.
+const refusedWait = 15 * time.Minute
+
+// refusal is a login the mail server refused.
+type refusal struct {
+	login Login
+	until time.Time
+	err   error
+}
+
+// refusedBefore returns the error of a login that was refused a short time ago, or nil.
+// Another user or password in the account file is a new login.
+func (b *Backend) refusedBefore(account string, login Login) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	last, ok := b.refused[account]
+	if !ok || last.login != login || !time.Now().Before(last.until) {
+		return nil
+	}
+	return fmt.Errorf("%w (login not tried again before %s)", last.err, last.until.UTC().Format(time.TimeOnly+" UTC"))
+}
+
+// noteLogin remembers a refused login. Any other result ends what was remembered.
+func (b *Backend) noteLogin(account string, login Login, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !errors.Is(err, mailbackend.ErrLoginRefused) {
+		delete(b.refused, account)
+		return
+	}
+	if b.refused == nil {
+		b.refused = map[string]refusal{}
+	}
+	b.refused[account] = refusal{login: login, until: time.Now().Add(refusedWait), err: err}
 }
 
 // Open reads the account file and returns a backend. It does not connect yet.
@@ -162,6 +210,9 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 			return err
 		}
 	}
+	if !oneAddress(msg.To) {
+		return fmt.Errorf("%w: to must be one address, without a name", mailbackend.ErrInvalid)
+	}
 	login, err := b.login(msg.AccountID)
 	if err != nil {
 		return err
@@ -245,7 +296,7 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		raw = got.literals[0]
 		// The whole header, not only the fields read here: AuthenticationOf
 		// needs where Authentication-Results sits among the other fields.
-		authItems, err := s.command("UID", "FETCH", messageID, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
+		authItems, err := s.command("UID", "FETCH", messageID, headerFetch)
 		if err != nil {
 			return err
 		}
@@ -256,7 +307,10 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		}
 		fields := headerFields(header)
 		result := mailbackend.AuthenticationOf(fields, b.authservID, isJunk(flagsOf(auth.text)))
-		subject, removed := subjectOf([]byte(header))
+		subject, removed := subjectOf([]byte(header), true)
+		// A server may leave out a first line that it cannot read as a field.
+		stored, unsure := subjectOf(headerOf(raw), true)
+		removed = removed || unsure || stored != subject
 		message = mailbackend.Message{
 			ID:                messageID,
 			Subject:           subject,
@@ -264,10 +318,13 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 			InReplyTo:         messageIDs(fields, "In-Reply-To"),
 			References:        messageIDs(fields, "References"),
 			ReceivedAt:        internalDate(auth.text),
-			From:              headerField(header, "From"),
-			ReplyTo:           headerField(header, "Reply-To"),
+			From:              fieldValue(fields, "From"),
+			ReplyTo:           fieldValue(fields, "Reply-To"),
 			Authentication:    &result,
 		}
+		// The same check on both copies, as for the subject.
+		message.FromUnclear = !oneFrom([]byte(header)) || !oneFrom(headerOf(raw)) ||
+			fieldValue(headerFields(string(headerOf(raw))), "From") != message.From
 		if ids := messageIDs(fields, "Message-ID"); len(ids) > 0 {
 			message.MessageID = ids[:1]
 		}
@@ -290,6 +347,15 @@ const maxMessageBytes = 25 << 20
 // a partial fetch (RFC 3501 section 6.4.5), so the server sends no more than
 // that. The extra byte shows whether the message is longer.
 var messageFetch = fmt.Sprintf("(UID BODY.PEEK[]<0.%d>)", maxMessageBytes+1)
+
+// headerFetch asks for the header in the same way, up to one byte past maxHeaderBytes.
+var headerFetch = fmt.Sprintf("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.%d>)", maxHeaderBytes+1)
+
+// maxListSubject is how much of the Subject fields of a message is read for a list or a
+// search. The fields of a whole page are one answer, and must fit in maxAnswer.
+const maxListSubject = 64 << 10
+
+var subjectFetch = fmt.Sprintf("(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT)]<0.%d>)", maxListSubject+1)
 
 // capText returns body, cut to at most mailbackend.MaxTextBytes, and whether it
 // was cut. The cut moves back past UTF-8 continuation bytes, at most three, so
@@ -400,7 +466,7 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, pag
 			messages = []mailbackend.Message{}
 			return nil
 		}
-		items, err = s.command("UID", "FETCH", strings.Join(kept, ","), "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
+		items, err = s.command("UID", "FETCH", strings.Join(kept, ","), subjectFetch)
 		if err != nil {
 			return err
 		}
@@ -413,9 +479,10 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, pag
 			if len(item.literals) > 0 {
 				header = item.literals[0]
 			}
-			subject, removed := subjectOf(header)
+			whole := len(header) <= maxListSubject
+			subject, removed := subjectOf(header[:min(len(header), maxListSubject)], false)
 			messages = append(messages, mailbackend.Message{
-				ID: id, Subject: subject, HiddenTextRemoved: removed, ReceivedAt: internalDate(item.text),
+				ID: id, Subject: subject, HiddenTextRemoved: removed || !whole, ReceivedAt: internalDate(item.text),
 			})
 		}
 		return nil
@@ -460,9 +527,19 @@ func newestFirst(uids []int, page mailbackend.Page) ([]string, string, error) {
 	return ids, next, nil
 }
 
-func (b *Backend) with(ctx context.Context, account string, fn func(*session) error) error {
+// with runs fn on a connection that is logged in to account. A panic in it ends the
+// call, not inbaid: the background jobs have no other guard.
+func (b *Backend) with(ctx context.Context, account string, fn func(*session) error) (err error) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			err = fmt.Errorf("imap: internal error while reading account %q: %v", account, cause)
+		}
+	}()
 	login, err := b.login(account)
 	if err != nil {
+		return err
+	}
+	if err := b.refusedBefore(account, login); err != nil {
 		return err
 	}
 	conn, s, err := b.openIMAP(ctx)
@@ -479,8 +556,11 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 		return err
 	}
 	if _, err := s.command("LOGIN", user, password); err != nil {
-		return loginError(account, err)
+		err = loginError(account, err)
+		b.noteLogin(account, login, err)
+		return err
 	}
+	b.noteLogin(account, login, nil)
 	defer func() { _, _ = s.command("LOGOUT") }()
 	return fn(s)
 }
@@ -505,12 +585,11 @@ func loginError(account string, err error) error {
 	return fmt.Errorf("imap: LOGIN for account %q: %w", account, err)
 }
 
-func headerField(header, name string) string {
-	prefix := strings.ToLower(name) + ":"
-	for _, line := range strings.Split(header, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if strings.HasPrefix(strings.ToLower(line), prefix) {
-			return strings.TrimSpace(line[len(name)+1:])
+// fieldValue returns the value of the first field called name, or "".
+func fieldValue(fields []mailbackend.HeaderField, name string) string {
+	for _, field := range fields {
+		if strings.EqualFold(field.Name, name) {
+			return field.Value
 		}
 	}
 	return ""
@@ -518,26 +597,37 @@ func headerField(header, name string) string {
 
 // headerFields returns every field in header, in header order, with folded
 // lines joined. Reading stops at the blank line that ends the header, and at
-// a line that is neither a field nor a continuation.
+// a line that is neither a field nor a continuation. Of a header longer than
+// maxHeaderBytes only the whole lines before that are read.
 func headerFields(header string) []mailbackend.HeaderField {
+	if len(header) > maxHeaderBytes {
+		header = header[:strings.LastIndexByte(header[:maxHeaderBytes], '\n')+1]
+	}
 	var out []mailbackend.HeaderField
-	for _, line := range strings.Split(header, "\n") {
+	var value []string // the lines of the last field
+	flush := func() {
+		if len(out) > 0 {
+			out[len(out)-1].Value = strings.TrimSpace(strings.Join(value, " "))
+		}
+	}
+	for line := range strings.SplitSeq(header, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			break
 		}
 		if line[0] == ' ' || line[0] == '\t' {
-			if len(out) > 0 {
-				out[len(out)-1].Value += " " + strings.TrimSpace(line)
-			}
+			value = append(value, strings.TrimSpace(line))
 			continue
 		}
-		name, value, ok := strings.Cut(line, ":")
+		name, rest, ok := strings.Cut(line, ":")
 		if !ok {
 			break
 		}
-		out = append(out, mailbackend.HeaderField{Name: strings.TrimSpace(name), Value: strings.TrimSpace(value)})
+		flush()
+		out = append(out, mailbackend.HeaderField{Name: strings.TrimSpace(name)})
+		value = append(value[:0], strings.TrimSpace(rest))
 	}
+	flush()
 	return out
 }
 
@@ -594,6 +684,46 @@ func bracketed(ids []string) []string {
 	return capIDs(out)
 }
 
+// oneAddress reports whether to is one address that can stand in a RCPT command and in
+// the To field as it is. The mail server decides if it exists.
+func oneAddress(to string) bool {
+	if !strings.ContainsAny(to, " \t<>,;") {
+		return true
+	}
+	parsed, err := mail.ParseAddress(to)
+	return err == nil && parsed.Name == "" && !strings.ContainsAny(to, "<>")
+}
+
+// textPart returns the header fields and the content of the text of a message. The
+// encoding keeps lines short, and letters outside ASCII whole.
+func textPart(text string) string {
+	var out strings.Builder
+	out.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+	// A write to a strings.Builder does not fail.
+	encoder := quotedprintable.NewWriter(&out)
+	_, _ = io.WriteString(encoder, text)
+	_ = encoder.Close()
+	out.WriteString("\r\n")
+	return out.String()
+}
+
+// fileType returns the type an attachment is sent with. A type with a parameter that is
+// not valid is sent without parameters, and a value that is not a content type is sent as
+// application/octet-stream.
+func fileType(value string) string {
+	plain, _, _ := strings.Cut(value, ";")
+	for _, one := range []string{value, plain} {
+		kind, params, err := mime.ParseMediaType(one)
+		if err != nil || !strings.Contains(kind, "/") {
+			continue
+		}
+		if out := mime.FormatMediaType(kind, params); out != "" {
+			return out
+		}
+	}
+	return "application/octet-stream"
+}
+
 func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	var body strings.Builder
 	writeHeader := func(name, value string) {
@@ -628,28 +758,21 @@ func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	writeFolded("References", bracketed(msg.References))
 	writeHeader("MIME-Version", "1.0")
 	if len(msg.Attachments) == 0 {
-		writeHeader("Content-Type", "text/plain; charset=utf-8")
-		body.WriteString("\r\n")
-		body.WriteString(strings.ReplaceAll(msg.Body, "\n", "\r\n"))
-		body.WriteString("\r\n")
+		body.WriteString(textPart(msg.Body))
 		return []byte(body.String())
 	}
-	boundary := "inbai-boundary"
+	// A new separator for each message, so no text can hold it.
+	boundary := "inbai-" + rand.Text()
 	writeHeader("Content-Type", `multipart/mixed; boundary="`+boundary+`"`)
 	body.WriteString("\r\n")
 	body.WriteString("--" + boundary + "\r\n")
-	body.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
-	body.WriteString(strings.ReplaceAll(msg.Body, "\n", "\r\n"))
-	body.WriteString("\r\n")
+	body.WriteString(textPart(msg.Body))
 	for _, file := range msg.Attachments {
 		body.WriteString("--" + boundary + "\r\n")
-		kind := file.Type
-		if kind == "" {
-			kind = "application/octet-stream"
-		}
-		body.WriteString("Content-Type: " + kind + "\r\n")
+		body.WriteString("Content-Type: " + fileType(file.Type) + "\r\n")
 		body.WriteString("Content-Transfer-Encoding: base64\r\n")
-		body.WriteString("Content-Disposition: attachment; filename=\"" + strings.NewReplacer("\r", "", "\n", "", `"`, "").Replace(file.Name) + "\"\r\n\r\n")
+		name := map[string]string{"filename": dropLineBreaks.Replace(file.Name)}
+		body.WriteString("Content-Disposition: " + mime.FormatMediaType("attachment", name) + "\r\n\r\n")
 		encoded := base64.StdEncoding.EncodeToString(file.Data)
 		for len(encoded) > 76 {
 			body.WriteString(encoded[:76])

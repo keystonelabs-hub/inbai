@@ -123,7 +123,7 @@ func TestBulkJobQueuedForAnotherReplica(t *testing.T) {
 	secondMail := &fakeMail{}
 	second := New(secondMail)
 	second.SetDB(db)
-	claimed, ok, err := db.ClaimJob(ctx, first.now().UTC().Add(time.Second), time.Minute)
+	claimed, ok, err := db.ClaimJob(ctx, first.now().UTC().Add(time.Second), time.Minute, store.Kinds{})
 	if err != nil || !ok || claimed.Kind != "bulk.generate" || claimed.UniqueKey != got.JobID {
 		t.Fatalf("claim %+v ok %v err %v", claimed, ok, err)
 	}
@@ -134,7 +134,7 @@ func TestBulkJobQueuedForAnotherReplica(t *testing.T) {
 	if err := second.RunBulkJob(ctx, payload); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AckJob(ctx, claimed.ID, first.now().UTC()); err != nil {
+	if err := db.AckJob(ctx, claimed.ID, claimed.Attempt, first.now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -199,8 +199,9 @@ func TestQueuedJobIsReadOnlyByItsAgentOrAnOperator(t *testing.T) {
 
 	// A second replica finishes the job. The stored agent is kept.
 	second := New(&fakeMail{})
+	second.SetPrimaryDomain("example.com")
 	second.SetDB(db)
-	claimed, ok, err := db.ClaimJob(ctx, first.now().UTC().Add(time.Second), time.Minute)
+	claimed, ok, err := db.ClaimJob(ctx, first.now().UTC().Add(time.Second), time.Minute, store.Kinds{})
 	if err != nil || !ok || claimed.UniqueKey != got.JobID {
 		t.Fatalf("claim %+v ok %v err %v", claimed, ok, err)
 	}

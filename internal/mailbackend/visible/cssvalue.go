@@ -277,6 +277,174 @@ func (l length) turns() bool {
 	return false
 }
 
+// rate is how much a length grows when one side of the window grows by 1px: the least and
+// the most. Both are infinite when it is not known: see rateOver.
+type rate struct{ lo, hi float64 }
+
+// maxRate is far above the rate of any real length, and low enough that a sum of many rates
+// still has the small ones in it.
+const maxRate = 1e6
+
+// rateOver is the rate from lo to hi, or the one that is not known when either is greater
+// than maxRate or is not a number. Whatever is worked out from a rate that is not known
+// is not known either.
+func rateOver(lo, hi float64) rate { return rateWithin(maxRate, lo, hi) }
+
+func rateWithin(most, lo, hi float64) rate {
+	if lo >= -most && hi <= most {
+		return rate{lo, hi}
+	}
+	return rate{math.Inf(-1), math.Inf(1)}
+}
+
+// rates has the rate for the width of the window and the one for its height. The third one
+// is not a rate. It is how many px less, and how many px more, a length can be than it is
+// taken to be. One that is not known at all, such as var(), counts as 0 and can be any
+// number of px more, and less when it can be below 0.
+// Two places with the same such length above them are still a known distance apart: see
+// rates.since.
+type rates [3]rate
+
+var mostOf = [3]float64{maxRate, maxRate, mostPx}
+
+var (
+	unknownRates = rates{2: {-unknownPx, unknownPx}}
+	unknownMore  = rates{2: {0, unknownPx}} // for a length that is never below 0
+)
+
+const (
+	unknownPx = 1e6  // stands for any number of px
+	knownPx   = 1e5  // up to this many px, how far off a length can be is known
+	mostPx    = 1e12 // a sum of many unknownPx still has the small ones in it
+)
+
+func (r rates) unknown() bool { return r[2].lo < -knownPx || r[2].hi > knownPx }
+
+// less is for a length that can be up to px shorter than it is taken to be.
+func less(px float64) rates { return rates{2: {-max(px, 0), 0}} }
+
+func (r rates) plus(o rates) rates {
+	for i := range r {
+		r[i] = rateWithin(mostOf[i], r[i].lo+o[i].lo, r[i].hi+o[i].hi)
+	}
+	return r
+}
+
+func (r rates) minus(o rates) rates {
+	for i := range r {
+		r[i] = rateWithin(mostOf[i], r[i].lo-o[i].hi, r[i].hi-o[i].lo)
+	}
+	return r
+}
+
+// times is r for a length that grows by lo to hi when the length r is for grows by 1px.
+func (r rates) times(lo, hi float64) rates {
+	if lo == 0 && hi == 0 {
+		return rates{}
+	}
+	was := r
+	for i := range r {
+		a, b, c, d := r[i].lo*lo, r[i].lo*hi, r[i].hi*lo, r[i].hi*hi
+		r[i] = rateWithin(mostOf[i], min(a, b, c, d), max(a, b, c, d))
+	}
+	if v := &r[2]; was.unknown() { // a part of any number of px is any number of px
+		if v.lo < 0 {
+			v.lo = min(v.lo, -unknownPx)
+		}
+		if v.hi > 0 {
+			v.hi = max(v.hi, unknownPx)
+		}
+	}
+	return r
+}
+
+// or is the rate of a length that is the one r is for in some windows and the one o is
+// for in the others.
+func (r rates) or(o rates) rates {
+	for i := range r {
+		r[i].lo, r[i].hi = min(r[i].lo, o[i].lo), max(r[i].hi, o[i].hi)
+	}
+	return r
+}
+
+// straight is true for a length that grows by the same amount for each px of the window.
+func (r rates) straight() bool { return r[0].lo == r[0].hi && r[1].lo == r[1].hi }
+
+// source is a new computed.lineSrc for lines whose height moves as fast as r.
+func (r rates) source() *byte {
+	if r.straight() {
+		return nil
+	}
+	return new(byte)
+}
+
+// follows is the rate of a length with these slopes. box is the rate of what a percentage
+// in it is a part of, and em and rem those of the two font sizes. A percentage that no
+// min(), max() or clamp() bends only makes the length grow with its box, as all of a
+// layout does: it counts when plain is true, which is for the size of a box that clips and
+// for a length that hides text by its value, and beside another unit.
+func (s *slopes) follows(box, em, rem rates, plain bool) (r rates) {
+	if s == nil {
+		return r
+	}
+	for i, by := range [...]int{byWidth, byHeight} {
+		r[i] = rateOver(s[by].lo, s[by].hi)
+	}
+	r = r.plus(em.times(s[byEm].lo, s[byEm].hi)).plus(rem.times(s[byRem].lo, s[byRem].hi))
+	if pct := s[byPct]; plain || pct.lo != pct.hi || r != (rates{}) {
+		r = r.plus(box.times(pct.lo, pct.hi))
+	}
+	return r
+}
+
+// still is true for the window of a group that has no other window, so that no length
+// in it moves.
+func (w *window) still() bool { return w == nil || w.span == [2]float64{} }
+
+// dip is how much lower a length that moves as fast as r can be in a window between the
+// least and the greatest one of a group than it is in those two, and how much higher. A
+// length that only goes up or only goes down as the window grows is the least in one of
+// the two. One that falls by up to a and grows by up to b for each px is, between two
+// windows that are span apart, at most a*b/(a+b)*span below the smaller one of its two
+// values there. With a rate that is not known, or a length that can be less than it
+// is taken to be, it can be any amount.
+func (w *window) dip(r rates) (px float64) {
+	const none = 1e-6
+	if r[2].lo < -knownPx {
+		return infinite
+	}
+	if px = -min(r[2].lo, 0); w == nil {
+		return px
+	}
+	for i, side := range r[:2] {
+		switch a, b := -side.lo, side.hi; {
+		case w.span[i] == 0 || a <= none || b <= none:
+		case math.IsInf(b, 1):
+			return b
+		default:
+			px += a * b / (a + b) * w.span[i]
+		}
+	}
+	return px
+}
+
+// drift is how much lower a length that moves as fast as r can be in any window of the
+// group than it is in this one, which can be the least, the greatest or one between them.
+func (w *window) drift(r rates) (px float64) {
+	if r[2].lo < -knownPx {
+		return infinite
+	}
+	if px = -min(r[2].lo, 0); w == nil {
+		return px
+	}
+	for i, side := range r[:2] {
+		if w.span[i] > 0 {
+			px += max(-side.lo, side.hi, 0) * w.span[i]
+		}
+	}
+	return px
+}
+
 func (l length) times(k float64) length {
 	l.v *= k
 	if l.slope != nil {
@@ -340,9 +508,12 @@ type lenCtx struct {
 type window struct {
 	w, h float64
 	bars float64 // the part of the height left when the bars of a browser are shown
+	// span is how much wider and how much higher the greatest window of its group is than
+	// the least one: see group.
+	span [2]float64
 }
 
-var desktopWindow = window{screenWidth, screenHeight, 1}
+var desktopWindow = window{w: screenWidth, h: screenHeight, bars: 1}
 
 var units = map[string]float64{
 	"px": 1, "pt": 4.0 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6,
@@ -383,7 +554,13 @@ func (w *window) part(unit string) (px, byW, byH float64) {
 // evalLength works out a length, a percentage or a number, also inside calc(), min(),
 // max() and clamp(). ok is false when s is none of those.
 func evalLength(s string, c lenCtx) (length, bool) {
-	p := lenParser{s: s, c: c}
+	return evalSlopes(s, c, false)
+}
+
+// evalSlopes is evalLength. With all, the length also has its slopes when it is one
+// number outside math.
+func evalSlopes(s string, c lenCtx, all bool) (length, bool) {
+	p := lenParser{s: s, c: c, all: all}
 	v, ok := p.value()
 	p.ws()
 	if !ok || p.i != len(p.s) || math.IsNaN(v.v) || math.IsInf(v.v, 0) {
@@ -397,6 +574,7 @@ type lenParser struct {
 	i     int
 	c     lenCtx
 	depth int
+	all   bool // a number outside math has a slope too
 }
 
 func (p *lenParser) ws() bool {
@@ -581,22 +759,33 @@ func (p *lenParser) number() (length, bool) {
 	}
 	if _, ok := windowUnits[unit]; ok {
 		px, byW, byH := p.c.win.part(unit)
+		if p.all && byW > 0 && byH > 0 {
+			// It is a part of the smaller or the greater side, so it grows with one side or
+			// not at all.
+			l := p.sloped(length{v: v * px}, byWidth, min(0, v*byW), max(0, v*byW))
+			return p.sloped(l, byHeight, min(0, v*byH), max(0, v*byH)), true
+		}
 		return p.relative(p.relative(length{v: v * px}, byWidth, v*byW), byHeight, v*byH), true
 	}
 	scale, ok := units[unit]
 	return length{v: v * scale}, ok
 }
 
-// relative notes the slope of a number inside math. Outside it every length has one slope.
+// relative notes the slope of a number inside math. Outside it every length has one slope,
+// which is noted only when all is set.
 func (p *lenParser) relative(l length, by int, slope float64) length {
-	if p.depth < 2 || slope == 0 {
+	if (p.depth < 2 && !p.all) || slope == 0 {
 		return l
 	}
+	return p.sloped(l, by, slope, slope)
+}
+
+func (p *lenParser) sloped(l length, by int, lo, hi float64) length {
 	s := slopes{}
 	if l.slope != nil {
 		s = *l.slope
 	}
-	s[by].lo, s[by].hi = slope, slope
+	s[by].lo, s[by].hi = lo, hi
 	l.slope = &s
 	return l
 }

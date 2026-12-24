@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,10 +33,24 @@ type item struct {
 // stops a server from making the client allocate gigabytes.
 const maxLiteral = 64 << 20
 
+const (
+	// maxLine is the longest line of a server's answer, without its literal. The
+	// longest one is the answer to a search. This holds the UIDs of more than a
+	// million messages.
+	maxLine = 16 << 20
+	// maxAnswer is the most a server may send in answer to one command. The largest
+	// literal fits in it, with other lines.
+	maxAnswer = maxLiteral + maxLine
+	// itemCost counts against maxAnswer for each line, for the memory it takes
+	// next to its text.
+	itemCost = 100
+)
+
 type session struct {
 	r      *bufio.Reader
 	w      io.Writer
 	seq    int
+	left   int // of maxAnswer
 	broken error
 }
 
@@ -101,6 +116,7 @@ func connectionEnded(err error) bool {
 }
 
 func (s *session) greet() error {
+	s.left = maxAnswer
 	item, err := s.readItem()
 	if err != nil {
 		return err
@@ -116,6 +132,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 		return nil, s.broken
 	}
 	s.seq++
+	s.left = maxAnswer
 	tag := fmt.Sprintf("a%03d", s.seq)
 	if _, err := fmt.Fprintf(s.w, "%s %s\r\n", tag, strings.Join(parts, " ")); err != nil {
 		return nil, silentDuring(parts, err)
@@ -142,8 +159,36 @@ func (s *session) command(parts ...string) ([]item, error) {
 	}
 }
 
+// spend counts n bytes of the answer. An error ends the connection.
+func (s *session) spend(n int) error {
+	if s.left -= n; s.left < 0 {
+		return fmt.Errorf("imap: server sent more than the %d byte limit in one answer", maxAnswer)
+	}
+	return nil
+}
+
+func (s *session) readLine() (string, error) {
+	var line []byte
+	for {
+		part, err := s.r.ReadSlice('\n')
+		if len(line)+len(part) > maxLine {
+			return "", fmt.Errorf("imap: server sent a line of more than the %d byte limit", maxLine)
+		}
+		if err := s.spend(len(part)); err != nil {
+			return "", err
+		}
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return string(line), err
+		}
+	}
+}
+
 func (s *session) readItem() (item, error) {
-	line, err := s.r.ReadString('\n')
+	if err := s.spend(itemCost); err != nil {
+		return item{}, err
+	}
+	line, err := s.readLine()
 	if err != nil {
 		return item{}, err
 	}
@@ -155,11 +200,14 @@ func (s *session) readItem() (item, error) {
 	if n > maxLiteral {
 		return item{}, fmt.Errorf("imap: server sent a %d byte literal, more than the %d byte limit", n, maxLiteral)
 	}
+	if err := s.spend(n); err != nil {
+		return item{}, err
+	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(s.r, buf); err != nil {
 		return item{}, err
 	}
-	rest, err := s.r.ReadString('\n')
+	rest, err := s.readLine()
 	if err != nil {
 		return item{}, err
 	}
@@ -197,19 +245,33 @@ func noLineBreaks(what, value string) error {
 	return nil
 }
 
+// isAnswer reports whether line is an untagged one with name as field number at,
+// such as "* 1 FETCH".
+func isAnswer(line string, at int, name string) bool {
+	i := 0
+	for field := range strings.FieldsSeq(line) {
+		if i == at {
+			return strings.EqualFold(field, name)
+		}
+		if i == 0 && field != "*" {
+			return false
+		}
+		i++
+	}
+	return false
+}
+
 func searchUIDs(items []item) []int {
 	for _, item := range items {
-		if !strings.Contains(item.text, " SEARCH") {
+		if !isAnswer(item.text, 1, "SEARCH") {
 			continue
 		}
-		fields := strings.Fields(item.text)
 		var uids []int
-		for _, field := range fields[2:] {
-			uid, err := strconv.Atoi(field)
-			if err != nil {
-				continue
+		for field := range strings.FieldsSeq(item.text) {
+			// The first two fields are no numbers.
+			if uid, err := strconv.Atoi(field); err == nil && uid > 0 {
+				uids = append(uids, uid)
 			}
-			uids = append(uids, uid)
 		}
 		return uids
 	}
@@ -218,7 +280,7 @@ func searchUIDs(items []item) []int {
 
 func statusOf(items []item) (int, int, error) {
 	for _, item := range items {
-		if !strings.Contains(item.text, "STATUS") {
+		if !isAnswer(item.text, 1, "STATUS") {
 			continue
 		}
 		validity := numberAfter(item.text, "UIDVALIDITY")
@@ -231,11 +293,16 @@ func statusOf(items []item) (int, int, error) {
 	return 0, 0, fmt.Errorf("imap: status response is missing")
 }
 
+// numberAfter returns the number after key, or 0 when there is no whole number
+// above 0.
 func numberAfter(text, key string) int {
 	fields := strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(text))
 	for i, field := range fields {
 		if strings.EqualFold(field, key) && i+1 < len(fields) {
-			n, _ := strconv.Atoi(fields[i+1])
+			n, err := strconv.Atoi(fields[i+1])
+			if err != nil || n < 0 {
+				return 0
+			}
 			return n
 		}
 	}
@@ -245,7 +312,7 @@ func numberAfter(text, key string) int {
 func fetched(items []item) map[int]item {
 	out := map[int]item{}
 	for _, item := range items {
-		if !strings.Contains(item.text, "FETCH") {
+		if !isAnswer(item.text, 2, "FETCH") {
 			continue
 		}
 		uid := numberAfter(item.text, "UID")
@@ -259,8 +326,12 @@ func fetched(items []item) map[int]item {
 // subjectOf returns the first Subject field on one line, with its encoded words
 // (RFC 2047) decoded and without the characters that draw nothing. removed is
 // true when one of those was left out, or when there may be another Subject field
-// that a mail app shows. A field that does not decode is kept as it is.
-func subjectOf(header []byte) (subject string, removed bool) {
+// that a mail app shows. A field that does not decode is kept as it is. A subject
+// is at most maxSubject characters, and removed is true when it was longer.
+//
+// full is true for a whole header. Otherwise header is the answer of a server that
+// was asked for Subject only, and any other line in it is in doubt.
+func subjectOf(header []byte, full bool) (subject string, removed bool) {
 	cut := len(header) > maxHeaderBytes
 	if cut {
 		header = header[:maxHeaderBytes]
@@ -269,21 +340,37 @@ func subjectOf(header []byte) (subject string, removed bool) {
 	// Some mail apps read an indented first line as a field.
 	other := cut || bytes.HasPrefix(header, []byte(" ")) || bytes.HasPrefix(header, []byte("\t"))
 	in := false
+	// Some servers keep the line that starts a message in an mbox file.
+	mbox := bytes.HasPrefix(header, []byte("From "))
 	for line := range strings.SplitSeq(string(header), "\n") {
+		// Some mail apps read a bare CR as a line break.
+		bareCR := strings.Contains(strings.TrimSuffix(line, "\r"), "\r")
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
+			other = other || bareCR
 			break
 		}
 		if line[0] == ' ' || line[0] == '\t' {
 			if in {
 				fields[len(fields)-1] = append(fields[len(fields)-1], strings.TrimSpace(line))
 			}
-			continue
+		} else {
+			name, value, ok := strings.Cut(line, ":")
+			if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
+				fields = append(fields, []string{strings.TrimSpace(value)})
+			} else {
+				other = other || !full || (!ok && !mbox) || mailbackend.LikeField(name, "subject")
+			}
 		}
-		name, value, ok := strings.Cut(line, ":")
-		if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
-			fields = append(fields, []string{strings.TrimSpace(value)})
+		if bareCR {
+			_, after, _ := strings.Cut(line, "\r")
+			other = other || in || slices.ContainsFunc(strings.Split(after, "\r"), func(part string) bool {
+				// The colon can be on the next line.
+				name, _, _ := strings.Cut(part, ":")
+				return part != "" && part[0] != ' ' && part[0] != '\t' && mailbackend.LikeField(name, "subject")
+			})
 		}
+		mbox = false
 	}
 	for i, field := range fields {
 		value := strings.TrimSpace(strings.Join(field, " "))
@@ -301,7 +388,62 @@ func subjectOf(header []byte) (subject string, removed bool) {
 		subject = decoded
 	}
 	subject, removed = visible.Clean(subject)
-	return strings.TrimSpace(lineBreaks.Replace(subject)), removed || other
+	subject = strings.TrimSpace(lineBreaks.Replace(subject))
+	left := maxSubject
+	for i := range subject {
+		if left == 0 {
+			return strings.TrimSpace(subject[:i]), true
+		}
+		left--
+	}
+	return subject, removed || other
+}
+
+// maxSubject is how many characters of a subject are kept. A reply repeats them.
+const maxSubject = 1000
+
+// headerOf returns the header of a message, up to the empty line that ends it. It stops
+// one byte past maxHeaderBytes, so subjectOf sees that the header is longer.
+func headerOf(raw []byte) []byte {
+	raw = raw[:min(len(raw), maxHeaderBytes+1)]
+	for at := 0; at < len(raw); {
+		next := bytes.IndexByte(raw[at:], '\n')
+		if next < 0 {
+			break
+		}
+		if len(bytes.TrimRight(raw[at:at+next], "\r")) == 0 {
+			return raw[:at+next+1]
+		}
+		at += next + 1
+	}
+	return raw
+}
+
+// oneFrom reports whether a header has exactly one From field. A line that only some mail
+// apps read as a From field counts too. A header that was cut never has one for sure.
+func oneFrom(header []byte) bool {
+	if len(header) > maxHeaderBytes {
+		return false
+	}
+	count := 0
+	for i, line := range bytes.Split(header, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			break
+		}
+		// Some mail apps read a bare CR as a line break, and an indented first line as a field.
+		for j, part := range bytes.Split(line, []byte("\r")) {
+			if len(part) > 0 && (part[0] == ' ' || part[0] == '\t') && i+j > 0 {
+				continue
+			}
+			// The colon can be on the next line.
+			name, _, _ := bytes.Cut(part, []byte(":"))
+			if mailbackend.LikeField(string(name), "from") {
+				count++
+			}
+		}
+	}
+	return count == 1
 }
 
 var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)
@@ -367,15 +509,21 @@ func capIDs(ids []string) []string {
 	return append(ids[:1:1], ids[len(ids)-maxIDs+1:]...)
 }
 
+// afterFold returns what follows the first key in text, in any letter case, or "".
+// Changing the case of text first could move the place it is at.
+func afterFold(text, key string) string {
+	for i := range len(text) - len(key) + 1 {
+		if strings.EqualFold(text[i:i+len(key)], key) {
+			return text[i+len(key):]
+		}
+	}
+	return ""
+}
+
 // internalDate reads the quoted date-time after INTERNALDATE. The RFC 3501
 // date-time allows a space-padded day, so the value is trimmed before parsing.
 func internalDate(text string) time.Time {
-	upper := strings.ToUpper(text)
-	at := strings.Index(upper, "INTERNALDATE")
-	if at < 0 {
-		return time.Time{}
-	}
-	rest := strings.TrimLeft(text[at+len("INTERNALDATE"):], " ")
+	rest := strings.TrimLeft(afterFold(text, "INTERNALDATE"), " ")
 	if !strings.HasPrefix(rest, `"`) {
 		return time.Time{}
 	}
@@ -392,11 +540,7 @@ func internalDate(text string) time.Time {
 
 // flagsOf returns the flags in the FLAGS (...) list of a FETCH response.
 func flagsOf(text string) []string {
-	at := strings.Index(strings.ToUpper(text), "FLAGS (")
-	if at < 0 {
-		return nil
-	}
-	list, _, ok := strings.Cut(text[at+len("FLAGS ("):], ")")
+	list, _, ok := strings.Cut(afterFold(text, "FLAGS ("), ")")
 	if !ok {
 		return nil
 	}

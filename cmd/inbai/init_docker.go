@@ -249,11 +249,19 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 
 	return dockerInitResult{
 		Bootstrap:   boot,
-		DatabaseURL: fmt.Sprintf("postgres://stalwart:%s@127.0.0.1:%d/inbai?sslmode=disable", url.QueryEscape(pgPassword), opts.PGPort),
+		DatabaseURL: stackDatabaseURL(pgPassword, opts.PGPort),
 		StalwartURL: opts.StalwartURL,
 		StackDir:    opts.StackDir,
 		Caddy:       caddyState,
 	}, nil
+}
+
+// stackDatabaseURL is the address of the inbAI database in the stack's
+// PostgreSQL container. Every Docker-mode run writes it anew. require_auth
+// names the one sign-in method that container uses for connections from the
+// host, so the driver uses no other.
+func stackDatabaseURL(password string, port int) string {
+	return fmt.Sprintf("postgres://stalwart:%s@127.0.0.1:%d/inbai?sslmode=disable&require_auth=scram-sha-256", url.QueryEscape(password), port)
 }
 
 // stopCaddy stops and removes the stack's Caddy container after a rerun of init
@@ -495,9 +503,9 @@ var inbaidUpstream = strings.TrimPrefix(config.DefaultAPIURL, "http://")
 // on a loopback host with a numeric port and nothing else: no user, path,
 // query, or fragment. It is the address inbaid must listen on for that API
 // URL to work. The result is built from the parsed parts, so it holds only an
-// IP address or "localhost", and digits.
+// IP address, which is 127.0.0.1 for localhost, and digits.
 func loopbackListenAddr(apiURL string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(apiURL))
+	u, err := url.Parse(strings.TrimSpace(withoutLocalhost(apiURL)))
 	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return "", false
 	}
@@ -508,11 +516,8 @@ func loopbackListenAddr(apiURL string) (string, bool) {
 	if host == "" || portText == "" {
 		return "", false
 	}
-	if host != "localhost" {
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() || strings.Contains(host, "%") {
-			return "", false
-		}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() || strings.Contains(host, "%") {
+		return "", false
 	}
 	for _, r := range portText {
 		if r < '0' || r > '9' {

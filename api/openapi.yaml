@@ -120,11 +120,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "401":
-          description: Invalid client
+          description: >-
+            invalid_client. The client id and secret are unknown, or the agent is suspended.
         "413":
           description: The form is larger than 8 KiB
         "503":
-          description: The sign-in state could not be read; retry
+          description: >-
+            temporarily_unavailable. The client credential or the sign-in state could not be read. It is
+            not refused; retry with the same one.
           content:
             application/json:
               schema:
@@ -612,7 +615,7 @@ paths:
                   pattern: '^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$'
       responses:
         "201":
-          description: Created
+          description: Created. The response has Cache-Control no-store.
         "400":
           $ref: "#/components/responses/Problem"
           description: >-
@@ -1617,6 +1620,7 @@ paths:
           description: The Idempotency-Key was used for a generate with a different prefix, count, or domain. Nothing was created.
         "429":
           $ref: "#/components/responses/Problem"
+          description: An agent already has 5 bulk jobs waiting or running, or the client address has 10 failures in the last minute. Nothing was created.
         "503":
           $ref: "#/components/responses/Problem"
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
@@ -1645,7 +1649,7 @@ paths:
           $ref: "#/components/responses/Problem"
         "404":
           $ref: "#/components/responses/Problem"
-          description: The job does not exist, or the caller may not read it.
+          description: The job does not exist, was started more than 30 days ago, or the caller may not read it.
         "429":
           $ref: "#/components/responses/Problem"
   /v1/inboxes/{id}/messages:
@@ -1716,12 +1720,14 @@ paths:
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
+          description: The recipient is suppressed, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
         "422":
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/SendLimit"
         "502":
           $ref: "#/components/responses/Problem"
+          description: The mail server failed. When the detail says that the message may have gone out, check whether it arrived before you send it again.
         "503":
           $ref: "#/components/responses/Problem"
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
@@ -1853,12 +1859,14 @@ paths:
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
+          description: The recipient is suppressed, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
         "422":
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/SendLimit"
         "502":
           $ref: "#/components/responses/Problem"
+          description: The mail server failed. When the detail says that the message may have gone out, check whether it arrived before you send it again.
         "503":
           $ref: "#/components/responses/Problem"
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
@@ -1917,6 +1925,11 @@ paths:
     get:
       operationId: listEvents
       summary: Long-poll mail changes after a consumer cursor.
+      description: >-
+        An agent may have 10 open calls that wait for an event, over all inboxes and together with
+        wait_for_message. The next one is 429. A call that finds events at once, or has timeout 0,
+        does not count. The operator has no such limit. The read grant is checked again right before
+        events are returned.
       parameters:
         - name: inbox
           in: query
@@ -2028,7 +2041,7 @@ paths:
                   type: string
       responses:
         "201":
-          description: Created
+          description: Created. The response has Cache-Control no-store.
           content:
             application/json:
               schema:
@@ -2085,7 +2098,10 @@ components:
         sending again. On createInbox, generateInboxes, sendMessage, and replyMessage the key is held
         while the request runs and bound to its body. There a repeat while the first request runs is 409, the same key with
         a different body is 422, a failed request gives the key back, and a key held by a server that
-        stopped is taken over after 10 minutes. A key that holds a control character is 400.
+        stopped is taken over after 15 minutes. On sendMessage and replyMessage the key is kept
+        when the mail server gave no clear answer, or when the message was handed to the mail server and has
+        no stored result after 15 minutes. The message may have gone out, so a repeat is
+        409 with the title Message may have been sent and sends nothing. A key that holds a control character is 400.
       schema:
         type: string
     PageLimit:
@@ -2391,6 +2407,10 @@ components:
           description: Optional. The inbox's own address when omitted. Otherwise an address the mail server lets this inbox send as.
         to:
           type: string
+          description: >-
+            One plain address, such as bob@example.com. A name, angle brackets, white space inside
+            the address, an invisible character before the @, or a second address is 400. An IP address as the domain needs
+            square brackets.
         subject:
           type: string
         text:
@@ -2407,7 +2427,7 @@ components:
           description: Optional. The same rule as from on SendMessage.
         to:
           type: string
-          description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox.
+          description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox, and follows the same rule as to on SendMessage.
         subject:
           type: string
           description: 'Optional. When omitted, the original subject, with "Re: " added unless it already starts with "Re:".'
@@ -2436,10 +2456,10 @@ components:
           type: string
         subject:
           type: string
-          description: The subject, without characters that draw nothing.
+          description: The subject, without characters that draw nothing. In IMAP mode it is at most 1000 characters, and hiddenTextRemoved is true when a longer one was cut.
         preview:
           type: string
-          description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it.
+          description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it, and the messages on one page share a limit on work. When a page reaches it, the HTML messages that are left have an empty preview and hiddenTextRemoved set until a later call has made them.
         receivedAt:
           type: string
           format: date-time
@@ -2451,7 +2471,7 @@ components:
           description: Present and true only when text was cut at the 1 MiB limit, or HTML over that limit was left out, or the message was too large to read whole. The message is longer than text shows. Do not quote, summarize as complete, or reply to it as if the whole body were read.
         hiddenTextRemoved:
           type: boolean
-          description: Present and true when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, text shown only on some screens, or an HTML body that could not be read safely. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. In IMAP mode it covers subject and text on a message read, and subject in list and search results. There it is also true in three cases where nothing was left out but a mail app may show something else. These are plain text in an unknown charset, a message that may have two different subjects, and a multipart boundary with an equals sign outside quotes.
+          description: Present and true when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, text shown only on some screens, an HTML body that could not be read safely, or in a list or search result a subject over 64 KiB. It is also true when the HTML names a style sheet that inbAI does not read, so that text a person would not see may still be there. A style sheet on a web server does not set it. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. In IMAP mode it covers subject and text on a message read, and subject in list and search results. There it is also true in three cases where nothing was left out but a mail app may show something else. These are plain text in an unknown charset, a message that may have two different subjects, and a multipart boundary with an equals sign outside quotes.
         messageId:
           type: array
           items:
@@ -2472,7 +2492,7 @@ components:
           description: Reply-To address when the mail server returned one. A reply goes to its first address.
         senderAllowed:
           type: boolean
-          description: Present only when the inbox has a sender allowlist. True when from matches an address or its domain on that list.
+          description: Present only when the inbox has a sender allowlist. True when the message has one From field with exactly one address, and that address or its domain is on that list.
         authentication:
           type: object
           description: SPF, DKIM, and DMARC results from Authentication-Results, and spam when the message is marked junk. Present on a message read, where an empty object means nothing was recorded and an absent field was not on the message. Absent in list and search results. Read the message to see it.
@@ -2516,6 +2536,11 @@ components:
           type: integer
         error:
           type: string
+          description: >-
+            Why a failed job failed. A job stops before its next 200 inboxes when the agent that started it is
+            suspended, lost inbox:provision, or may no longer create inboxes in the domain. The inboxes a failed job
+            created stay and are listed. A failure that is neither inbAI's own check nor a refusal by the mail
+            server reads "internal error, see the server log for job <id>". The full text is in the server log.
         inboxes:
           type: array
           items:

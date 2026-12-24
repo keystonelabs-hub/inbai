@@ -47,6 +47,7 @@ type selector struct {
 	combs []byte // combs[i] joins parts[i] and parts[i+1]: ' ', '>', '+' or '~'
 	spec  uint32 // specificity: ids, classes and types, 8 bits each
 	never bool   // names a pseudo-element, so it matches no element
+	side  prop   // pClearFirst or pClearLast when that is a box first or last in the element
 }
 
 const (
@@ -317,8 +318,10 @@ func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
 		p.unsure = true
 		spec[2]++
 		return true
-	case "before", "after":
-		element = true
+	case "before":
+		element, sel.side = true, pClearFirst
+	case "after":
+		element, sel.side = true, pClearLast
 	}
 	if element {
 		sel.never = true
@@ -462,11 +465,23 @@ type matcher struct {
 	loose bool // the last match needed a class, id or value that differs in case only
 }
 
-func (m *matcher) step() bool {
-	if m.steps--; m.steps < 0 {
+func (m *matcher) step() bool { return m.pay(1) }
+
+// pay takes n steps, and is false when there are no more.
+func (m *matcher) pay(n int) bool {
+	if m.steps -= n; m.steps < 0 {
 		m.spent = true
 	}
 	return !m.spent
+}
+
+// read pays for reading the name and the attributes of n once more.
+func (m *matcher) read(n *html.Node) bool {
+	size := len(n.Data)
+	for _, a := range n.Attr {
+		size += len(a.Key) + len(a.Val)
+	}
+	return m.pay(len(n.Attr)/8 + size/64)
 }
 
 func (m *matcher) matches(sel *selector, n *html.Node) bool {
@@ -540,8 +555,9 @@ func (m *matcher) same(got, want string, fold bool) bool {
 }
 
 func (m *matcher) compound(c []simple, n *html.Node) bool {
+	m.steps -= len(c) / 8
 	for i := range c {
-		if !m.simple(&c[i], n) {
+		if !m.pay(len(n.Attr)/16+(len(c[i].name)+len(c[i].val))/32) || !m.simple(&c[i], n) {
 			return false
 		}
 	}

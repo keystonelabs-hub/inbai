@@ -141,7 +141,8 @@ type Message struct {
 	// Text or an attachment name because a person would not see it. On a read
 	// it covers all four. In a list or search result it covers the subject and
 	// the body the preview was made from, not attachment names. It is also set
-	// when an HTML body could not be read safely and was left out whole.
+	// when an HTML body could not be read safely and was left out whole, and when
+	// the HTML names a style sheet that is not read.
 	HiddenTextRemoved bool         `json:"hiddenTextRemoved,omitempty"`
 	MessageID         []string     `json:"messageId,omitempty"`
 	InReplyTo         []string     `json:"inReplyTo,omitempty"`
@@ -154,6 +155,9 @@ type Message struct {
 	// so it marshals as {}. It is nil in list and search results, so the key is absent.
 	Authentication *Authentication `json:"authentication,omitempty"`
 	SenderAllowed  *bool           `json:"senderAllowed,omitempty"`
+	// FromUnclear is set when the message does not have exactly one From field, or when From is
+	// only one of several addresses in it. The sender allowlist does not match it then.
+	FromUnclear bool `json:"-"`
 }
 
 // Backend is how the service layer stores and sends mail.
@@ -162,6 +166,8 @@ type Backend interface {
 	CreateInbox(context.Context, InboxSpec) (string, error)
 	// CreateInboxes returns one id per spec, in order. An empty id means the
 	// address was already taken and the backend did not create that account.
+	// With an error it returns the ids of the accounts that were created all the same,
+	// each in the place of its spec, and an empty id does not say the address is taken.
 	CreateInboxes(context.Context, []InboxSpec) ([]string, error)
 	// Deliver submits one message. An error that wraps ErrUnsure means the mail server may
 	// have taken it. Any other error means it did not.

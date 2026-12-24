@@ -54,7 +54,8 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 	var shown []*node
 	texts := map[*node]string{}
 	var pages []string
-	size, vague := 0, false
+	var known []bool // for each page, if its charset is known for sure
+	size := 0
 	for _, n := range leaves {
 		if !n.text() || !n.inline() {
 			continue
@@ -92,15 +93,13 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 			sure, removed = false, true
 			continue
 		}
-		pages, vague = append(pages, value), vague || n.vague
+		pages, known = append(pages, value), append(known, n.known)
 		n.page = len(pages)
 		if listed && !n.drop {
 			shown = append(shown, n)
 		}
 	}
-	// A mail app that shows all parts as one page can use the styles of one part
-	// for the attributes of another.
-	if vague && sure && testsAside(pages) {
+	if sure && !clearMarkup(pages, known) {
 		sure, removed = false, true
 	}
 	if !sure {
@@ -258,7 +257,7 @@ func (n *node) decode() (text string, over bool, err error) {
 	if over = len(data) > maxDecoded; over || n.partial {
 		data = wholeRunes(data[:min(len(data), maxDecoded)])
 	}
-	text, n.vague, err = decodeCharset(data, n.charset, n.media == "text/html")
+	text, n.known, err = decodeCharset(data, n.charset, n.media == "text/html")
 	text, long := capText([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
 	return text, over || long, err
 }
@@ -343,11 +342,15 @@ func charsetReader(label string, input io.Reader) (io.Reader, error) {
 	return decoder(input), nil
 }
 
+// namedValue matches the value after the name. Some browsers skip control characters
+// as white space.
+const namedValue = `[\x00-\x20]*=[\x00-\x20]*["']?[\x00-\x20]*([^\s"'/>;]+)`
+
 var (
-	// metaCharset finds the charset an HTML part names itself.
-	metaCharset = regexp.MustCompile(`(?i)<meta[^>]*` + anyCharset.String())
-	// anyCharset finds it in a tag written in an odd way too, and also in text.
-	anyCharset = regexp.MustCompile(`(?i)charset\s*=\s*["']?\s*([^\s"'/>;]+)`)
+	// metaCharset finds the charset in a meta tag, also one written in an odd way.
+	metaCharset = regexp.MustCompile(`(?i)charset` + namedValue)
+	// xmlCharset finds it in an XML declaration.
+	xmlCharset = regexp.MustCompile(`(?i)(?:encoding|charset)` + namedValue)
 )
 
 const (
@@ -367,15 +370,15 @@ var errCharset = errors.New("imap: charset cannot be used")
 // other names in it than we do. A plain part has none, so it is read as UTF-8
 // then, and the error is errCharset.
 //
-// vague is true when an unclear character is in an attribute that only a style
-// can make matter. See aside.
-func decodeCharset(data []byte, label string, page bool) (text string, vague bool, err error) {
-	text, sure, err := decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), page)
+// sure is false when a letter outside ASCII may be another one. In an HTML part,
+// clearMarkup then looks at where they are.
+func decodeCharset(data []byte, label string, page bool) (text string, sure bool, err error) {
+	text, sure, err = decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), page)
 	if !page {
 		if err != nil {
 			return strings.ToValidUTF8(string(data), "\uFFFD"), false, errCharset
 		}
-		return text, false, nil
+		return text, sure, nil
 	}
 	if err != nil {
 		return "", false, err
@@ -385,59 +388,73 @@ func decodeCharset(data []byte, label string, page bool) (text string, vague boo
 	if strings.ContainsAny(text, "\x00\x1b") {
 		return "", false, errUnreadable
 	}
-	// In the text of a page an unclear character is only drawn in another way.
-	// In a name it decides which style rule applies.
-	unclear := func(c rune) bool { return c == utf8.RuneError }
-	if !sure {
-		unclear = func(c rune) bool { return c >= utf8.RuneSelf }
-	}
-	bad, vague := inMarkup(text, unclear)
-	if bad {
-		return "", false, errUnreadable
-	}
-	return text, vague, nil
+	return text, sure, nil
 }
 
-// inMarkup reports whether a character for which unclear is true is in a tag or
-// a style of an HTML page, as opposed to its text. vague is true when one is in
-// an attribute that aside allows.
-func inMarkup(page string, unclear func(rune) bool) (bad, vague bool) {
-	if strings.IndexFunc(page, unclear) < 0 {
-		return false, false
-	}
-	// In some charsets the byte takes the bracket after it along, and the section
-	// goes on past its end.
-	if strings.Contains(page, "<![CDATA[") {
-		return true, false
-	}
+// foreignTag finds the start of an SVG or MathML element.
+var foreignTag = regexp.MustCompile(`(?i)<(?:svg|math)`)
+
+// clearMarkup reports whether the tags and styles of the HTML pages of a message can be
+// read for certain. In the text of a page an unclear character is only drawn in
+// another way. In a name it decides which style rule applies. sure tells for each
+// page if its charset is known.
+//
+// The pages are parsed together, so all of them have the limits of one message. A mail
+// app that shows them as one page can also use the styles of one for the attributes
+// of another.
+func clearMarkup(pages []string, sure []bool) bool {
 	// A character reference such as &eacute; is clear, so the ones that are not
 	// get a mark before the page is parsed. It is from a private use area.
-	const mark = "\ue000"
-	page = strings.Map(func(c rune) rune {
-		if unclear(c) {
-			return []rune(mark)[0]
+	const mark = '\ue000'
+	marked, unclear := slices.Clone(pages), make([]bool, len(pages))
+	foreign := slices.ContainsFunc(pages, foreignTag.MatchString)
+	for i, page := range pages {
+		marked[i] = strings.Map(func(c rune) rune {
+			if c == utf8.RuneError || (!sure[i] && c >= utf8.RuneSelf) {
+				unclear[i] = true
+				return mark
+			}
+			return c
+		}, page)
+		// In some charsets the byte takes the bracket after it along, and the section
+		// goes on past its end. Outside of SVG and MathML there are no such sections.
+		if unclear[i] && foreign && strings.Contains(page, "<![CDATA[") {
+			return false
 		}
-		return c
-	}, page)
-	docs, err := visible.Parse(page)
-	if err != nil {
-		return true, false
 	}
-	for n := range docs[0].Descendants() {
-		if n.Type != html.ElementNode {
+	if !slices.Contains(unclear, true) {
+		return true
+	}
+	docs, err := visible.Parse(marked...)
+	if err != nil {
+		return false
+	}
+	names := map[string]bool{} // the attributes with an unclear value
+	for i, doc := range docs {
+		if !unclear[i] {
 			continue
 		}
-		if strings.Contains(n.Data, mark) || strings.Contains(styleText(n), mark) {
-			return true, false
-		}
-		for _, a := range n.Attr {
-			if strings.Contains(a.Key, mark) || (strings.Contains(a.Val, mark) && !aside(n, a)) {
-				return true, false
+		for n := range doc.Descendants() {
+			if n.Type != html.ElementNode {
+				continue
 			}
-			vague = vague || strings.Contains(a.Val, mark)
+			if strings.ContainsRune(n.Data, mark) || strings.ContainsRune(styleCode(n), mark) {
+				return false
+			}
+			for _, a := range n.Attr {
+				if strings.ContainsRune(a.Key, mark) {
+					return false
+				}
+				if strings.ContainsRune(a.Val, mark) {
+					if !aside(n, a) {
+						return false
+					}
+					names[a.Key] = true
+				}
+			}
 		}
 	}
-	return false, vague
+	return len(names) == 0 || !tests(docs, names)
 }
 
 // styleText returns all text in the style element n, or "" when n is another
@@ -460,9 +477,76 @@ func styleText(n *html.Node) string {
 	return b.String()
 }
 
+// styleCode returns the text of the style element n with a space for each comment.
+// When it is not certain where the comments are, it returns all of the text.
+func styleCode(n *html.Node) string {
+	css := styleText(n)
+	if !strings.Contains(css, "/*") || hasElement(n) {
+		return css
+	}
+	var code strings.Builder
+	for i := 0; i < len(css); {
+		rest := css[i:]
+		if strings.HasPrefix(rest, "/*") {
+			end := strings.Index(rest[2:], "*/")
+			if end < 0 {
+				return css
+			}
+			code.WriteByte(' ')
+			i += 2 + end + 2
+			continue
+		}
+		size := cssPiece(rest)
+		if size == 0 || strings.Contains(rest[:size], "/*") {
+			return css
+		}
+		code.WriteString(rest[:size])
+		i += size
+	}
+	return code.String()
+}
+
+// cssPiece returns the length of the string, the escaped character, the address or
+// the other character that css starts with. It is 0 when that is not certain.
+func cssPiece(css string) int {
+	switch c := css[0]; {
+	case c == '"' || c == '\'':
+		for i := 1; i < len(css); i++ {
+			switch css[i] {
+			case c:
+				return i + 1
+			case '\\':
+				i++
+			case '\n', '\r', '\f':
+				return 0
+			}
+		}
+		return 0
+	case c == '\\':
+		// An escaped letter or digit can be part of the name url. A slash and a star start
+		// a comment for some mail apps, also when the slash is escaped.
+		if len(css) == 1 || !strings.Contains(`:/.!#%&*+,-@_`, css[1:2]) || strings.HasPrefix(css, `\/*`) {
+			return 0
+		}
+		return 2
+	case hasPrefixFold(css, "url("):
+		inside := strings.TrimLeft(css[len("url("):], " \t\n\r\f")
+		if inside != "" && (inside[0] == '"' || inside[0] == '\'') {
+			return len(css) - len(inside)
+		}
+		end := strings.IndexAny(inside, `()"'\`)
+		if end < 0 || inside[end] != ')' {
+			return 0
+		}
+		return len(css) - len(inside) + end + 1
+	}
+	return 1
+}
+
 // aside is true for an attribute whose value does not change which text is
-// shown, unless a style tests it: a description or an address. Ordinary mail has
-// letters such as å there. The title of a style sheet can switch it off.
+// shown, unless a style tests it: a description, a name or an address. Ordinary
+// mail has letters such as å there. The title of a style sheet can switch it off,
+// and so can the content of some meta elements change how a page is drawn.
 func aside(n *html.Node, a html.Attribute) bool {
 	if n.Namespace != "" || a.Namespace != "" {
 		return false
@@ -470,6 +554,20 @@ func aside(n *html.Node, a html.Attribute) bool {
 	switch a.Key {
 	case "alt", "aria-label", "title":
 		return n.Data != "style" && n.Data != "link"
+	case "content":
+		return n.Data == "meta" && !slices.ContainsFunc(n.Attr, func(other html.Attribute) bool {
+			if other.Key != "name" {
+				return other.Key == "http-equiv"
+			}
+			name := strings.ToLower(other.Val)
+			return strings.Contains(name, "color-scheme") || strings.Contains(name, "viewport")
+		})
+	case "summary":
+		return n.Data == "table"
+	case "name":
+		return n.Data == "a"
+	case "placeholder":
+		return n.Data == "input" || n.Data == "textarea"
 	case "href":
 		return n.Data == "a" || n.Data == "area"
 	case "src":
@@ -478,33 +576,55 @@ func aside(n *html.Node, a html.Attribute) bool {
 	return false
 }
 
-func isElement(n *html.Node) bool { return n.Type == html.ElementNode }
+// hasElement reports whether there is an element in n. In a style, a browser leaves
+// out the text of one.
+func hasElement(n *html.Node) bool {
+	for c := range n.ChildNodes() {
+		if c.Type == html.ElementNode {
+			return true
+		}
+	}
+	return false
+}
 
 // plainTest is an attribute test in a style, with its name written out.
 var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
 
-// testsAside reports whether a style in one of the pages tests an attribute that
-// aside allows. A test that is not plain counts as one. The function attr() does
-// not: package visible takes any value for it.
-func testsAside(pages []string) bool {
-	docs, err := visible.Parse(pages...)
-	if err != nil {
-		return true
-	}
+// anImport is an @import in a style, or an at-rule that may be one, and webImport
+// one that names a style sheet on a web server.
+var (
+	anImport  = regexp.MustCompile(`(?i)@(?:import|[\w-]*\\)`)
+	webImport = regexp.MustCompile(`(?i)@import\s*(?:url\(\s*)?["']?(?:https?:)?//`)
+)
+
+// tests reports whether a style in one of the pages tests an attribute in names. A
+// test that is not plain counts as one, and so does a style sheet in an address, which
+// package visible may read. The function attr() does not: package visible takes any
+// value for it.
+func tests(docs []*html.Node, names map[string]bool) bool {
 	for _, doc := range docs {
 		for n := range doc.Descendants() {
-			if n.Type != html.ElementNode || n.Data != "style" {
+			if n.Type != html.ElementNode {
 				continue
 			}
-			css := styleText(n)
+			if n.Data == "link" && slices.ContainsFunc(n.Attr, func(a html.Attribute) bool {
+				return a.Key == "href" && strings.Contains(strings.ToLower(strings.Join(strings.Fields(a.Val), "")), "data:")
+			}) {
+				return true
+			}
+			if n.Data != "style" {
+				continue
+			}
+			css := styleCode(n)
+			if len(anImport.FindAllStringIndex(css, -1)) != len(webImport.FindAllStringIndex(css, -1)) {
+				return true
+			}
 			plain := plainTest.FindAllStringSubmatch(css, -1)
-			// A browser leaves out the text of an element in a style.
-			if len(plain) != strings.Count(css, "[") || slices.ContainsFunc(slices.Collect(n.ChildNodes()), isElement) {
+			if len(plain) != strings.Count(css, "[") || hasElement(n) {
 				return true
 			}
 			for _, test := range plain {
-				switch strings.ToLower(test[1]) {
-				case "alt", "aria-label", "title", "href", "src":
+				if names[strings.ToLower(test[1])] {
 					return true
 				}
 			}
@@ -642,23 +762,134 @@ func strictJIS(data []byte) bool {
 func guessCharset(data []byte, page, ascii bool) (string, error) {
 	name := "windows-1252"
 	if page {
-		if bytes.Contains(bytes.ToLower(data), []byte("<meta")) {
-			for _, label := range anyCharset.FindAllStringSubmatch(html.UnescapeString(string(data)), -1) {
-				_, named, err := lookup(label[1])
-				// Not every mail app looks at this tag.
-				if err != nil || strings.HasPrefix(named, "utf-16") || (multiByte[named] && !ascii) {
-					return "", errUnreadable
-				}
-			}
+		named, err := namedCharset(data, ascii)
+		if err != nil {
+			return "", err
 		}
-		if meta := metaCharset.FindSubmatch(data); meta != nil {
-			if _, named, err := lookup(string(meta[1])); err == nil {
-				name = named
-			}
+		if named != "" {
+			name = named
 		}
 	}
 	if utf8.Valid(data) {
 		return "utf-8", nil
 	}
 	return name, nil
+}
+
+// namedCharset returns the charset an HTML part names itself, or "". Not every
+// mail app looks there, or in the same way, so it is an error when that would
+// change how the part is read. ascii tells that data is all ASCII.
+func namedCharset(data []byte, ascii bool) (name string, err error) {
+	check := func(tag []byte, label *regexp.Regexp) error {
+		// Some mail apps look before character references are decoded.
+		for _, text := range []string{string(tag), html.UnescapeString(string(tag))} {
+			for _, found := range label.FindAllStringSubmatch(text, -1) {
+				_, next, err := lookup(found[1])
+				if err != nil || strings.HasPrefix(next, "utf-16") ||
+					(!ascii && (multiByte[next] || (name != "" && next != name))) {
+					return errUnreadable
+				}
+				name = next
+			}
+		}
+		return nil
+	}
+	const declaration = "<?xml"
+	if start := bytes.TrimLeft(data, " \t\r\n\f\v\ufeff"); hasPrefixFold(string(start[:min(len(start), len(declaration))]), declaration) {
+		if err := check(tags(start, declaration)[0], xmlCharset); err != nil {
+			return "", err
+		}
+	}
+	for _, tag := range tags(data, "<meta") {
+		if err := check(tag, metaCharset); err != nil {
+			return "", err
+		}
+	}
+	return name, nil
+}
+
+// tagState is where in a tag a reader is.
+type tagState uint8
+
+const (
+	tagEnd tagState = iota
+	// As the HTML standard reads a tag: a quote counts only at the start of a value.
+	beforeName
+	inName
+	beforeValue
+	inValue
+	inDouble
+	inSingle
+	// As a simpler reader does: every quote counts.
+	loose
+	looseDouble
+	looseSingle
+	tagStates
+)
+
+func (s tagState) next(c byte) tagState {
+	space := c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+	switch {
+	case (s == inDouble && c == '"') || (s == inSingle && c == '\''):
+		return beforeName
+	case (s == looseDouble && c == '"') || (s == looseSingle && c == '\''):
+		return loose
+	case s == inDouble || s == inSingle || s == looseDouble || s == looseSingle:
+		return s
+	case c == '>':
+		return tagEnd
+	case s == beforeValue && c == '"':
+		return inDouble
+	case s == beforeValue && c == '\'':
+		return inSingle
+	case s == beforeValue && !space:
+		return inValue
+	case s == inValue && space:
+		return beforeName
+	case s == loose && c == '"':
+		return looseDouble
+	case s == loose && c == '\'':
+		return looseSingle
+	case s == beforeValue || s == inValue || s == loose:
+		return s
+	case c == '/' || (s == beforeName && space):
+		return beforeName
+	case s == inName && c == '=':
+		return beforeValue
+	}
+	return inName
+}
+
+// tags returns what follows each open in data, up to the end of the tag. It
+// looks everywhere, also in a comment, a script or another tag, because mail apps
+// do not agree on where those end. A tag goes on until it has ended for both
+// readers of tagState, and one that has no end is the rest of the page.
+//
+// It takes one pass. Tags that overlap are returned as one.
+func tags(data []byte, open string) (found [][]byte) {
+	var states uint16 // a bit for each state that a reader of a tag is in
+	from := 0
+	for i, c := range data {
+		if states != 0 {
+			next := uint16(0)
+			for s := beforeName; s < tagStates; s++ {
+				if states&(1<<s) != 0 {
+					next |= 1 << s.next(c)
+				}
+			}
+			if states = next &^ (1 << tagEnd); states == 0 {
+				found = append(found, data[from:i])
+			}
+		}
+		if at := i + 1 - len(open); at >= 0 && data[at] == '<' && strings.EqualFold(string(data[at:i+1]), open) {
+			if states == 0 {
+				from = i + 1
+			}
+			states |= 1<<beforeName | 1<<loose
+		}
+	}
+	if states != 0 {
+		found = append(found, data[from:])
+	}
+	return found
 }

@@ -4,9 +4,11 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
@@ -58,8 +60,13 @@ func (s *Service) RetentionDays(caller Caller, inbox string) (int, bool, error) 
 // Sweep deletes mail older than the retention period. fallback is the server period when none is stored.
 // Zero keeps mail. A message with no received time is kept. An inbox deleted during the sweep is skipped.
 // A failure on one inbox does not stop the others. Sweep returns every failure, each naming its
-// inbox, with the number of messages it deleted. It stops early when ctx ends and
-// when it cannot read the inbox list or the store.
+// inbox, with the number of messages it deleted. The number and the audit rows cover an inbox
+// that failed halfway too. When the inbox list cannot be read to its end, it sweeps the inboxes
+// it did read. It stops early when ctx ends and when it cannot read the store.
+// A run that ctx ended saves the last inbox it finished, so the next run begins with the inbox
+// it stopped in, which then has the whole run. When the run finished none, it saves the inbox
+// it stopped in, so the next run begins after that one. No inbox therefore keeps another
+// waiting for ever.
 // Only an operator may run it.
 func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, error) {
 	if !caller.Operator {
@@ -78,75 +85,151 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 	if serverDays == 0 && !s.hasInboxRetention(ctx) {
 		return 0, nil
 	}
-	var after string
-	deleted := 0
-	var errs []error
-	for {
-		accounts, next, err := s.mail.ListInboxes(ctx, mailbackend.Page{After: after, Limit: mailbackend.MaxLimit})
-		if err != nil {
-			return deleted, errors.Join(append(errs, err)...)
-		}
-		for _, account := range accounts {
-			days, ok, err := s.policy(ctx, retentionScope(account.ID))
-			if err != nil {
-				return deleted, errors.Join(append(errs, err)...)
-			}
-			if !ok {
-				days = serverDays
-			}
-			if days <= 0 {
-				continue
-			}
-			n, err := s.expire(ctx, account.ID, s.now().UTC().AddDate(0, 0, -days))
-			if errors.Is(err, mailbackend.ErrNoInbox) {
-				// The inbox was deleted after the list was read. Nothing is left to sweep there.
-				continue
-			}
-			if err != nil {
-				errs = append(errs, fmt.Errorf("inbox %s: %w", account.ID, err))
-				if ctx.Err() != nil {
-					return deleted, errors.Join(errs...)
-				}
-				continue
-			}
-			deleted += n
-			if n > 0 {
-				if err := s.record(ctx, caller, "retention", fmt.Sprintf("%s %d", account.ID, n)); err != nil {
-					return deleted, errors.Join(append(errs, err)...)
-				}
-			}
-		}
-		if next == "" || next == after {
-			return deleted, errors.Join(errs...)
-		}
-		after = next
+	place, err := s.sweptUntil(ctx)
+	if err != nil {
+		return 0, err
 	}
+	var errs []error
+	inboxes, err := s.inboxesAfter(ctx, place)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	deleted, last := 0, ""
+	for _, inbox := range inboxes {
+		if ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		days, ok, err := s.policy(ctx, retentionScope(inbox))
+		if err != nil {
+			errs = append(errs, err)
+			break
+		}
+		if !ok {
+			days = serverDays
+		}
+		if days <= 0 {
+			continue
+		}
+		n, err := s.expire(ctx, inbox, s.now().UTC().AddDate(0, 0, -days))
+		deleted += n
+		if errors.Is(err, mailbackend.ErrNoInbox) {
+			// The inbox was deleted after the list was read. Nothing is left to sweep there.
+			err = nil
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inbox %s: %w", inbox, err))
+		}
+		if n > 0 {
+			// The messages are gone, so the row is written also when ctx has ended.
+			if err := s.record(context.WithoutCancel(ctx), caller, "retention", fmt.Sprintf("%s %d", inbox, n)); err != nil {
+				errs = append(errs, err)
+				break
+			}
+		}
+		if err != nil && ctx.Err() != nil {
+			last = cmp.Or(last, inbox)
+			break
+		}
+		last = inbox
+	}
+	if ctx.Err() != nil && last != "" {
+		if err := s.saveSweptUntil(context.WithoutCancel(ctx), last); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return deleted, errors.Join(errs...)
 }
 
-func (s *Service) expire(ctx context.Context, accountID string, cutoff time.Time) (int, error) {
-	var after string
-	var doomed []string
-	for {
-		messages, next, err := s.mail.List(ctx, accountID, mailbackend.Page{After: after, Limit: mailbackend.MaxLimit})
+// inboxesAfter returns the ids of all inboxes in order, beginning with the first one after
+// place and ending with place. That inbox may be gone. With an error it returns the ids
+// it read before that.
+func (s *Service) inboxesAfter(ctx context.Context, place string) ([]string, error) {
+	var ids []string
+	var failed error
+	for after := ""; ; {
+		accounts, next, err := s.mail.ListInboxes(ctx, mailbackend.Page{After: after, Limit: mailbackend.MaxLimit})
 		if err != nil {
-			return 0, err
+			failed = err
+			break
 		}
-		for _, message := range messages {
-			if !message.ReceivedAt.IsZero() && message.ReceivedAt.Before(cutoff) {
-				doomed = append(doomed, message.ID)
-			}
+		for _, account := range accounts {
+			ids = append(ids, account.ID)
 		}
 		if next == "" || next == after {
 			break
 		}
 		after = next
 	}
-	for _, id := range doomed {
-		if err := s.mail.Delete(ctx, accountID, id); err != nil {
-			return 0, err
+	slices.Sort(ids)
+	first, found := slices.BinarySearch(ids, place)
+	if found {
+		first++
+	}
+	return append(ids[first:len(ids):len(ids)], ids[:first]...), failed
+}
+
+// sweptUntil returns the inbox after which the next sweep begins, or an empty string.
+// Without a database it is forgotten when the process ends.
+func (s *Service) sweptUntil(ctx context.Context) (string, error) {
+	if s.db != nil {
+		return s.db.RetentionPosition(ctx)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.swept, nil
+}
+
+func (s *Service) saveSweptUntil(ctx context.Context, inbox string) error {
+	if s.db != nil {
+		return s.db.SaveRetentionPosition(ctx, inbox)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.swept = inbox
+	return nil
+}
+
+// expire deletes the messages received before cutoff. It returns how many it deleted, also with an error.
+// It deletes page by page, so a run that is stopped in a large inbox leaves less for the next one.
+func (s *Service) expire(ctx context.Context, accountID string, cutoff time.Time) (int, error) {
+	list := s.mail.List
+	if old, ok := s.mail.(mailbackend.OldLister); ok {
+		list = func(ctx context.Context, account string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
+			return old.ListBefore(ctx, account, cutoff, page)
 		}
 	}
-	return len(doomed), nil
+	deleted, after := 0, ""
+	messages, next, err := list(ctx, accountID, mailbackend.Page{Limit: mailbackend.MaxLimit})
+	if err != nil {
+		return 0, err
+	}
+	for {
+		var following []mailbackend.Message
+		var cursor string
+		more := next != "" && next != after
+		if more {
+			// The next page begins after the last message of this one, so it is read while
+			// that message is still there.
+			following, cursor, err = list(ctx, accountID, mailbackend.Page{After: next, Limit: mailbackend.MaxLimit})
+			if err != nil {
+				return deleted, err
+			}
+		}
+		for _, message := range messages {
+			if message.ReceivedAt.IsZero() || !message.ReceivedAt.Before(cutoff) {
+				continue
+			}
+			if err := s.mail.Delete(ctx, accountID, message.ID); err != nil {
+				return deleted, err
+			}
+			deleted++
+		}
+		if !more {
+			return deleted, nil
+		}
+		messages, after, next = following, next, cursor
+	}
 }
 
 func (s *Service) hasInboxRetention(ctx context.Context) bool {

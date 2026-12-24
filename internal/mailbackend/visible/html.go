@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// maxSteps is the work HTML does on selectors and on rules that may or may not apply.
-	// A message that needs more is not read: HTML returns no text and removed is true.
+	// maxSteps is the work HTML does on selectors, on the values that rules set, and on rules
+	// that may or may not apply. A message that needs more is not read: HTML returns no text
+	// and removed is true.
 	maxSteps = 2_000_000
 	// maxDepth is deeper than the parser lets elements nest.
 	maxDepth = 1024
@@ -27,6 +28,9 @@ const (
 	// one, which mail does not have, makes it more than the page.
 	baseCSS    = 10_000
 	cssPerByte = 4
+	// sizePerStep is how much of a message counts as one step in a Budget, for the work that
+	// every message takes.
+	sizePerStep = 32
 	// seenCost is the work an element is counted as in each view after the first.
 	seenCost = 10
 )
@@ -37,6 +41,8 @@ var (
 	// dropTags show something other than their text, or nothing. Text in one is hidden text.
 	dropTags = words("iframe noembed noframes object svg math canvas audio video applet embed datalist " +
 		"progress meter")
+	// unshownTags take up no room unless a style sheet says so.
+	unshownTags = words("head style script template title rp datalist noembed noframes")
 	// Each kind of element below starts on a new line. A paragraph also has a blank line
 	// before and after it.
 	blockTags = words("address article aside body caption center dd details dialog dir div dt fieldset " +
@@ -73,20 +79,50 @@ func HTML(src string) (text string, removed bool) {
 // full, what its style does to the others is not known either: every text is empty and
 // removed is true.
 func Parts(srcs []string) (texts []string, removed bool) {
+	texts, removed, _ = parts(srcs)
+	return texts, removed
+}
+
+// Budget is the work that reading several messages may take together, such as those on one
+// page of a list. It is not safe for use from many goroutines.
+type Budget struct{ left int }
+
+// NewBudget returns a budget for the work that messages may take when each one takes the
+// most that one message may.
+func NewBudget(messages int) *Budget { return &Budget{left: messages * maxSteps} }
+
+// Parts returns what the function Parts does and takes the work from the budget. Each
+// message still has its own limit, so what it gives does not depend on the ones before it.
+// When the budget is used up, the message is not read: ok is false, every text is empty and
+// removed is true.
+func (b *Budget) Parts(srcs []string) (texts []string, removed, ok bool) {
+	if b.left <= 0 {
+		return make([]string, len(srcs)), true, false
+	}
+	texts, removed, work := parts(srcs)
+	b.left -= work
+	return texts, removed, true
+}
+
+// parts is Parts. work is what it took, in steps.
+func parts(srcs []string) (texts []string, removed bool, work int) {
 	texts = make([]string, len(srcs))
-	valid, css := make([]string, len(srcs)), baseCSS
+	valid, css, size := make([]string, len(srcs)), baseCSS, 0
 	for i, src := range srcs {
 		valid[i] = strings.ToValidUTF8(src, "\uFFFD")
 		css += cssPerByte * len(src)
+		size += len(valid[i])
 	}
-	docs, err := Parse(valid...)
+	left, m := allow(size), matcher{steps: maxSteps}
+	defer func() { work = size/sizePerStep + left.steps(size) + maxSteps - m.steps }()
+	docs, err := parseAll(left, valid)
 	if err != nil {
-		return texts, true
+		return texts, true, 0
 	}
 	blocks := make([][]styleBlock, len(srcs))
 	for i, doc := range docs {
 		if blocks[i] = styleBlocks(doc, &css); css < 0 {
-			return texts, true
+			return texts, true, 0
 		}
 	}
 	// One sheet holds the rules of every part, in the order of the parts, which is their
@@ -95,8 +131,16 @@ func Parts(srcs []string) (texts []string, removed bool) {
 	for i, part := range blocks {
 		all.part = i
 		for _, b := range part {
-			if cond, ok := all.media(always, b.media); ok {
+			if b.link {
+				cond := always
+				if b.unsure {
+					cond = all.perhaps(cond)
+				}
+				all.load(b.css, b.media, cond)
+			} else if cond, ok := all.media(always, b.media); ok {
 				all.parse(b.css, cond, 0)
+			} else {
+				all.skip(b.css)
 			}
 		}
 	}
@@ -108,26 +152,39 @@ func Parts(srcs []string) (texts []string, removed bool) {
 	}
 	var scheme theme
 	for _, doc := range docs {
-		dark, light := readAsks(doc, &ask)
+		dark, light := readAsks(doc, all, &ask)
 		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
 	}
-	m := matcher{steps: maxSteps}
+	ask.fits()
+	m.steps -= all.work
+	for _, r := range all.inUse {
+		m.steps -= all.settle(r.decls)
+	}
 	views, ok := all.views(ask, &m.steps)
 	if all.tooBig || !ok {
-		return texts, true
+		return texts, true, 0
 	}
 	var seen map[*html.Node]*matched
 	if len(views) > 1 {
 		seen = map[*html.Node]*matched{}
 	}
 	pages := make([]*page, len(docs))
+	styles := new([maxDepth + 1]*computed)
 	for v := range views {
 		root := rootStyle
-		root.win, root.wide = &views[v].win, views[v].win.w
+		root.win, root.wide, root.wideBy = &views[v].win, views[v].win.w, rates{}
+		if !root.win.still() {
+			root.wideBy = rates{{1, 1}} // the page is as wide as the window
+		}
+		if root.slim = root.wide; !ask.width {
+			root.slim = min(root.wide, windowWidths[0])
+		}
+		root.box = pageSpan(root.win, ask.width)
+		root.pos = root.box
 		root.scheme = scheme
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m}
+			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m, floated: i > 0, pulled: i > 0, styles: styles}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -137,7 +194,10 @@ func Parts(srcs []string) (texts []string, removed bool) {
 			switch {
 			case v > 0:
 				if !m.spent && m.steps >= 0 {
-					pages[i].keep(newPage(&w.out), &m.steps)
+					// The texts are paid for in keep, and the lines without any here.
+					if p := newPage(&w.out); m.pay(len(p.lines) / 8) {
+						pages[i].keep(p, &m.steps)
+					}
 				}
 			case len(views) > 1:
 				pages[i] = newPage(&w.out)
@@ -148,17 +208,18 @@ func Parts(srcs []string) (texts []string, removed bool) {
 				removed = removed || w.removed || cleaned
 			}
 			if m.spent || m.steps < 0 {
-				return make([]string, len(srcs)), true
+				return make([]string, len(srcs)), true, 0
 			}
 		}
 	}
+	removed = removed || all.missed
 	if len(views) > 1 {
 		for i, p := range pages {
 			text, dropped := p.result()
 			texts[i], removed = text, removed || dropped
 		}
 	}
-	return texts, removed
+	return texts, removed, 0
 }
 
 type walker struct {
@@ -169,11 +230,24 @@ type walker struct {
 	m       matcher
 	out     writer
 	removed bool
+	doubt   bool                // the room of the element being read, or of one in it, is not known for sure
 	link    *link               // the link being read, or nil
 	gone    map[*html.Node]bool // table cells in a collapsed column
+	rows    *rows               // the table being read, when where its cells end matters
+	columns int                 // how many columns the table being read has, or 0 when that is not known
+	marks   []mark              // the pieces of text in the cells around what is being read
 	flow    flow                // where the next text goes in a box that clips
 	cuts    int                 // how many pieces of text such a box cut off
+	blank   bool                // what is being read is not shown, and only takes up room
+	sizing  bool                // see measure
+	ordered bool                // the same because of a style of one of them
 	moved   bool                // the box being read has them in an order that is not known here
+	floated bool                // there can be a float beside what is being read
+	pulled  bool                // a margin below 0 may have pulled what is being read up
+
+	// The style of the element being read, and of each one around it, by depth. The place
+	// is used again for the next element, because a style is large.
+	styles *[maxDepth + 1]*computed
 }
 
 // link is an a element with an address that can be shown.
@@ -185,7 +259,7 @@ type link struct {
 
 // readAsks notes what the style attributes and the meta elements of a part ask about, and
 // returns the themes that its meta elements allow.
-func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
+func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light bool) {
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
@@ -203,7 +277,7 @@ func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
 		if !ok || !mayAsk(style) {
 			continue
 		}
-		for _, d := range parseDecls(stripComments(style), nil) {
+		for _, d := range all.define(parseDecls(stripComments(style), nil)) {
 			ask.add(d)
 		}
 	}
@@ -212,22 +286,40 @@ func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
 
 // mayAsk is false for a style attribute that asks nothing, which is nearly every one.
 func mayAsk(s string) bool {
-	if strings.Contains(s, `\`) || (strings.Contains(s, "%") && strings.Contains(s, "(")) {
+	if strings.Contains(s, `\`) || strings.Contains(s, "--") || (strings.Contains(s, "%") && strings.Contains(s, "(")) {
 		return true
 	}
 	s = asciiLower(s)
-	return strings.Contains(s, "color-scheme") || asksWindow(s)
+	if strings.Contains(s, "%") && (strings.Contains(s, "margin") || strings.Contains(s, "padding")) {
+		return true
+	}
+	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility"} {
+		if strings.Contains(s, name) {
+			return true
+		}
+	}
+	return asksWindow(s)
 }
 
-// styleBlock is the text of one style element and its media query list.
-type styleBlock struct{ css, media string }
+// styleBlock is the text of one style element and its media query list, or the address of
+// the style sheet that a link element names.
+type styleBlock struct {
+	css, media string
+	link       bool
+	unsure     bool // the sheet may not be in use
+}
 
-// styleBlocks reads every style element in a part, wherever it is. A style in another one
-// is read as part of both, so it stops when it has read more than left bytes.
+// styleBlocks reads every style element and every link to a style sheet in a part, wherever
+// it is. A style in another one is read as part of both, so it stops when it has read more
+// than left bytes.
 func styleBlocks(doc *html.Node, left *int) []styleBlock {
 	var out []styleBlock
 	for n := range doc.Descendants() {
-		if n.Type != html.ElementNode || n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg") {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		link := n.Data == "link" && n.Namespace == ""
+		if !link && (n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg")) {
 			continue
 		}
 		if inTemplate(n) {
@@ -237,6 +329,13 @@ func styleBlocks(doc *html.Node, left *int) []styleBlock {
 			continue
 		}
 		media, _ := attrOf(n, "media")
+		if link {
+			if b := linked(n); b.link {
+				b.media = stripComments(media)
+				out = append(out, b)
+			}
+			continue
+		}
 		var css strings.Builder
 		for c := range n.Descendants() {
 			*left -= len(c.Data) + 1
@@ -247,9 +346,26 @@ func styleBlocks(doc *html.Node, left *int) []styleBlock {
 				css.WriteString(c.Data)
 			}
 		}
-		out = append(out, styleBlock{stripComments(css.String()), stripComments(media)})
+		out = append(out, styleBlock{css: stripComments(css.String()), media: stripComments(media)})
 	}
 	return out
+}
+
+// linked returns the style sheet that a link element names. Its link is false when it
+// names none. A browser does not use one that is off, or one of a set the reader can choose.
+func linked(n *html.Node) (b styleBlock) {
+	rel, _ := attrOf(n, "rel")
+	for _, word := range cssFields(asciiLower(rel)) {
+		b.link = b.link || word == "stylesheet"
+		b.unsure = b.unsure || word == "alternate"
+	}
+	b.css, _ = attrOf(n, "href")
+	b.link = b.link && cssTrim(b.css) != ""
+	for _, name := range [...]string{"disabled", "title"} {
+		_, has := attrOf(n, name)
+		b.unsure = b.unsure || has
+	}
+	return b
 }
 
 func inTemplate(n *html.Node) bool {
@@ -277,6 +393,9 @@ func visibleText(s string) bool {
 
 // drop leaves n and all in it out of the text, and notes it when that hides text.
 func (w *walker) drop(n *html.Node) {
+	if w.blank {
+		return
+	}
 	if w.removed {
 		return
 	}
@@ -285,6 +404,9 @@ func (w *walker) drop(n *html.Node) {
 		return
 	}
 	for c := range n.Descendants() {
+		if w.seen != nil && !w.m.pay(1+len(c.Data)/32) {
+			return
+		}
 		if c.Type == html.TextNode && visibleText(c.Data) && !unshown(c, n) {
 			w.removed = true
 			return
@@ -296,6 +418,17 @@ func (w *walker) drop(n *html.Node) {
 func unshown(c, root *html.Node) bool {
 	p := c.Parent
 	return p != nil && p != root && p.Type == html.ElementNode && p.Namespace == "" && skipTags[p.Data]
+}
+
+// beside notes what an element with style c can do to the place of what comes after it.
+func (w *walker) beside(c *computed) {
+	w.floated = w.floated || c.floats()
+	for _, p := range []prop{pMarginTop, pMarginBottom} {
+		if c.own[p] != "" && !w.pulled {
+			v, _ := c.px(p, c.room)
+			w.pulled = v < -startRoom
+		}
+	}
 }
 
 // matched is what the style sheet and the style attribute say about an element.
@@ -317,6 +450,7 @@ func (w *walker) match(n *html.Node) *matched {
 	}
 	f := &matched{}
 	w.sheet.each(n, func(list []ruleSel) {
+		w.m.steps -= len(list) / 8
 		for _, rs := range list {
 			w.m.loose = false
 			if w.m.spent || (w.seen == nil && w.state[rs.r.cond] == no) || !w.m.matches(rs.s, n) {
@@ -326,7 +460,8 @@ func (w *walker) match(n *html.Node) *matched {
 		}
 	})
 	if style, ok := attrOf(n, "style"); ok {
-		f.inline = parseDecls(stripComments(style), nil)
+		f.inline = w.sheet.define(parseDecls(stripComments(style), nil))
+		w.m.pay(w.sheet.settle(f.inline))
 	}
 	if w.seen != nil {
 		w.seen[n] = f
@@ -345,9 +480,21 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	quirky := false
 	var unsure []ruleSel
 	f := w.match(n)
+	// apply and settle pay for what they read.
+	apply := func(p *props, rs ruleSel, quirks bool) {
+		w.m.steps -= len(rs.r.decls) / 16
+		p.apply(rs.r.decls, rulePrio(rs), quirks)
+	}
+	settle := func(p *props, from *computed) (computed, bool) {
+		// resolve reads the attributes of n again.
+		if !w.m.pay(p.cost(from)+len(n.Attr)/8) || (n.Data == "body" && !w.m.read(n)) {
+			return *from, true
+		}
+		return resolve(n, p, from, w.floated, w.pulled)
+	}
 	for _, rs := range f.rules {
 		state := w.state[rs.r.cond]
-		if state == no {
+		if state == no || !w.m.pay(0) {
 			continue
 		}
 		quirky = quirky || rs.r.quirky
@@ -355,18 +502,38 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			unsure = append(unsure, rs.ruleSel)
 			continue
 		}
-		p[0].apply(rs.r.decls, rulePrio(rs.ruleSel), false)
-		p[1].apply(rs.r.decls, rulePrio(rs.ruleSel), true)
+		apply(&p[0], rs.ruleSel, false)
+		apply(&p[1], rs.ruleSel, true)
 	}
 	for _, d := range f.inline {
 		quirky = quirky || d.quirk
 	}
 	p[0].apply(f.inline, prioInline, false)
 	p[1].apply(f.inline, prioInline, true)
-	if c, hide = resolve(n, &p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
+	several := len(unsure) > 0 || len(alts) > 0 || quirky
+	w.doubt = w.doubt || several
+	mixed := parent.mixed
+	parent.mixed = mixed || several
+	defer func() {
+		parent.mixed = mixed
+		w.beside(&c)
+		c.mixed = several
+		for i := range own {
+			w.beside(&own[i])
+			own[i].mixed = true
+		}
+	}()
+	if c, hide = settle(&p[0], parent); !several || (hide && !w.flow.on) {
 		return c, nil, hide
 	}
+	maybe, high := newLeeway(&c), attrHeight(n)
+	defer func() {
+		if *maybe != *newLeeway(&c) {
+			c.widen(maybe)
+		}
+	}()
 	if len(unsure) > maxUnsure {
+		maybe.gone, maybe.more = true, unknownPx
 		return c, nil, true
 	}
 
@@ -382,13 +549,34 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			q = p[1]
 		}
 		for _, rs := range with {
-			q.apply(rs.r.decls, rulePrio(rs), quirks)
+			apply(&q, rs, quirks)
 		}
-		alt, hidden := resolve(n, &q, from)
-		if hidden {
-			return true
+		alt, hidden := settle(&q, from)
+		if !w.m.spent {
+			maybe.add(n, &c, &alt, high)
+		}
+		// Where the room of the element matters, its other styles are read for that.
+		if hide = hide || hidden; hide {
+			return !w.flow.on
 		}
 		alt.quirk = quirks
+		c.odd = c.odd || alt.odd
+		if alt.own[pClear] != c.own[pClear] {
+			c.own[pClear] = opaqueValue
+		}
+		w.beside(&alt)
+		// The box clips at the smaller size of the two, which is that of either one in
+		// another window.
+		if c.clipH == infinite {
+			c.clipHBy = alt.clipHBy
+		} else if alt.clipH < infinite {
+			c.clipHBy = c.clipHBy.or(alt.clipHBy)
+		}
+		if c.clipW == infinite {
+			c.clipWBy = alt.clipWBy
+		} else if alt.clipW < infinite {
+			c.clipWBy = c.clipWBy.or(alt.clipWBy)
+		}
 		c.clipH, c.clipW = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW)
 		if alt.sameText(&c) {
 			return false
@@ -401,7 +589,8 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			}
 		}
 		own = append(own, alt)
-		return len(own) > maxAlts
+		hide = len(own) > maxAlts
+		return hide && !w.flow.on
 	}
 	from := []*computed{parent}
 	for i := range alts {
@@ -424,7 +613,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 				if try(f, quirks, unsure[i]) {
 					return c, nil, true
 				}
-				for j := i + 1; j < len(unsure) && len(unsure) > 2; j++ {
+				for j := i + 1; j < len(unsure) && len(unsure) > 2 && !hide; j++ {
 					if try(f, quirks, unsure[i], unsure[j]) {
 						return c, nil, true
 					}
@@ -432,49 +621,178 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			}
 		}
 	}
-	return c, own, false
+	if hide {
+		own = nil
+	}
+	return c, own, hide
 }
 
 func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth int) {
 	if depth > maxDepth {
 		w.m.spent = true
 	}
-	if w.m.spent || (n.Namespace == "" && skipTags[n.Data]) {
+	skip := n.Namespace == "" && skipTags[n.Data]
+	if w.m.spent || (skip && !w.flow.on) || !w.m.read(n) {
 		return
 	}
 	_, hidden := attrOf(n, "hidden")
 	_, popover := attrOf(n, "popover")
 	_, open := attrOf(n, "open")
-	if n.Namespace != "" || dropTags[n.Data] || hidden || popover || w.gone[n] || (n.Data == "dialog" && !open) {
-		w.drop(n)
+	if skip || n.Namespace != "" || dropTags[n.Data] || hidden || popover || w.gone[n] || (n.Data == "dialog" && !open) {
+		if w.flow.on && !w.gone[n] {
+			w.skipped(n, parent, alts, depth)
+		}
+		if !skip {
+			w.drop(n)
+			w.floated = true
+		}
 		return
 	}
 	// The children of a flex box stand beside each other unless it is a column.
 	item := parent.kids == kidsRow
-	c, alts, hide := w.style(n, parent, alts)
+	doubt := w.doubt
+	w.doubt = false
+	c := w.styles[depth]
+	if c == nil {
+		c = new(computed)
+		w.styles[depth] = c
+	}
+	var hide bool
+	*c, alts, hide = w.style(n, parent, alts)
+	var was *flow // before an element that may take another room than it is given
+	collapsed := c.collapsed && ((parent.kids == kidsStack && parent.flex()) || partOf(n.Data, c.own[pDisplay]) == partRow || partOf(n.Data, c.own[pDisplay]) == partRows)
+	if w.flow.on && (c.maybe != nil || parent.maybe != nil || collapsed) {
+		was = new(flow)
+		*was = w.flow
+		defer func() {
+			if collapsed { // it takes no room, but not every mail app knows that
+				w.flow.without(was, false)
+			}
+			w.flow.may(was, c, parent, n.Data, item)
+		}()
+	}
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
-			w.flow.leave(&c, n.Data, w.flow.enter(&c, n.Data, item)) // it still takes up room
+			w.room(n, c, item, open, depth)
 		}
+		if c.own[pDisplay] != "none" { // what is in it is not looked at
+			w.floated, w.pulled = true, true
+		}
+		w.doubt = w.doubt || doubt
 		w.drop(n)
 		return
 	}
+	w.doubt = w.doubt || doubt
+	if w.blank {
+		c.zoomed(n.Data)
+	}
 
 	if w.flow.on && parent.kids != kidsFlow {
-		w.moved = w.moved || c.moved()
+		w.ordered = w.ordered || c.ordered()
+		w.moved = w.moved || c.moved() || (c.maybe != nil && c.maybe.moved)
 		for i := range alts {
 			w.moved = w.moved || alts[i].moved()
+			w.ordered = w.ordered || alts[i].ordered()
 		}
 	}
+	w.inside(n, c, alts, item, open, depth)
+}
+
+// room lays out an element that is left out: it still takes up room, with all that is in it.
+// Nothing of it is written. When that is not known for sure, only its own box counts.
+func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
+	c.zoomed(n.Data)
+	was, box := *w, *c
+	w.out, w.link, w.blank = writer{}, nil, true
+	w.inside(n, c, nil, item, open, depth)
+	if w.doubt {
+		whole := w.flow
+		w.flow = was.flow
+		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
+		w.flow.fills(&whole, &was.flow, item || w.flow.sideways(&box, n.Data))
+	}
+	w.flow.leftOut(&was.flow)
+	was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
+	*w = was
+}
+
+// measure finds out how wide a box is that is as wide as what is in it, when it has no float
+// beside it. What is in it is laid out one more time for that, but not once for each box
+// around it.
+func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
+	if w.sizing {
+		return
+	}
+	was, box, f := *w, *c, &w.flow
+	w.out, w.link, w.blank, w.sizing = writer{}, nil, true, true
+	f.x, f.line, f.taken, f.floats, f.loose = f.left, 0, beside{}, nil, false
+	from := f.left + c.pad(pMarginLeft)
+	f.far = from
+	box.own[pFloat], box.own[pClear] = "", ""
+	w.inside(n, &box, nil, false, open, depth)
+	if far := w.flow.far; !w.flow.loose && !w.m.spent {
+		c.most = max(1, (far-from)*wideLetters)
+	}
+	was.m = w.m
+	*w = was
+}
+
+// skipped lays out an element that is never read, such as a drawing or a film. Most of
+// them take up no room unless a style asks for it: see hints.
+func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth int) {
+	item, doubt := parent.kids == kidsRow, w.doubt
+	w.doubt = false
+	was := w.flow
+	c, _, _ := w.style(n, parent, alts)
+	defer func() {
+		if w.flow.leftOut(&was); w.flow.on {
+			w.flow.may(&was, &c, parent, n.Data, item)
+		}
+	}()
+	// picture reads the attributes of n again.
+	var drawn *height
+	picture := false
+	if c.own[pDisplay] != "none" && w.m.read(n) {
+		if drawn, picture = w.flow.picture(n, &c, parent); picture {
+			c.zoomed(n.Data)
+		}
+	}
+	switch {
+	case c.own[pDisplay] == "none", picture && c.own[pDisplay] == "contents":
+	case picture:
+		w.flow.image(n, &c, item, true, drawn)
+	case n.Data == "template", c.own[pContentVisibility] == "hidden": // what is in it takes up no room
+		w.flow.leave(&c, n.Data, item, w.flow.enter(&c, n.Data, item))
+	default:
+		w.room(n, &c, item, true, depth)
+		w.pulled = true
+	}
+	w.doubt = w.doubt || doubt
+}
+
+// inside reads an element whose style is known, and what is in it. item is true when it
+// stands beside the others in a flex box, and open when it has the open attribute.
+func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
 	switch n.Data {
 	case "br":
 		w.out.br()
 		if w.flow.on {
-			w.flow.br(c.lineHeight())
+			w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
+			if side := c.clears(); side != "" {
+				w.flow.clear(side)
+			}
 		}
 		return
 	case "img":
-		seen := !w.flow.on || w.flow.image(n, &c)
+		if c.own[pDisplay] == "contents" { // an image without a box is not shown and takes no room
+			return
+		}
+		if w.flow.on {
+			width, _ := attrOf(n, "width")
+			height, _ := attrOf(n, "height")
+			w.m.pay((len(width) + len(height)) / 8)
+		}
+		seen := !w.flow.on || w.flow.image(n, c, item, w.blank, nil)
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}
@@ -483,9 +801,19 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 		return
 	}
-	at := w.flow.enter(&c, n.Data, item)
+	c.most = 0
+	if w.flow.on && !item && w.flow.crowded(c, n.Data) {
+		w.measure(n, c, open, depth)
+	}
+	at := w.flow.enter(c, n.Data, item)
+	leave := w.inTable(n, c, alts, at)
 	if w.flow.on {
-		defer w.whole(&c, alts)()
+		defer w.whole(c, alts)()
+		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
+			outer := w.columns
+			defer func() { w.columns = outer }()
+			w.inColumns(n, kind == layoutCell, &at)
+		}
 	}
 
 	kind := layoutOf(n.Data, c.own[pDisplay])
@@ -512,11 +840,14 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 
 	if n.Data == "table" {
-		w.collapsedCells(n, &c, alts)
+		w.collapsedCells(n, c, alts)
 	}
 	shadow := hasShadow(n)
 	// A details element that is not open shows its first summary and nothing else.
 	closed, summary := n.Data == "details" && !open, false
+	if w.flow.on && n.Data == "details" && !hasSummary(n) { // a browser writes a line of its own there
+		w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
+	}
 	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
 		if shadow {
 			w.drop(ch)
@@ -531,13 +862,16 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 		switch ch.Type {
 		case html.TextNode:
-			w.text(ch, &c, alts)
+			w.text(ch, c, alts)
 		case html.ElementNode:
-			w.element(ch, &c, alts, depth+1)
+			w.element(ch, c, alts, depth+1)
 		}
 	}
 
-	w.flow.leave(&c, n.Data, at)
+	if w.flow.on && w.ordered && c.piles() && w.flow.overflows(c.win) {
+		w.cuts++ // and any of it can be what does not fit
+	}
+	leave(w.flow.leave(c, n.Data, item, at))
 	if lk != nil {
 		w.link = outer
 		w.closeLink(lk)
@@ -559,27 +893,38 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 // what is in the box is not known, and some of it is cut off, it is not known which: then
 // all of it is left out.
 func (w *walker) whole(c *computed, alts []computed) (end func()) {
-	out, cuts, moved, link := w.out, w.cuts, w.moved, w.link
+	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, len(w.marks)
 	var label int
 	var image bool
 	if link != nil {
 		label, image = len(link.label), link.image
 	}
-	if w.moved = c.moves(); !w.moved {
+	w.ordered = strings.Contains(c.own[pFlexDirection], "column-reverse") || strings.Contains(c.own[pFlexWrap], "reverse")
+	if w.moved = c.moves() || (c.maybe != nil && c.maybe.moves); !w.moved {
 		for i := range alts {
 			w.moved = w.moved || alts[i].moves()
 		}
 	}
 	return func() {
-		if w.moved && w.cuts > cuts {
-			w.out, w.removed = out, true
+		if (w.moved && w.cuts > cuts) || w.flow.under {
+			w.out, w.removed, w.marks = out, true, w.marks[:marks]
 			w.out.space()
 			if link != nil {
 				link.label, link.image = link.label[:label], image
 			}
 		}
-		w.moved = moved
+		w.moved, w.ordered, w.flow.under = moved, ordered, false
 	}
+}
+
+// hasSummary is true when n has a line of its own for what a reader opens it with.
+func hasSummary(n *html.Node) bool {
+	for c := range n.ChildNodes() {
+		if c.Type == html.ElementNode && c.Data == "summary" {
+			return true
+		}
+	}
+	return false
 }
 
 // hasShadow is true when a template in n can take the place of everything else in n.
@@ -596,9 +941,13 @@ func hasShadow(n *html.Node) bool {
 
 func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 	if w.seen != nil {
-		w.m.steps -= len(n.Data) / 16
+		size := len(n.Data) / 16
+		if w.flow.follows(c) {
+			size = len(n.Data) / 2 // the place of each word is worked out for the windows in between
+		}
+		w.m.steps -= size
 	}
-	hidden := textHidden(c)
+	hidden := w.blank || textHidden(c)
 	for i := range alts {
 		hidden = hidden || textHidden(&alts[i])
 	}
@@ -609,7 +958,9 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			w.out.space()
 		}
 		if w.flow.on {
-			w.flow.text(n.Data, c, func(string, bool) {})
+			was := w.flow
+			w.flow.text(n.Data, c, nil)
+			w.flow.leftOut(&was)
 		}
 		return
 	}
@@ -622,6 +973,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			w.out.space()
 			return
 		}
+		w.mark()
 		w.out.text(s, c.space)
 		if w.link != nil {
 			w.link.label = append(w.link.label, s...)
@@ -686,6 +1038,9 @@ func (w *walker) target(n *html.Node) (string, bool) {
 
 // closeLink writes the address of a link after its text, unless the text already says it.
 func (w *walker) closeLink(l *link) {
+	if w.seen != nil {
+		w.m.steps -= len(l.url) / 16
+	}
 	label, _ := Clean(string(l.label))
 	label = strings.Join(strings.Fields(label), " ")
 	if label == "" && !l.image {

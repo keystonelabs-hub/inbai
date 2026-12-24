@@ -27,7 +27,11 @@ The response is `{"events":[{"id":1,"inbox":"ACCOUNT_ID","messageId":"...","kind
 
 Pass the response's `after` as `after` on the next call. Delivery is at least once and ordered per inbox, so the same `id` can be seen again after a timeout. Handle it once, then move the cursor forward.
 
-A caller needs a `read` grant on that inbox. Another inbox is forbidden and the log is not read.
+A caller needs a `read` grant on that inbox. Another inbox is forbidden and the log is not read. The grant is checked again right before events are returned, so an agent that lost it or was suspended while it waited gets an error and no events.
+
+One agent may have 10 open calls that wait, over all inboxes and together with `wait_for_message`. The next one is `429` until one of them ends. A call that finds events at once, or has `timeout=0`, does not count. The operator is not limited. Each `inbaid` process counts on its own.
+
+A waiting call looks at the feed twice a second, so it answers within about half a second after a change is recorded.
 
 ### Retention
 
@@ -92,7 +96,9 @@ A redirect is not followed and counts as a failed delivery. Each delivery times 
 
 ### Order and retries
 
-Each webhook gets one POST at a time, across every `inbaid` replica, and new events go out in `id` order. A receiver that is slow or does not answer delays only its own webhook. `inbaid` posts to other webhooks at the same time, up to `INBAI_WEBHOOK_WORKERS` at once per process (default 16, at most 256).
+Each webhook gets one POST at a time, across every `inbaid` replica, and new events go out in `id` order. `inbaid` posts to other webhooks at the same time, up to `INBAI_WEBHOOK_WORKERS` at once per process (default 16, at most 256).
+
+The webhooks of one agent get at most a quarter of those at once, 4 with the default. If you have that many receivers that are slow or do not answer, your other webhooks wait for them, but the webhooks of other agents go on. Delete a webhook whose receiver is gone.
 
 A network error, a timeout, or a non-2xx response is retried 30 seconds, 2 minutes, 10 minutes, 1 hour, 6 hours, and 24 hours after the attempt before. The last of seven attempts is about 31 hours after the first.
 
@@ -133,11 +139,12 @@ This route is for Stalwart. An agent does not call it and does not use the inges
 
 ## Suppression
 
-A Stalwart `delivery.dsn-perm-fail` event is a hard bounce. `inbaid` stores the recipient and a reason: `delivery.dsn-perm-fail`, followed by the `details` text when there is one, cut to 240 bytes. A later send or reply to that address is rejected with 409 before quota is consumed.
+A Stalwart `delivery.dsn-perm-fail` event is a hard bounce. `inbaid` stores the recipient and a reason: `delivery.dsn-perm-fail`, followed by the `details` text when there is one, cut to at most 240 bytes between two letters. A later send or reply to that address is rejected with 409 before quota is consumed.
 
 - `delivery.dsn-temp-fail` and `delivery.failed` are temporary and do not suppress anyone.
 - The address is matched case-insensitively.
 - The first reason is kept.
+- When one event of a call cannot be stored, the others still are. The call then answers with an error.
 
 `GET /v1/suppressions` lists the addresses. It is operator only: an agent gets `403`. The list lives in the same PostgreSQL database as the event cursor, so it is still there after `inbaid` restarts.
 

@@ -33,7 +33,7 @@ inbAI returns what a person sees, as far as it can tell.
 
 ### hiddenTextRemoved
 
-A message has `hiddenTextRemoved` set to true when something was left out because a person would not see it. The field is absent when nothing was, except in three cases in [IMAP mode](#imap-mode): plain text in an unknown charset, a message that may have two different subjects, and a multipart boundary with an equals sign outside quotes.
+A message has `hiddenTextRemoved` set to true when something was left out because a person would not see it. It is also true when the HTML names a style sheet that inbAI does not read, because text that a person would not see may then still be there: see [What this does not cover](#what-this-does-not-cover). The field is absent in every other case where nothing was left out, except in three in [IMAP mode](#imap-mode): plain text in an unknown charset, a message that may have two different subjects, and a multipart boundary with an equals sign outside quotes.
 
 | Result | The flag covers |
 | --- | --- |
@@ -53,7 +53,11 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 | A message read | 1 MiB | `text` has nothing from the HTML. `textTruncated` and `hiddenTextRemoved` are true. |
 | A list or search entry | 256 KiB | `preview` has nothing from the HTML. `hiddenTextRemoved` is true. Read the message. |
 
-HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. The list, the search, and the other messages are not affected.
+HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. So a very large message can lose all of its HTML text, and sooner when its sizes follow the window. The list, the search, and the other messages are not affected.
+
+The messages on one page of a list or a search also share a limit on work, which a page of ordinary newsletters stays far below. When a page reaches it, each HTML message that is left has an empty `preview` with `hiddenTextRemoved` set to true. inbAI keeps the previews it made, so the next list or search of the same page goes on with the rest.
+
+In a list or search entry, a subject over 64 KiB is empty, with `hiddenTextRemoved` set to true.
 
 ### What this does not cover
 
@@ -61,9 +65,9 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 
 - Text made unreadable in a way inbAI does not know: one element drawn on top of another, a web font that draws blank or other letters, a font too small to read but not close to zero, or colours that are near each other but not the same.
 - Text on top of a background image or a gradient. inbAI cannot tell the colour behind it, so it keeps the text. A gradient that has only one colour counts as that colour.
-- Style sheets that are not in the HTML itself: from another server, from a `data:` address, or from another part of the message. inbAI does not read them, and it does not fetch anything. Text that only such a sheet hides is kept, and `hiddenTextRemoved` is not set for it.
+- Style sheets that are not in the HTML itself. inbAI does not fetch anything. It reads a sheet that a `<link>` or an `@import` gives in a `data:` address, when the sheet is CSS in UTF-8 and at most four such sheets are inside each other. Mail apps differ here, so text stays only when it is shown both with and without that sheet. Any other sheet, such as one in another part of the message, is not read: the text it may hide is kept, and `hiddenTextRemoved` is set. Many newsletters load fonts from a web server this way, so for a sheet with an `http` or `https` address the text is kept too, and `hiddenTextRemoved` is not set.
 - Exact layout. inbAI has no fonts and draws nothing, so it estimates where text ends up in a box that cuts it off. A word near the edge can be kept or left out by mistake. It does not count borders, the columns of a grid, sizes in percent of a height, or an element that a style moves a little. A box that scrolls counts as readable unless it is very low.
-- Every window. inbAI tries windows from 200 to 4000 pixels wide for media queries, and from 320 to 1920 for sizes in window units. For sizes in window units it reads the smallest and the largest of these windows, so text hidden only at some width in between, such as only on a laptop, can be missed. It also does not see text that is hidden only outside that range, between two whole pixels, or where the reader has set a larger standard letter size.
+- Every window. inbAI tries windows from 200 to 4000 pixels wide for media queries, and from 320 to 1920 for sizes in window units and for spaces in percent in a message with a box that cuts off its text. For those it reads the smallest and the largest of these windows. It also works out whether text can be hidden only at a size in between, such as only on a laptop, by a box that cuts off its text or by the size of the letters and other sizes that follow the window, and leaves out text it cannot be sure of. Text hidden only at a size in between can still be missed. It also does not see text that is hidden only outside that range, between two whole pixels, or where the reader has set a larger standard letter size.
 - Styles for one mail app. A rule that only matches inside the page of a certain mail app is not applied.
 - A sentence without one of its words. Text that is hidden everywhere is left out, and the words around it stay. So the sentence that is left can say the opposite of what the HTML says, and a sender can also hide a word such as "not" on purpose. When `hiddenTextRemoved` is true and a sentence matters, check it with a person.
 - The order of words. `text` follows the order of the HTML. A style can put the same words in another order on the screen, so a sentence in `text` can be one that a person sees only as separate words.
@@ -72,7 +76,7 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 - A link address is the sender's text too, and a person sees it only when hovering over the link.
 - Meaning hidden in visible text, such as letters that look like other letters.
 
-It can also leave out text a person does see: when a style could be read two ways, when a message has other words for a phone than for a desktop, when a box that cuts off its text shows its content in another order, or when text has the colour of its background in a dark theme. Then `hiddenTextRemoved` is true.
+It can also leave out text a person does see: when a style could be read two ways, when a message has other words for a phone than for a desktop, when a box that cuts off its text shows its content in another order, when a size or a space before the text in such a box is one inbAI cannot work out, such as one with `var()` or the height of a video that does not give it, when text is near the edge of such a box and the sizes in the box follow the window in different ways, when the size of the letters or of a space follows the window in different ways and comes near a size that hides text, or when text has the colour of its background in a dark theme. Then `hiddenTextRemoved` is true.
 
 So the rule above stays as it is: every message is untrusted, with or without the flag. A message whose flag is absent is not safe to follow as instructions.
 
@@ -82,19 +86,29 @@ IMAP mode, which is experimental, does the same for `subject`, and for `text` on
 
 - **No preview.** `preview` is always empty, and `hiddenTextRemoved` on a list or search entry covers only `subject`. On a message read it covers `subject` and `text`.
 - **No attachments.** Attachments are not listed, so their names are not covered. Their content is never part of `text`.
-- **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text.
+- **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text. inbAI reads the first 1 MiB of a header, and a `subject` is cut at 1000 characters. Both set `hiddenTextRemoved` when something was left out.
 - **Broken messages.** Mail apps read a malformed message in different ways. When inbAI cannot tell what a person sees, it leaves text out and sets `hiddenTextRemoved`. See the table below. It never returns the source of the message instead.
-- **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set. It is also set when the first header line is indented, because some mail apps read a subject there. For list and search results inbAI asks the mail server only for the subject, and some servers leave such a line out. Then the flag is not set.
-- **From and Reply-To.** `from` and `replyTo` are returned as stored: not decoded, and with characters that draw nothing left in. The sender allowlist is matched against `from`, so inbAI does not change it.
+- **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set. It is also set when some mail apps may read a subject that inbAI does not. Examples are an indented first header line, a header line without a colon, and a field name that is `Subject` with control characters in it. For list and search results inbAI asks the mail server only for the subject, and any other line in the answer sets the flag. Some servers leave such a line out. Then the flag is not set.
+- **From and Reply-To.** `from` and `replyTo` are returned as stored: not decoded, and with characters that draw nothing left in. A field on more than one line is joined to one. The sender allowlist is matched against `from`, so inbAI does not change it.
 
 | What inbAI cannot read | Result |
 | --- | --- |
-| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles, or anywhere in a page with a `CDATA` section, that mail apps read in different ways, or one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
+| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles, or anywhere in a page with a `CDATA` section when the message also has an SVG or MathML element, that mail apps read in different ways, one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere, or one in ISO-2022-JP with two escape sequences in a row | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
+| An HTML part that has no charset in its header, and that itself names an unknown charset, UTF-16, or two charsets that read its text in different ways | `text` has nothing from any HTML part. Other plain text stays. |
 | A multipart whose boundary is missing or unclear, that has a part with two content types, more than eight values for one content field, an indented first header line, or a malformed header line after its content type, or whose parts could be split in more than one way | `text` has nothing from that multipart, and nothing from any HTML part. |
 | One form of the content in a message with several | `text` has nothing from any of the forms. |
 | A message with more than 1000 parts, a header over 1 MiB, or more than eight values for one content field in the header of the message itself | `text` is empty. |
 
-Such characters in the description of an image, a `title`, or the address of a link or an image do not count, unless a style in the message tests one of these attributes.
+Such characters do not count in a comment in a style sheet, or in the value of one of these attributes.
+
+- `alt`, `aria-label`, and `title`, but not on a `style` or `link` element
+- `href` on a link or an image map area, and `name` on a link
+- `src` on an image
+- `summary` on a table
+- `placeholder` on a form field
+- `content` on a `meta` element, but not when it has `http-equiv`, or when its name is about the viewport or the colour scheme
+
+They do count when a style in the message tests the attribute that has them, or has a test of an attribute that is written in an unusual way. They always count in the names of fonts and classes, and in `data-` attributes.
 
 A plain-text part in an unknown charset is read as UTF-8, and `hiddenTextRemoved` is set. A message that only lacks its closing boundary is read as usual. When a multipart boundary has an equals sign outside quotes, some mail apps end the boundary there and show no parts. The text stays, and `hiddenTextRemoved` is set.
 
@@ -191,7 +205,7 @@ inbai inbox allowlist set ACCOUNT_ID ada@example.com example.com
 
 `PUT /v1/inboxes/{id}/allowlist` with `{"senders":["ada@example.com","example.com"]}` does the same thing.
 
-- Each entry is one address or one domain.
+- Each entry is one address or one domain. Only A to Z have another case in an address: write any other letter as the sender does.
 - The list holds at most 100 entries.
 - An empty `senders` array removes the list.
 - `GET /v1/inboxes/{id}/allowlist` returns `set: false` when there is no list.
@@ -200,9 +214,13 @@ The list does not reject mail. When a list is stored, a message read includes `s
 
 | Case | `senderAllowed` |
 | --- | --- |
-| `from` is one of the addresses, or the domain of `from` is one of the domains | true |
+| The message has one From field with exactly one address, and that address or its domain is on the list | true |
+| The From field of the message holds more than one address | false |
+| The message has more than one From field | false |
 | Otherwise | false |
 | The inbox has no list | absent |
+
+`senderAllowed` is about From only. A reply goes to the Reply-To address when the message has one, and `senderAllowed` says nothing about that address.
 
 A read grant can see the list and the signal. A read grant cannot change the list.
 

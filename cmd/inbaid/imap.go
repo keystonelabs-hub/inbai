@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -22,7 +23,7 @@ import (
 	"github.com/keystonelabs-hub/inbai/internal/store"
 )
 
-func serveIMAP(addr string, stdout, stderr io.Writer, getenv func(string) string) int {
+func serveIMAP(addr string, passed net.Listener, stdout, stderr io.Writer, getenv func(string) string) int {
 	domain := getenv("INBAI_DOMAIN")
 	if domain == "" {
 		writef(stderr, "INBAI_DOMAIN is required\n")
@@ -124,7 +125,7 @@ func serveIMAP(addr string, stdout, stderr io.Writer, getenv func(string) string
 	for _, line := range listenWarnings(addr, public) {
 		writef(stderr, "%s\n", line)
 	}
-	if err := newHTTPServer(addr, handler).ListenAndServe(); err != nil {
+	if err := listenAndServe(newHTTPServer(addr, handler), passed); err != nil {
 		writef(stderr, "serve: %s\n", err)
 		return 1
 	}

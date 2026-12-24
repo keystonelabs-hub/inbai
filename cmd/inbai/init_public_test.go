@@ -209,7 +209,6 @@ func TestValidHostName(t *testing.T) {
 func TestStackComposeCaddyService(t *testing.T) {
 	svc := string(regexp.MustCompile(`(?s)\n  caddy:\n.*?(\n\S|\z)`).Find(stackCompose))
 	for _, want := range []string{
-		"    image: caddy:2\n",
 		`    profiles: ["public"]` + "\n",
 		"    network_mode: host\n",
 		"      - ./Caddyfile:/etc/caddy/Caddyfile:ro\n",
@@ -258,7 +257,7 @@ func TestLoopbackListenAddr(t *testing.T) {
 	for raw, want := range map[string]string{
 		"http://127.0.0.1:8787":    "127.0.0.1:8787",
 		"http://127.0.0.1:9000/":   "127.0.0.1:9000",
-		"http://localhost:9000":    "localhost:9000",
+		"http://localhost:9000":    "127.0.0.1:9000",
 		"http://[::1]:9000":        "[::1]:9000",
 		"http://127.0.0.2:00090":   "127.0.0.2:90",
 		"https://127.0.0.1:9000":   "",

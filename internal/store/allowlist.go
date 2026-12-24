@@ -18,22 +18,23 @@ type AllowlistRow struct {
 	Senders []string `json:"senders"`
 }
 
-// SaveAllowlist replaces the senders for one inbox.
-func (p *Postgres) SaveAllowlist(ctx context.Context, inbox string, senders []string) error {
+// SaveAllowlist replaces the senders for one inbox. changed is false when the same list was stored.
+func (p *Postgres) SaveAllowlist(ctx context.Context, inbox string, senders []string) (changed bool, err error) {
 	raw, err := json.Marshal(senders)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = p.pool.Exec(ctx, `
+	tag, err := p.pool.Exec(ctx, `
 INSERT INTO sender_allowlist (inbox, senders) VALUES ($1, $2)
-ON CONFLICT (inbox) DO UPDATE SET senders = EXCLUDED.senders`, inbox, raw)
-	return err
+ON CONFLICT (inbox) DO UPDATE SET senders = EXCLUDED.senders
+WHERE sender_allowlist.senders IS DISTINCT FROM EXCLUDED.senders`, inbox, raw)
+	return tag.RowsAffected() > 0, err
 }
 
-// DeleteAllowlist removes the list for one inbox.
-func (p *Postgres) DeleteAllowlist(ctx context.Context, inbox string) error {
-	_, err := p.pool.Exec(ctx, `DELETE FROM sender_allowlist WHERE inbox = $1`, inbox)
-	return err
+// DeleteAllowlist removes the list for one inbox. changed is false when it had none.
+func (p *Postgres) DeleteAllowlist(ctx context.Context, inbox string) (changed bool, err error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM sender_allowlist WHERE inbox = $1`, inbox)
+	return tag.RowsAffected() > 0, err
 }
 
 // Allowlist returns the stored senders. ok is false when the inbox has no row.

@@ -43,9 +43,16 @@ ON CONFLICT DO NOTHING`, agent, inbox, permission); err != nil {
 
 // DeleteGrant removes one permission. A missing grant is not an error.
 func (p *Postgres) DeleteGrant(ctx context.Context, agent, inbox, permission string) error {
-	_, err := p.pool.Exec(ctx, `DELETE FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $3`, agent, inbox, permission)
+	_, err := p.TakeGrant(ctx, agent, inbox, permission)
 	return err
 }
+
+// TakeGrant is DeleteGrant, and reports whether there was a grant to remove.
+func (p *Postgres) TakeGrant(ctx context.Context, agent, inbox, permission string) (bool, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $3`, agent, inbox, permission)
+	return tag.RowsAffected() > 0, err
+}
+
 func (p *Postgres) HasGrant(ctx context.Context, agent, inbox, permission string) (bool, error) {
 	var ok bool
 	err := p.pool.QueryRow(ctx, `
@@ -158,6 +165,7 @@ type IdempotencyClaim struct {
 	State       string
 	RequestHash string
 	Payload     string
+	ReservedAt  time.Time
 }
 
 // ReserveIdempotency inserts the key as in progress, reserved at at, with the request hash.
@@ -180,8 +188,8 @@ RETURNING 1`, kind, key, hash, at, stale).Scan(&one)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return false, IdempotencyClaim{}, err
 		}
-		err = p.pool.QueryRow(ctx, `SELECT state, request_hash, payload FROM idempotency WHERE kind = $1 AND key = $2`, kind, key).
-			Scan(&found.State, &found.RequestHash, &found.Payload)
+		err = p.pool.QueryRow(ctx, `SELECT state, request_hash, payload, reserved_at FROM idempotency WHERE kind = $1 AND key = $2`, kind, key).
+			Scan(&found.State, &found.RequestHash, &found.Payload, &found.ReservedAt)
 		if err == nil {
 			return false, found, nil
 		}
@@ -204,11 +212,12 @@ WHERE kind = $1 AND key = $2 AND state = 'in_progress' AND reserved_at = $3`, ki
 
 // NoteIdempotency stores payload on a key reserved at at that is still in progress. A key in
 // progress with a payload is not taken over by ReserveIdempotency, and a repeat finds the payload.
-func (p *Postgres) NoteIdempotency(ctx context.Context, kind, key string, at time.Time, payload string) error {
-	_, err := p.pool.Exec(ctx, `
+// held is false, and nothing is stored, when the key is not held by that reservation any more.
+func (p *Postgres) NoteIdempotency(ctx context.Context, kind, key string, at time.Time, payload string) (held bool, err error) {
+	tag, err := p.pool.Exec(ctx, `
 UPDATE idempotency SET payload = $4
 WHERE kind = $1 AND key = $2 AND state = 'in_progress' AND reserved_at = $3`, kind, key, at, payload)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
 // ReleaseIdempotency deletes a key reserved at at that is still in progress, so a retry can run.
@@ -228,6 +237,9 @@ type JobRow struct {
 	Total   int
 	Created int
 	Error   string
+	// Reason is why a failed job failed, written for the caller that reads the job. Error is the
+	// column an older inbaid writes, with a text that is only for the log.
+	Reason  string
 	Inboxes []byte
 	Agent   string
 }
@@ -238,19 +250,57 @@ func (p *Postgres) SaveJob(ctx context.Context, row JobRow) error {
 		row.Inboxes = []byte("[]")
 	}
 	_, err := p.pool.Exec(ctx, `
-INSERT INTO bulk_job (id, status, total, created, error, inboxes, agent)
-VALUES ($1, $2, $3, $4, $5, $6, $7)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Inboxes, row.Agent)
+INSERT INTO bulk_job (id, status, total, created, error, reason, inboxes, agent)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Reason, row.Inboxes, row.Agent)
 	return err
 }
 
-// UpdateJob replaces the status of a job that was already saved.
+// QueueBulkJob stores a new bulk job and its job_queue entry together. When row names an agent
+// that already has limit jobs waiting or running, ok is false and nothing is stored.
+// The count is the open queue entries, so it holds for every inbaid on the database.
+func (p *Postgres) QueueBulkJob(ctx context.Context, row JobRow, payload []byte, runAt time.Time, limit int) (ok bool, err error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if row.Agent != "" {
+		// Two requests at the same moment must not both see room for one more.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('bulk_job'), hashtext($1))`, row.Agent); err != nil {
+			return false, err
+		}
+		var open int
+		if err := tx.QueryRow(ctx, `
+SELECT count(*) FROM job_queue
+JOIN bulk_job ON bulk_job.id = job_queue.unique_key
+WHERE job_queue.kind = 'bulk.generate' AND job_queue.done_at IS NULL AND job_queue.failed_at IS NULL
+  AND bulk_job.agent = $1`, row.Agent).Scan(&open); err != nil {
+			return false, err
+		}
+		if open >= limit {
+			return false, nil
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO bulk_job (id, status, total, agent) VALUES ($1, $2, $3, $4)`, row.ID, row.Status, row.Total, row.Agent); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO job_queue (kind, unique_key, payload, next_at) VALUES ('bulk.generate', $1, $2, $3)`, row.ID, payload, runAt); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
+// UpdateJob replaces the status of a job that was already saved and is still running.
+// A job that is done or failed keeps its result.
 func (p *Postgres) UpdateJob(ctx context.Context, row JobRow) error {
 	if row.Inboxes == nil {
 		row.Inboxes = []byte("[]")
 	}
 	_, err := p.pool.Exec(ctx, `
-UPDATE bulk_job SET status = $2, created = $3, error = $4, inboxes = $5 WHERE id = $1`,
-		row.ID, row.Status, row.Created, row.Error, row.Inboxes)
+UPDATE bulk_job SET status = $2, created = $3, error = $4, reason = $5, inboxes = $6 WHERE id = $1 AND status = 'running'`,
+		row.ID, row.Status, row.Created, row.Error, row.Reason, row.Inboxes)
 	return err
 }
 
@@ -258,8 +308,8 @@ UPDATE bulk_job SET status = $2, created = $3, error = $4, inboxes = $5 WHERE id
 func (p *Postgres) Job(ctx context.Context, id string) (JobRow, bool, error) {
 	var row JobRow
 	err := p.pool.QueryRow(ctx, `
-SELECT id, status, total, created, error, inboxes, agent FROM bulk_job WHERE id = $1`, id).
-		Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Inboxes, &row.Agent)
+SELECT id, status, total, created, error, reason, inboxes, agent FROM bulk_job WHERE id = $1`, id).
+		Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Reason, &row.Inboxes, &row.Agent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return JobRow{}, false, nil
 	}
@@ -396,6 +446,26 @@ func (p *Postgres) ListRetention(ctx context.Context) ([]RetentionRow, error) {
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// SaveRetentionPosition stores the inbox after which the next deletion of old mail begins. A
+// backup does not have it: without it, the next run begins with the first inbox.
+func (p *Postgres) SaveRetentionPosition(ctx context.Context, inbox string) error {
+	_, err := p.pool.Exec(ctx, `
+INSERT INTO retention_position (id, inbox) VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET inbox = EXCLUDED.inbox`, inbox)
+	return err
+}
+
+// RetentionPosition returns the inbox after which the next deletion of old mail begins, or an
+// empty string when none is stored.
+func (p *Postgres) RetentionPosition(ctx context.Context) (string, error) {
+	var inbox string
+	err := p.pool.QueryRow(ctx, `SELECT inbox FROM retention_position WHERE id = 1`).Scan(&inbox)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return inbox, err
 }
 
 // AddDomain puts a mail domain on the list as operator-only. A domain already on the list

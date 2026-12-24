@@ -237,3 +237,29 @@ func TestLimitParseAndJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingTheSameStorageCapWritesNoAuditRow(t *testing.T) {
+	ctx := context.Background()
+	mail := &quotaMail{quotas: map[string]mailbackend.StorageQuota{"inbox-a": {}, "inbox-b": {LimitBytes: 2048}}}
+	svc := New(mail)
+	if err := svc.SetDefaultStorageQuota(Unlimited); err != nil {
+		t.Fatal(err)
+	}
+	svc.Allow("manager", "inbox-a", PermManage)
+	for i, step := range []struct {
+		limit Limit
+		rows  int
+	}{{Unlimited, 0}, {LimitOf(2048), 1}, {LimitOf(2048), 1}, {LimitOf(4096), 2}, {Unlimited, 3}, {Unlimited, 3}} {
+		if err := svc.SetStorageQuota(ctx, Caller{Agent: "manager"}, "inbox-a", step.limit); err != nil {
+			t.Fatal(err)
+		}
+		rows, _, err := svc.Audit(ctx, Caller{Operator: true}, 0, mailbackend.MaxLimit)
+		if err != nil || len(rows) != step.rows {
+			t.Fatalf("step %d: %d rows err %v, want %d", i, len(rows), err, step.rows)
+		}
+	}
+	// The grant is checked first, on this inbox, also when the call would change nothing.
+	if err := svc.SetStorageQuota(ctx, Caller{Agent: "manager"}, "inbox-b", LimitOf(2048)); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("a cap on another inbox: err %v", err)
+	}
+}

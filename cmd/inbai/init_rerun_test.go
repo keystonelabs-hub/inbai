@@ -431,7 +431,8 @@ func TestInitDockerRerunMovesAnOlderPublicInstallToCaddy(t *testing.T) {
 	if stored.APIKey != "kept-key" || st.apiKeys != 0 || stored.OperatorPassword != "op-secret" || stored.RetentionDays != 7 {
 		t.Errorf("rerun changed kept values: %+v", stored)
 	}
-	if stored.DatabaseURL != "postgres://stalwart:old-pg@127.0.0.1:5433/inbai?sslmode=disable" {
+	// The stored address is from an init that did not name the sign-in method.
+	if stored.DatabaseURL != "postgres://stalwart:old-pg@127.0.0.1:5433/inbai?sslmode=disable&require_auth=scram-sha-256" {
 		t.Errorf("databaseUrl %q", stored.DatabaseURL)
 	}
 	for _, call := range *calls {
@@ -755,9 +756,9 @@ func TestWriteConfigLeavesTheOldFileWhenTheWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orig := syncConfigFile
-	t.Cleanup(func() { syncConfigFile = orig })
-	syncConfigFile = func(*os.File) error { return errors.New("disk full") }
+	orig := syncNewFile
+	t.Cleanup(func() { syncNewFile = orig })
+	syncNewFile = func(*os.File) error { return errors.New("disk full") }
 	if err := writeConfig(path, config.File{Domain: "new.example.com"}); err == nil {
 		t.Fatal("write succeeded")
 	}
@@ -776,7 +777,7 @@ func TestWriteConfigLeavesTheOldFileWhenTheWriteFails(t *testing.T) {
 		t.Fatalf("left files behind: %v", entries)
 	}
 
-	syncConfigFile = orig
+	syncNewFile = orig
 	if err := writeConfig(path, config.File{Domain: "new.example.com"}); err != nil {
 		t.Fatal(err)
 	}
@@ -909,6 +910,28 @@ func TestInitExternalRerunKeepsTheStoredMailHostName(t *testing.T) {
 	}
 	if cfg, _ := readConfig(cfgPath); cfg.Hostname != "mx.example.com" || cfg.Domain != "example.com" || cfg.StackDir != "" {
 		t.Fatalf("hostname %q domain %q stackDir %q", cfg.Hostname, cfg.Domain, cfg.StackDir)
+	}
+}
+
+// A server with its own Stalwart has its own PostgreSQL too. A rerun keeps the
+// address as it is.
+func TestInitExternalRerunKeepsTheDatabaseURL(t *testing.T) {
+	recovery := fakeRecovery(t, &recoveryState{accountsExist: true})
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	const dsn = "postgres://mail:pw@127.0.0.1:5432/inbai?sslmode=disable"
+	writeStored(t, cfgPath, storedConfig{File: config.File{Domain: "example.com", APIKey: "key", DatabaseURL: dsn}})
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"init", "--url", recovery.URL, "--config", cfgPath}, &stdout, &stderr, func(key string) string {
+		if key == recoveryPasswordEnv {
+			return "recovery-secret"
+		}
+		return ""
+	})
+	if code != 0 {
+		t.Fatalf("exit %d stderr %s", code, stderr.String())
+	}
+	if cfg, _ := readConfig(cfgPath); cfg.DatabaseURL != dsn {
+		t.Fatalf("databaseUrl %q, want %q", cfg.DatabaseURL, dsn)
 	}
 }
 

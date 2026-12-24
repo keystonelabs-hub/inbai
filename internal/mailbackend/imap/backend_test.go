@@ -80,10 +80,10 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 				say(write, "%s OK\r\n", tag)
 			case cmd == "UID SEARCH ALL" || strings.HasPrefix(cmd, "UID SEARCH TEXT"):
 				say(write, "* SEARCH 8\r\n%s OK\r\n", tag)
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
 				header := "Received: from mx.sender.example by mail.example.com with ESMTPS id 1;\r\n\tTue, 24 Nov 2026 12:00:00 +0000\r\n" +
 					"Authentication-Results: mail.example.com; spf=pass; dkim=pass; dmarc=fail\r\nFrom: Ada <ada@example.com>\r\nReply-To: Help <help@example.com>\r\n\r\n"
-				say(write, "* 1 FETCH (UID 8 FLAGS (\\Junk) BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+				say(write, "* 1 FETCH (UID 8 FLAGS (\\Junk) BODY[HEADER]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH") && strings.Contains(cmd, "HEADER"):
 				header := "Subject: =?utf-8?Q?Hel=E2=80=8Blo?=\r\n =?utf-8?Q?_you?=\r\n\r\n"
 				say(write, "* 1 FETCH (UID 8 BODY[HEADER.FIELDS (SUBJECT)] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
@@ -260,8 +260,8 @@ func getWithHeader(t *testing.T, authservID, header string) mailbackend.Authenti
 			switch {
 			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"):
 				say(write, "%s OK\r\n", tag)
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
-				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
+				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH"):
 				say(write, "* 1 FETCH (UID 8 BODY[]<0> {6}\r\n\r\nbody)\r\n%s OK\r\n", tag)
 			case strings.HasPrefix(cmd, "LOGOUT"):
@@ -489,7 +489,7 @@ func TestDeliverSubmitsSMTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(data, "Subject: Hello") || !strings.Contains(data, "filename=\"note.txt\"") || !strings.Contains(data, "ZmlsZQ==") {
+	if !strings.Contains(data, "Subject: Hello") || !strings.Contains(data, "filename=note.txt") || !strings.Contains(data, "ZmlsZQ==") {
 		t.Fatalf("message %s", data)
 	}
 }
@@ -640,6 +640,29 @@ func TestSenderAddressesIsTheLoginAddress(t *testing.T) {
 	}
 	if _, err := backend.SenderAddresses(ctx, "missing"); err == nil {
 		t.Fatal("an unknown account has sender addresses")
+	}
+}
+
+func TestListReadsTheStartOfALongSubject(t *testing.T) {
+	backend := loginServer(t, func(tag, cmd string) string {
+		switch {
+		case strings.HasPrefix(cmd, "UID SEARCH"):
+			return "* SEARCH 8\r\n" + tag + " OK\r\n"
+		case strings.HasPrefix(cmd, "UID FETCH"):
+			_, rest, _ := strings.Cut(cmd, "]<0.")
+			limit, err := strconv.Atoi(strings.TrimSuffix(rest, ">)"))
+			if err != nil {
+				return tag + " BAD no limit\r\n"
+			}
+			header := "Subject: Hello\r\n" + strings.Repeat(" \r\n", maxListSubject/3) + " there\r\n\r\n"
+			header = header[:min(len(header), limit)]
+			return fmt.Sprintf("* 1 FETCH (UID 8 BODY[HEADER.FIELDS (SUBJECT)]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+		}
+		return tag + " OK\r\n"
+	})
+	messages, _, err := backend.List(context.Background(), "alice", mailbackend.Page{})
+	if err != nil || len(messages) != 1 || messages[0].Subject != "Hello" || !messages[0].HiddenTextRemoved {
+		t.Fatalf("messages %+v err %v", messages, err)
 	}
 }
 

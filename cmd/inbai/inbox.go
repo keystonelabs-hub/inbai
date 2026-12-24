@@ -11,8 +11,10 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
 )
@@ -179,7 +181,7 @@ func messageList(args []string, stdout, stderr io.Writer, getenv func(string) st
 		writef(stdout, "No messages.\n")
 	} else {
 		for _, message := range messages {
-			writef(stdout, "%s\t%s\n", message.Subject, message.Preview)
+			writef(stdout, "%s\t%s\n", mailSubject(message.Subject), mailField(message.Preview))
 		}
 	}
 	if next != "" {
@@ -261,7 +263,7 @@ func messageGet(args []string, stdout, stderr io.Writer, getenv func(string) str
 		emit(stdout, true, "", message)
 		return 0
 	}
-	writef(stdout, "%s\n%s\n", message.Subject, message.Text)
+	writef(stdout, "%s\n%s\n", mailField(message.Subject), mailLines(message.Text))
 	if message.TextTruncated {
 		writef(stdout, "note: the body was cut at the 1 MiB limit; the message is longer than shown\n")
 	}
@@ -270,12 +272,44 @@ func messageGet(args []string, stdout, stderr io.Writer, getenv func(string) str
 	}
 	for _, file := range message.Attachments {
 		if file.BlobID == "" {
-			writef(stdout, "attachment %s\n", file.Name)
+			writef(stdout, "attachment - %s\n", mailField(file.Name))
 			continue
 		}
-		writef(stdout, "attachment %s %s\n", file.BlobID, file.Name)
+		writef(stdout, "attachment %s %s\n", file.BlobID, mailField(file.Name))
 	}
 	return 0
+}
+
+// mailField returns a subject, a preview or a file name from a mail for one line
+// of output. When every character prints it is returned as it is, and as a
+// quoted Go string otherwise, with an escape for only the characters that do
+// not print.
+//
+// A no-break space and the characters that join letters or emoji do not count:
+// ordinary mail has them, and they do not change where the text is.
+func mailField(s string) string {
+	for _, r := range s {
+		if !unicode.IsPrint(r) && !unicode.Is(unicode.Zs, r) && r != '\u200c' && r != '\u200d' {
+			return strconv.Quote(s)
+		}
+	}
+	return s
+}
+
+// mailSubject returns the subject that starts a line of message list. One that
+// starts as the line with the cursor does is in quotes.
+func mailSubject(s string) string {
+	field := mailField(s)
+	if words := strings.Fields(s); field == s && len(words) > 0 && words[0] == "next" {
+		return strconv.Quote(s)
+	}
+	return field
+}
+
+// mailLines returns the text of a mail with every line ending as a line feed.
+// A carriage return alone counts as a line ending.
+func mailLines(s string) string {
+	return strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
 }
 
 func messageAttachment(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -306,7 +340,7 @@ func messageAttachment(args []string, stdout, stderr io.Writer, getenv func(stri
 		writef(stderr, "message attachment: %s\n", err)
 		return 1
 	}
-	if err := os.WriteFile(*output, data, 0o600); err != nil {
+	if err := savePrivateFile(*output, data); err != nil {
 		writef(stderr, "message attachment: %s\n", err)
 		return 1
 	}
@@ -428,7 +462,7 @@ func resolveAPIToken(base string, cfg config.File, stderr io.Writer, getenv func
 func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv func(string) string) (string, int, string) {
 	if getenv != nil {
 		if token := getenv("INBAI_OPERATOR_TOKEN"); token != "" {
-			return token, 0, ""
+			return operatorToken(ctx, base, token)
 		}
 		id := getenv("INBAI_CLIENT_ID")
 		secret := getenv("INBAI_CLIENT_SECRET")
@@ -455,9 +489,17 @@ func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv fu
 		return token, 0, ""
 	}
 	if cfg.OperatorToken != "" {
-		return cfg.OperatorToken, 0, ""
+		return operatorToken(ctx, base, cfg.OperatorToken)
 	}
 	return "", 2, "INBAI_OPERATOR_TOKEN is required, or run inbai login."
+}
+
+// operatorToken returns token when checkSocket lets it go to base.
+func operatorToken(ctx context.Context, base, token string) (string, int, string) {
+	if err := checkSocket(ctx, base); err != nil {
+		return "", 1, err.Error()
+	}
+	return token, 0, ""
 }
 
 func emit(stdout io.Writer, asJSON bool, text string, value any) {

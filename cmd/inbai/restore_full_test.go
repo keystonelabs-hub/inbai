@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keystonelabs-hub/inbai/internal/config"
 	"github.com/keystonelabs-hub/inbai/internal/version"
 )
 
@@ -61,7 +62,7 @@ func TestFullRestoreWithoutMail(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	h.wantCalls(callPS, callStopInbaid, h.installCall(dir, "inbai"), h.installCall(dir, "inbaid"), "init", callImport, callStartInbaid)
+	h.wantCalls(callPS, callStopInbaid, h.installCall(dir, "inbai"), h.installCall(dir, "inbaid"), "init", callImport, callRestart)
 	if readFile(t, h.config) != before {
 		t.Error("config.json changed")
 	}
@@ -85,7 +86,7 @@ func TestFullRestoreWithMail(t *testing.T) {
 	}
 	h.wantCalls(callPS, callStopInbaid, h.installCall(dir, "inbai"), h.installCall(dir, "inbaid"),
 		callUp, callStopStalwart, callExec+"dropdb -U stalwart stalwart", callExec+"createdb -U stalwart stalwart", callLoad,
-		"init", callImport, callStartInbaid)
+		"init", callImport, callRestart)
 	if readFile(t, h.config) != readFile(t, filepath.Join(dir, "config.json")) || modeOf(t, h.config) != 0o600 {
 		t.Error("config.json was not put back with mode 0600")
 	}
@@ -276,7 +277,7 @@ func TestFullRestoreFailureSaysWhereItStopped(t *testing.T) {
 		{"psql", []string{"could not load the Stalwart database", "is not loaded completely"}},
 		{"init", []string{"could not run inbai init", "Stalwart may be stopped", "inbAI database was not restored"}},
 		{"restore --file", []string{"could not restore the inbAI database: made-up failure", "Stalwart is started", "inbAI database was not restored"}},
-		{"start inbaid", []string{"could not start inbaid", "inbaid is stopped", "The inbAI database is restored"}},
+		{"restart inbaid", []string{"could not start inbaid", "inbaid may be stopped", "The inbAI database is restored"}},
 	} {
 		// The name is part of the paths in the commands, so it must not hold tc.part.
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
@@ -291,6 +292,33 @@ func TestFullRestoreFailureSaysWhereItStopped(t *testing.T) {
 				t.Errorf("went on with %q", last)
 			}
 		})
+	}
+}
+
+// Between the stop and the end inbaid must not start: first the lock is taken, and after a
+// restore that did not finish a note says why. A restore that finishes takes both away.
+func TestFullRestoreKeepsInbaidStoppedUntilItFinishes(t *testing.T) {
+	h, dir := newRestoreHost(t)
+	h.socket = true
+	h.onCall = func(call string) {
+		if reason, err := config.CheckLock(h.config); call != callPS && !strings.Contains(reason, "is at work") {
+			t.Errorf("%s: reason %q, error %v", call, reason, err)
+		}
+	}
+	h.fail["dropdb"] = errors.New("made-up failure")
+	code, _, stderr := h.run("restore", "--full", dir, "--with-mail", "--yes")
+	if code != 1 || !strings.Contains(stderr, "inbaid is stopped, and stays stopped until a restore finishes or you run "+serviceInstallCommand) {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if reason, err := config.CheckLock(h.config); err != nil || !strings.HasPrefix(reason, "a restore did not finish. Run it again: "+dir) {
+		t.Fatalf("reason %q, error %v", reason, err)
+	}
+	delete(h.fail, "dropdb")
+	if code, _, stderr := h.run("restore", "--full", dir, "--with-mail", "--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if reason, err := config.CheckLock(h.config); err != nil || reason != "" {
+		t.Fatalf("after the restore: %q %v", reason, err)
 	}
 }
 

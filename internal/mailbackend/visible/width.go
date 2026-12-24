@@ -1,0 +1,564 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"math"
+	"strconv"
+	"strings"
+)
+
+// This file says where a box is from side to side, when that can be known. A margin or an
+// offset of its own says little about it: one of half the window to the left is off the
+// screen in one box, and puts another one, in a box in the middle, right at the edge.
+//
+// A place is known when a browser would put the box there, but for a few px, in each window
+// the message is read in. How it moves between those windows is followed with rates. It is
+// not known when it depends on what is in the box or beside it, when the box or one around it
+// may have more than one style, or when a property that this package does not read can change
+// it. Then the lengths of the box are judged alone, and math with a percentage is tried for a
+// box of 100px or 600px and for the one that flow.go works out: see computed.when.
+//
+// A box in a known place on the screen, and in the boxes that clip it, is not hidden by its
+// margins and offsets to the side. When its lengths alone would have hidden it, what is in it
+// must not move out of it again: see computed.leaves.
+
+const (
+	// A page can start this many px to the right of the window, and be this much narrower
+	// than it: that is the margin of the body, and a scroll bar.
+	pageMargin = 8
+	pageSlack  = 32
+	scrollBar  = 16
+	// thinBorder is the widest border that is not noted: see oddDecl.
+	thinBorder = 1
+	// A box can start this many px to the left of what shows it, and must have this many px
+	// left to the end of it.
+	startRoom = 24
+	endRoom   = 40
+)
+
+// span is where the text of a box is from side to side: wide is its width and at its start,
+// in px from the start of the window. slack and err are how far each can be from what a
+// browser makes it, and infinite when it is not known. The middle of the box can be known
+// better than its start: midErr is the same for that. The rates are for the window.
+type span struct {
+	wide, slack       float64
+	at, err, midErr   float64
+	wideBy, by, midBy rates
+}
+
+var nowhere = span{slack: infinite, err: infinite, midErr: infinite}
+
+// pageSpan is the span of a page in win. known is false when the message is read in one window
+// though a page has another width in others.
+func pageSpan(win *window, known bool) span {
+	s := nowhere
+	if known {
+		s = span{wide: win.w, slack: pageSlack, err: pageMargin, midErr: scrollBar / 2}
+		if !win.still() {
+			s.wideBy, s.midBy = rates{{1, 1}}, rates{{0.5, 0.5}}
+		}
+	}
+	return s
+}
+
+// vagueUnits are the units whose size in px is only roughly known here.
+var vagueUnits = func() map[string]bool {
+	m := words("ex ch cap ic lh ric rex rch rcap rlh")
+	for unit, bars := range windowUnits {
+		if bars {
+			m[unit] = true
+		}
+	}
+	return m
+}()
+
+// plainTags are the elements a browser lays out as this package does. A table and what it is
+// made of are not among them.
+var plainTags = words("html body div center p section article aside header footer main nav hgroup address " +
+	"h1 h2 h3 h4 h5 h6 ul ol li dl dt dd blockquote figure figcaption pre hr " +
+	"a span b strong i em u s strike del ins font small big sub sup code tt kbd samp var cite q dfn abbr " +
+	"label mark time bdi bdo")
+
+// oddNames are properties that this package does not read, and that can change how wide a box
+// is, or which box one in it is placed in.
+var oddNames = words("all animation animation-name aspect-ratio backdrop-filter column-count column-width columns " +
+	"container container-type epub-writing-mode logical-width margin-trim max-logical-width min-logical-width " +
+	"offset offset-path padding-end padding-start perspective position-anchor position-area position-try " +
+	"position-try-fallbacks rotate scrollbar-gutter transform-style will-change writing-mode")
+
+// oddValues are values of the properties in oddNames that change nothing.
+var oddValues = words("auto none normal flat horizontal-tb")
+
+// oddDecl says that a declaration is of a property that is not read here and can change a
+// width: "odd" for one in oddNames, and the width of a border that is not thin.
+func oddDecl(name, val string) string {
+	if rest, ok := strings.CutPrefix(name, "-"); ok {
+		_, name, _ = strings.Cut(rest, "-")
+	}
+	switch {
+	case name == "aspect-ratio":
+		return shapeOf(val)
+	case oddNames[name] && !oddValues[asciiLower(cssTrim(val))]:
+		return "odd"
+	case oddNames[name] || !strings.HasPrefix(name, "border"):
+		return ""
+	}
+	switch rest, _, _ := strings.Cut(strings.TrimPrefix(name, "border-"), "-"); rest {
+	case "border", "width", "left", "right", "inline", "start", "end":
+	default:
+		return ""
+	}
+	odd, most := "", 0.0
+	for _, w := range splitTop(asciiLower(val), cssSpace) {
+		l, ok := evalLength(w, lenCtx{16, 100, 16, nil})
+		switch {
+		case ok && l.v == 0 && !strings.Contains(w, "("):
+		case ok && l.v <= thinBorder && strings.HasSuffix(w, "px"):
+		case ok && l.v > 0 && strings.HasSuffix(w, "px"):
+			if most = max(most, l.v); most == l.v {
+				odd = w
+			}
+		case ok, w == "thick":
+			return "odd"
+		case strings.Contains(w, "("):
+			if _, kind := parseColour(w); kind != colourValue {
+				return "odd"
+			}
+		}
+	}
+	return odd
+}
+
+// shapeOf is the height of a box divided by its width, as a number, or "odd" for a value of
+// aspect-ratio that is not read here.
+func shapeOf(v string) string {
+	if oddValues[asciiLower(cssTrim(v))] {
+		return ""
+	}
+	w, h, two := strings.Cut(cssTrim(v), "/")
+	x, err := strconv.ParseFloat(cssTrim(w), 64)
+	y, err2 := 1.0, error(nil)
+	if two {
+		y, err2 = strconv.ParseFloat(cssTrim(h), 64)
+	}
+	if shape := y / x; len(v) < 40 && err == nil && err2 == nil && shape > 0 && shape < infinite {
+		return strconv.FormatFloat(shape, 'g', -1, 64)
+	}
+	return "odd"
+}
+
+// shift is the sum of some lengths to the side. pct is the least and the most of what a
+// percentage in them is a part of that they add up to, and by the rate of the rest of them.
+type shift struct {
+	v     float64
+	pct   [2]float64
+	by    rates
+	vague bool // one of them is not known
+}
+
+// add adds the length of p, times sign. wide is what a percentage in it is a part of.
+func (s *shift) add(c *computed, p prop, sign, wide float64) {
+	v := c.own[p]
+	if v == "" || v == "0" || v == "auto" {
+		return
+	}
+	px, state := c.px(p, wide)
+	s.v += sign * px
+	switch unit := strings.TrimLeft(v, "-.0123456789"); {
+	case state == lenKnown && unit == "px":
+		return
+	case state == lenKnown && unit == "%" && wide > 0 && px != 0:
+		part := sign * px / wide
+		s.pct[0], s.pct[1] = s.pct[0]+part, s.pct[1]+part
+		return
+	case state == lenOpaque || hasUnit(v, vagueUnits):
+		s.vague = true
+	}
+	r := c.rateOf(v, rates{}, true, noLess[p])
+	s.by = s.by.plus(r.times(sign, sign))
+	if strings.Contains(v, "%") {
+		l, ok := evalSlopes(v, lenCtx{c.font, wide, c.rem, c.win}, true)
+		if !ok || l.slope == nil {
+			s.vague = s.vague || state == lenKnown
+			return
+		}
+		lo, hi := l.slope[byPct].lo, l.slope[byPct].hi
+		if noLess[p] && strings.Contains(v, "(") {
+			lo, hi = min(lo, 0), max(hi, 0)
+		}
+		if sign < 0 {
+			lo, hi = -hi, -lo
+		}
+		s.pct[0], s.pct[1] = s.pct[0]+lo, s.pct[1]+hi
+	}
+}
+
+// steep is the most that the lengths change when what a percentage is a part of changes by
+// 1px. less is taken from the percentages.
+func (s *shift) steep(less float64) float64 {
+	return max(math.Abs(s.pct[0]-less), math.Abs(s.pct[1]-less))
+}
+
+// moved is the start of a box that lies s from the start of in: how fast it moves and how far
+// it can be from there.
+func (in *span) moved(s *shift, win *window) (by rates, err float64) {
+	by, err = in.by.plus(s.by).plus(in.wideBy.times(s.pct[0], s.pct[1])), in.err+s.steep(0)*in.slack
+	// Half the width of the box around it less is the place from the middle of that box.
+	byMid := in.midBy.plus(s.by).plus(in.wideBy.times(s.pct[0]-0.5, s.pct[1]-0.5))
+	if off := in.midErr + s.steep(0.5)*in.slack; off+win.dip(byMid) < err+win.dip(by) {
+		return byMid, off
+	}
+	return by, err
+}
+
+// known works out where the box is and what is in it. It is called after measure. item is
+// true when the parent sets its children beside each other or in a grid, and floated when
+// there can be a float beside the box. pulled is true when a box before it may have pulled it
+// up. measure has set the width.
+func (c *computed) known(tag string, parent *computed, item, floated, pulled bool) {
+	in, pos := parent.box, parent.pos
+	c.box, c.placed, c.off, c.mixed = nowhere, false, false, false
+	c.strays = parent.inClip
+	c.odd = c.odd || c.own[pOdd] != "" || c.fontUnknown || c.remUnknown || ratio(c.own[pZoom], 1) != 1 || c.rtl ||
+		(!plainTags[tag] && !tableTags[tag] && tag != "td" && tag != "th")
+	if v, state := c.px(pTextIndent, 100); state == lenOpaque || v != 0 {
+		c.odd = true
+	}
+	position := c.own[pPosition]
+	placing := position != "" && position != "static"
+	for _, p := range []prop{pTransform, pTranslate, pScale, pFilter, pContain, pContentVisibility} {
+		placing = placing || (c.own[p] != "" && c.own[p] != "none")
+	}
+	if placing {
+		c.pos = nowhere
+	}
+	if parent.mixed || c.odd {
+		c.pos = nowhere
+		return
+	}
+	first, _, _ := strings.Cut(c.own[pDisplay], " ")
+	kind := layoutOf(tag, c.own[pDisplay])
+	switch {
+	case position != "" && position != "static" && position != "relative" && position != "absolute",
+		c.own[pTransform] != "", c.own[pTranslate] != "", c.own[pScale] != "", first == "contents",
+		item, c.floats(), kind == layoutCell, strings.Contains(first, "table"), first == "" && tableTags[tag]:
+		return
+	}
+	c.up += max(0, -c.pad(pMarginTop))
+	switch _, top := c.px(pTop, 0); {
+	case position == "relative":
+		c.up += max(0, -c.pad(pTop), c.pad(pBottom))
+	case position == "absolute" && top == lenNone && c.own[pBottom] != "":
+		c.up = infinite // where that is depends on how high the box around it is
+	case position == "absolute":
+		c.up += max(0, -c.pad(pTop))
+	}
+	inline := !c.boxed(tag)
+	out := position == "absolute"
+	if inline && !placing && c.own[pMarginLeft] == "" {
+		c.box, c.strays = in, parent.strays // it goes where the text around it goes
+		return
+	}
+	if floated && !out && c.apart() {
+		return
+	}
+
+	if out {
+		in = pos
+	}
+	if math.IsInf(in.err, 1) {
+		return
+	}
+	var s shift
+	slack := infinite
+	if !inline {
+		slack = c.boxSlack(kind, out, &in)
+	}
+	pl, pr := c.pad(pPadLeft), c.pad(pPadRight)
+	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateOf(c.own[pPadLeft], in.wideBy, true, true)).plus(c.rateOf(c.own[pPadRight], in.wideBy, true, true))
+	set := func(p prop) bool { return c.own[p] != "" && c.own[p] != "auto" }
+	switch {
+	case out && !set(pLeft) && !set(pRight), out && !set(pLeft) && math.IsInf(slack, 1),
+		out && (c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"):
+		return
+	case out && !set(pLeft): // it is placed from the other side
+		s = shift{v: in.wide - full, pct: [2]float64{1, 1}, by: rates{}.minus(fullBy)}
+		s.add(c, pRight, -1, in.wide)
+		s.add(c, pMarginRight, -1, in.wide)
+	default:
+		s.add(c, pMarginLeft, 1, in.wide)
+		if out || (position == "relative" && set(pLeft)) {
+			s.add(c, pLeft, 1, in.wide)
+		} else if position == "relative" {
+			s.add(c, pRight, -1, in.wide)
+		}
+	}
+	s.add(c, pPadLeft, 1, in.wide)
+	if s.vague {
+		return
+	}
+	by, err := in.moved(&s, c.win)
+	err += thinBorder
+	var free float64 // how much further to the right it can start
+	b := span{wide: c.wide, slack: slack, wideBy: c.wideBy}
+	half := c.wideBy.times(0.5, 0.5)
+	centred := false
+	switch room := in.wide - full; {
+	case out:
+	case kind == layoutBox || inline:
+		if inline || math.IsInf(slack, 1) {
+			room = in.wide
+		}
+		free = max(0, room) + in.slack
+	case c.own[pMarginLeft] == "auto":
+		if c.own[pMarginRight] != "auto" || strings.ContainsAny(c.own[pPadLeft]+c.own[pPadRight], "%(") || math.IsInf(slack, 1) {
+			return
+		}
+		grown := set(pWidth) || set(pMinWidth)
+		off := in.slack + slack + c.win.dip(in.wideBy.minus(fullBy))
+		if grown && room <= -off { // it sticks out at the end
+			break
+		}
+		s.v += max(0, room/2)
+		mid := in.midBy.plus(s.by).plus(in.wideBy.times(s.pct[0], s.pct[1])).minus(half)
+		if midErr := in.midErr + s.steep(0)*in.slack + slack/2 + thinBorder; !grown || room >= off {
+			by, err, centred = mid, midErr, s.steep(0) == 0
+		} else {
+			by, err = by.or(mid), max(err, midErr)+off
+		}
+	case centring(parent.align):
+		free = max(0, room) + in.slack + slack
+		if !set(pWidth) && !set(pMaxWidth) {
+			free = 0
+		}
+	}
+	b.at, b.by, b.err = in.at+s.v, by, err
+	even := !out && !set(pMarginLeft) && !set(pMarginRight) && !set(pLeft) && !set(pRight) && !set(pPadLeft) && !set(pPadRight)
+	if b.midBy, b.midErr = by.plus(half), err+slack/2; even && (centred || (!set(pWidth) && !set(pMaxWidth) && !set(pMinWidth))) {
+		b.midBy, b.midErr = in.midBy, in.midErr+thinBorder // the same as of the box around it
+	}
+
+	c.place(&b, &in, &s, free, parent, pulled)
+	if inline {
+		// Its margin and padding move the start of its first line only. A later line, and a
+		// box in it, lie where its offset puts them.
+		if c.placed && position == "relative" {
+			var t shift
+			if set(pLeft) {
+				t.add(c, pLeft, 1, in.wide)
+			} else {
+				t.add(c, pRight, -1, in.wide)
+			}
+			strays, past := c.strays, c.past
+			c.placed = false
+			b.at = in.at + t.v
+			b.by, b.err = in.moved(&t, c.win)
+			b.err += thinBorder
+			c.place(&b, &in, &t, free, parent, pulled)
+			c.strays, c.past = c.strays || strays, c.past || past
+		}
+		return
+	}
+	if free > 0 {
+		b.at, b.err, b.midErr = b.at+free/2, b.err+free/2, b.midErr+free/2
+		b.by, b.midBy = b.by.or(b.by.plus(in.wideBy)), b.midBy.or(b.midBy.plus(in.wideBy))
+	}
+	c.box = b
+	if placing {
+		c.pos = b
+		c.pos.at, c.pos.wide = b.at-pl, full
+		if strings.ContainsAny(c.own[pPadLeft]+c.own[pPadRight], "%(vem") {
+			var l, r shift
+			l.add(c, pPadLeft, 1, in.wide)
+			r.add(c, pPadRight, 1, in.wide)
+			if l.vague || r.vague {
+				c.pos = nowhere
+				return
+			}
+			c.pos.by, c.pos.wideBy = b.by.minus(l.by.plus(in.wideBy.times(l.pct[0], l.pct[1]))), fullBy
+			c.pos.err += l.steep(0) * in.slack
+			c.pos.slack += (l.steep(0) + r.steep(0)) * in.slack
+			c.pos.midBy, c.pos.midErr = c.pos.by.plus(fullBy.times(0.5, 0.5)), c.pos.err+c.pos.slack/2
+		}
+	}
+}
+
+// place sets placed and strays. b is the span of the box, which lies s from the start of in
+// and can start free px further to the right.
+func (c *computed) place(b, in *span, s *shift, free float64, parent *computed, pulled bool) {
+	win := c.win
+	if win == nil {
+		win = &desktopWindow
+	}
+	// How far it lies from the start of the box around it, and from the end.
+	inBy, inErr := s.by.plus(in.wideBy.times(s.pct[0], s.pct[1])), s.steep(0)*in.slack
+	endBy := s.by.plus(in.wideBy.times(s.pct[0]-1, s.pct[1]-1))
+	off := b.at - in.at
+	inside := off-inErr-win.dip(inBy) >= -thinBorder &&
+		in.wide-off-s.steep(1)*in.slack-win.dip(endBy) >= endRoom
+	if centring(c.align) { // the text can be at the end of it
+		inside = inside && in.wide-off-b.wide-free-s.steep(1)*in.slack-b.slack-win.dip(endBy.plus(b.wideBy)) >= -startRoom
+	}
+	c.strays = parent.inClip && (parent.strays || !inside)
+	c.past = parent.inClip && (parent.past || (centring(c.align) && !inside))
+	last := b.at + free + b.err // where the text can start at the latest
+	if centring(c.align) {
+		last += b.wide + b.slack
+	}
+	for _, p := range []prop{pLeft, pRight, pMarginLeft} {
+		if v := c.own[p]; mathPart(v) || asksWindow(v) {
+			c.off = c.off || last <= -endRoom
+		}
+	}
+	if c.strays || pulled || c.up > startRoom || c.spacing < 0 {
+		return
+	}
+	page := rates{}
+	if !win.still() {
+		page = rates{{1, 1}}
+	}
+	c.placed = b.at-b.err-win.dip(b.by) >= -startRoom && b.at+b.err < farAfter &&
+		(inside || win.w-b.at-b.err-win.dip(page.minus(b.by)) >= endRoom) // else a page can be scrolled to it
+	if centring(c.align) {
+		c.placed = c.placed && win.w-b.at-b.wide-free-b.err-b.slack-win.dip(page.minus(b.by).minus(b.wideBy)) >= -startRoom
+	}
+}
+
+// centring is true when lines, or the boxes in an element, do not start where it starts.
+func centring(align string) bool {
+	return align != "" && align != "left" && align != "start" && align != "justify"
+}
+
+// boxSlack is how far the width of the text in a block can be from what it is taken to be. in
+// is the box it is placed in, and out is true when it is out of the flow.
+func (c *computed) boxSlack(kind layout, out bool, in *span) float64 {
+	slackOf := func(p prop) float64 {
+		if !strings.Contains(c.own[p], "%") {
+			return 0
+		}
+		if out { // measure has taken it from another box
+			return infinite
+		}
+		var s shift
+		if s.add(c, p, 1, in.wide); s.vague || math.IsInf(in.slack, 1) {
+			return infinite
+		}
+		return s.steep(0) * in.slack
+	}
+	for _, p := range []prop{pWidth, pMaxWidth, pMinWidth, pMarginLeft, pMarginRight, pPadLeft, pPadRight} {
+		if c.opaque(p) || hasUnit(c.own[p], vagueUnits) {
+			return infinite
+		}
+	}
+	_, state := c.px(pWidth, c.room)
+	auto := c.own[pWidth] == "" || c.own[pWidth] == "auto"
+	pads := slackOf(pPadLeft) + slackOf(pPadRight)
+	var slack float64
+	switch {
+	case state == lenKnown:
+		slack = slackOf(pWidth)
+	case !auto || kind == layoutBox || out:
+		return infinite // it is as wide as what is in it
+	default:
+		slack = in.slack + slackOf(pMarginLeft) + slackOf(pMarginRight)
+	}
+	switch c.own[pBoxSizing] {
+	case "", "content-box":
+	case "border-box":
+		slack += pads
+	default:
+		return infinite
+	}
+	if auto {
+		slack += pads
+	}
+	slack += 2 * thinBorder
+	wide := c.wide
+	for _, p := range []prop{pMaxWidth, pMinWidth} {
+		v, state := c.px(p, c.room)
+		if state != lenKnown {
+			if c.own[p] != "" && c.own[p] != "none" && c.own[p] != "auto" {
+				return infinite
+			}
+			continue
+		}
+		// The width is this length when it would be past it by more than it can be off.
+		if own := slackOf(p); auto && v == wide && c.own[pBoxSizing] != "border-box" &&
+			math.Abs(c.room-c.pad(pMarginLeft)-c.pad(pMarginRight)-c.pad(pPadLeft)-c.pad(pPadRight)-v) > slack+own {
+			slack = own
+		} else {
+			slack = max(slack, own+2*thinBorder)
+		}
+	}
+	if clipping(c.own[pOverflowY]) || clipping(c.own[pOverflowX]) {
+		slack += scrollBar
+	}
+	return slack
+}
+
+// apart is true for a box that stands beside a float instead of behind it.
+func (c *computed) apart() bool {
+	return c.kids != kidsFlow || strings.Contains(c.own[pDisplay], "flow-root") || clipping(c.own[pOverflowX]) ||
+		clipping(c.own[pOverflowY]) || c.own[pContain] != "" || c.own[pContentVisibility] != "" || c.own[pAlignContent] != ""
+}
+
+// real is the length of p when what a percentage in it is a part of is known, and how far it
+// can be from that. ok is false when it is not known.
+func (c *computed) real(p prop) (v, off float64, ok bool) {
+	in := c.around
+	if c.outOfFlow() {
+		in = c.out
+	}
+	switch p {
+	case pLeft, pRight, pWidth, pMaxWidth, pMinWidth, pMarginLeft, pMarginTop, pPadTop:
+	default:
+		return 0, 0, false // it is a part of a height, or of the element itself
+	}
+	if !c.placed || math.IsInf(in.slack, 1) {
+		return 0, 0, false
+	}
+	var s shift
+	if s.add(c, p, 1, in.wide); s.vague {
+		return 0, 0, false
+	}
+	return s.v, c.win.dip(s.by.plus(in.wideBy.times(s.pct[0], s.pct[1]))) + s.steep(0)*in.slack, true
+}
+
+// mathPart is true for math with a percentage.
+func mathPart(v string) bool { return strings.Contains(v, "%") && strings.Contains(v, "(") }
+
+// least is the least width of the box, or 0 when it is not known.
+func (c *computed) least() float64 {
+	if c.own[pMinWidth] == "" {
+		return 0
+	}
+	v, off, _ := c.real(pMinWidth)
+	return max(0, v-off)
+}
+
+// leaves is true for a box that is moved, and not to a place that is known, for one that
+// clips and may be too narrow to show its text, and for one with lines in the middle or at
+// the end that can be past the box that clips them.
+func (c *computed) leaves(clips bool) bool {
+	if c.placed {
+		return false
+	}
+	for _, p := range []prop{pLeft, pTop, pRight, pBottom, pMarginLeft, pMarginTop, pMarginRight, pMarginBottom} {
+		v := c.own[p]
+		if px, state := c.px(p, c.room); state == lenKnown && (px < -thinBorder || strings.Contains(v, "%") ||
+			strings.Contains(v, "(") || ((p == pRight || p == pBottom) && px > thinBorder)) {
+			return true
+		}
+	}
+	if c.past {
+		return true
+	}
+	if clips && math.IsInf(c.around.slack, 1) && strings.Contains(c.own[pWidth]+c.own[pMaxWidth], "%") {
+		return true
+	}
+	v, _ := c.px(pTextIndent, 100)
+	return v < 0 || (c.own[pTransform] != "" && c.own[pTransform] != "none") ||
+		(c.own[pTranslate] != "" && c.own[pTranslate] != "none")
+}

@@ -160,7 +160,7 @@ func TestMessageCommandsTalkToTheAPI(t *testing.T) {
 	if code := run([]string{"message", "get", "--config", path, "alice@example.com", "m"}, &stdout, &stderr, env); code != 0 {
 		t.Fatalf("get %d %s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "hello") || !strings.Contains(stdout.String(), "attachment note.txt") {
+	if !strings.Contains(stdout.String(), "hello") || !strings.Contains(stdout.String(), "attachment - note.txt") {
 		t.Fatalf("get stdout %s", stdout.String())
 	}
 	stdout.Reset()

@@ -32,13 +32,17 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 	if reserved, _, err := db.ReserveIdempotency(ctx, "created", "ada\nbox\nk", "h", at, at.Add(-time.Hour)); err != nil || !reserved {
 		t.Fatalf("reserve %v %v", reserved, err)
 	}
-	if err := db.NoteIdempotency(ctx, "created", "ada\nbox\nk", at, "inbox-a"); err != nil {
-		t.Fatal(err)
+	if held, err := db.NoteIdempotency(ctx, "created", "ada\nbox\nk", at, "inbox-a"); err != nil || !held {
+		t.Fatalf("note held %v err %v", held, err)
+	}
+	// Only the request that holds the key can store a payload on it.
+	if held, err := db.NoteIdempotency(ctx, "created", "ada\nbox\nk", at.Add(-time.Second), "inbox-b"); err != nil || held {
+		t.Fatalf("note with another time held %v err %v", held, err)
 	}
 	// A key in progress with a payload is not taken over.
 	later := at.Add(time.Hour)
 	reserved, found, err := db.ReserveIdempotency(ctx, "created", "ada\nbox\nk", "h", later, later.Add(-time.Minute))
-	if err != nil || reserved || found.State != IdempotencyInProgress || found.Payload != "inbox-a" {
+	if err != nil || reserved || found.State != IdempotencyInProgress || found.Payload != "inbox-a" || !found.ReservedAt.Equal(at) {
 		t.Fatalf("takeover reserved %v found %+v err %v", reserved, found, err)
 	}
 	own := Ownership{Agent: "ada", Inbox: "inbox-a", Owner: "owner", Perms: perms, Limit: 1, Kind: "created", Key: "ada\nbox\nk"}
@@ -68,14 +72,14 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 	}
 
 	// A share is written only while the sharing agent holds owner on that inbox.
-	if err := db.ShareGrant(ctx, "bob", "owner", "carol", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
+	if _, err := db.ShareGrant(ctx, "bob", "owner", "carol", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("share by a non-owner err %v", err)
 	}
 	if ok, _ := db.HasGrant(ctx, "carol", "inbox-a", "read"); ok {
 		t.Fatal("a refused share was written")
 	}
 	// The owner shares only a permission it holds itself: ada's read was revoked above.
-	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
+	if _, err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("share of a permission the owner lacks err %v", err)
 	}
 	if ok, _ := db.HasGrant(ctx, "bob", "inbox-a", "read"); ok {
@@ -84,11 +88,11 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 	if err := db.SaveGrant(ctx, "ada", "inbox-a", "read"); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); err != nil {
+	if _, err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); err != nil {
 		t.Fatal(err)
 	}
 	// An empty owner, the operator, shares anything.
-	if err := db.ShareGrant(ctx, "", "owner", "carol", "inbox-a", "send", false); err != nil {
+	if _, err := db.ShareGrant(ctx, "", "owner", "carol", "inbox-a", "send", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -122,7 +126,7 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 			t.Fatalf("%s after delete %+v err %v", agent, got, err)
 		}
 	}
-	if err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
+	if _, err := db.ShareGrant(ctx, "ada", "owner", "bob", "inbox-a", "read", false); !errors.Is(err, ErrNotHeld) {
 		t.Fatalf("share after delete err %v", err)
 	}
 }

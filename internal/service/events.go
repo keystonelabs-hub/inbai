@@ -4,6 +4,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,23 @@ func (errWebhookLimit) Error() string {
 
 func (errWebhookLimit) Is(target error) bool { return target == ErrQuota }
 
+// MaxWaitingCalls is how many open calls one agent may have that wait for an event, over all
+// inboxes, GET /v1/events and wait_for_message together.
+const MaxWaitingCalls = 10
+
+// eventPoll is how often a waiting call asks the feed again. New events reach it this much
+// later at most.
+const eventPoll = 500 * time.Millisecond
+
+// errWaitLimit maps to ErrQuota, which transports answer with 429.
+type errWaitLimit struct{}
+
+func (errWaitLimit) Error() string {
+	return fmt.Sprintf("this agent already has %d open waiting calls, the most it may have; wait for one to end, then call again", MaxWaitingCalls)
+}
+
+func (errWaitLimit) Is(target error) bool { return target == ErrQuota }
+
 // Suspensions reports whether an agent has been suspended. auth.Directory implements it.
 // An error means the state could not be read; the caller must not treat it as not suspended.
 type Suspensions interface {
@@ -58,7 +76,8 @@ func (s *Service) SetFeed(feed *events.Feed) {
 	}
 }
 
-// MayDeliver is the check the feed runs before each webhook. A subscription an operator
+// MayDeliver is the check the feed runs before each webhook, and the one Events runs before it
+// returns events. A subscription an operator
 // created is always delivered. One an agent created is delivered only while that agent is
 // not suspended and still holds read on the inbox. A refusal disables the subscription for
 // good: a later grant does not turn it back on, and the agent creates a new one.
@@ -113,17 +132,23 @@ func (s *Service) BindInbox(ctx context.Context, inbox, address string) error {
 	return s.sync(ctx, inbox)
 }
 
-// Ingest is the Stalwart hint. It syncs each recipient this server already knows.
+// Ingest is the Stalwart hint. It syncs each recipient this server already knows. One that fails
+// does not stop the others. The first error is returned after them.
 func (s *Service) Ingest(ctx context.Context, recipients []string) (int, error) {
 	if s.feed == nil {
 		return 0, fmt.Errorf("%w", ErrUnavailable)
 	}
 	synced := 0
+	var failed error
 	seen := map[string]struct{}{}
 	for _, recipient := range recipients {
-		inbox, ok, err := s.feed.InboxByAddress(ctx, recipient)
+		if ctx.Err() != nil {
+			return synced, cmp.Or(failed, ctx.Err())
+		}
+		inbox, ok, err := s.feed.InboxByAddress(ctx, storableText(recipient))
 		if err != nil {
-			return synced, err
+			failed = cmp.Or(failed, err)
+			continue
 		}
 		if !ok {
 			continue
@@ -133,11 +158,12 @@ func (s *Service) Ingest(ctx context.Context, recipients []string) (int, error) 
 		}
 		seen[inbox] = struct{}{}
 		if err := s.sync(ctx, inbox); err != nil {
-			return synced, err
+			failed = cmp.Or(failed, err)
+			continue
 		}
 		synced++
 	}
-	return synced, nil
+	return synced, failed
 }
 
 // Notice is one Stalwart webhook event the server knows how to use.
@@ -148,46 +174,72 @@ type Notice struct {
 }
 
 // Observe applies ingest hints and permanent delivery failures.
-// A temporary failure does not suppress the recipient.
+// A temporary failure does not suppress the recipient. A notice that fails does not stop the
+// others. The first error is returned after them, with the counts of what was done.
 func (s *Service) Observe(ctx context.Context, notices []Notice) (int, int, error) {
 	if s.feed == nil {
 		return 0, 0, fmt.Errorf("%w", ErrUnavailable)
 	}
 	var recipients []string
+	var failed error
 	suppressed := 0
 	for _, notice := range notices {
 		switch {
 		case strings.HasPrefix(notice.Type, "message-ingest"):
 			recipients = append(recipients, notice.To...)
 		case notice.Type == "delivery.dsn-perm-fail":
-			reason := "delivery.dsn-perm-fail"
-			if details := strings.TrimSpace(notice.Details); details != "" {
-				reason += ": " + details
-			}
-			if len(reason) > 240 {
-				reason = reason[:240]
-			}
+			reason := bounceReason(notice)
 			for _, address := range notice.To {
-				address = strings.ToLower(strings.TrimSpace(address))
-				if address == "" || !strings.Contains(address, "@") {
-					continue
+				if ctx.Err() != nil {
+					return 0, suppressed, cmp.Or(failed, ctx.Err())
 				}
-				_, already, err := s.feed.Suppressed(ctx, address)
-				if err != nil {
-					return 0, suppressed, err
+				added, err := s.suppress(ctx, address, reason)
+				failed = cmp.Or(failed, err)
+				if added {
+					suppressed++
 				}
-				if already {
-					continue
-				}
-				if err := s.feed.Suppress(ctx, address, reason); err != nil {
-					return 0, suppressed, err
-				}
-				suppressed++
 			}
 		}
 	}
 	synced, err := s.Ingest(ctx, recipients)
-	return synced, suppressed, err
+	return synced, suppressed, cmp.Or(failed, err)
+}
+
+// suppress puts one bounced address on the suppression list. It reports false when nothing was
+// added: the address is listed already, or it is not one that a send can go to.
+func (s *Service) suppress(ctx context.Context, raw, reason string) (bool, error) {
+	address, err := plainAddress(raw)
+	if err != nil {
+		return false, nil //nolint:nilerr // no send can go to it, so there is nothing to stop
+	}
+	_, already, err := s.feed.Suppressed(ctx, address)
+	if err != nil || already {
+		return false, err
+	}
+	if err := s.feed.Suppress(ctx, address, reason); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// maxBounceReason is the most bytes of a bounce reason that are stored.
+const maxBounceReason = 240
+
+// bounceReason is the type of the notice and the server's text, cut between two letters.
+func bounceReason(notice Notice) string {
+	reason := notice.Type
+	if details := strings.TrimSpace(storableText(notice.Details)); details != "" {
+		reason += ": " + details
+	}
+	if len(reason) > maxBounceReason {
+		reason = strings.ToValidUTF8(reason[:maxBounceReason], "")
+	}
+	return reason
+}
+
+// storableText removes what PostgreSQL does not take in a text: NUL and bytes that are not UTF-8.
+func storableText(text string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
 }
 
 // Suppressions returns the hard-bounce list. Only an operator may read it.
@@ -209,7 +261,12 @@ func (s *Service) Suppressions(ctx context.Context, caller Caller) ([]store.Supp
 }
 
 // Events returns the feed for one inbox after a consumer cursor.
-// An agent needs a read grant. The log is not read when the grant is missing.
+// An agent needs a read grant. The log is not read when the grant is missing. The grant is read
+// again right before events are returned, and so is the suspension: a caller that lost access
+// while it waited gets ErrForbidden and no events.
+// An agent may have MaxWaitingCalls that wait at the same time; the next is ErrQuota. The count
+// is kept by this process. An operator is not capped, as with webhooks: it already may do
+// everything on this server.
 func (s *Service) Events(ctx context.Context, caller Caller, inbox string, after int64, timeout time.Duration) ([]store.Record, error) {
 	if err := s.permit(ctx, caller, inbox, PermRead); err != nil {
 		return nil, err
@@ -224,19 +281,57 @@ func (s *Service) Events(ctx context.Context, caller Caller, inbox string, after
 		timeout = 25 * time.Second
 	}
 	deadline := s.now().Add(timeout)
-	for {
+	for waiting := false; ; {
 		records, err := s.feed.Since(ctx, inbox, after, 50)
-		if err != nil || len(records) > 0 || !s.now().Before(deadline) {
-			if records == nil {
-				records = []store.Record{}
-			}
-			return records, err
+		if err != nil {
+			return nil, err
 		}
+		if len(records) > 0 {
+			ok, _, err := s.MayDeliver(ctx, caller.Agent, caller.Operator, inbox)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, ErrForbidden
+			}
+			return records, nil
+		}
+		left := deadline.Sub(s.now())
+		if left <= 0 {
+			return []store.Record{}, nil
+		}
+		if !waiting && !caller.Operator {
+			if !s.startWaiting(caller.Agent) {
+				return nil, errWaitLimit{}
+			}
+			defer s.stopWaiting(caller.Agent)
+		}
+		waiting = true
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(min(left, eventPoll)):
 		}
+	}
+}
+
+// startWaiting counts one more waiting call of the agent. It reports false, and counts
+// nothing, when the agent already has MaxWaitingCalls.
+func (s *Service) startWaiting(agent string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting[agent] >= MaxWaitingCalls {
+		return false
+	}
+	s.waiting[agent]++
+	return true
+}
+
+func (s *Service) stopWaiting(agent string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting[agent]--; s.waiting[agent] <= 0 {
+		delete(s.waiting, agent)
 	}
 }
 

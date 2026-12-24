@@ -28,7 +28,6 @@ import (
 const (
 	upgradeArchive = "/download/v0.2.0/inbai_0.2.0_linux_amd64.tar.gz"
 	upgradeSums    = "/download/v0.2.0/checksums.txt"
-	callRestart    = "sudo systemctl restart inbaid"
 )
 
 // childExitError stands for a program that ended with this exit code.
@@ -50,6 +49,7 @@ type upgradeHost struct {
 	childErr     map[string]error // the first argument of a child -> its error
 	childEnv     []string
 	initRestarts bool // init restarts the service, as on a public host
+	noMove       bool // init cannot move the service to the socket
 	pid          int
 	downPath     string // the API answers 502 here
 }
@@ -106,7 +106,11 @@ func newUpgradeHost(t *testing.T) *upgradeHost {
 	sh.run = func(ctx context.Context, out io.Writer, name string, args ...string) error {
 		call := strings.Join(append([]string{name}, args...), " ")
 		if call == "systemctl show --property=MainPID inbaid" {
-			writef(out, "MainPID=%d\n", h.pid)
+			pid := h.pid
+			if !h.active {
+				pid = 0
+			}
+			writef(out, "MainPID=%d\n", pid)
 			return nil
 		}
 		err := h.runHost(ctx, out, name, args...)
@@ -135,6 +139,7 @@ func newUpgradeHost(t *testing.T) *upgradeHost {
 			writef(stdout, "%s\n", h.newVersion)
 		case "init":
 			writef(stdout, "printed by init\n")
+			h.socket = !h.noMove
 			if h.initRestarts {
 				h.pid++
 				h.active = true
@@ -481,6 +486,36 @@ func TestUpgradeChecksAServiceThatInitStarted(t *testing.T) {
 	h.wantCalls()
 	if !slices.Contains(h.events, "GET /readyz") || !slices.Contains(h.events, "inbai doctor --config "+h.config) {
 		t.Errorf("events %v", h.events)
+	}
+}
+
+// A connection to the socket can have started the old inbaid before the programs were replaced.
+func TestUpgradeRestartsAnInbaidThatAConnectionStarted(t *testing.T) {
+	h := newUpgradeHost(t)
+	h.active, h.socket = false, true
+	h.onCall = func(call string) {
+		h.event(call)
+		if call == callStart { // the last step of the backup here
+			h.active = true
+		}
+	}
+	if code, _, stderr := h.upgrade("--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !slices.Contains(h.calls, callRestart) || !slices.Contains(h.events, "GET /readyz") {
+		t.Errorf("events %v", h.events)
+	}
+}
+
+func TestUpgradeSaysThatTheServiceWasNotMoved(t *testing.T) {
+	h := newUpgradeHost(t)
+	h.noMove = true
+	code, _, stderr := h.upgrade("--yes", "--no-backup")
+	if code != 1 || !strings.Contains(stderr, "systemd does not hold the address of "+h.api.URL) || !strings.Contains(stderr, "Run "+serviceInstallCommand) {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if slices.Contains(h.events, "GET /healthz") {
+		t.Errorf("asked an inbaid that systemd does not hold the port for: %v", h.events)
 	}
 }
 

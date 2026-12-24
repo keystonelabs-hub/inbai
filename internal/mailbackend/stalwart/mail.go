@@ -252,6 +252,7 @@ func toMessage(message Message) mailbackend.Message {
 		ReceivedAt:        message.ReceivedAt,
 		From:              message.From,
 		ReplyTo:           message.ReplyTo,
+		FromUnclear:       message.FromUnclear,
 		Attachments:       files,
 		Authentication:    message.Authentication,
 	}

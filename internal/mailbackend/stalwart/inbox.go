@@ -53,6 +53,7 @@ type Message struct {
 	ReplyTo           string                      `json:"replyTo,omitempty"`
 	Attachments       []Attachment                `json:"attachments,omitempty"`
 	Authentication    *mailbackend.Authentication `json:"authentication,omitempty"`
+	FromUnclear       bool                        `json:"-"` // see mailbackend.Message
 }
 
 // Attachment is one file on a stored message.

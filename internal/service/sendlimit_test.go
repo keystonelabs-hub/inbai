@@ -411,12 +411,11 @@ func TestMailToOutsideDomainCountsInEveryLimit(t *testing.T) {
 		svc.now = func() time.Time { return now }
 		svc.SetSendLimits(100, 100, 100, 100)
 		addListedDomain(t, svc, "second.test")
-		// A subdomain, a name that only ends with an own domain, and a trailing dot are outside.
+		// A subdomain and a name that only ends with an own domain are outside.
 		for i, to := range []string{
 			"bob@two.test",
 			"bob@mail.example.com",
 			"bob@notexample.com",
-			"bob@example.com.",
 			"bob@example.com.two.test",
 			"bob@mail.second.test",
 			"bob@xsecond.test",
@@ -448,7 +447,7 @@ func TestListedDomainAndCaseCountAsOwn(t *testing.T) {
 		svc.now = func() time.Time { return now }
 		svc.SetSendLimits(100, 1, 1, 1)
 		addListedDomain(t, svc, "second.test")
-		for _, to := range []string{"bob@second.test", "bob@SECOND.Test", "bob@Example.COM", "bob@second.test"} {
+		for _, to := range []string{"bob@second.test", "bob@SECOND.Test", "bob@Example.COM", "bob@example.com.", "bob@second.test"} {
 			msg := mailbackend.Outbound{AccountID: "inbox-a", To: to, Subject: "hi"}
 			got := grown(t, svc, func() {
 				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {

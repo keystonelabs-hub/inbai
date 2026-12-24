@@ -491,8 +491,61 @@ func TestOwnerSharesEachAllowedPermission(t *testing.T) {
 		if got := env.held(t, bob); !reflect.DeepEqual(got, want) {
 			t.Fatalf("bob holds %v, want %v", got, want)
 		}
-		if n := env.audits(t, "inbox.share", ada.Agent, bob.Agent+" "+box); n != 5 {
+		if n := env.audits(t, "inbox.share", ada.Agent, bob.Agent+" "+box); n != 4 {
 			t.Fatalf("inbox.share rows %d", n)
+		}
+	})
+}
+
+func TestACallThatChangesNothingWritesNoAuditRow(t *testing.T) {
+	ownBackends(t, func(t *testing.T, env ownEnv) {
+		ctx := context.Background()
+		ada, bob := env.agent("ada"), env.agent("bob")
+		env.grant(t, ada, "*", PermCreate)
+		box := env.create(t, ada, "ada-box")
+		other := env.create(t, ada, "ada-other")
+		env.grant(t, bob, other, PermManage)
+
+		share := func() error { return env.svc.Share(ctx, ada, env.ids, box, bob.Agent, PermRead) }
+		unshare := func() error { return env.svc.Unshare(ctx, ada, box, bob.Agent, PermRead) }
+		allow := func(senders ...string) func() error {
+			return func() error { return env.svc.SetAllowlist(ctx, ada, box, senders) }
+		}
+		for i, step := range []struct {
+			action, target string
+			call           func() error
+			rows           int
+		}{
+			{"inbox.unshare", bob.Agent + " " + box, unshare, 0},
+			{"inbox.share", bob.Agent + " " + box, share, 1},
+			{"inbox.share", bob.Agent + " " + box, share, 1},
+			{"inbox.unshare", bob.Agent + " " + box, unshare, 1},
+			{"inbox.unshare", bob.Agent + " " + box, unshare, 1},
+			{"inbox.share", bob.Agent + " " + box, share, 2},
+			{"allowlist.set", box, allow(), 0},
+			{"allowlist.set", box, allow("example.org", "example.net"), 1},
+			{"allowlist.set", box, allow("example.net", "Example.ORG"), 1},
+			{"allowlist.set", box, allow("example.net"), 2},
+			{"allowlist.set", box, allow(), 3},
+			{"allowlist.set", box, allow(), 3},
+		} {
+			if err := step.call(); err != nil {
+				t.Fatalf("step %d %s: %v", i, step.action, err)
+			}
+			if n := env.audits(t, step.action, ada.Agent, step.target); n != step.rows {
+				t.Fatalf("step %d %s: %d rows, want %d", i, step.action, n, step.rows)
+			}
+		}
+
+		// The grant is checked first, on this inbox, also when the call would change nothing.
+		for name, err := range map[string]error{
+			"allowlist": env.svc.SetAllowlist(ctx, bob, box, nil),
+			"share":     env.svc.Share(ctx, bob, env.ids, box, env.agent("carol").Agent, PermRead),
+			"unshare":   env.svc.Unshare(ctx, bob, box, env.agent("carol").Agent, PermRead),
+		} {
+			if !errors.Is(err, ErrForbidden) {
+				t.Fatalf("%s by an agent without the grant on this inbox: err %v", name, err)
+			}
 		}
 	})
 }
@@ -654,7 +707,7 @@ func TestOnlyTheOwnerOrOperatorUnshares(t *testing.T) {
 		if ok, _ := env.svc.allowed(ctx, bob, box, PermSend); ok {
 			t.Fatal("operator unshare left send")
 		}
-		if n := env.audits(t, "inbox.unshare", ada.Agent, bob.Agent+" "+box); n != 2 {
+		if n := env.audits(t, "inbox.unshare", ada.Agent, bob.Agent+" "+box); n != 1 {
 			t.Fatalf("owner inbox.unshare rows %d", n)
 		}
 		if n := env.audits(t, "inbox.unshare", "operator", bob.Agent+" "+box); n != 1 {
@@ -801,7 +854,7 @@ func TestRepeatWithTheKeyFinishesTheGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := env.svc.note(ctx, hold, id); err != nil {
+		if _, err := env.svc.note(ctx, hold, id); err != nil {
 			t.Fatal(err)
 		}
 		if got := env.held(t, ada); len(got) != 0 {
@@ -888,7 +941,7 @@ func TestDeletingAnUnownedAccountForgetsItsKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := env.svc.note(ctx, hold, id); err != nil {
+		if _, err := env.svc.note(ctx, hold, id); err != nil {
 			t.Fatal(err)
 		}
 		// The operator deletes the account no one owns. A repeat then creates a new account

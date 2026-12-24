@@ -54,6 +54,48 @@ func TestHTMLDropsTextHiddenInSomeWindows(t *testing.T) {
 	}
 }
 
+// The place of a word is more work when it moves with the window.
+func TestFlowFollowsTheWindow(t *testing.T) {
+	moving := rates{{lo: 1, hi: 1}}
+	for name, c := range map[string]struct {
+		f    flow
+		c    computed
+		want bool
+	}{
+		"nothing moves":  {flow{on: true}, computed{}, false},
+		"no box":         {flow{}, computed{fontBy: moving}, false},
+		"font":           {flow{on: true}, computed{fontBy: moving}, true},
+		"line height":    {flow{on: true}, computed{linePxBy: moving}, true},
+		"space above":    {flow{on: true, yBy: moving}, computed{}, true},
+		"edge of a box":  {flow{on: true, cutBy: edgeRates{bottom: edgeRate{size: moving}}}, computed{}, true},
+		"line before it": {flow{on: true, lineBy: moving}, computed{}, true},
+	} {
+		if got := c.f.follows(&c.c); got != c.want {
+			t.Errorf("%s: follows = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// An image in a link gives its address when it can be seen. A height that is not set comes
+// from the image file, so it is not 0.
+func TestHTMLKeepsTheAddressOfAnImageWithoutAHeight(t *testing.T) {
+	for name, tt := range map[string]struct {
+		style string
+		want  string
+	}{
+		"clips itself": {"display:block;max-width:100%;height:auto;overflow:hidden", "Hello\n\n(https://example.com/go)\n\nBye"},
+		"out of flow":  {"position:absolute;top:0;left:0;width:100%;height:100%", "Hello\n\n(https://example.com/go)\n\nBye"},
+		"height of 0":  {"display:block;max-height:0;overflow:hidden", "Hello\n\nBye"},
+		"least height": {"display:block;overflow:hidden;height:20px;min-height:50%", "Hello\n\n(https://example.com/go)\n\nBye"},
+	} {
+		src := `<div style="position:relative;overflow:hidden;width:600px;height:200px"><p>Hello</p>` +
+			`<a href="https://example.com/go"><img width="300" style="` + tt.style + `"></a><p>Bye</p></div>`
+		if text, _ := HTML(src); text != tt.want {
+			t.Errorf("%s: HTML = %q, want %q", name, text, tt.want)
+		}
+	}
+}
+
 // A dark theme that the message asks for changes the page and the colours without a rule.
 func TestHTMLDropsTextHiddenInADarkTheme(t *testing.T) {
 	const black = `<p>shown</p><p style="color:#000">MARKER</p>`
@@ -100,6 +142,47 @@ func TestHTMLKeepsTextThatFitsEveryWindow(t *testing.T) {
 		"scheme and a query": `<style>:root{color-scheme:light dark;supported-color-schemes:light dark}body{background:#fff;color:#111}` +
 			`@media (prefers-color-scheme:dark){body{background:#111!important;color:#eee!important}}</style><h1>one</h1><p>two</p>`,
 		"window and a query": `<style>@media (max-width:600px){h1{font-size:8vw!important}}</style><h1>one</h1><p>two</p>`,
+
+		// Boxes that clip, with lengths in them that depend on the window.
+		"hero":                `<div style="height:100vh;overflow:hidden;padding:4vw"><h1>one</h1><p>two</p></div>`,
+		"hero, least height":  `<div style="min-height:100vh;overflow:hidden;padding:5vw 4vw"><h1>one</h1><p>two</p></div>`,
+		"hero in a wrapper":   `<div style="max-width:600px;margin:0 auto;overflow:hidden"><div style="height:100vh;padding:4vw"><h1>one</h1><p>two</p></div></div>`,
+		"clipped, in percent": `<div style="width:90%;padding:5%;overflow:hidden"><h1>one</h1><p>two</p></div>`,
+		"clipped, in a column": `<div style="max-width:640px;margin:0 auto"><div style="width:100%;padding:0 4%;overflow:hidden">` +
+			`<h1>one</h1><p>two</p></div></div>`,
+		"wrapper":             `<div style="max-width:600px;margin:0 auto;overflow:hidden"><h1>one</h1><p>two</p></div>`,
+		"wrapper, full width": `<div style="width:100%;max-width:600px;margin:0 auto;overflow:hidden"><div style="padding:20px"><h1>one</h1><p>two</p></div></div>`,
+		"wrapper, table": `<table width="100%" style="max-width:600px;overflow:hidden;border-radius:8px"><tr><td style="padding:24px 5%">` +
+			`<h1>one</h1><p>two</p></td></tr></table>`,
+		"wrapper, padding of the window": `<div style="width:100%;max-width:600px;margin:0 auto;overflow:hidden"><div style="padding:4vw">` +
+			`<h1>one</h1><p>two</p></div></div>`,
+		"wrapper, padding that stops": `<div style="width:100%;max-width:600px;margin:0 auto;overflow:hidden">` +
+			`<div style="padding:clamp(16px, 4vw, 32px)"><h1>one</h1><p>two</p></div></div>`,
+		"wrapper and a query": `<style>@media (max-width:600px){.pad{padding:4vw!important}}</style>` +
+			`<div style="width:100%;max-width:600px;overflow:hidden"><div class="pad" style="padding:32px"><h1>one</h1><p>two</p></div></div>`,
+		"width and height, no clip": `<div style="width:100vw;min-height:100vh"><h1>one</h1><p>two</p></div>`,
+
+		// Font sizes that depend on the window, and lengths in em, rem and percent beside them.
+		"fluid type":       `<h1 style="font-size:clamp(1rem, 2vw + 0.5rem, 2rem)">one</h1><p>two</p>`,
+		"fluid type, calc": `<h1 style="font-size:clamp(1rem, calc(2vw + 0.5rem), 2rem)">one</h1><p style="font-size:calc(14px + 0.3vw)">two</p>`,
+		"fluid type in a wrapper": `<div style="max-width:600px;overflow:hidden"><h1 style="font-size:clamp(1rem, 2vw + 0.5rem, 2rem)">one</h1>` +
+			`<p>two</p></div>`,
+		"fluid type of the page": `<html style="font-size:clamp(14px, 1.5vw, 20px)"><body><div style="max-width:40rem;overflow:hidden;padding:1.5rem">` +
+			`<h1 style="font-size:2em;margin:0 0 0.5em">one</h1><p style="line-height:1.5">two</p></div>`,
+		"fluid type in a hero": `<html style="font-size:clamp(14px, 1.5vw, 20px)"><body><div style="height:100vh;overflow:hidden;padding:2rem">` +
+			`<h1 style="font-size:clamp(1.5rem, 4vw, 3rem)">one</h1><p style="line-height:1.5">two</p></div>`,
+		"fluid type in a card": `<div style="font-size:clamp(14px, 1.5vw, 20px)"><div style="height:12em;overflow:hidden;padding:1em">` +
+			`<h1 style="margin:0">one</h1><p style="line-height:1.5em">two</p></div></div>`,
+		"fluid type, less the window": `<div style="font-size:clamp(14px, 1.5vw, 20px)"><h1 style="font-size:calc(2em - 0.5vw)">one</h1>` +
+			`<p style="letter-spacing:calc(0.1em - 0.05vw)">two</p></div>`,
+		"fluid type on one line": `<div style="max-width:600px;overflow:hidden;font-size:clamp(14px, 1.5vw, 20px)">` +
+			`<h1 style="white-space:nowrap">one</h1><p>two</p></div>`,
+		"less the window, in a wrapper": `<div style="max-width:600px;margin:0 auto"><div style="width:calc(100% - 4vw);overflow:hidden">` +
+			`<h1>one</h1><p>two</p></div></div>`,
+		"full bleed in a wrapper": `<div style="max-width:1000px;margin:0 auto"><div style="width:100vw;margin-left:calc(50% - 50vw);overflow:hidden">` +
+			`<h1>one</h1><p>two</p></div></div>`,
+		"full bleed in a wrapper with padding": `<div style="max-width:1000px;margin:0 auto;padding:0 2vw"><div style="margin:0 calc(50% - 50vw)">` +
+			`<h1>one</h1><p>two</p></div></div>`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if text, removed := HTML(src); text != "one\n\ntwo" || removed {

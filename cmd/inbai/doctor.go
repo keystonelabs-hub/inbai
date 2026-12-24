@@ -258,6 +258,9 @@ func registrationLine(ctx context.Context, cfg config.File, api doctorAPI) docto
 	case 2:
 		return notChecked("no operator token or client credentials")
 	default:
+		if err := checkSocket(ctx, api.base); err != nil {
+			return notChecked(err.Error())
+		}
 		return notChecked("no token from inbaid at " + api.base)
 	}
 	var state apiConnectCode

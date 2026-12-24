@@ -54,6 +54,8 @@ Port 993 is IMAP over TLS. Port 587 is SMTP submission, which starts in plaintex
 
 When the SMTP server refuses the sender, a recipient, or the message, the API error shows the reply code and the server's text, for example `mail server refused the request: 550: 5.1.1 no such user`. Connection and login failures are logged on the server and not shown to the caller.
 
+When the IMAP server refuses an account's login, `inbaid` answers each read of that account with the same error for 15 minutes, without a new login. Many mail servers ban an address after repeated failed logins, and count all accounts together. A common rule is a ban at 5 in 10 minutes. The wait holds for each account, so five or more accounts with a wrong password can still reach that. After you correct the password in the account file, restart `inbaid`: it then tries at once. If you correct it on the mail server, reads work again within 15 minutes, or at once after a restart. An answer that the server cannot check logins at the moment, such as `NO [UNAVAILABLE]`, is not remembered.
+
 A mail server that sends nothing, or takes no data, for 60 seconds ends the call. A slow transfer that keeps moving is not cut. After a whole message is sent, `inbaid` waits up to 10 minutes for the SMTP server's reply, also when the request is cancelled.
 
 `INBAI_AUTHSERV_ID` is the authserv-id your mail server writes in the `Authentication-Results` headers it adds, usually its host name, for example `mail.example.com`. A message read reports SPF, DKIM, and DMARC only from the top-most header with that authserv-id. When it is unset, a message read reports none of them. See [untrusted mail](../../docs/agents/untrusted-mail.md).

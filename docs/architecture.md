@@ -219,7 +219,7 @@ MCP results mark message bodies and attachments as external content.
 
 `GET /v1/events` long-polls an ordered, at-least-once feed for one inbox. `POST /v1/webhooks` registers a consumer. Deliveries are signed with `X-Inbai-Signature`.
 
-Each process posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once (default 16). A claim marks the webhook busy in PostgreSQL, so each webhook has at most one POST in flight across all replicas and a slow receiver delays only itself.
+Each process posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once (default 16). A claim marks the webhook busy in PostgreSQL, so each webhook has at most one POST in flight across all replicas. The webhooks of one agent get at most a quarter of the workers at once, also across all replicas, so an agent whose receivers do not answer leaves the rest to the others. Among the webhooks that may go, the delivery that has been due longest goes first.
 
 A failed delivery is retried after 30 seconds, 2 and 10 minutes, and 1, 6 and 24 hours, at a time stored with the delivery.
 
@@ -235,6 +235,10 @@ When that database is configured, these run from PostgreSQL queues claimed with 
 - retention sweeps,
 - an hourly prune.
 
+A replica holds a job for two minutes and renews that while the job runs, so a long job is not started again by another replica. When a replica stops, another one starts the job again when the two minutes are over. A replica that can no longer renew its hold ends the run and writes no result. A bulk job that is done or failed keeps its result.
+
+Each replica runs one bulk generation at a time and, beside it, one of the other jobs at a time, so a long bulk generation does not hold back the sweeps or the prune.
+
 The prune deletes, a thousand rows per statement:
 
 | Rows | Deleted |
@@ -243,8 +247,12 @@ The prune deletes, a thousand rows per statement:
 | Failed jobs | after 7 days |
 | Finished webhook deliveries | after `INBAI_DELIVERY_RETENTION_DAYS` (default 7) |
 | Events | after `INBAI_EVENT_RETENTION_DAYS` (default 30) |
+| Idempotency keys | 7 days after the request that first used the key, also when it never finished |
+| Ended bulk jobs, with their lists of inboxes | 30 days after the job was started |
 | Send counters | an hour after their day or minute has passed |
 | Sign-in rows: codes, tokens, connections, and clients | at the times in [Pruning](guides/agents.md#pruning) |
+
+Audit rows are never deleted.
 
 ### Ingest hint and bounces
 
@@ -286,13 +294,15 @@ Message retention defaults to 30 days. In IMAP mode it defaults to zero, because
 
 `inbaid` deletes a message once it is older than the period. A message with no received time is kept.
 
+The hourly run goes through the inboxes in the order of their ids and ends after 10 minutes. The next run begins with the inbox where it stopped, so that inbox has the whole run. When even that is not enough, the run after it begins with the inbox after it. The place is kept in PostgreSQL, so this also holds on another replica or after a restart. Without a database, a restart begins with the first inbox again.
+
 With a database, the period is in PostgreSQL. Without it, the period stays in that process and the config file still holds the server value.
 
 ## API
 
 ### Routes
 
-`api/openapi.yaml` is the contract. `inbaid serve` listens on `127.0.0.1:8787` and serves:
+`api/openapi.yaml` is the contract. `inbaid serve` listens on `127.0.0.1:8787`. As a systemd service it gets the open socket from `inbaid.socket`, so systemd holds the port, also while `inbaid` restarts. It serves:
 
 - inbox create, list, delete, and bulk generate,
 - message list, search, read, send, reply, delete, and attachment download.
@@ -307,7 +317,7 @@ Create, bulk generate, send, and reply accept an `Idempotency-Key`. A completed 
 
 The key is held while the request runs and bound to the request, so a concurrent repeat is `409` and the same key with a different request is `422`.
 
-A failed request releases the key, and a key left by a server that stopped is taken over after 10 minutes.
+A failed request releases the key, and a key left by a server that stopped is taken over after 15 minutes. A send or reply that got no clear answer from the mail server keeps its key, because the message may have gone out. The same goes for one that was handed to the mail server and has no stored result after 15 minutes. A repeat is then `409` and sends nothing.
 
 ### Quotas
 
@@ -320,6 +330,7 @@ These are product defaults and can be overridden. A send limit also takes `unlim
 | Send quota per workspace | 20000 per day | `INBAI_QUOTA_WORKSPACE_DAILY` |
 | Rate limit per recipient domain | 60 messages per minute | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
 | Disk storage quota per new inbox on Stalwart | 100 MiB | `INBAI_STORAGE_QUOTA_BYTES` |
+| Open calls of one agent that wait for an event, per `inbaid` process | 10 | none |
 
 ### Errors and paging
 
@@ -329,7 +340,7 @@ List responses page with `limit` and an opaque `cursor`, and include `next` when
 
 ### Counters and idempotency keys
 
-With a database, quota counters and idempotency keys are in PostgreSQL. Without it they stay in the server process, an hourly sweep drops counters whose day or minute has passed, and an idempotency key is remembered for 24 hours where PostgreSQL keeps a finished key.
+With a database, quota counters and idempotency keys are in PostgreSQL. Without it they stay in the server process, an hourly sweep drops counters whose day or minute has passed, and an idempotency key is remembered for 24 hours where PostgreSQL keeps it for 7 days.
 
 ### Credentials and the signing key
 

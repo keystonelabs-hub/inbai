@@ -84,16 +84,21 @@ Each replica posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once, 16 unless set
 
 - A worker holds no database connection while it waits on a receiver.
 - A claim marks the webhook busy in the database until the POST finishes or 30 seconds pass, so one webhook never has two POSTs in flight, even from two replicas.
+- The webhooks of one agent use at most a quarter of `INBAI_WEBHOOK_WORKERS` at once (at least 1, and 4 with the default), counted over all replicas together. The operator's own webhooks count as those of one agent. Set the same number on every replica, and raise it when one agent has many webhooks with many events.
 - Each worker can hold one open connection to a receiver.
 
 ### Prune
 
-The prune keeps the tables from growing without bound. It deletes:
+The hourly prune deletes rows that are no longer needed, among them:
 
 - Events older than `INBAI_EVENT_RETENTION_DAYS` (default 30).
 - Finished webhook deliveries older than `INBAI_DELIVERY_RETENTION_DAYS` (default 7).
+- Idempotency keys 7 days after they were first used.
+- The results of bulk jobs 30 days after the job was started.
 
-See [Events](../agents/events.md#retention).
+[Job queues](../architecture.md#job-queues) has the whole list. See also [Events](../agents/events.md#retention).
+
+The prune never deletes audit rows, so the `audit_event` table keeps growing with use. Plan disk space for it. A sender allowlist, a storage quota, or a share that is set again to what it already is adds no row.
 
 ### Stalwart and PostgreSQL
 

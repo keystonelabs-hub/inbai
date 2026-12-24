@@ -15,6 +15,8 @@ var accountBatch = 200
 // CreateInboxes creates many accounts. It sends one JMAP request per batch.
 // It returns one id per spec, in order. The id is empty for a spec whose
 // address an account already has: that account was not created or returned.
+// On an error the ids are those of the accounts that were created all the same, each in
+// the place of its spec. An empty id then says nothing about the address.
 func CreateInboxes(ctx context.Context, client *Client, specs []InboxInput) ([]string, error) {
 	if client == nil {
 		return nil, fmt.Errorf("missing stalwart client")
@@ -22,17 +24,17 @@ func CreateInboxes(ctx context.Context, client *Client, specs []InboxInput) ([]s
 	if len(specs) == 0 {
 		return nil, fmt.Errorf("no inboxes to create")
 	}
-	ids := make([]string, 0, len(specs))
+	var ids []string
 	for start := 0; start < len(specs); start += accountBatch {
 		end := start + accountBatch
 		if end > len(specs) {
 			end = len(specs)
 		}
 		made, err := createBatch(ctx, client, specs[start:end])
-		if err != nil {
-			return nil, err
-		}
 		ids = append(ids, made...)
+		if err != nil {
+			return ids, err
+		}
 	}
 	return ids, nil
 }
@@ -60,15 +62,18 @@ func createBatch(ctx context.Context, client *Client, specs []InboxInput) ([]str
 		return nil, err
 	}
 	ids := make([]string, len(keys))
+	created := false
+	var failed error
 	for i, key := range keys {
 		id, err := createdOnly(raw, key)
-		if accountExists(err) {
-			continue
+		if err == nil {
+			ids[i], created = id, true
+		} else if !accountExists(err) && failed == nil {
+			failed = nameRefused(err)
 		}
-		if err != nil {
-			return nil, nameRefused(err)
-		}
-		ids[i] = id
 	}
-	return ids, nil
+	if failed != nil && !created {
+		return nil, failed
+	}
+	return ids, failed
 }

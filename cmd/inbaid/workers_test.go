@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -142,5 +143,117 @@ func TestWorkerRunsThePruneJob(t *testing.T) {
 	}
 	if len(pruner.calls) != 1 || pruner.calls[0] != keep {
 		t.Fatalf("prune calls %+v", pruner.calls)
+	}
+}
+
+// blockingMail holds a bulk create until release is closed.
+type blockingMail struct {
+	stubWorkerMail
+	started chan struct{}
+	release chan struct{}
+}
+
+func (m *blockingMail) CreateInboxes(ctx context.Context, specs []mailbackend.InboxSpec) ([]string, error) {
+	close(m.started)
+	<-m.release
+	return m.stubWorkerMail.CreateInboxes(ctx, specs)
+}
+
+type signalPruner struct{ called chan struct{} }
+
+func (p signalPruner) Prune(context.Context, time.Time, store.Retention) (store.Pruned, error) {
+	close(p.called)
+	return store.Pruned{}, nil
+}
+
+func TestABulkJobDoesNotHoldBackThePrune(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	q := &store.MemoryQueue{}
+	mail := &blockingMail{started: make(chan struct{}), release: make(chan struct{})}
+	pruner := signalPruner{called: make(chan struct{})}
+	worker := newWorker(q, service.New(mail), nil, nil, 0, pruner, store.Retention{}, nil)
+	raw, err := json.Marshal(service.BulkPayload{JobID: "j1", Prefix: "u", Domain: "example.com", Count: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Minute)
+	if _, _, err := q.Enqueue(ctx, jobs.KindBulkGenerate, "j1", raw, past); err != nil {
+		t.Fatal(err)
+	}
+	// Run enqueues the prune at once, after the bulk job.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		worker.Run(ctx)
+	}()
+	<-mail.started
+	select {
+	case <-pruner.called:
+	case <-time.After(20 * time.Second):
+		t.Error("the prune waited for the bulk job")
+	}
+	close(mail.release)
+	cancel()
+	<-stopped
+}
+
+// silentMail is a mail server that never answers: a call returns when its context ends.
+type silentMail struct {
+	stubWorkerMail
+	asked    int
+	deadline time.Time
+}
+
+func (m *silentMail) ListInboxes(ctx context.Context, _ mailbackend.Page) ([]mailbackend.Account, string, error) {
+	m.asked++
+	m.deadline, _ = ctx.Deadline()
+	if m.deadline.IsZero() {
+		return nil, "", errors.New("the call has no time limit")
+	}
+	if time.Until(m.deadline) > time.Minute {
+		return nil, "", nil
+	}
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func TestTheRetentionJobHasATimeLimit(t *testing.T) {
+	ctx := context.Background()
+	q := &store.MemoryQueue{}
+	mail := &silentMail{}
+	worker := newWorker(q, service.New(mail), nil, nil, 30, nil, store.Retention{}, nil)
+	if _, _, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", nil, time.Now().UTC().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if ok, err := worker.RunOnce(ctx); err != nil || !ok {
+		t.Fatalf("run ok %v err %v", ok, err)
+	}
+	if job := q.Jobs()[0]; !job.Done {
+		t.Fatalf("job %+v", job)
+	}
+	if left := mail.deadline.Sub(before); left < sweepLimit || left > sweepLimit+time.Minute {
+		t.Fatalf("the run may take %s, want %s", left, sweepLimit)
+	}
+}
+
+func TestARetentionJobThatHitItsLimitWaitsForTheNextHour(t *testing.T) {
+	ctx := context.Background()
+	q := &store.MemoryQueue{}
+	mail := &silentMail{}
+	worker := jobs.New(q)
+	worker.Handle(jobs.KindRetentionSweep, sweepJob(service.New(mail), 30, 50*time.Millisecond))
+	if _, _, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", nil, time.Now().UTC().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := worker.RunOnce(ctx); err != nil || !ok {
+		t.Fatalf("run ok %v err %v", ok, err)
+	}
+	if job := q.Jobs()[0]; !job.Failed || job.Attempt != 1 || mail.asked != 1 {
+		t.Fatalf("job %+v after %d calls, want failed after one try", job, mail.asked)
+	}
+	// The next hourly run is a new job.
+	if _, added, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", nil, time.Now().UTC()); err != nil || !added {
+		t.Fatalf("next run added %v err %v", added, err)
 	}
 }

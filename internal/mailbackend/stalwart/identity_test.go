@@ -108,3 +108,32 @@ func TestGetMessageReadsReplyTo(t *testing.T) {
 		t.Fatalf("get %+v err %v", got, err)
 	}
 }
+
+func TestGetMessageTellsWhenFromIsNotOneAddress(t *testing.T) {
+	ada, bob := map[string]any{"email": "ada@example.com"}, map[string]any{"email": "bob@example.com"}
+	field := map[string]any{"name": "From", "value": " ada@example.com"}
+	for _, tc := range []struct {
+		name          string
+		from, headers any
+		unclear       bool
+	}{
+		{"one", []any{ada}, []any{field}, false},
+		{"one in another case", []any{ada}, []any{map[string]any{"name": "from", "value": " ada@example.com"}}, false},
+		{"two addresses", []any{ada, bob}, []any{field}, true},
+		{"two fields", []any{ada}, []any{field, map[string]any{"name": "FROM", "value": " bob@example.com"}}, true},
+		{"none", nil, []any{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": []any{map[string]any{
+					"id": "msg", "from": tc.from, "headers": tc.headers,
+				}}}, "g"}})
+			}))
+			defer srv.Close()
+			got, err := Mail{Client: &Client{BaseURL: srv.URL, APIKey: "key"}}.Get(context.Background(), "alice-id", "msg")
+			if err != nil || got.FromUnclear != tc.unclear {
+				t.Fatalf("unclear %v, want %v, err %v", got.FromUnclear, tc.unclear, err)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ package mailbackend
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrChangesLost means the mail server can no longer report changes since the
@@ -37,4 +38,10 @@ type Watcher interface {
 // False with a nil error means the server said the inbox is gone. Any doubt is an error.
 type InboxChecker interface {
 	InboxExists(context.Context, string) (bool, error)
+}
+
+// OldLister is a Backend that can list only the mail received before a time. Mail without a
+// received time may be in the list or not. An inbox that is gone may give an empty list.
+type OldLister interface {
+	ListBefore(ctx context.Context, accountID string, before time.Time, page Page) ([]Message, string, error)
 }

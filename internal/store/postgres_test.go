@@ -56,11 +56,11 @@ func TestPostgresKeepsEventsAfterReconnect(t *testing.T) {
 	if err != nil || !ok || inbox != "inbox-a" {
 		t.Fatalf("inbox %s ok %v err %v", inbox, ok, err)
 	}
-	delivery, ok, err := second.Claim(ctx, time.Now())
+	delivery, ok, err := second.Claim(ctx, time.Now(), 0)
 	if err != nil || !ok || delivery.Event.MessageID != "m" || delivery.Secret != "s" {
 		t.Fatalf("delivery %+v ok %v err %v", delivery, ok, err)
 	}
-	if _, ok, err = second.Claim(ctx, time.Now()); err != nil || ok {
+	if _, ok, err = second.Claim(ctx, time.Now(), 0); err != nil || ok {
 		t.Fatalf("second claim ok %v err %v", ok, err)
 	}
 	if err := second.Suppress(ctx, "Bad@example.com", "delivery.dsn-perm-fail: 550 user unknown"); err != nil {
@@ -139,7 +139,7 @@ func checkForget(t *testing.T, log Log) {
 }
 
 func reset(ctx context.Context, db *Postgres) error {
-	_, err := db.pool.Exec(ctx, `TRUNCATE webhook_delivery, webhook_subscription, mail_event, inbox_cursor, suppression, access_grant, quota_counter, idempotency, bulk_job, agent_credential, agent_suspension, agent_key, audit_event, retention_policy, mail_domain, sender_allowlist, signing_key, job_queue, registered_agent, connect_code, oauth_client, oauth_connection, oauth_code, oauth_refresh, reconnect_code`)
+	_, err := db.pool.Exec(ctx, `TRUNCATE webhook_delivery, webhook_subscription, mail_event, inbox_cursor, suppression, access_grant, quota_counter, idempotency, bulk_job, agent_credential, agent_suspension, agent_key, audit_event, retention_policy, retention_position, mail_domain, sender_allowlist, signing_key, job_queue, registered_agent, connect_code, oauth_client, oauth_connection, oauth_code, oauth_refresh, reconnect_code`)
 	return err
 }
 
@@ -194,7 +194,7 @@ func TestPostgresPutDueTimeUsesTheStoreClock(t *testing.T) {
 	if !next.Equal(at) {
 		t.Fatalf("next_at %s, want %s", next.UTC().Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	delivery, ok, err := db.Claim(ctx, at)
+	delivery, ok, err := db.Claim(ctx, at, 0)
 	if err != nil || !ok || delivery.Event.MessageID != "m" {
 		t.Fatalf("claim at the due time: %+v ok %v err %v", delivery, ok, err)
 	}

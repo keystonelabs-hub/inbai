@@ -89,7 +89,7 @@ func memoryDeleteEnv(log store.Log) deleteEnv {
 		// Claim takes one delivery per webhook at a time. Each webhook here has one.
 		n := 0
 		for {
-			_, ok, err := log.Claim(context.Background(), time.Now())
+			_, ok, err := log.Claim(context.Background(), time.Now(), 0)
 			if err != nil {
 				t.Fatal(err)
 			}

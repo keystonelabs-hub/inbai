@@ -102,7 +102,7 @@ var idleLimit = 60 * time.Second
 // (RFC 5321 section 4.5.3.2.6). A server may scan the message before it answers,
 // and giving up on a message it then accepts leads to a second copy. It is for the
 // whole reply: a read does not start it again, because the context no longer ends
-// the wait.
+// the wait. It must stay below idempotencyTakeover in internal/service.
 var finalReplyLimit = 10 * time.Minute
 
 // silentError is a connection that idleLimit or finalReplyLimit ended.

@@ -217,7 +217,9 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 		s.release(ctx, hold)
 		return "", err
 	}
-	if err := s.note(ctx, hold, id); err != nil {
+	// When another request took the key over meanwhile, nothing is noted and this one goes on: it
+	// made the account, and the other one was refused because the name is taken.
+	if _, err := s.note(ctx, hold, id); err != nil {
 		s.warnOrphan(caller, id, err)
 		return "", err
 	}
@@ -404,6 +406,7 @@ func (s *Service) grantedInMemory(agent, after string, limit int) []store.Grante
 // Both grants and agent are checked again where the share is written, in the transaction on
 // PostgreSQL and under the service lock without a database, so a share cannot outlive a
 // delete or a revoke that runs at the same time, nor a delete of agent.
+// Sharing what agent already has is a success and writes no audit row.
 func (s *Service) Share(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
 	if err := s.permitShare(ctx, caller, inbox, agent, perm); err != nil {
 		return err
@@ -425,24 +428,28 @@ func (s *Service) Share(ctx context.Context, caller Caller, identities Identitie
 	if err := s.inboxExists(ctx, inbox); err != nil {
 		return err
 	}
-	if err := s.writeShare(ctx, caller, identities, inbox, agent, perm); err != nil {
+	added, err := s.writeShare(ctx, caller, identities, inbox, agent, perm)
+	if err != nil || !added {
 		return err
 	}
-	return s.record(ctx, caller, "inbox.share", agent+" "+inbox+" "+string(perm))
+	return s.record(context.WithoutCancel(ctx), caller, "inbox.share", agent+" "+inbox+" "+string(perm))
 }
 
 // Unshare removes perm on inbox from agent. The same callers and permissions as Share apply.
-// A grant that is already gone is still a success.
+// A grant that is already gone is still a success, and writes no audit row.
 func (s *Service) Unshare(ctx context.Context, caller Caller, inbox, agent string, perm Permission) error {
 	if err := s.permitShare(ctx, caller, inbox, agent, perm); err != nil {
 		return err
 	}
+	var removed bool
 	if s.db != nil {
-		if err := s.db.DeleteGrant(ctx, agent, inbox, string(perm)); err != nil {
+		var err error
+		if removed, err = s.db.TakeGrant(ctx, agent, inbox, string(perm)); err != nil {
 			return err
 		}
 	} else {
 		s.mu.Lock()
+		held := len(s.grants)
 		kept := s.grants[:0]
 		for _, item := range s.grants {
 			if item.agent != agent || item.inbox != inbox || item.perm != perm {
@@ -450,9 +457,13 @@ func (s *Service) Unshare(ctx context.Context, caller Caller, inbox, agent strin
 			}
 		}
 		s.grants = kept
+		removed = len(kept) < held
 		s.mu.Unlock()
 	}
-	return s.record(ctx, caller, "inbox.unshare", agent+" "+inbox+" "+string(perm))
+	if !removed {
+		return nil
+	}
+	return s.record(context.WithoutCancel(ctx), caller, "inbox.unshare", agent+" "+inbox+" "+string(perm))
 }
 
 func (s *Service) permitShare(ctx context.Context, caller Caller, inbox, agent string, perm Permission) error {
@@ -474,20 +485,21 @@ func (s *Service) permitShare(ctx context.Context, caller Caller, inbox, agent s
 	return nil
 }
 
-func (s *Service) writeShare(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) error {
+// writeShare reports whether agent did not have the grant before.
+func (s *Service) writeShare(ctx context.Context, caller Caller, identities Identities, inbox, agent string, perm Permission) (added bool, err error) {
 	owner := caller.Agent
 	if caller.Operator {
 		owner = ""
 	}
 	if s.db != nil {
-		err := s.db.ShareGrant(ctx, owner, string(PermOwner), agent, inbox, string(perm), true)
+		added, err := s.db.ShareGrant(ctx, owner, string(PermOwner), agent, inbox, string(perm), true)
 		if errors.Is(err, store.ErrNotHeld) {
-			return ErrForbidden
+			return false, ErrForbidden
 		}
 		if errors.Is(err, store.ErrAgentGone) {
-			return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+			return false, fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
 		}
-		return err
+		return added, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -498,20 +510,20 @@ func (s *Service) writeShare(ctx context.Context, caller Caller, identities Iden
 		exists = exists || item.agent == agent && item.inbox == inbox && item.perm == perm
 	}
 	if !owns || !holds {
-		return ErrForbidden
+		return false, ErrForbidden
 	}
 	// DeleteAgent holds the service lock while it removes an agent, so this sees it.
 	found, err := identities.Exists(agent)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
+		return false, fmt.Errorf("%w: no agent named %s", ErrNotFound, agent)
 	}
 	if !exists {
 		s.grants = append(s.grants, grant{agent: agent, inbox: inbox, perm: perm})
 	}
-	return nil
+	return !exists, nil
 }
 
 // Me is what a caller may read about itself.

@@ -65,6 +65,18 @@ const (
 	pPlace
 	pGapX
 	pGapY
+	pOdd // set by a property that is not read here and can change a width: see oddDecl and shapeOf
+	pClear
+	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
+	pClearLast   // the same for one from ::after
+	pColumns     // set to severalColumns when text is set in columns
+	pGridColumns // the same for a grid
+	pIntrinsic   // the height of a box that counts as empty
+	pOldBox      // set to oldBox by the display value that line-clamp needs
+	pOrient
+	pEdge    // set to edgeLine by a border above the box: see edgeDecl
+	pEdgeLow // the same for the border below it
+	pVAlign
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -98,7 +110,7 @@ type nestedRule struct{ prelude, body string }
 var aliases = map[string]string{
 	"-webkit-transform": "transform", "-ms-transform": "transform", "-moz-transform": "transform",
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
-	"block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
+	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
 	"inset-inline-start": "left", "inset-inline-end": "right", "inset-block-start": "top", "inset-block-end": "bottom",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
@@ -116,7 +128,7 @@ var aliases = map[string]string{
 
 // longhands lists the read properties each name sets.
 var longhands = map[string][]prop{
-	"display": {pDisplay}, "content-visibility": {pContentVisibility},
+	"display": {pDisplay, pOldBox}, "content-visibility": {pContentVisibility},
 	"opacity": {pOpacity}, "filter": {pFilter}, "zoom": {pZoom},
 	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
@@ -132,8 +144,11 @@ var longhands = map[string][]prop{
 	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
-	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
-	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat},
+	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
+	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat}, "clear": {pClear},
+	"columns": {pColumns}, "column-count": {pColumns}, "column-width": {pColumns},
+	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
+	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
@@ -144,7 +159,7 @@ var longhands = map[string][]prop{
 	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
 	"grid-area": {pPlace}, "grid-row": {pPlace}, "grid-row-start": {pPlace}, "grid-row-end": {pPlace},
 	"grid-column": {pPlace}, "grid-column-start": {pPlace}, "grid-column-end": {pPlace},
-	"color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
+	"vertical-align": {pVAlign}, "color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
 }
 
 func words(list string) map[string]bool {
@@ -162,10 +177,13 @@ var alignWords = words("normal stretch center start end flex-start flex-end self
 var plainWords = map[string]map[string]bool{
 	"box-sizing":          words("border-box content-box padding-box"),
 	"float":               words("left right none inline-start inline-end"),
+	"clear":               words("left right none both inline-start inline-end"),
+	"-webkit-box-orient":  words("horizontal vertical inline-axis block-axis"),
 	"backface-visibility": words("visible hidden"),
 	"flex-direction":      words("row row-reverse column column-reverse"),
 	"flex-flow":           words("row row-reverse column column-reverse wrap nowrap wrap-reverse"),
 	"contain":             words("none strict content size inline-size layout style paint"),
+	"vertical-align":      words("baseline sub super text-top text-bottom top middle bottom"),
 	"text-wrap":           words("wrap nowrap balance pretty stable"),
 	"direction":           words("ltr rtl"),
 	"text-align": words("left right center start end justify " +
@@ -273,12 +291,29 @@ func appendDecl(out []decl, chunk string) []decl {
 	if colon < 0 {
 		return out
 	}
-	name := asciiLower(cssTrim(unescape(chunk[:colon])))
+	name := cssTrim(unescape(chunk[:colon]))
+	if strings.HasPrefix(name, "--") {
+		if !plainMore(cssTrim(chunk[colon+1:])) {
+			out = append(out, decl{p: pName, v: name})
+		}
+		return out
+	}
+	name = asciiLower(name)
 	if to, ok := aliases[name]; ok {
 		name = to
 	}
 	props, ok := longhands[name]
 	if !ok {
+		if v := oddDecl(name, chunk[colon+1:]); v != "" {
+			out = append(out, decl{p: pOdd, v: v})
+		}
+		above, below := edgeDecl(name, chunk[colon+1:])
+		if above != "" {
+			out = append(out, decl{p: pEdge, v: above})
+		}
+		if below != "" {
+			out = append(out, decl{p: pEdgeLow, v: below})
+		}
 		return out
 	}
 	val := cssTrim(chunk[colon+1:])
@@ -290,6 +325,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			return out
 		}
 	}
+	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
 	if val == "" || strings.ContainsRune(val, '\uFFFD') {
 		return out
@@ -311,6 +347,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	if isOpaque(val) || globalWords[val] {
 		if isOpaque(val) {
 			val = opaqueValue
+			if strings.HasPrefix(name, "margin") {
+				val = varMargin(raw)
+			}
 		}
 		for _, p := range props {
 			add(p, val)
@@ -326,6 +365,12 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		if ok {
 			add(pDisplay, val)
+			add(pOldBox, "")
+		} else {
+			add(pOdd, "odd")
+			if val == "-webkit-box" || val == "-webkit-inline-box" {
+				add(pOldBox, oldBox)
+			}
 		}
 	case "visibility":
 		if val == "visible" || val == "hidden" || val == "collapse" {
@@ -354,8 +399,31 @@ func appendDecl(out []decl, chunk string) []decl {
 		if overflowWords[val] {
 			add(props[0], val)
 		}
-	case "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
-		"direction", "text-align", "justify-content", "align-items", "flex-wrap",
+	case "columns", "column-count", "column-width", "grid", "grid-template", "grid-template-columns":
+		// A value that is not read closely counts as several columns.
+		switch p := props[0]; {
+		case val == "auto", val == "none", val == "initial", val == "unset", val == "auto auto" && p != pGridColumns:
+			add(p, "")
+		case p == pGridColumns && name == "grid-template-columns" && len(f) == 1 && !strings.Contains(val, "repeat("):
+			add(p, "")
+		default:
+			add(p, severalColumns)
+		}
+	case "contain-intrinsic-size", "contain-intrinsic-height":
+		size := ""
+		for i, w := range f {
+			if w != "auto" && w != "none" && (!validLength(w) || w[0] == '-') || i > 3 {
+				return out
+			}
+			if w != "auto" {
+				size = w // the last one is the height
+			}
+		}
+		if size != "" {
+			add(pIntrinsic, size)
+		}
+	case "clear", "-webkit-box-orient", "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
+		"direction", "text-align", "vertical-align", "justify-content", "align-items", "flex-wrap",
 		"align-content", "align-self", "place-content", "place-items", "place-self":
 		for _, w := range f {
 			if !plainWords[name][w] {
@@ -444,9 +512,14 @@ func appendDecl(out []decl, chunk string) []decl {
 		for i, p := range props {
 			add(p, side[i])
 		}
-	case "inset-inline", "inset-block", "margin-inline", "margin-block":
-		if len(f) < 1 || len(f) > 2 || (f[0] != "auto" && !validLength(f[0])) || (f[len(f)-1] != "auto" && !validLength(f[len(f)-1])) {
+	case "inset-inline", "inset-block", "margin-inline", "margin-block", "padding-inline", "padding-block":
+		if len(f) < 1 || len(f) > 2 {
 			return out
+		}
+		for _, w := range f {
+			if pad := props[0] == pPadLeft || props[0] == pPadTop; !validLength(w) && (w != "auto" || pad) || pad && w[0] == '-' {
+				return out
+			}
 		}
 		add(props[0], f[0])
 		if len(props) > 1 {
@@ -708,12 +781,13 @@ func validFontSize(v string) bool {
 	return validLength(v) && v[0] != '-'
 }
 
+// validLineHeight is false for a number below 0, but math that gives one counts as 0.
 func validLineHeight(v string) bool {
 	if v == "normal" {
 		return true
 	}
 	l, ok := evalLength(v, lenCtx{16, 16, 16, nil})
-	return ok && l.v >= 0
+	return ok && (l.v >= 0 || strings.Contains(v, "("))
 }
 
 // fontShorthand finds the size and the line height in the words of a font shorthand, as

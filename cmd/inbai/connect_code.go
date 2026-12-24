@@ -66,7 +66,7 @@ func (c apiClient) agents(ctx context.Context, cursor string, limit int) ([]apiA
 }
 
 // printable returns s as it is when every character prints, and as a quoted Go string
-// otherwise, so text an agent chose cannot move the cursor, clear the screen, or reorder
+// otherwise, so text an agent or a mail chose cannot move the cursor, clear the screen, or reorder
 // what the terminal shows.
 func printable(s string) string {
 	for _, r := range s {

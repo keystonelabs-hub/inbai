@@ -47,7 +47,7 @@ type node struct {
 
 	drop  bool // set by markShown: a later alternative has text
 	page  int  // which HTML page it is, from 1, or 0 when it is none
-	vague bool // set by decode: see decodeCharset
+	known bool // set by decode: the charset is known for sure
 }
 
 func (n *node) multipart() bool { return strings.HasPrefix(n.media, "multipart/") }

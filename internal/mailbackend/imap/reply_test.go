@@ -6,9 +6,12 @@ package imap
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"slices"
@@ -44,8 +47,8 @@ func replyBackend(t *testing.T, header, body string) (backend *Backend, sent cha
 				date = ` INTERNALDATE " 4-Dec-2026 13:05:00 +0100"`
 			}
 			switch {
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
-				say(conn, "* 1 FETCH (UID 8 FLAGS ()%s BODY[HEADER] {%d}\r\n%s)\r\n", date, len(header), header)
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
+				say(conn, "* 1 FETCH (UID 8 FLAGS ()%s BODY[HEADER]<0> {%d}\r\n%s)\r\n", date, len(header), header)
 			case strings.HasPrefix(cmd, "UID FETCH"):
 				raw := header + body
 				say(conn, "* 1 FETCH (UID 8%s BODY[]<0> {%d}\r\n%s)\r\n", date, len(raw), raw)
@@ -112,8 +115,7 @@ func replyTo(t *testing.T, header string) string {
 	return <-sent
 }
 
-// parseSent reads raw as a mail app does, after checking its line lengths.
-func parseSent(t *testing.T, raw string) (header mail.Header, subject string) {
+func checkLines(t *testing.T, raw string) {
 	t.Helper()
 	for line := range strings.SplitSeq(raw, "\r\n") {
 		if len(line) > 998 {
@@ -123,11 +125,20 @@ func parseSent(t *testing.T, raw string) (header mail.Header, subject string) {
 			t.Fatalf("a bare line break in %q", line)
 		}
 	}
+}
+
+// parseSent reads raw as a mail app does, after checking its line lengths.
+func parseSent(t *testing.T, raw string) (header mail.Header, subject string) {
+	t.Helper()
+	checkLines(t, raw)
 	message, err := mail.ReadMessage(strings.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body, err := io.ReadAll(message.Body); err != nil || strings.TrimSpace(string(body)) != "text" {
+	if encoding := message.Header.Get("Content-Transfer-Encoding"); encoding != "quoted-printable" {
+		t.Fatalf("encoding %q", encoding)
+	}
+	if body, err := io.ReadAll(quotedprintable.NewReader(message.Body)); err != nil || strings.TrimSpace(string(body)) != "text" {
 		t.Fatalf("body %q err %v", body, err)
 	}
 	subject, err = new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
@@ -156,6 +167,66 @@ func TestGetReturnsTheThreadingHeaders(t *testing.T) {
 	equal(t, "references", got.References, []string{"a@example.com", "b@example.com", "c@example.com"})
 	if want := time.Date(2026, 12, 4, 12, 5, 0, 0, time.UTC); !got.ReceivedAt.Equal(want) {
 		t.Errorf("receivedAt %v, want %v", got.ReceivedAt, want)
+	}
+}
+
+func TestGetReadsFromAndReplyTo(t *testing.T) {
+	const ada, long = "Ada <ada@example.com>", "The Customer Service Team of Example Limited"
+	for _, tc := range []struct {
+		name, header, from, replyTo string
+		unclear                     bool
+	}{
+		{name: "one line", header: "From: " + ada + "\r\n", from: ada},
+		{name: "folded with a space", header: "From: " + long + "\r\n <ada@example.com>\r\n", from: long + " <ada@example.com>"},
+		{name: "folded with a tab", header: "From:\r\n\t" + ada + "\r\n", from: ada},
+		{name: "lower case", header: "from: " + ada + "\r\n", from: ada},
+		{name: "folded Reply-To", header: "From: " + ada + "\r\nReply-To: help@example.com,\r\n team@example.com\r\n", from: ada, replyTo: "help@example.com, team@example.com"},
+		{name: "mbox line first", header: "From ada@example.com Fri Dec  4 13:05:00 2026\r\nFrom: " + ada + "\r\n", from: ada},
+		{name: "two From fields", header: "From: " + ada + "\r\nFrom: Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "second name with spaces", header: "From: " + ada + "\r\nFrom : Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "colon on the next line", header: "From: " + ada + "\r\nFrom\r\n: Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "after a bare CR", header: "From: " + ada + "\r\nTo: team@example.com\rFrom: Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "no From field", header: "To: " + ada + "\r\n", unclear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := getStored(t, tc.header+"\r\n", "From: Eve <eve@example.com>\r\n")
+			if got.From != tc.from || got.ReplyTo != tc.replyTo || got.FromUnclear != tc.unclear {
+				t.Errorf("from %q replyTo %q unclear %v", got.From, got.ReplyTo, got.FromUnclear)
+			}
+		})
+	}
+}
+
+// Only the start of a very long header is read, and only its whole lines.
+func TestGetReadsTheStartOfALongHeader(t *testing.T) {
+	const from = "From: Ada <ada@example.com>\r\n"
+	fill := func(n int) string { return "X-A: " + strings.Repeat("a", n-len("X-A: \r\n")) + "\r\n" }
+	got := getStored(t, from+"Subject: Lunch\r\n"+fill(1<<16)+"Reply-To: help@example.com\r\n\r\n", "body")
+	if got.From == "" || got.ReplyTo == "" || got.FromUnclear || got.HiddenTextRemoved {
+		t.Errorf("below the limit: from %q replyTo %q unclear %v removed %v", got.From, got.ReplyTo, got.FromUnclear, got.HiddenTextRemoved)
+	}
+	// The limit is in the address.
+	start := from + "Subject: Lunch\r\n"
+	start += fill(maxHeaderBytes - len(start) - len("Reply-To: help@exa"))
+	got = getStored(t, start+"Reply-To: help@example.com\r\n\r\n", "body")
+	if got.From == "" || got.Subject != "Lunch" || got.ReplyTo != "" || !got.FromUnclear || !got.HiddenTextRemoved {
+		t.Errorf("over the limit: from %q subject %q replyTo %q unclear %v removed %v", got.From, got.Subject, got.ReplyTo, got.FromUnclear, got.HiddenTextRemoved)
+	}
+}
+
+func TestReplyToALongSubject(t *testing.T) {
+	for _, letter := range []string{"a", "å", "日"} {
+		_, subject := parseSent(t, replyTo(t, "From: bob@example.com\r\nSubject: "+strings.Repeat(letter, 5000)+"\r\n\r\n"))
+		if want := "Re: " + strings.Repeat(letter, maxSubject); subject != want {
+			t.Errorf("%s: subject of %d bytes, want %d", letter, len(subject), len(want))
+		}
+	}
+}
+
+func TestReplyGoesToAFromFieldOnTwoLines(t *testing.T) {
+	raw := replyTo(t, "From: The Customer Service Team of Example Limited\r\n <ada@example.com>\r\nSubject: Lunch\r\n\r\n")
+	if !strings.Contains(raw, "\r\nTo: ada@example.com\r\n") {
+		t.Errorf("sent %q", raw)
 	}
 }
 
@@ -308,5 +379,144 @@ func TestReplyRepeatsASubjectThatIsNotASCII(t *testing.T) {
 	raw := replyTo(t, "From: bob@example.com\r\nSubject: =?iso-8859-1?Q?bl=E5b=E6r?=\r\n\r\n")
 	if _, subject := parseSent(t, raw); subject != "Re: blåbær" {
 		t.Errorf("subject %q", subject)
+	}
+}
+
+// TestSentTextReadsBack checks that the text of a sent message arrives as it was given,
+// with lines a mail server accepts, alone and next to an attachment.
+func TestSentTextReadsBack(t *testing.T) {
+	for name, text := range map[string]string{
+		"one line":        "Hello",
+		"empty":           "",
+		"lines":           "Hi Bob\n\n.\nFrom here = there  \n-- \nAda\n",
+		"not ASCII":       "Rødgrød med fløde, 日本 😀",
+		"long line":       strings.Repeat("blåbær ", 1000),
+		"lines of dashes": "--\n--next--\n-----\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			msg := mailbackend.Outbound{To: "bob@example.com", Body: text}
+			read := func(what string, from io.Reader) {
+				t.Helper()
+				raw, err := io.ReadAll(quotedprintable.NewReader(from))
+				got := strings.ReplaceAll(string(raw), "\r\n", "\n")
+				if err != nil || strings.TrimRight(got, "\n") != strings.TrimRight(text, "\n") {
+					t.Errorf("%s: text %.200q err %v", what, got, err)
+				}
+			}
+			raw := string(messageBytes(msg, "ada@example.com"))
+			checkLines(t, raw)
+			alone, err := mail.ReadMessage(strings.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read("alone", alone.Body)
+
+			msg.Attachments = []mailbackend.File{{Name: "note.txt", Type: "text/plain", Data: []byte("file")}}
+			raw = string(messageBytes(msg, "ada@example.com"))
+			checkLines(t, raw)
+			parts := sentParts(t, raw)
+			if len(parts) != 2 || parts[1].name != "note.txt" || parts[1].data != "ZmlsZQ==" {
+				t.Fatalf("parts %+v", parts)
+			}
+			read("with a file", strings.NewReader(parts[0].data))
+		})
+	}
+}
+
+func TestEachMessageHasItsOwnBoundary(t *testing.T) {
+	msg := mailbackend.Outbound{To: "bob@example.com", Body: "text", Attachments: []mailbackend.File{{Name: "a.txt"}}}
+	seen := map[string]bool{}
+	for range 3 {
+		message, err := mail.ReadMessage(strings.NewReader(string(messageBytes(msg, "ada@example.com"))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, params, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+		if err != nil || len(params["boundary"]) < 20 || seen[params["boundary"]] {
+			t.Fatalf("boundary %q err %v", params["boundary"], err)
+		}
+		seen[params["boundary"]] = true
+	}
+}
+
+func TestAttachmentNameAndTypeReadBack(t *testing.T) {
+	for _, tc := range []struct{ name, kind, wantName, wantKind string }{
+		{"note.txt", "text/plain", "note.txt", "text/plain"},
+		{"note.txt", "", "note.txt", "application/octet-stream"},
+		{"note.txt", "text/plain; charset=utf-8", "note.txt", "text/plain; charset=utf-8"},
+		{"blåbær; 2026.pdf", "application/pdf", "blåbær; 2026.pdf", "application/pdf"},
+		{`the "last" one.txt`, "Text/Plain", `the "last" one.txt`, "text/plain"},
+		{"a\r\nb.txt", "text/plain", "ab.txt", "text/plain"},
+		{"note.txt", "a text file", "note.txt", "application/octet-stream"},
+		{"note.txt", "pdf", "note.txt", "application/octet-stream"},
+		{"note.txt", "text/plain; charset", "note.txt", "text/plain"},
+		{"my file.pdf", "Application/PDF; name=my file.pdf", "my file.pdf", "application/pdf"},
+		{"a.png", "image/png; name=blåbær.png", "a.png", "image/png"},
+		{"note.txt", "text/plain; charset=utf-8; charset=us-ascii", "note.txt", "text/plain"},
+		{"note.txt", "a text file; charset", "note.txt", "application/octet-stream"},
+		{"note.txt", "pdf; name=my file.pdf", "note.txt", "application/octet-stream"},
+		{"note.txt", "; charset=utf-8", "note.txt", "application/octet-stream"},
+	} {
+		raw := string(messageBytes(mailbackend.Outbound{
+			To: "bob@example.com", Body: "text", Attachments: []mailbackend.File{{Name: tc.name, Type: tc.kind, Data: []byte("file")}},
+		}, "ada@example.com"))
+		checkLines(t, raw)
+		parts := sentParts(t, raw)
+		if len(parts) != 2 || parts[1].name != tc.wantName || parts[1].kind != tc.wantKind {
+			t.Errorf("%q %q: parts %+v", tc.name, tc.kind, parts)
+		}
+	}
+}
+
+func TestDeliverTakesOneAddress(t *testing.T) {
+	for to, want := range map[string]bool{
+		"bob@example.com":                  true,
+		"bob":                              true,
+		"blåbær@example.com":               true,
+		`"bob jones"@example.com`:          true,
+		"bob@example.com, eve@example.com": false,
+		"Bob <bob@example.com>":            false,
+		"bob@example.com (work)":           false,
+	} {
+		backend, sent := replyBackend(t, "", "")
+		err := backend.Deliver(context.Background(), mailbackend.Outbound{AccountID: "ada", To: to, Body: "text"})
+		if want != (err == nil) || !want && !errors.Is(err, mailbackend.ErrInvalid) {
+			t.Errorf("%q: err %v", to, err)
+		}
+		if len(sent) == 1 != want {
+			t.Errorf("%q: %d messages sent", to, len(sent))
+		}
+	}
+}
+
+type sentPart struct{ kind, name, data string }
+
+// sentParts returns the parts of a message with an attachment, not decoded.
+func sentParts(t *testing.T, raw string) []sentPart {
+	t.Helper()
+	message, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(message.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []sentPart
+	reader := multipart.NewReader(message.Body, params["boundary"])
+	for {
+		part, err := reader.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, params, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		out = append(out, sentPart{kind: part.Header.Get("Content-Type"), name: params["filename"], data: string(data)})
 	}
 }

@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/keystonelabs-hub/inbai/internal/auth"
 	"github.com/keystonelabs-hub/inbai/internal/events"
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 	"github.com/keystonelabs-hub/inbai/internal/service"
@@ -137,4 +140,65 @@ func TestHealthAndAMissingEventStore(t *testing.T) {
 	if res.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("events %d %s", res.StatusCode, readBody(t, res))
 	}
+}
+
+func TestTheEleventhWaitingCallOfAnAgentIsTooMany(t *testing.T) {
+	svc := service.New(&fakeMail{})
+	svc.SetFeed(events.New(&store.Memory{}))
+	dir := auth.NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787")
+	srv := httptest.NewServer((&Server{Service: svc, Directory: dir, Token: "operator-token", Issuer: "http://127.0.0.1:8787"}).Handler())
+	defer srv.Close()
+	token := grantedToken(t, srv.URL, "reader", "read")
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	wait := func(ctx context.Context, timeout string) (int, string, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/events?inbox=inbox-a&latest=true&timeout="+timeout, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, "", err
+		}
+		return res.StatusCode, readBody(t, res), nil
+	}
+	var open sync.WaitGroup
+	for range service.MaxWaitingCalls {
+		open.Go(func() {
+			for ctx.Err() == nil {
+				_, _, _ = wait(ctx, "25")
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+	// The ten calls start in their own time, so one more may take a place first. The one that
+	// finds none then tries again.
+	until := func(want int) string {
+		t.Helper()
+		var code int
+		var body string
+		for range 20 {
+			var err error
+			if code, body, err = wait(context.Background(), "1"); err != nil {
+				t.Fatal(err)
+			}
+			if code == want {
+				return body
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("one more call = %d %s, want %d", code, body, want)
+		return ""
+	}
+	if body := until(http.StatusTooManyRequests); !strings.Contains(body, "already has 10 open waiting calls") {
+		t.Fatalf("429 body %s", body)
+	}
+	res := call(t, srv.URL, http.MethodPost, "/mcp", token, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait_for_message","arguments":{"inbox":"inbox-a","timeoutSeconds":1}}}`, "")
+	if body := readBody(t, res); !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "already has 10 open waiting calls") {
+		t.Fatalf("wait_for_message %s", body)
+	}
+	hangUp()
+	open.Wait()
+	until(http.StatusOK)
 }

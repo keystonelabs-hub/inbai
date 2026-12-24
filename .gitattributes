@@ -4,3 +4,4 @@
 cmd/inbai/stack/* text eol=lf
 deploy/compose/* text eol=lf
 deploy/compose/initdb/* text eol=lf
+packaging/systemd/inbaid.* text eol=lf

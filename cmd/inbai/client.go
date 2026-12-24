@@ -492,6 +492,10 @@ func (c apiClient) doRequest(ctx context.Context, header http.Header, method, pa
 	for name, values := range header {
 		req.Header[name] = values
 	}
+	// inbai mcp serve runs for long, and systemd can let go of the address after it started.
+	if err := checkSocket(ctx, c.base); err != nil {
+		return 0, nil, err
+	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

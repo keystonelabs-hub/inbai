@@ -5,6 +5,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -23,6 +24,20 @@ const (
 	maxGenerate      = 10000
 	generateBatch    = 200
 )
+
+// MaxOpenJobs is how many bulk jobs one agent may have waiting or running. The jobs of all
+// callers take turns, so the cap bounds how long one agent can keep the others waiting.
+// An operator is not capped.
+const MaxOpenJobs = 5
+
+// errJobLimit maps to ErrQuota, which transports answer with 429.
+type errJobLimit struct{}
+
+func (errJobLimit) Error() string {
+	return fmt.Sprintf("job limit reached: an agent may have %d bulk jobs waiting or running; wait until one ends", MaxOpenJobs)
+}
+
+func (errJobLimit) Is(target error) bool { return target == ErrQuota }
 
 // ErrInvalid is returned when a request cannot be carried out.
 var ErrInvalid = errors.New("invalid request")
@@ -102,6 +117,7 @@ func (s *Service) SetSyncLimit(n int) {
 // idemKey is the Idempotency-Key. A repeat of a completed key returns the same inboxes,
 // or the same job id when the first request was queued. See reserve for a repeat that is
 // still running or names a different request.
+// An agent that already has MaxOpenJobs jobs waiting or running gets ErrQuota for one more.
 func (s *Service) Generate(ctx context.Context, caller Caller, req GenerateRequest, idemKey string) (GenerateResult, error) {
 	if err := s.permitProvision(ctx, caller); err != nil {
 		return GenerateResult{}, err
@@ -211,23 +227,14 @@ func (s *Service) generate(ctx context.Context, caller Caller, req GenerateReque
 	if !caller.Operator {
 		job.agent = caller.Agent
 	}
-	if err := s.putJob(ctx, job); err != nil {
+	if err := s.putJob(ctx, job, BulkPayload{
+		JobID:      id,
+		Prefix:     prefix,
+		Domain:     req.Domain,
+		Count:      req.Count,
+		QuotaBytes: quotaBytes,
+	}); err != nil {
 		return GenerateResult{}, err
-	}
-	if s.db != nil {
-		payload, err := json.Marshal(BulkPayload{
-			JobID:      id,
-			Prefix:     prefix,
-			Domain:     req.Domain,
-			Count:      req.Count,
-			QuotaBytes: quotaBytes,
-		})
-		if err != nil {
-			return GenerateResult{}, err
-		}
-		if _, _, err := s.db.Enqueue(ctx, "bulk.generate", id, payload, s.now().UTC()); err != nil {
-			return GenerateResult{}, err
-		}
 	}
 	if s.db == nil {
 		go s.finishJob(job, specs, req.Domain)
@@ -236,10 +243,14 @@ func (s *Service) generate(ctx context.Context, caller Caller, req GenerateReque
 }
 
 // RunBulkJob executes one queued bulk-create job and updates its status row.
-// Generate checked the domain when it queued the job. It is not checked again here.
 // With a database the job row is read before each batch of addresses. When it is gone,
-// because the agent that started the job was deleted, nothing more is created and the
-// result is nil: the queue entry is done, not failed.
+// because the agent that started the job was deleted, or when it already has a result,
+// nothing more is created and the result is nil: the queue entry is done, not failed.
+// An agent's job also stops before a batch the agent may no longer create. See mayGoOn.
+// The row of a failed job lists the inboxes that were created before the error.
+// When ctx ends, the run stops and writes no result, so that another run can.
+// The row of a failed job holds jobErrorText. The returned error has the full text and the
+// job id, for the log.
 func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 	quotaBytes := payload.QuotaBytes
 	if quotaBytes == 0 {
@@ -257,31 +268,43 @@ func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 		_, _, err := s.createAll(ctx, specs, payload.Domain, nil, nil)
 		return err
 	}
-	live := func(ctx context.Context) (bool, error) {
-		_, ok, err := s.db.Job(ctx, payload.JobID)
-		return ok, err
+	// The caller logs the error, and the id leads from the general text a reader gets to it.
+	named := func(err error) error { return fmt.Errorf("job %s: %w", payload.JobID, err) }
+	live := func(ctx context.Context) error {
+		row, ok, err := s.db.Job(ctx, payload.JobID)
+		if err != nil {
+			return err
+		}
+		if !ok || row.Status != "running" {
+			return errJobGone
+		}
+		return s.mayGoOn(ctx, row.Agent, payload.Domain)
 	}
 	made, existing, err := s.createAll(ctx, specs, payload.Domain, nil, live)
 	if errors.Is(err, errJobGone) {
 		return nil
 	}
+	if err != nil && ctx.Err() != nil {
+		return named(err)
+	}
 	row := store.JobRow{ID: payload.JobID, Total: payload.Count, Inboxes: []byte("[]")}
+	if len(made)+len(existing) > 0 {
+		raw, encErr := encodeJobInboxes(made, existing)
+		if encErr == nil {
+			row.Created = len(made)
+			row.Inboxes = raw
+		} else if err == nil {
+			err = encErr
+		}
+	}
 	if err != nil {
 		row.Status = "failed"
-		row.Error = err.Error()
+		row.Reason = jobErrorText(payload.JobID, err)
+		row.Error = row.Reason
 		_ = s.db.UpdateJob(ctx, row)
-		return err
-	}
-	raw, encErr := encodeJobInboxes(made, existing)
-	if encErr != nil {
-		row.Status = "failed"
-		row.Error = encErr.Error()
-		_ = s.db.UpdateJob(ctx, row)
-		return encErr
+		return named(err)
 	}
 	row.Status = "done"
-	row.Created = len(made)
-	row.Inboxes = raw
 	return s.db.UpdateJob(ctx, row)
 }
 
@@ -319,7 +342,11 @@ func (s *Service) loadJob(ctx context.Context, id string) (Job, error) {
 		if !ok {
 			return Job{}, ErrNotFound
 		}
-		job := Job{ID: row.ID, Status: row.Status, Total: row.Total, Created: row.Created, Error: row.Error, agent: row.Agent}
+		job := Job{ID: row.ID, Status: row.Status, Total: row.Total, Created: row.Created, Error: row.Reason, agent: row.Agent}
+		if row.Status == "failed" && row.Reason == "" {
+			// An older inbaid wrote the row. It stored the full text, in row.Error.
+			job.Error = hiddenJobError(row.ID)
+		}
 		if len(row.Inboxes) > 0 && string(row.Inboxes) != "[]" {
 			if err := decodeJobInboxes(row.Inboxes, &job); err != nil {
 				return Job{}, err
@@ -336,12 +363,34 @@ func (s *Service) loadJob(ctx context.Context, id string) (Job, error) {
 	return copyJob(job), nil
 }
 
-func (s *Service) putJob(ctx context.Context, job *Job) error {
+// putJob stores a new job. With a database it is queued too, for a worker that calls RunBulkJob.
+// An agent that already has MaxOpenJobs open jobs is errJobLimit and nothing is stored.
+func (s *Service) putJob(ctx context.Context, job *Job, payload BulkPayload) error {
 	if s.db != nil {
-		return s.db.SaveJob(ctx, store.JobRow{ID: job.ID, Status: job.Status, Total: job.Total, Inboxes: []byte("[]"), Agent: job.agent})
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		row := store.JobRow{ID: job.ID, Status: job.Status, Total: job.Total, Inboxes: []byte("[]"), Agent: job.agent}
+		ok, err := s.db.QueueBulkJob(ctx, row, raw, s.now().UTC(), MaxOpenJobs)
+		if err == nil && !ok {
+			err = errJobLimit{}
+		}
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if job.agent != "" {
+		open := 0
+		for _, other := range s.jobs {
+			if other.agent == job.agent && other.Status == "running" {
+				open++
+			}
+		}
+		if open >= MaxOpenJobs {
+			return errJobLimit{}
+		}
+	}
 	if s.jobs == nil {
 		s.jobs = map[string]*Job{}
 	}
@@ -349,35 +398,19 @@ func (s *Service) putJob(ctx context.Context, job *Job) error {
 	return nil
 }
 
-// finishJob runs a job that Generate queued. Without a database the job is still in s.jobs
+// finishJob runs a job that Generate queued without a database. The job must still be in s.jobs
 // before each batch of addresses, or nothing more is created and no result is written: a
-// delete of the agent that started it removed it.
+// delete of the agent that started it removed it. It stops as RunBulkJob does when the agent
+// may no longer create the addresses.
 func (s *Service) finishJob(job *Job, specs []mailbackend.InboxSpec, domain string) {
-	var live func(context.Context) (bool, error)
-	if s.db == nil {
-		live = func(context.Context) (bool, error) { return s.jobLive(job), nil }
+	live := func(ctx context.Context) error {
+		if !s.jobLive(job) {
+			return errJobGone
+		}
+		return s.mayGoOn(ctx, job.agent, domain)
 	}
 	made, existing, err := s.createAll(context.Background(), specs, domain, nil, live)
 	if errors.Is(err, errJobGone) {
-		return
-	}
-	if s.db != nil {
-		row := store.JobRow{ID: job.ID, Total: job.Total, Inboxes: []byte("[]")}
-		if err != nil {
-			row.Status = "failed"
-			row.Error = err.Error()
-		} else {
-			raw, encErr := encodeJobInboxes(made, existing)
-			if encErr != nil {
-				row.Status = "failed"
-				row.Error = encErr.Error()
-			} else {
-				row.Status = "done"
-				row.Created = len(made)
-				row.Inboxes = raw
-			}
-		}
-		_ = s.db.UpdateJob(context.Background(), row)
 		return
 	}
 	s.mu.Lock()
@@ -386,13 +419,16 @@ func (s *Service) finishJob(job *Job, specs []mailbackend.InboxSpec, domain stri
 		return
 	}
 	if err != nil {
-		job.Status = "failed"
-		job.Error = err.Error()
-		return
+		s.logger().Error("a bulk job failed", "job", job.ID, "error", err.Error())
 	}
 	job.Inboxes = made
 	job.Existing = existing
 	job.Created = len(made)
+	if err != nil {
+		job.Status = "failed"
+		job.Error = jobErrorText(job.ID, err)
+		return
+	}
 	job.Status = "done"
 }
 
@@ -403,41 +439,95 @@ func (s *Service) jobLive(job *Job) bool {
 	return s.jobs[job.ID] == job
 }
 
-// errJobGone stops createAll when the job it runs for was removed.
+// errJobStopped ends a job whose agent may no longer create the addresses. The text is for
+// the caller that reads the job. It names no domain: the agent may not have named one.
+type errJobStopped string
+
+func (e errJobStopped) Error() string {
+	return "stopped: " + string(e) + "; the inboxes created before that are kept"
+}
+
+// mayGoOn checks before a batch of a job's addresses that agent, who started the job, may still
+// create them: it is not suspended, it holds inbox:provision on *, and domain, a full name, is
+// open to agents. If not, the answer is errJobStopped. An operator's job has no agent and goes on.
+func (s *Service) mayGoOn(ctx context.Context, agent, domain string) error {
+	if agent == "" {
+		return nil
+	}
+	stopped, err := s.suspended(ctx, agent)
+	if err != nil {
+		return err
+	}
+	if stopped {
+		return errJobStopped("the agent is suspended")
+	}
+	caller := Caller{Agent: agent}
+	ok, err := s.allowed(ctx, caller, provisionScope, PermProvision)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errJobStopped("the agent no longer has the grant to create inboxes in bulk")
+	}
+	_, err = s.createDomain(ctx, caller, domain)
+	if errors.Is(err, ErrForbidden) {
+		return errJobStopped("the domain is not open to agents")
+	}
+	return err
+}
+
+// jobErrorText is what a reader of the failed job id sees of err. As in the API's other answers,
+// that is the text of this package's own errors and the mail server's reason for a refusal. Any
+// other error can name hosts, accounts, and database errors, so it is only in the log.
+func jobErrorText(id string, err error) string {
+	if errors.Is(err, mailbackend.ErrBusy) {
+		return mailbackend.ErrBusy.Error()
+	}
+	var stopped errJobStopped
+	if errors.As(err, &stopped) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInvalid) || errors.Is(err, mailbackend.ErrInvalid) {
+		return err.Error()
+	}
+	var refused *mailbackend.RefusedError
+	if errors.As(err, &refused) {
+		return "mail server refused the request: " + refused.Error()
+	}
+	return hiddenJobError(id)
+}
+
+func hiddenJobError(id string) string {
+	return "internal error, see the server log for job " + id
+}
+
+// errJobGone stops createAll when the job it runs for was removed or already has a result.
 var errJobGone = errors.New("job is gone")
 
 // createAll creates the addresses and returns the new inboxes and the
 // addresses that were already taken. Those are skipped, not returned as
 // inboxes. When every address was taken, nothing was created and it is ErrConflict.
 // domain is the full name of the domain the addresses are in.
-// live, when set, is asked before each batch whether the job still exists. When it does not,
-// createAll stops with errJobGone. Addresses from earlier batches stay.
-func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, domain string, progress func(done, total int), live func(context.Context) (bool, error)) ([]Inbox, []string, error) {
+// live, when set, is asked before each batch whether the job is still to be done. When it returns
+// an error, createAll stops with that error.
+// Inboxes created before an error stay, and are returned with it. That includes those of the
+// batch that failed, as far as the backend named them.
+func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, domain string, progress func(done, total int), live func(context.Context) error) ([]Inbox, []string, error) {
 	made := make([]Inbox, 0, len(specs))
 	var existing []string
 	for start := 0; start < len(specs); start += generateBatch {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return made, existing, err
 		}
 		if live != nil {
-			ok, err := live(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !ok {
-				return nil, nil, errJobGone
+			if err := live(ctx); err != nil {
+				return made, existing, err
 			}
 		}
 		end := start + generateBatch
 		if end > len(specs) {
 			end = len(specs)
 		}
-		ids, err := s.mail.CreateInboxes(ctx, specs[start:end])
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(ids) != end-start {
-			return nil, nil, fmt.Errorf("created %d addresses, want %d", len(ids), end-start)
+		ids, createErr := s.mail.CreateInboxes(ctx, specs[start:end])
+		if len(ids) > end-start || createErr == nil && len(ids) != end-start {
+			return made, existing, cmp.Or(createErr, fmt.Errorf("created %d addresses, want %d", len(ids), end-start))
 		}
 		// A new inbox starts with nothing stored for its id. The mail server may give it the
 		// id of an inbox that is gone. When that fails, every inbox of this batch is deleted.
@@ -450,19 +540,25 @@ func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, 
 		for _, id := range fresh {
 			if err := s.clearInbox(ctx, id); err != nil {
 				s.dropCreated(ctx, fresh...)
-				return nil, nil, err
+				return made, existing, cmp.Or(createErr, err)
 			}
 		}
+		before := len(made)
 		for i, id := range ids {
 			address := specs[start+i].Local + "@" + domain
-			if id == "" {
+			if id != "" {
+				made = append(made, Inbox{ID: id, Address: address})
+			} else if createErr == nil {
 				existing = append(existing, address)
-				continue
 			}
-			made = append(made, Inbox{ID: id, Address: address})
-			if err := s.BindInbox(ctx, id, address); err != nil {
-				return nil, nil, err
+		}
+		for _, inbox := range made[before:] {
+			if err := s.BindInbox(ctx, inbox.ID, inbox.Address); err != nil {
+				return made, existing, cmp.Or(createErr, err)
 			}
+		}
+		if createErr != nil {
+			return made, existing, createErr
 		}
 		if progress != nil {
 			progress(len(made)+len(existing), len(specs))

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -25,6 +26,9 @@ const (
 	defaultDeliveryRetainDays = 7
 	defaultEventRetainDays    = 30
 )
+
+// sweepLimit is how long one hourly deletion of old mail may take, with or without a database.
+const sweepLimit = 10 * time.Minute
 
 // pruneRetention reads INBAI_EVENT_RETENTION_DAYS and INBAI_DELIVERY_RETENTION_DAYS.
 // Zero keeps those rows.
@@ -69,21 +73,15 @@ func newWorker(queue store.Queue, svc *service.Service, feed *events.Feed, watch
 		}
 		return nil
 	})
+	// Thousands of addresses take minutes. The sweeps and the prune do not wait for them.
+	worker.Apart(jobs.KindBulkGenerate)
 	worker.Handle(jobs.KindCursorSweep, func(ctx context.Context, _ json.RawMessage) error {
 		if feed == nil || watch == nil {
 			return nil
 		}
 		return feed.Sweep(ctx, watch)
 	})
-	worker.Handle(jobs.KindRetentionSweep, func(ctx context.Context, _ json.RawMessage) error {
-		_, err := svc.Sweep(ctx, service.Caller{Operator: true}, retentionDays)
-		if errors.Is(err, mailbackend.ErrLoginRefused) {
-			// A retry in a few seconds is refused again, and a mail server may ban this
-			// host for that. The next hourly sweep tries again.
-			return jobs.Permanent(err)
-		}
-		return err
-	})
+	worker.Handle(jobs.KindRetentionSweep, sweepJob(svc, retentionDays, sweepLimit))
 	worker.Handle(jobs.KindPrune, func(ctx context.Context, _ json.RawMessage) error {
 		if prune == nil {
 			return nil
@@ -95,4 +93,24 @@ func newWorker(queue store.Queue, svc *service.Service, feed *events.Feed, watch
 	worker.Every(jobs.KindRetentionSweep, "singleton", time.Hour, true)
 	worker.Every(jobs.KindPrune, "singleton", time.Hour, true)
 	return worker
+}
+
+// sweepJob deletes mail older than the retention period, for at most limit.
+func sweepJob(svc *service.Service, days int, limit time.Duration) jobs.Handler {
+	return func(ctx context.Context, _ json.RawMessage) error {
+		ctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
+		_, err := svc.Sweep(ctx, service.Caller{Operator: true}, days)
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A retry would take the other jobs' time once more, and the mail server was just
+			// slow or silent. The next hourly sweep goes on.
+			return jobs.Permanent(fmt.Errorf("stopped after %s: %w", limit, err))
+		}
+		if errors.Is(err, mailbackend.ErrLoginRefused) {
+			// A retry in a few seconds is refused again, and a mail server may ban this
+			// host for that. The next hourly sweep tries again.
+			return jobs.Permanent(err)
+		}
+		return err
+	}
 }

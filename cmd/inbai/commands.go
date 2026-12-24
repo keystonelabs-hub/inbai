@@ -48,7 +48,8 @@ var commands = []cli.Command{
 			"Before it writes anything, --public checks that ports 25, 80 and 443 are free (an error), that outbound port 25 is open, " +
 			"and that the mail host's reverse DNS matches (warnings); --skip-preflight skips these checks. " +
 			"On a Linux host with systemd, init then runs inbai service install, using sudo when the user is not root, " +
-			"so inbaid runs as a service and starts at boot. --no-service skips that. If the service cannot be installed, " +
+			"so inbaid runs as a service and starts at boot. --no-service skips that. " +
+			"When the service of a local install uses this config and has no active inbaid.socket, as an older version leaves it, it gets the socket the same way. If the service cannot be installed, " +
 			"init still succeeds and says why. With --json, init does not prompt: it installs the service only when it is root or sudo needs no password.\n\n" +
 			"On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. " +
 			"When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. " +
@@ -77,9 +78,11 @@ var commands = []cli.Command{
 		Usage:   []string{upgradeUsage},
 		Description: "upgrade is for an install that inbai init made in Docker mode, on Linux or macOS. It asks before it changes anything. " +
 			"It downloads the newest release, or the one --version names, and checks it against checksums.txt. " +
+			"The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release. " +
 			"Then it makes a full backup as inbai backup --full does, and mail pauses for a short while during the copy. " +
 			"It replaces inbai and inbaid in the folder of the running program and runs the new inbai init, which keeps every stored setting. " +
-			"When systemd runs inbaid, it waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.\n\n" +
+			"When inbaid is a systemd service, init also lets systemd hold its port, as inbai service install does. " +
+			"When systemd runs inbaid, upgrade waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.\n\n" +
 			"It uses sudo to write to a folder this user cannot write to, and for systemctl. " +
 			"It does not go back to an older version and does not undo anything: when a step fails, it says what state the host is in and how to roll back. " +
 			"For a Homebrew install, run brew upgrade inbai and then inbai init. For an install made with --url or --no-docker, use the install script.\n\n" +
@@ -190,8 +193,10 @@ var commands = []cli.Command{
 		Usage:   []string{"inbai service install [--config path] [--inbaid path] [--dry-run] [--json]"},
 		Description: "On a Linux host with systemd, install writes the packaged unit unchanged to /etc/systemd/system/inbaid.service " +
 			"and a drop-in, /etc/systemd/system/inbaid.service.d/10-inbai.conf, that sets User= to the current user, INBAI_CONFIG to the config path, " +
-			"and ExecStart= when inbaid is not at /usr/local/bin/inbaid. It runs systemctl daemon-reload and systemctl enable --now inbaid, " +
-			"restarts the service when it was already running, and waits up to 30 seconds for the API's /healthz. " +
+			"and ExecStart= when inbaid is not at /usr/local/bin/inbaid. In the same way it writes inbaid.socket and inbaid.socket.d/10-inbai.conf, with the stored API address. " +
+			"With that socket systemd holds the port, also while inbaid restarts. It enables both units, stops inbaid, starts the socket and starts inbaid. " +
+			"When systemd holds the address already, it only restarts inbaid. Then it waits up to 30 seconds for the API's /healthz. " +
+			"When another program listens on the address, it stops and says so. When a file cannot be written, the change to the socket fails, or Ctrl-C or a closed terminal ends it, it puts the units from before back and starts inbaid again if it ran. " +
 			"A user name or path with whitespace, %, $, quotes, or a backslash is refused. " +
 			"When the user is not root, each privileged step runs through sudo and may prompt. " +
 			"Run it as the user that ran inbai init. It exits 1 when the service does not answer. --dry-run prints the files and commands and changes nothing.",
@@ -204,7 +209,7 @@ var commands = []cli.Command{
 		Name:        "service status",
 		Summary:     "Show whether the inbaid service is active and answering",
 		Usage:       []string{"inbai service status [--config path] [--json]"},
-		Description: "status asks systemctl whether inbaid is active and enabled, and calls /healthz on the stored API URL. It exits 1 unless the service is active and answers.",
+		Description: "status asks systemctl whether inbaid is active and enabled and whether inbaid.socket is active and holds the address of the stored API URL, and calls /healthz there. It does not call /healthz when only the socket is active, because that would start inbaid. It exits 1 unless both are active and inbaid answers.",
 		Examples:    []string{"inbai service status"},
 		Run: func(args []string, stdout, stderr io.Writer, _ func(string) string) int {
 			return serviceCmd("status", args, stdout, stderr)
@@ -214,7 +219,7 @@ var commands = []cli.Command{
 		Name:        "service uninstall",
 		Summary:     "Stop, disable, and remove the inbaid systemd service",
 		Usage:       []string{"inbai service uninstall [--dry-run] [--json]"},
-		Description: "uninstall runs systemctl disable --now inbaid, removes the unit and the drop-in that service install wrote, and reloads systemd. It does not touch config.json or the containers.",
+		Description: "uninstall stops and disables inbaid.socket and inbaid, removes the units and the drop-ins that service install wrote, and reloads systemd. It does not touch config.json or the containers.",
 		Examples:    []string{"inbai service uninstall"},
 		Run: func(args []string, stdout, stderr io.Writer, _ func(string) string) int {
 			return serviceCmd("uninstall", args, stdout, stderr)
@@ -327,7 +332,7 @@ var commands = []cli.Command{
 		Name:        "message list",
 		Summary:     "List or search an inbox's messages",
 		Usage:       []string{"inbai message list [--query text] <address|local-part>"},
-		Description: "Each line is a subject and a preview. A line that starts with next is the cursor for the next page.",
+		Description: "Each line is a subject and a preview. A subject or a preview with a tab, a line break or another character that does not print is printed in quotes, with that character as an escape such as \\t. A line that starts with next and a space is the cursor for the next page, and a subject that starts with the word next is in quotes. Scripts should use --json.",
 		Examples:    []string{"inbai message list alice@example.com", "inbai message list --query invoice --limit 20 alice@example.com"},
 		Positional:  true,
 		Run:         messageList,
@@ -336,7 +341,7 @@ var commands = []cli.Command{
 		Name:        "message get",
 		Summary:     "Print one message and its attachments",
 		Usage:       []string{"inbai message get <address|local-part> <message-id>"},
-		Description: "Each attachment line is a blob id and a file name. Pass the blob id to message attachment.",
+		Description: "Each attachment line is a blob id and a file name. Pass the blob id to message attachment. An attachment without a blob id has - in its place. A subject or a file name with a tab, a line break or another character that does not print is printed in quotes, with that character as an escape such as \\t. The text is printed as it is, so a line of it can look like any other line. Scripts should use --json.",
 		Examples:    []string{"inbai message get alice@example.com <message-id>", "inbai message get --json alice@example.com <message-id>"},
 		Positional:  true,
 		Run:         messageGet,
@@ -625,6 +630,7 @@ var commands = []cli.Command{
 		Summary: "Write the inbAI database to a file",
 		Usage:   []string{"inbai backup --file path [--config path] [--json]", backupFullUsage},
 		Description: "The file has no message bodies. Back up the Stalwart database and volume as well. " +
+			"It gets mode 0600. A backup that fails leaves the old file as it was, unless no new file can be put in its place. " +
 			"The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. " +
 			"The address is never printed.\n\n" +
 			"--full backs up an install that inbai init made in Docker mode, for example before an upgrade. " +

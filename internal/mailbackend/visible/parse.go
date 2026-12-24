@@ -33,6 +33,8 @@ const (
 	attrCost = 64
 	// attrBytes is how much of the value of an attribute is counted as one more element.
 	attrBytes = 64
+	// workPerStep is how many elements looked at take as long as one step of a matcher.
+	workPerStep = 40
 	// tokenBytes is how much of a half-read token is counted as one element looked at. The
 	// parser moves the token each time it reads more.
 	tokenBytes = 32
@@ -52,6 +54,13 @@ func allow(size int) *allowance {
 	return &allowance{copies: baseCopies + copiesPerByte*size, work: baseWork + workPerByte*size}
 }
 
+// steps returns what was used of the allowance for pages of size bytes, as the steps of a
+// matcher that take as long.
+func (a *allowance) steps(size int) int {
+	all := allow(size)
+	return all.copies - a.copies + (all.work-a.work)/workPerStep
+}
+
 // Parse parses the HTML parts of one message as a mail app does, which runs no script. It
 // returns an error when one nests too deep, or when they take much more memory or time than
 // parts of their size need. The answer is the same on every computer.
@@ -60,7 +69,11 @@ func Parse(pages ...string) ([]*html.Node, error) {
 	for _, page := range pages {
 		size += len(page)
 	}
-	docs, left := make([]*html.Node, len(pages)), allow(size)
+	return parseAll(allow(size), pages)
+}
+
+func parseAll(left *allowance, pages []string) ([]*html.Node, error) {
+	docs := make([]*html.Node, len(pages))
 	for i, page := range pages {
 		doc, err := parse(page, left)
 		if err != nil {
@@ -80,8 +93,9 @@ func parse(page string, left *allowance) (*html.Node, error) {
 	return doc, nil
 }
 
-// meter gives the parser a page one tag at a time. Each time the parser asks for more, the
-// meter looks at how much is open in it and counts what it did with the last tag.
+// meter gives the parser a page one tag at a time, and a comment or a text in fewer steps:
+// see step. Each time the parser asks for more, the meter looks at how much is open in it and
+// counts what it did with the last tag.
 type meter struct {
 	page string
 	at   int
@@ -91,6 +105,7 @@ type meter struct {
 	open    reflect.Value // the elements that are open, outermost first
 	repeats reflect.Value // the open elements the parser repeats in what follows
 	token   reflect.Value // the length of the half-read token
+	raw     reflect.Value // the tag that ends a text such as a style, or "" outside one
 
 	ends  bool      // the last tag may end an element
 	again bool      // the last tag may be html or body
@@ -122,8 +137,8 @@ func watch[P any](m *meter, _ func(*P)) func(*P) {
 		if !raw.IsValid() || raw.Kind() != reflect.Struct {
 			return
 		}
-		m.token = raw.FieldByName("end")
-		m.known = m.token.IsValid() && m.token.CanInt()
+		m.token, m.raw = raw.FieldByName("end"), z.Elem().FieldByName("rawTag")
+		m.known = m.token.IsValid() && m.token.CanInt() && m.raw.IsValid() && m.raw.Kind() == reflect.String
 	}
 }
 
@@ -138,11 +153,8 @@ func (m *meter) Read(p []byte) (int, error) {
 	if m.at == len(m.page) {
 		return 0, io.EOF
 	}
+	n := copy(p, m.page[m.at:m.at+m.step(len(p))])
 	rest := m.page[m.at:]
-	if end := strings.IndexByte(rest, '>'); end >= 0 {
-		rest = rest[:end+1]
-	}
-	n := copy(p, rest)
 	m.at += n
 	// A tag with a > in an attribute takes more than one step. An a or a nobr ends the one
 	// before it.
@@ -150,6 +162,38 @@ func (m *meter) Read(p []byte) (int, error) {
 	m.ends = m.ends && half || hasTag(rest[:n], "/", "a", "nobr")
 	m.again = m.again && half || hasTag(rest[:n], "html", "body")
 	return n, nil
+}
+
+// step returns how much of the page to give next, at most size bytes. It never has more than
+// the end of the half-read token and one tag, so that what the parser does with each tag is
+// counted. A > that ends nothing does not end the step, because the parser moves the
+// half-read token each time.
+func (m *meter) step(size int) int {
+	rest := m.page[m.at:]
+	rest = rest[:min(size, len(rest))]
+	if token := m.page[m.at-int(m.token.Int()) : m.at]; m.raw.Len() == 0 && strings.HasPrefix(token, "<!--") {
+		for i := 0; i < len(rest); i++ {
+			next := strings.IndexByte(rest[i:], '>')
+			if next < 0 {
+				break
+			}
+			i += next
+			if before := m.page[:m.at+i]; strings.HasSuffix(before, "--") || strings.HasSuffix(before, "--!") {
+				return i + 1
+			}
+		}
+		return len(rest)
+	}
+	end := strings.IndexByte(rest, '>') + 1
+	if end == 0 {
+		return len(rest)
+	}
+	// No other tag can start or end before the next <.
+	text := rest[end:]
+	if next := strings.IndexByte(text, '<'); next >= 0 {
+		text = text[:next]
+	}
+	return end + strings.LastIndexByte(text, '>') + 1
 }
 
 // hasTag is true when s has a tag that starts with one of names, or ends inside the name.

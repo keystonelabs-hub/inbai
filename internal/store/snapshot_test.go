@@ -27,7 +27,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err := original.Put(ctx, "inbox-a", "", "s2", []Record{{MessageID: "m2", Kind: "created"}}); err != nil {
 		t.Fatal(err)
 	}
-	delivery, ok, err := original.Claim(ctx, time.Now())
+	delivery, ok, err := original.Claim(ctx, time.Now(), 0)
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err != nil || len(records) != 2 {
 		t.Fatalf("events %+v err %v", records, err)
 	}
-	if _, ok, err = restored.Claim(ctx, time.Now().Add(time.Minute)); err != nil || ok {
+	if _, ok, err = restored.Claim(ctx, time.Now().Add(time.Minute), 0); err != nil || ok {
 		t.Fatalf("acked delivery was claimed again ok %v err %v", ok, err)
 	}
 	if _, err := Decode([]byte(`{"version":2}`)); err == nil {
@@ -131,6 +131,9 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	if err := db.SaveJob(ctx, JobRow{ID: "job-2", Status: "running", Total: 3}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SaveJob(ctx, JobRow{ID: "job-3", Status: "failed", Total: 3, Error: "log text", Reason: "reader text"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.SaveClient(ctx, "client-1", "ada", []byte("hash"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +146,7 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	if err := db.SaveRetention(ctx, "server", 14); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.SaveAllowlist(ctx, "inbox-a", []string{"example.com"}); err != nil {
+	if _, err := db.SaveAllowlist(ctx, "inbox-a", []string{"example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.AdoptSigningKey(ctx, []byte("signing-key-0123456789abcdef0123456789")); err != nil {
@@ -211,6 +214,10 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	if err != nil || !found || job.Status != "running" || job.Agent != "" {
 		t.Fatalf("operator job restored %+v found %v err %v", job, found, err)
 	}
+	job, found, err = db.Job(ctx, "job-3")
+	if err != nil || !found || job.Error != "log text" || job.Reason != "reader text" {
+		t.Fatalf("failed job restored %+v found %v err %v", job, found, err)
+	}
 	audits, err := db.AuditSince(ctx, 0, 10)
 	if err != nil || len(audits) != 1 || audits[0].Action != "grant" || audits[0].Target != "ada inbox-a read" {
 		t.Fatalf("audit %+v err %v", audits, err)
@@ -227,7 +234,7 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(key, []byte("signing-key-0123456789abcdef0123456789")) {
 		t.Fatalf("signing key %q err %v", key, err)
 	}
-	claimed, ok, err := db.ClaimJob(ctx, time.Now().UTC().Add(2*time.Hour), time.Minute)
+	claimed, ok, err := db.ClaimJob(ctx, time.Now().UTC().Add(2*time.Hour), time.Minute, Kinds{})
 	if err != nil || !ok || claimed.Kind != "cursor.sweep" || claimed.UniqueKey != "singleton" {
 		t.Fatalf("queue job %+v ok %v err %v", claimed, ok, err)
 	}
@@ -309,5 +316,62 @@ func TestPostgresRestoresAnOldJobWithoutAnAgent(t *testing.T) {
 	job, found, err := db.Job(ctx, "old-job")
 	if err != nil || !found || job.Status != "done" || job.Created != 1 || job.Agent != "" {
 		t.Fatalf("old job %+v found %v err %v", job, found, err)
+	}
+}
+
+// TestPostgresBackupIsTakenAtOneMoment writes an event and its delivery while a backup has
+// read the events and waits for the deliveries. The backup has both or neither.
+func TestPostgresBackupIsTakenAtOneMoment(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := db.Subscribe(ctx, Subscription{ID: "a", Agent: "ada", Inbox: "inbox-a", URL: "https://agent.example/a", Secret: "s"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, `LOCK TABLE webhook_delivery IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		snap Snapshot
+		err  error
+	}
+	exported := make(chan result, 1)
+	go func() {
+		snap, err := db.Export(ctx)
+		exported <- result{snap, err}
+	}()
+	for waited := 0; ; waited++ {
+		var waiting int
+		if err := db.pool.QueryRow(ctx, `
+SELECT count(*) FROM pg_stat_activity
+WHERE wait_event_type = 'Lock' AND query LIKE '%FROM webhook_delivery ORDER BY id%' AND pid <> pg_backend_pid()`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if waited == 500 {
+			t.Fatal("the backup never waited for the deliveries")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := writer.Exec(ctx, `
+WITH event AS (INSERT INTO mail_event (inbox, message_id, kind) VALUES ('inbox-a', 'm1', 'created') RETURNING id)
+INSERT INTO webhook_delivery (subscription_id, event_id, next_at) SELECT 'a', id, now() FROM event`); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-exported
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if len(got.snap.Subscriptions) != 1 || len(got.snap.Events) != 0 || len(got.snap.Deliveries) != 0 {
+		t.Fatalf("subscriptions %d, events %d, deliveries %d, want 1, 0 and 0", len(got.snap.Subscriptions), len(got.snap.Events), len(got.snap.Deliveries))
 	}
 }

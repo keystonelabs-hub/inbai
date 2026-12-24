@@ -29,7 +29,7 @@ func seedInbox(t *testing.T, db *Postgres, inbox string) {
 	if err := db.Put(ctx, inbox, inbox+"@example.com", "s1", []Record{{MessageID: "m1", Kind: "created"}, {MessageID: "m2", Kind: "created"}}); err != nil {
 		t.Fatal(err)
 	}
-	delivery, ok, err := db.Claim(ctx, time.Now().Add(time.Hour))
+	delivery, ok, err := db.Claim(ctx, time.Now().Add(time.Hour), 0)
 	if err != nil || !ok {
 		t.Fatalf("claim ok %v err %v", ok, err)
 	}
@@ -43,7 +43,7 @@ func seedInbox(t *testing.T, db *Postgres, inbox string) {
 			}
 		}
 	}
-	if err := db.SaveAllowlist(ctx, inbox, []string{"example.org"}); err != nil {
+	if _, err := db.SaveAllowlist(ctx, inbox, []string{"example.org"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SaveRetention(ctx, "inbox:"+inbox, 7); err != nil {

@@ -143,7 +143,7 @@ If the service cannot be installed, init still succeeds. That covers no systemd,
 
 With `--json`, init does not prompt. It installs the service only when it is root or `sudo -n true` succeeds. It adds a `service` object (`installed`, `detail`) to the output.
 
-Local init and external mode never touch systemd.
+Local init and external mode do not install the service. When the service of this host uses this config and has no active `inbaid.socket`, as an older version leaves it, they run `inbai service install` once to add the socket. A service that uses another config stays as it is. `--no-service` skips that too.
 
 ### The summary
 
@@ -215,11 +215,11 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 It:
 
 1. Shows the plan and asks. `--yes` skips the question. `--dry-run` stops after the plan and changes nothing.
-2. Downloads the release from GitHub and checks it against `checksums.txt`. When the download or the check fails, nothing is changed.
+2. Downloads the release from GitHub and checks it against `checksums.txt`. When the download or the check fails, nothing is changed. The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release.
 3. Makes the backup of `inbai backup --full`. `--no-backup` skips it.
 4. Replaces `inbai` and `inbaid` in their folder, with `sudo` when you cannot write to it.
 5. Runs the new `inbai init` with the config file and no other flag.
-6. When systemd runs `inbaid`, restarts it if `init` did not, waits until it answers, and runs `inbai doctor`.
+6. When systemd runs `inbaid`, restarts it if `init` did not, checks that systemd holds its port, waits until it answers, and runs `inbai doctor`.
 
 `--version` chooses a release. An older one than the installed version is refused. `--config` chooses the config file.
 
@@ -241,25 +241,43 @@ On Linux with systemd, it:
    - the absolute path of `inbaid` comes from `--inbaid`, else the `inbaid` next to `inbai`, else the one on `PATH`
 
    It stops with a message if the config file does not exist or `inbaid` is not found. It refuses a user name or path that has whitespace, `%`, `$`, a quote, or a backslash, because it does not escape them for systemd.
-2. Writes the packaged unit, unchanged, to `/etc/systemd/system/inbaid.service`. It also writes a drop-in, `/etc/systemd/system/inbaid.service.d/10-inbai.conf`, that always sets `User=` and `Environment=INBAI_CONFIG=`.
+2. Writes the packaged unit, unchanged, to `/etc/systemd/system/inbaid.service`. It also writes a drop-in, `/etc/systemd/system/inbaid.service.d/10-inbai.conf`, that always sets `User=`, `Environment=INBAI_CONFIG=`, and `BindReadOnlyPaths=`.
 
-   The drop-in adds `ExecStart=` in two cases, both described in [install](install.md#run-inbaid-as-a-service): `inbaid` is not at `/usr/local/bin/inbaid`, or `apiUrl` is an `http` loopback address with a port, other than `http://127.0.0.1:8787`. In the second case `ExecStart=` carries `--addr` with that address.
-3. Runs `systemctl daemon-reload` and `systemctl enable --now inbaid`. When the service was already running, it also runs `systemctl restart inbaid`, so a changed drop-in takes effect.
+   The unit hides the home folders from `inbaid`. `BindReadOnlyPaths=` shows it the config file, and, when they are in a home folder, `inbaid` itself and the files that the database address in the config uses. The drop-in adds `RestrictAddressFamilies=AF_UNIX` when that address is a Unix socket.
+
+   It adds `ExecStart=` in two cases, both described in [install](install.md#run-inbaid-as-a-service): `inbaid` is not at `/usr/local/bin/inbaid`, or `apiUrl` is an `http` loopback address with a port, other than `http://127.0.0.1:8787`. In the second case `ExecStart=` carries `--addr` with that address.
+
+   In the same way it writes `inbaid.socket` and a drop-in, `inbaid.socket.d/10-inbai.conf`, with `ListenStream=` set to the same address. With that socket systemd holds the port, also while `inbaid` restarts.
+3. Runs `systemctl daemon-reload`, enables both units, stops `inbaid`, starts the socket, and starts `inbaid`. When systemd holds the address already, it only restarts `inbaid`.
+
+   | What goes wrong | What it does |
+   | --- | --- |
+   | Another program listens on the address, and `inbaid` does not run | Says so. Nothing is changed. |
+   | A file cannot be written, on an install from before | Puts the old files back. An `inbaid` that ran still runs. |
+   | A later step fails, on an install from before | Puts the old units back as they were: running or stopped, and enabled or disabled. |
+   | A later step fails when systemd holds the address already | Leaves the new units. systemd still holds the address. |
+   | A step fails on a first install | Leaves the new files. Run it again to finish. |
+   | You press Ctrl-C, or the SSH session closes, in one of these steps | Does the same as when that step fails. |
+
+   When the address is another one than before, restart every running `inbai mcp serve`. It keeps the address it started with, and sends nothing there when systemd does not hold it any more.
+
+   When `sudo` asks for a password, it cannot ask after the SSH session closed. `inbaid` can then stay stopped with the new units. Run `inbai service install` again.
 4. Waits up to 30 seconds for `GET <apiUrl>/healthz` to answer 200. On a timeout it prints `journalctl -u inbaid -e` and exits 1.
 
 When the user is not root, each privileged step runs through `sudo`, which may prompt. If `sudo` is not installed, the command prints the commands to run as root.
 
 | Flag | What it does |
 | --- | --- |
-| `--dry-run` | Prints the two files and every command, and changes nothing. |
+| `--dry-run` | Prints the four files and every command, and changes nothing. |
 | `--json` | Prints the result. |
 
 On macOS, Windows, or a Linux host without systemd, it changes nothing and exits 1.
 
 ### Status and uninstall
 
-- `inbai service status` prints whether the service is active and enabled, and whether `/healthz` answers. It exits 1 unless the service is active and answering.
-- `inbai service uninstall` stops and disables the service and removes the unit and the drop-in. It leaves `config.json` and the containers alone.
+- `inbai service status` prints whether the service is active and enabled, whether `inbaid.socket` is active and holds the address of the API URL, and whether `/healthz` answers. When only the socket is active, it does not ask `/healthz`, because that would start `inbaid`. It exits 1 unless both are active and `inbaid` answers.
+- On a host that has the service, a command sends a token or a client secret to an `http` address of that host only when systemd holds that address for `inbaid`. Otherwise it stops and says to run `inbai service install`.
+- `inbai service uninstall` stops and disables the service and its socket and removes the units and the drop-ins. It leaves `config.json` and the containers alone.
 
 ## login
 
@@ -510,14 +528,16 @@ The message commands look the address up in the `inboxes` map of the config file
 | Command or flag | What it does |
 | --- | --- |
 | `--attach` | Adds one file. |
-| `inbai message list` | Prints the subject and preview. |
+| `inbai message list` | Prints the subject and preview, one line for each message. A subject or a preview with a tab, a line break or another character that does not print is printed in quotes, with that character as an escape such as `\t`. The line `next <cursor>` is the cursor for the next page. A subject that starts with the word `next` is in quotes. |
 | `--query` | Searches message text. |
 | `--limit` and `--cursor` | Page the result. |
-| `inbai message get` | Prints one message and each attachment as `blobId` and name. |
-| `inbai message attachment --output note.txt alice@example.com <message-id> <blob-id>` | Writes that file. |
+| `inbai message get` | Prints one message and each attachment as `blobId` and name. An attachment without a `blobId` has `-` in its place. A subject or a name with a character that does not print is printed as in `message list`. |
+| `inbai message attachment --output note.txt alice@example.com <message-id> <blob-id>` | Writes that file, with mode `0600`. A file that is there is replaced. |
 | `inbai message reply` | Answers a message. |
 | `inbai message delete` | Removes a message. |
 | `--json` | Prints the API document. `message send` and `message reply` print `{"status":"submitted"}`, and `message delete` prints `{"deleted":"<id>"}`. |
+
+Use `--json` in a script. The text of a message is printed as it is, so a line of it can look like any other line of the output, such as an attachment line.
 
 ## agent
 
@@ -651,7 +671,9 @@ A secret is not written in the log. An actor or target with a control character 
 | `inbai retention --inbox <id> --days 7` | Sets one inbox and leaves the server period alone. |
 | `inbai retention run` | Deletes mail older than the period now. |
 
-`inbaid` also deletes mail older than the period about once an hour. A message with no received time is kept. When one inbox fails, the others are still done, and the server log names the inbox. `inbai retention run` then ends with an error, also when it deleted mail in other inboxes.
+`inbaid` also deletes mail older than the period about once an hour. A message with no received time is kept. When one inbox fails, the others are still done, and the server log names the inbox. `inbai retention run` then ends with an error, also when it deleted mail in other inboxes. One hourly run takes at most 10 minutes. The next one begins with the inbox where it stopped. When that inbox alone takes the whole run, the one after that begins with the inbox after it, so one large inbox does not hold back the others. What was deleted before the stop stays deleted.
+
+In IMAP mode, `inbaid` reads the list of an inbox from the newest message to the oldest. If the list of the newer mail alone takes longer than 10 minutes, the hourly run never reaches the old mail in that inbox. With Stalwart, `inbaid` asks only for the old mail.
 
 `--json` prints the API response. The commands use the operator token.
 
@@ -680,6 +702,14 @@ The order is in [MCP](../agents/mcp.md#connect-over-stdio).
 - `--json` prints the file path and the event and suppression counts.
 
 The file has no message bodies.
+
+The backup file always gets mode `0600`, also when it replaces a file that others could read. A backup that fails leaves the old file as it was. When the path is a link, the file it points to is replaced. A pipe and `/dev/stdout` work too. When `root` runs the command, the file keeps its owner only when its folder belongs to `root` and no one else can write to the folder. In any other folder, such as `/tmp` or the home of a user, the file belongs to `root`. Two things are not covered by this: a file mounted by itself in a container is written to and keeps its owner, and a pipe gives the backup to whoever reads from it. So as `root`, choose a folder that only `root` can write to. A hard link is split: the other name keeps the old content.
+
+When no new file can be put in place of the old one, `inbai` sets the old file to `0600` and writes into it. That is so in a folder you may not write to, and for a file that is mounted by itself in a container. A backup that fails while it writes then leaves the file cut. When the mode cannot be set, because the file belongs to someone else, the command fails and the file is not changed. It also stops when another file takes the place of the old one in the meantime.
+
+Write the file to a folder that only you can write to. When `inbai` writes into the old file, a program that already had that file open can read the new content. On macOS, access rules (ACLs) that were set on the old file then stay too.
+
+`inbai message attachment --output` writes its file the same way.
 
 `inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder.
 

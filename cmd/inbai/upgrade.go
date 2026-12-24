@@ -190,7 +190,7 @@ func planUpgrade(ctx context.Context, opts upgradeOptions, stdout, stderr io.Wri
 		return nil, fmt.Errorf("%s is older than the installed %s, and inbai upgrade does not go back. To roll back, use inbai restore --full with a backup. See docs/guides/backup.md#roll-back-an-upgrade", u.to, u.from)
 	}
 	u.sudoInstall = serviceEnv.euid() != 0 && !dirWritable(u.programs)
-	if u.sudoInstall || u.service.active && serviceEnv.euid() != 0 {
+	if u.sudoInstall || u.service.installed && serviceEnv.euid() != 0 {
 		if _, err := serviceEnv.lookPath("sudo"); err != nil {
 			why := "restart the inbaid service"
 			if u.sudoInstall {
@@ -253,7 +253,8 @@ func (u *upgrade) steps(ctx context.Context, tmp string, getenv func(string) str
 			return nil
 		}},
 		{"run inbai init", func() error {
-			if wasActive {
+			// The new programs are in place, so an inbaid that starts from here on is the new one.
+			if u.service.installed {
 				oldPID = inbaidPID(ctx)
 			}
 			err := u.runNew(ctx, u.stdout, "init", "--config", u.configPath)
@@ -271,7 +272,7 @@ func (u *upgrade) steps(ctx context.Context, tmp string, getenv func(string) str
 		// init restarts the service only on a public host, and its own failure to do so does
 		// not fail init. Without a restart the old inbaid still runs.
 		{"restart inbaid", func() error {
-			if !wasActive || oldPID != "" && inbaidPID(ctx) != oldPID {
+			if oldPID == "" && !wasActive || oldPID != "" && inbaidPID(ctx) != oldPID {
 				return nil
 			}
 			if err := runHost(ctx, u.stderr, true, "systemctl", "restart", serviceName); err != nil {
@@ -283,6 +284,11 @@ func (u *upgrade) steps(ctx context.Context, tmp string, getenv func(string) str
 		{"check inbaid", func() error {
 			if !wasActive && !u.service.active {
 				return nil
+			}
+			// init moves an install without the socket, and its failure to do so does not fail
+			// init. Its message is above.
+			if err := checkSocket(ctx, apiURL); err != nil {
+				return err
 			}
 			urls := []string{apiURL + "/healthz"}
 			// The public API host does not serve readyz.

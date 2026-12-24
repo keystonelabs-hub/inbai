@@ -79,7 +79,7 @@ func snapshotFile(name, file, configPath string, asJSON bool, stdout, stderr io.
 			writef(stderr, "backup: %s\n", err)
 			return 1
 		}
-		if err := os.WriteFile(file, raw, 0o600); err != nil {
+		if err := savePrivateFile(file, raw); err != nil {
 			writef(stderr, "backup: %s\n", err)
 			return 1
 		}

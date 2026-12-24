@@ -13,8 +13,8 @@ const (
 	// grace internal/store uses when it prunes counters in PostgreSQL.
 	quotaGrace = time.Hour
 	// idempotencyMemoryRetention is how long a service without a database remembers an
-	// Idempotency-Key. PostgreSQL keeps finished keys until the inbox is deleted. Memory
-	// does not, so a key repeated after this long runs again.
+	// Idempotency-Key. A key repeated after this long runs again. PostgreSQL keeps a key for
+	// 7 days: see store.Prune.
 	idempotencyMemoryRetention = 24 * time.Hour
 )
 
@@ -22,8 +22,9 @@ const (
 // database. A service with a database does nothing: store.Prune does this work there.
 //
 // It removes send counters whose day or minute ended more than an hour ago, and
-// idempotency keys reserved more than 24 hours ago. A key that is still in progress is
-// older than idempotencyTakeover long before then, so a live request never loses its key.
+// idempotency keys reserved more than 24 hours ago, finished or not. An unfinished key can
+// be taken over after idempotencyTakeover, long before that. A request that is still running
+// then can lose its key, because an upload has no total time limit.
 // It returns how many counters and keys it removed.
 func (s *Service) PruneMemory(now time.Time) (counters, keys int) {
 	if s.db != nil {

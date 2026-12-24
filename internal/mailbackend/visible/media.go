@@ -43,6 +43,7 @@ const (
 	axTouch // no mouse
 	axForced
 	axScheme // the mail app follows color-scheme. No media query asks about it.
+	axSheets // the mail app uses style sheets at an address. The same.
 	axes
 )
 
@@ -55,6 +56,7 @@ var desktop = view{axWidth: screenWidth, axHeight: screenHeight, axDeviceWidth: 
 var axisRange = [axes][2]float64{
 	axWidth: {200, 4000}, axHeight: {100, 100000}, axDeviceWidth: {200, 8000}, axDeviceHeight: {200, 8000}, axRatio: {1, 4},
 	axPortrait: {0, 1}, axDark: {0, 1}, axStill: {0, 1}, axTouch: {0, 1}, axForced: {0, 1}, axScheme: {0, 1},
+	axSheets: {0, 1},
 }
 
 // mediaTest is true when the value on an axis is from lo to hi.
@@ -142,6 +144,8 @@ func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
 type asks struct {
 	width, height bool // the size of the window, in a length
 	both          bool // one length depends on the two
+	joins         bool // two lengths can hide text together: see add
+	spaces        bool // a space or an offset grows with a box, which can grow with the window
 	dark          bool // color-scheme allows a dark page
 	darkOnly      bool // color-scheme allows no light one
 }
@@ -178,6 +182,13 @@ func (a *asks) add(d decl) {
 		a.dark, a.darkOnly = a.dark || dark, a.darkOnly || (dark && !light)
 		return
 	}
+	// In a box that clips, text is cut off by where the lengths before it put it.
+	switch d.p {
+	case pOverflowX, pOverflowY:
+		a.joins = a.joins || clipping(d.v)
+	case pContain, pContentVisibility:
+		a.joins = true
+	}
 	if asksWindow(d.v) {
 		width, height := strings.Contains(d.v, "%"), false
 		for unit, bars := range windowUnits {
@@ -188,11 +199,27 @@ func (a *asks) add(d decl) {
 			}
 		}
 		a.width, a.height, a.both = a.width || width, a.height || height, a.both || (width && height)
+		// Other lengths are a part of a font size, and a percentage is a part of a width.
+		switch d.p {
+		case pFontSize:
+			a.joins = true
+		case pWidth, pMaxWidth, pMinWidth, pPadLeft, pPadRight, pMarginLeft, pMarginRight:
+			a.joins = a.joins || height
+		}
 		return
 	}
 	// A percentage is a part of the window too, when no box around it has a width. It
-	// matters when math makes it grow in another way than the window does.
-	if a.width || !strings.Contains(d.v, "%") || !strings.Contains(d.v, "(") {
+	// matters when math makes it grow in another way than the window does, and when a box
+	// that clips does not grow with it: see fits.
+	if a.width || !strings.Contains(d.v, "%") {
+		return
+	}
+	if !strings.Contains(d.v, "(") {
+		switch d.p {
+		case pMarginTop, pMarginBottom, pPadTop, pPadBottom:
+			l, ok := evalLength(d.v, lenCtx{pct: 100})
+			a.spaces = a.spaces || (ok && l.v != 0)
+		}
 		return
 	}
 	var at [3]float64
@@ -207,10 +234,16 @@ func (a *asks) add(d decl) {
 	switch d.p {
 	case pWidth, pMaxWidth, pMinWidth:
 		a.width = at[0] < at[1]*0.2 || at[2] < at[1]*0.9
-	case pLeft, pRight, pMarginLeft, pMarginRight, pMarginTop, pPadLeft, pPadRight, pPadTop, pTextIndent, pTranslate:
+	case pLeft, pRight, pMarginLeft, pMarginRight, pMarginTop, pMarginBottom, pPadLeft, pPadRight, pPadTop, pPadBottom,
+		pTextIndent, pTranslate, pGapX, pGapY:
 		a.width = max(math.Abs(at[0]), math.Abs(at[1]), math.Abs(at[2])) > 100
+		a.spaces = a.spaces || at[0] != at[1] || at[1] != at[2]
 	}
 }
+
+// fits is called after the last add. In a box that clips, a space of any size can put text
+// past the edge, in a wide window or in a narrow one.
+func (a *asks) fits() { a.width = a.width || (a.spaces && a.joins) }
 
 // schemes reads the value of color-scheme.
 func schemes(v string) (dark, light bool) {
@@ -244,9 +277,14 @@ type group struct {
 // when there are too many. steps pays for the work.
 //
 // One length never goes both up and down as the window grows: see length.turns. So text
-// that one length hides is hidden in the least or in the greatest window of a group. When
-// that length depends on both sides of the window, all four corners are needed. Text that
-// two lengths hide together only at some window in between is missed.
+// that one length hides is hidden in the least or in the greatest window of a group. All
+// four corners are needed when that length depends on both sides of the window, and when
+// one length depends on the width, another on the height, and the two can hide text
+// together: see asks.joins. Two lengths can also hide text only at some window in between:
+// the size of a box that clips and a length in it, or a font size and a length in em. That
+// is seen from how fast they move: see rates, window.dip, flow.unsure and computed.rateOf,
+// which take the windows of a group to lie between its corners. What follows from a size
+// that is not worked out here, such as where a line wraps, is missed.
 func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 	used := make([]bool, len(sh.conds))
 	for _, r := range sh.inUse {
@@ -270,13 +308,16 @@ func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 			values[by] = append(values[by], v)
 		}
 	}
-	tests := 1
+	tests := 1 + len(sh.conds)/16
 	for i, c := range sh.conds {
 		if !depends[i] {
 			continue
 		}
 		tests++
 		for _, q := range c.list {
+			if len(q.tests) == 0 {
+				tests++
+			}
 			for _, t := range q.tests {
 				tests++
 				// A test changes at its two ends. The first value of each stretch between two
@@ -361,13 +402,18 @@ func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 		}
 		if ask.width || ask.height {
 			wins = append(wins, g.corner[0], g.corner[3])
-			if ask.both {
+			if ask.both || (ask.width && ask.height && ask.joins) {
 				wins = append(wins, g.corner[1], g.corner[2])
 			}
+		}
+		var span [2]float64
+		for _, c := range g.corner {
+			span[0], span[1] = max(span[0], c.w-g.corner[0].w), max(span[1], c.h-g.corner[0].h)
 		}
 		for i, win := range wins {
 			if !slices.Contains(wins[:i], win) {
 				g.win = win
+				g.win.span = span
 				out = append(out, g.screen)
 			}
 		}

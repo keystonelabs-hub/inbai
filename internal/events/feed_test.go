@@ -101,15 +101,15 @@ func TestClaimLeaseStopsASecondWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	first, ok, err := log.Claim(context.Background(), now)
+	first, ok, err := log.Claim(context.Background(), now, 0)
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
-	_, ok, err = log.Claim(context.Background(), now)
+	_, ok, err = log.Claim(context.Background(), now, 0)
 	if err != nil || ok {
 		t.Fatalf("second claim ok %v err %v", ok, err)
 	}
-	if _, ok, err = log.Claim(context.Background(), now.Add(31*time.Second)); err != nil || !ok {
+	if _, ok, err = log.Claim(context.Background(), now.Add(31*time.Second), 0); err != nil || !ok {
 		t.Fatalf("lease should expire, ok %v err %v", ok, err)
 	}
 	if first.Event.MessageID != "m" {

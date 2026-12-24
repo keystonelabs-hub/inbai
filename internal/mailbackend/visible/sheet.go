@@ -54,12 +54,18 @@ type sheet struct {
 	conds []condition    // conds[always] always holds
 	known map[string]int // the index in conds of a media query list, or -1 when it never applies
 	inUse []*rule        // the rules in the index
+
+	below  map[string]bool // the custom properties that can be below 0: see define
+	unread bool            // some can be set in a place that is not read
+	missed bool            // a style sheet could not be read: see miss
+	within int             // how many style sheets outside a style element are being read
+	work   int             // the work of noting them
 }
 
 func newSheet() *sheet {
 	return &sheet{
 		byID: map[string][]ruleSel{}, byClass: map[string][]ruleSel{}, byTag: map[string][]ruleSel{},
-		conds: []condition{{fixed: yes}}, known: map[string]int{},
+		conds: []condition{{fixed: yes}}, known: map[string]int{}, below: map[string]bool{},
 	}
 }
 
@@ -67,6 +73,7 @@ var universal = &selector{parts: [][]simple{nil}}
 
 // parse reads a list of rules inside the condition cond.
 func (sh *sheet) parse(css string, cond, depth int) {
+	late := depth > 0
 	for i := 0; i < len(css) && !sh.tooBig; {
 		switch {
 		case cssSpace(css[i]):
@@ -82,9 +89,13 @@ func (sh *sheet) parse(css string, cond, depth int) {
 		at := css[i] == '@'
 		open, block := preludeEnd(css, i, at)
 		if !block {
+			if at && !sh.anImport(css[i:open], cond, late) {
+				late = true
+			}
 			i = open + 1
 			continue
 		}
+		late = true
 		pre := cssTrim(css[i:open])
 		end := matchBrace(css, open)
 		body := css[open+1 : end]
@@ -123,7 +134,7 @@ func preludeEnd(css string, i int, at bool) (end int, block bool) {
 }
 
 func (sh *sheet) atRule(pre, body string, cond, depth int) {
-	cond, ok := sh.enter(pre, cond)
+	cond, ok := sh.enter(pre, body, cond)
 	if !ok {
 		return
 	}
@@ -134,9 +145,14 @@ func (sh *sheet) atRule(pre, body string, cond, depth int) {
 	sh.parse(body, cond, depth+1)
 }
 
-// enter returns the condition of the block of at-rule pre inside cond. ok is false when
-// the block has no style rules for a screen.
-func (sh *sheet) enter(pre string, cond int) (inner int, ok bool) {
+// enter returns the condition of the block body of at-rule pre inside cond. ok is false
+// when the block has no style rules for a screen.
+func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
+	defer func() {
+		if !ok {
+			sh.skip(pre + body)
+		}
+	}()
 	name := pre[1:]
 	if end := strings.IndexAny(name, cssSpaces+"("); end >= 0 {
 		name = name[:end]
@@ -145,8 +161,7 @@ func (sh *sheet) enter(pre string, cond int) (inner int, ok bool) {
 	case "media":
 		return sh.media(cond, pre[1+len(name):])
 	case "supports", "layer", "container", "scope", "document", "-moz-document", "starting-style":
-		sh.conds = append(sh.conds, condition{parent: cond, fixed: maybe})
-		return len(sh.conds) - 1, true
+		return sh.perhaps(cond), true
 	}
 	return 0, false // @font-face, @keyframes, @page and the like hold no style rules
 }
@@ -171,7 +186,7 @@ func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nest int) {
 	var nested []nestedRule
 	sh.rules++
-	r := &rule{decls: parseDecls(body, &nested), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
+	r := &rule{decls: sh.define(parseDecls(body, &nested)), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky = r.quirky || d.quirk
 	}
@@ -179,15 +194,24 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 		sh.inUse = append(sh.inUse, r)
 		for _, s := range sels {
 			sh.index(r, s)
+			if s.side != pDisplay && r.clears() {
+				of := *s // the element itself
+				of.never = false
+				own := *r
+				own.decls = []decl{{p: s.side, v: "both"}}
+				sh.inUse = append(sh.inUse, &own)
+				sh.index(&own, &of)
+			}
 		}
 	}
 	for _, n := range nested {
 		inner := cssTrim(n.prelude)
 		if nest >= maxNestDepth || inner == "" || sh.tooBig {
+			sh.skip(n.body)
 			continue
 		}
 		if inner[0] == '@' {
-			if within, ok := sh.enter(inner, cond); ok {
+			if within, ok := sh.enter(inner, n.body, cond); ok {
 				sh.addTo(sels, n.body, within, unsure, nest+1)
 			}
 			continue
@@ -201,12 +225,22 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	}
 }
 
-func (sh *sheet) index(r *rule, s *selector) {
-	if s.never {
-		return
+// clears is true when what the rule styles can go below the floats before it.
+func (r *rule) clears() bool {
+	for _, d := range r.decls {
+		if d.p == pClear && d.v != "none" {
+			return true
+		}
 	}
+	return false
+}
+
+func (sh *sheet) index(r *rule, s *selector) {
 	if sh.selectors++; sh.selectors > maxSelectors {
 		sh.tooBig = true
+		return
+	}
+	if s.never {
 		return
 	}
 	rs := ruleSel{r, s}

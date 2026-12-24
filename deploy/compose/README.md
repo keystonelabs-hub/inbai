@@ -163,13 +163,13 @@ Earlier versions of this file published Stalwart's HTTPS on port 443 of every in
 
 ## Upgrade Stalwart
 
-This file pins `stalwartlabs/stalwart:v1.3.2`. That is the version inbAI is tested with. A newer inbAI names a newer tag in its own copy of this file.
+This file pins `stalwartlabs/stalwart:v1.3.2`. That is the version inbAI is tested with. A newer inbAI names a newer tag in its own copy of this file. PostgreSQL and Caddy are pinned in the same way, and the steps below upgrade them too.
 
 1. Stop `inbaid` and back up the inbAI database (`inbai backup`) and Stalwart's `stalwart` database and volume. See [Backup](../../docs/guides/backup.md).
-2. Take the `compose.yaml` of the inbAI version you run, or change the tag in your copy to the one that version names. Then pull the image and recreate the containers. Export `PG_PASSWORD`, `STALWART_RECOVERY_ADMIN_PASSWORD`, and `INBAI_CONFIG_DIR` again first, because Compose needs them even to restart:
+2. Take the `compose.yaml` of the inbAI version you run, or change the tag in your copy to the one that version names. Then pull the images and recreate the containers. Export `PG_PASSWORD`, `STALWART_RECOVERY_ADMIN_PASSWORD`, and `INBAI_CONFIG_DIR` again first, because Compose needs them even to restart:
 
    ```sh
-   docker compose pull stalwart
+   docker compose pull --ignore-buildable
    docker compose up -d
    ```
 
@@ -203,6 +203,6 @@ The entrypoints accept any characters in `PG_PASSWORD` except a newline, carriag
 
 The service account uses the service role from [ADR 0009](../../docs/adr/0009-impersonating-service-account.md). That role can impersonate inboxes. The operator account can also change the outbound route. The service account cannot.
 
-The Postgres service also creates a database named `inbai` for the event log. The `inbaid` entrypoint builds the database URL `postgres://stalwart:<percent-encoded password>@postgres:5432/inbai?sslmode=disable` on the Compose network. Inside the container, `INBAI_STALWART_URL` is `https://stalwart`, so the server does not use the `https://127.0.0.1` address stored for the host CLI. `INBAI_TLS_INSECURE=1` skips verification of the certificate Stalwart generates.
+The Postgres service also creates a database named `inbai` for the event log. The `inbaid` entrypoint builds the database URL `postgres://stalwart:<percent-encoded password>@postgres:5432/inbai?sslmode=disable` on the Compose network, copies `config.json` to memory, and runs `inbaid` as the user `inbaid` (uid 10001), not as root. The file on the host keeps its owner and mode. A change to it takes effect after `docker compose restart inbaid`. Inside the container, `INBAI_STALWART_URL` is `https://stalwart`, so the server does not use the `https://127.0.0.1` address stored for the host CLI. `INBAI_TLS_INSECURE=1` skips verification of the certificate Stalwart generates.
 
 The access-token signing key is stored in the `inbai` database, so another `inbaid` process that uses the same database and `--addr` verifies the same tokens. Set `INBAI_SIGNING_KEY` on every process only when you want to choose the key. That value must match the key already stored, and it must be at least 32 bytes, for example `openssl rand -hex 32`. Without a database, a missing key is generated in memory and never printed.

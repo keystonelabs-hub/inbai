@@ -5,7 +5,9 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -65,5 +67,64 @@ func TestEveryDeclaredArgumentIsAccepted(t *testing.T) {
 		if len(toolArguments[name]) != len(properties) {
 			t.Errorf("%s: %d known arguments, %d declared", name, len(toolArguments[name]), len(properties))
 		}
+	}
+}
+
+// Every argument of every tool is refused when its value has another type than the schema gives,
+// and the error names the argument. The box has no methods, so a call that reaches it panics.
+func TestAWrongTypeIsRefusedAndNamed(t *testing.T) {
+	valid := map[string]any{"string": "x", "integer": 1, "number": 1, "array": []string{"x"}}
+	wrong := map[string][]any{
+		"string":  {[]string{"x"}, map[string]any{"value": "x"}, 1, true, false},
+		"integer": {"1", 1.5, true, []int{1}},
+		"number":  {"1", true, []int{1}},
+		"array":   {"x", []int{1}, map[string]any{}, true},
+	}
+	for _, def := range toolDefs() {
+		tool, _ := def["name"].(string)
+		properties, _ := def["inputSchema"].(map[string]any)["properties"].(map[string]any)
+		for argument, property := range properties {
+			kind, _ := property.(map[string]any)["type"].(string)
+			if len(wrong[kind]) == 0 {
+				t.Fatalf("%s: %s has type %q, which this test does not know", tool, argument, kind)
+			}
+			for _, value := range wrong[kind] {
+				args := map[string]any{}
+				for other, p := range properties {
+					args[other] = valid[p.(map[string]any)["type"].(string)]
+				}
+				args[argument] = value
+				params, err := json.Marshal(map[string]any{"name": tool, "arguments": args})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := callTool(context.Background(), struct{ Box }{}, params); err == nil || !strings.HasPrefix(err.Error(), argument+" must be ") {
+					t.Errorf("%s: %v", params, err)
+				}
+			}
+		}
+	}
+}
+
+// replyBox keeps the reply it was given.
+type replyBox struct {
+	Box
+	reply *mailbackend.Outbound
+}
+
+func (b replyBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound) error {
+	*b.reply = msg
+	return nil
+}
+
+func TestANullArgumentCountsAsLeftOut(t *testing.T) {
+	var reply mailbackend.Outbound
+	params := `{"name":"reply_message","arguments":{"inbox":"inbox-a","messageId":"m","from":null,"to":null,"subject":null,"text":"hi"}}`
+	if _, err := callTool(context.Background(), replyBox{reply: &reply}, json.RawMessage(params)); err != nil || !reflect.DeepEqual(reply, mailbackend.Outbound{Body: "hi"}) {
+		t.Fatalf("reply %+v: %v", reply, err)
+	}
+	params = `{"name":"get_message","arguments":{"inbox":"inbox-a","messageId":null}}`
+	if _, err := callTool(context.Background(), struct{ Box }{}, json.RawMessage(params)); err == nil || err.Error() != "missing messageId" {
+		t.Fatalf("a required argument that is null: %v", err)
 	}
 }

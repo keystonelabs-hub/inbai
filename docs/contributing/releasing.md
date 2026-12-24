@@ -14,7 +14,10 @@ Releases follow semantic versioning:
 
 Do these steps in order. From step 2 on, use the same commit for every step.
 
-1. Check for a newer Stalwart version. When there is one, change the tag in `cmd/inbai/stack/compose.yaml` and `deploy/compose/compose.yaml` in a pull request of its own, and merge it. The test in step 3 then runs on that version.
+1. Check for newer versions of the three images in `cmd/inbai/stack/compose.yaml` and `deploy/compose/compose.yaml`: Stalwart, PostgreSQL, and Caddy. When there is one, change the tag in both files in a pull request of its own, and merge it. The test in step 3 then runs on those versions.
+   - PostgreSQL: take the newest `16.N-alpine` tag from the [official image](https://hub.docker.com/_/postgres), and change it in `.github/workflows/ci.yml` too. Stay on 16. A new major version cannot read the data of the old one.
+   - Caddy: take the newest `2.N.N` tag from the [official image](https://hub.docker.com/_/caddy).
+   - An existing server gets a new PostgreSQL or Caddy only through an inbAI release that names it. So when a new version of one of them fixes something that matters to a server, make a release for it.
 2. The release pull request is merged, and CI on `main` is green.
 3. Run the real-Stalwart test on the commit you will tag. Use a machine with Docker where ports 25, 8443, 8080 and 8787 are free:
 
@@ -59,24 +62,25 @@ Only one release runs at a time. A second one waits until the first is done. Git
 
 The checks are in `packaging/release/check.sh`, and you can run them from a checkout. Then the workflow:
 
-1. Runs `go test ./...` and the reference and docs checks.
+1. Runs `go test ./...` and the reference and docs checks, in a job of its own that can only read the repository.
 2. Builds `inbai` and `inbaid` for macOS (`arm64` and `amd64`), Linux (`amd64` and `arm64`), and Windows (`amd64`) with `-ldflags "-X github.com/keystonelabs-hub/inbai/internal/version.Version=<version>"`.
 3. Publishes the archives, `checksums.txt`, and rendered `inbai.rb` formula on a GitHub Release. The release notes are the version's section of `CHANGELOG.md`.
 4. Marks versions containing `-` as prereleases.
 
 ### One-time setup
 
-The job that builds and publishes runs in a GitHub environment named `release`. A maintainer creates it once, in the repository settings under Environments. Its deployment branches and tags must allow `main` and tags matching `v*`, because a run started by a tag push runs on the tag. Required reviewers or a wait timer can be added there. They apply to dry runs too.
+The job that builds and publishes runs in a GitHub environment named `release`. A maintainer creates it once, in the repository settings under Environments. Set its deployment branches and tags to **Selected branches and tags**, and add two rules: the branch `main`, and the tag `v*`, because a run started by a tag push runs on the tag. Then only a run on `main` or on a version tag gets the environment and its secret. Required reviewers or a wait timer can be added there. They apply to dry runs too.
 
 Add a tag ruleset for `v*` tags in the repository settings under Rules. Block updates and deletions, so a published tag can't be moved or removed. Run workflow creates the tag with the workflow's own token, and that token can't be on a ruleset's bypass list. So if the ruleset also restricts creations, Run workflow can't publish, unless the bypass list has a GitHub App that creates the tag. A tag pushed on an older commit runs the release workflow of that commit, which may not have these checks. So keep the right to push `v*` tags to the people who release.
 
 ## Homebrew tap
 
-When the `HOMEBREW_TAP_TOKEN` repository secret is configured with write access to `keystonelabs-hub/homebrew-tap`, the release workflow commits the rendered `Formula/inbai.rb` to that tap automatically. When the secret is missing, the release still publishes, and the run shows a warning that the tap was not updated. To set up the tap once:
+When the `HOMEBREW_TAP_TOKEN` secret of the `release` environment has write access to `keystonelabs-hub/homebrew-tap`, the release workflow commits the rendered `Formula/inbai.rb` to that tap automatically. When the secret is missing, the release still publishes, and the run shows a warning that the tap was not updated. To set up the tap once:
 
 1. Create a public GitHub repository named `keystonelabs-hub/homebrew-tap`.
-2. Add a repository secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT with `Contents: Read and write` on `keystonelabs-hub/homebrew-tap`) to `keystonelabs-hub/inbai`.
-3. Publish a release (for example `v0.1.0`). Users can then install both binaries with `brew install keystonelabs-hub/tap/inbai`.
+2. Make a fine-grained personal access token with `Contents: Read and write` on `keystonelabs-hub/homebrew-tap` and nothing else.
+3. In the settings of `keystonelabs-hub/inbai`, open Environments, then `release`, and add the token there as an environment secret named `HOMEBREW_TAP_TOKEN`. The workflow still works when the token is a repository secret of that name, and uses the environment secret when both exist. To move it, add the environment secret first, and then delete the repository secret.
+4. Publish a release (for example `v0.1.0`). Users can then install both binaries with `brew install keystonelabs-hub/tap/inbai`.
 
 `packaging/homebrew/render.sh` renders `Formula/inbai.rb` from a version and `checksums.txt`.
 

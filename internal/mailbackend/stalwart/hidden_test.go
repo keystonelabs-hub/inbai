@@ -6,16 +6,19 @@ package stalwart
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/visible"
 )
 
 // hiddenHTML is an HTML body that shows MARKER-1 and hides MARKER-2.
@@ -121,6 +124,23 @@ func TestGetMessageWithNothingHiddenHasNoFlag(t *testing.T) {
 	}
 	if _, ok := jsonKeys(t, got)["hiddenTextRemoved"]; ok {
 		t.Error("a message with nothing removed has a hiddenTextRemoved key")
+	}
+}
+
+func TestGetMessageNotesAStyleSheetThatIsNotRead(t *testing.T) {
+	for address, gone := range map[string]bool{"cid:sheet": true, "https://example.com/a.css": false} {
+		client := readServer(t, map[string]any{
+			"id": "msg", "subject": "hello",
+			"htmlBody":   []any{part("1", "text/html")},
+			"bodyValues": map[string]any{"1": value(`<link rel="stylesheet" href="` + address + `"><p>MARKER-1</p>`)},
+		}, nil)
+		got, err := GetMessage(context.Background(), client, "alice-id", "msg", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Text != "MARKER-1" || got.HiddenTextRemoved != gone {
+			t.Errorf("%s: text %q HiddenTextRemoved %v, want %v", address, got.Text, got.HiddenTextRemoved, gone)
+		}
 	}
 }
 
@@ -469,6 +489,9 @@ type fakeInbox struct {
 	bodyCalls    []map[string]any
 	// answer, when set, answers a request for bodies in place of the store.
 	answer func(ids []string) (response []any, ok bool)
+	// subjectBytes, when set, is how many bytes the subject of a message takes
+	// in the response, for a test with long subjects.
+	subjectBytes map[string]int
 }
 
 func (f *fakeInbox) client() *Client {
@@ -502,11 +525,21 @@ func (f *fakeInbox) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if !bodies {
 			f.subjectCalls = append(f.subjectCalls, args[0])
-			list := []any{}
+			list, size := []any{}, 0
+			subjects := slices.Contains(strs(args[0]["properties"]), "subject")
 			for _, id := range ids {
 				if m, ok := f.mail[account][id]; ok {
-					list = append(list, map[string]any{"id": id, "subject": m.subject, "blobId": m.blob, "receivedAt": "2026-11-24T12:00:00Z"})
+					item := map[string]any{"id": id, "blobId": m.blob, "receivedAt": "2026-11-24T12:00:00Z"}
+					if subjects {
+						item["subject"] = m.subject
+						size += f.subjectBytes[id]
+					}
+					list = append(list, item)
 				}
+			}
+			if size > maxJMAPResponse {
+				_, _ = w.Write(bytes.Repeat([]byte(" "), maxJMAPResponse+1))
+				return
 			}
 			writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": list}, "g"}})
 			return
@@ -952,6 +985,264 @@ func listSurvives(t *testing.T, answer any) {
 	}
 	if after := len(inbox.fetched()); after != before {
 		t.Fatalf("the second list read bodies %d more times", after-before)
+	}
+}
+
+// Subjects that together are too large for one response are read in smaller
+// batches, so every message is listed.
+func TestListAndSearchReadLongSubjectsInSmallerBatches(t *testing.T) {
+	for name, tc := range map[string]struct {
+		count    int
+		each     int
+		noTitle  bool
+		maxCalls int
+		again    int // the most requests for the same page a second time
+	}{
+		"too large together": {count: mailbackend.MaxLimit, each: maxJMAPResponse / 40, maxCalls: 7, again: 7},
+		"too large alone":    {count: 6, each: maxJMAPResponse + 1, noTitle: true, maxCalls: 3*6 - 1, again: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}, subjectBytes: map[string]int{}}
+			for i := range tc.count {
+				id := fmt.Sprintf("m%d", i)
+				inbox.order = append(inbox.order, id)
+				inbox.mail["alice-id"][id] = htmlMail("subject "+id, "blob-"+id, "<p>text "+id+"</p>")
+				inbox.subjectBytes[id] = tc.each
+			}
+			mail := Mail{Client: inbox.client()}
+			page := mailbackend.Page{Limit: tc.count}
+			// The hourly deletion of old mail uses List with this page as well.
+			list := func() ([]mailbackend.Message, string, error) {
+				return mail.List(context.Background(), "alice-id", page)
+			}
+			search := func() ([]mailbackend.Message, string, error) {
+				return mail.Search(context.Background(), "alice-id", "text", page)
+			}
+			for run, read := range []func() ([]mailbackend.Message, string, error){list, search} {
+				inbox.subjectCalls = nil
+				want := tc.maxCalls
+				if run > 0 {
+					want = tc.again
+				}
+				got, _, err := read()
+				if err != nil || len(got) != tc.count {
+					t.Fatalf("%d messages, %v", len(got), err)
+				}
+				for i, m := range got {
+					id := inbox.order[i]
+					title := "subject " + id
+					if tc.noTitle {
+						title = ""
+					}
+					if m.ID != id || m.Subject != title || m.HiddenTextRemoved != tc.noTitle || m.Preview != "text "+id || m.ReceivedAt.IsZero() {
+						t.Fatalf("message %d: %+v", i, m)
+					}
+				}
+				if calls := len(inbox.subjectCalls); calls > want {
+					t.Errorf("read %d: %d requests for subjects, want at most %d", run, calls, want)
+				}
+			}
+		})
+	}
+}
+
+// One long subject leaves the subjects of the other messages as they are.
+func TestListKeepsTheOtherSubjects(t *testing.T) {
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}, subjectBytes: map[string]int{"m4": maxJMAPResponse + 1}}
+	for i := range 9 {
+		id := fmt.Sprintf("m%d", i)
+		inbox.order = append(inbox.order, id)
+		inbox.mail["alice-id"][id] = htmlMail("subject "+id, "blob-"+id, "<p>text</p>")
+	}
+	got, err := ListMessages(context.Background(), inbox.client(), "alice-id")
+	if err != nil || len(got) != 9 {
+		t.Fatalf("%d messages, %v", len(got), err)
+	}
+	for i, m := range got {
+		want, gone := "subject "+inbox.order[i], false
+		if i == 4 {
+			want, gone = "", true
+		}
+		if m.ID != inbox.order[i] || m.Subject != want || m.HiddenTextRemoved != gone {
+			t.Errorf("message %d: %+v", i, m)
+		}
+	}
+}
+
+// A subject over 64 KiB is left out of a list, and is not asked for again as
+// long as the message is the same one.
+func TestListRemembersALongSubject(t *testing.T) {
+	inbox := &fakeInbox{t: t, order: []string{"new", "a", "b", "c"},
+		mail: map[string]map[string]stored{"alice-id": {}, "bob-id": {}}}
+	for _, id := range []string{"a", "b", "c"} {
+		inbox.mail["alice-id"][id] = htmlMail("subject "+id, "blob-"+id, "<p>text "+id+"</p>")
+	}
+	// The longest subject that is shown, and one byte more.
+	fits := strings.Repeat("a", 64<<10)
+	inbox.mail["alice-id"]["a"] = htmlMail(fits, "blob-a", "<p>text a</p>")
+	inbox.mail["alice-id"]["b"] = htmlMail(fits+"a", "blob-b", "<p>text b</p>")
+	client := inbox.client()
+	// list reads an inbox and wants these subjects, where "" is one that was
+	// left out. It returns the ids it asked for a subject of.
+	list := func(account string, want ...string) (asked []string) {
+		t.Helper()
+		inbox.subjectCalls = nil
+		got, err := ListMessages(context.Background(), client, account)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%d messages, %v, want %d", len(got), err, len(want))
+		}
+		var ids []string
+		for _, id := range inbox.order {
+			if _, ok := inbox.mail[account][id]; ok {
+				ids = append(ids, id)
+			}
+		}
+		for i, m := range got {
+			if m.ID != ids[i] || m.Subject != want[i] || m.HiddenTextRemoved != (want[i] == "") || m.Preview != "text "+m.ID || m.ReceivedAt.IsZero() {
+				t.Errorf("message %d: %s with a subject of %d bytes, want %d", i, m.ID, len(m.Subject), len(want[i]))
+			}
+		}
+		for _, call := range inbox.subjectCalls {
+			if slices.Contains(strs(call["properties"]), "subject") {
+				asked = append(asked, strs(call["ids"])...)
+			}
+		}
+		return asked
+	}
+	list("alice-id", fits, "", "subject c")
+	if asked := list("alice-id", fits, "", "subject c"); !slices.Equal(asked, []string{"a", "c"}) {
+		t.Errorf("the second list asked for the subjects of %v", asked)
+	}
+	// Many other messages do not push it out.
+	for i := range previewCacheSize {
+		client.previews.put(previewKey{"carol-id", fmt.Sprint(i), "blob"}, preview{})
+	}
+	// A new message is listed in its place.
+	inbox.mail["alice-id"]["new"] = htmlMail("subject new", "blob-new", "<p>text new</p>")
+	if asked := list("alice-id", "subject new", fits, "", "subject c"); !slices.Equal(asked, []string{"new", "a", "c"}) {
+		t.Errorf("the list with a new message asked for the subjects of %v", asked)
+	}
+
+	// The same id in another account, and the same id with other content, are
+	// other messages.
+	inbox.mail["bob-id"]["b"] = htmlMail("subject of bob", "blob-b", "<p>text b</p>")
+	list("bob-id", "subject of bob")
+	inbox.mail["alice-id"]["b"] = htmlMail("another subject", "blob-b2", "<p>text b</p>")
+	list("alice-id", "subject new", fits, "another subject", "subject c")
+
+	// A message that is gone is left out.
+	delete(inbox.mail["alice-id"], "b")
+	list("alice-id", "subject new", fits, "subject c")
+}
+
+// Without a blobId there is nothing to know the message by, so its subject is
+// asked for every time.
+func TestListDoesNotRememberAMessageWithoutABlobID(t *testing.T) {
+	inbox := &fakeInbox{t: t, order: []string{"m"},
+		mail: map[string]map[string]stored{"alice-id": {"m": htmlMail(strings.Repeat("a", 64<<10+1), "", "<p>text</p>")}}}
+	client := inbox.client()
+	if got, err := ListMessages(context.Background(), client, "alice-id"); err != nil || len(got) != 1 || got[0].Subject != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	inbox.mail["alice-id"]["m"] = htmlMail("subject", "", "<p>text</p>")
+	if got, err := ListMessages(context.Background(), client, "alice-id"); err != nil || len(got) != 1 || got[0].Subject != "subject" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+// The HTML messages that are left when the work of a page is used up have no preview, and
+// the next call makes them.
+func TestPreviewsShareTheWorkOfAPage(t *testing.T) {
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {
+		"m1": htmlMail("one", "blob-1", "<p>MARKER-1</p>"),
+		"m2": {subject: "two", blob: "blob-2", body: []any{part("1", "text/plain")}, values: map[string]any{"1": value("MARKER-2")}},
+		"m3": htmlMail("three", "blob-3", "<p>MARKER-3</p>"),
+	}}}
+	client := inbox.client()
+	ids := []string{"m1", "m2", "m3"}
+	blobs := map[string]string{"m1": "blob-1", "m2": "blob-2", "m3": "blob-3"}
+	for _, tc := range []struct {
+		name  string
+		work  int
+		want  map[string]preview
+		reads []string
+	}{
+		{"used up", 0, map[string]preview{"m1": {removed: true, unread: true}, "m2": {text: "MARKER-2"}, "m3": {removed: true, unread: true}}, ids},
+		{"the next page", previewWork, map[string]preview{"m1": {text: "MARKER-1"}, "m2": {text: "MARKER-2"}, "m3": {text: "MARKER-3"}}, []string{"m1", "m3"}},
+		{"used up, all kept", 0, map[string]preview{"m1": {text: "MARKER-1"}, "m2": {text: "MARKER-2"}, "m3": {text: "MARKER-3"}}, nil},
+	} {
+		before := len(inbox.fetched())
+		got, err := previewsOf(context.Background(), client, "alice-id", ids, blobs, visible.NewBudget(tc.work))
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v, %v, want %+v", tc.name, got, err, tc.want)
+		}
+		if reads := slices.Concat(inbox.fetched()[before:]...); !slices.Equal(reads, tc.reads) {
+			t.Errorf("%s: bodies read %v, want %v", tc.name, reads, tc.reads)
+		}
+	}
+}
+
+// A full page of newsletters gets all its previews in one call.
+func TestListMakesThePreviewsOfAPageOfNewsletters(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("<style>.row td{padding:8px 16px}.row a{color:#06c}@media (max-width:600px){.row td{display:block;width:100%}}</style>")
+	for i := range 200 {
+		fmt.Fprintf(&b, `<table class="row" width="600" style="max-width:600px;margin:0 auto"><tr><td width="200"><img src="p%d.png" width="180" height="120"></td><td><p style="font-size:16px;line-height:24px">A product with a short text</p><a href="https://example.com/%d">Read more</a></td></tr></table>`, i, i)
+	}
+	const count = 100
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}}
+	for i := range count {
+		id := fmt.Sprintf("m%02d", i)
+		inbox.order = append(inbox.order, id)
+		inbox.mail["alice-id"][id] = htmlMail("s", "blob-"+id, fmt.Sprintf("<p>MARKER-%d</p>", i)+b.String())
+	}
+	got, _, err := queryMessages(context.Background(), inbox.client(), "alice-id", nil, mailbackend.Page{Limit: count})
+	if err != nil || len(got) != count {
+		t.Fatalf("list %d messages, %v", len(got), err)
+	}
+	for i, m := range got {
+		if !strings.HasPrefix(m.Preview, fmt.Sprintf("MARKER-%d ", i)) {
+			t.Fatalf("message %d preview %q", i, m.Preview)
+		}
+	}
+}
+
+// goneWhen is the context of a caller that goes away as soon as gone returns true.
+type goneWhen struct {
+	context.Context
+	gone func() bool
+}
+
+func (c goneWhen) Err() error {
+	if c.gone() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// The list stops between two messages when its caller has gone. What it made is kept.
+func TestPreviewsStopWhenTheCallerHasGone(t *testing.T) {
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {
+		"m1": htmlMail("one", "blob-1", "<p>MARKER-1</p>"),
+		"m2": htmlMail("two", "blob-2", "<p>MARKER-2</p>"),
+		"m3": htmlMail("three", "blob-3", "<p>MARKER-3</p>"),
+	}}}
+	client := inbox.client()
+	ids := []string{"m1", "m2", "m3"}
+	blobs := map[string]string{"m1": "blob-1", "m2": "blob-2", "m3": "blob-3"}
+	ctx := goneWhen{context.Background(), func() bool {
+		_, ok := client.previews.get(previewKey{"alice-id", "m1", "blob-1"})
+		return ok
+	}}
+	got, err := previewsOf(ctx, client, "alice-id", ids, blobs, visible.NewBudget(previewWork))
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("%+v, %v, want no answer", got, err)
+	}
+	if _, err := previewsOf(context.Background(), client, "alice-id", ids, blobs, visible.NewBudget(previewWork)); err != nil {
+		t.Fatal(err)
+	}
+	if fetched := inbox.fetched(); !reflect.DeepEqual(fetched, [][]string{ids, {"m2", "m3"}}) {
+		t.Fatalf("bodies read %v", fetched)
 	}
 }
 
