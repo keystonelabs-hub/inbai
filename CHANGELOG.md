@@ -6,6 +6,10 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ## Unreleased
 
+### Changed
+
+- When `inbai init` runs again on the same install, as it does in `inbai upgrade`, `Do next` no longer lists the steps of a first install. A public host is told to run `inbai doctor`, and a local install to start `inbaid` again. On a public host, a changed mail host or API host name still gives the full list, and so does the first `--public`.
+
 ### Fixed
 
 - IMAP mode: a request that is cancelled or runs out of time now ends its connection to the IMAP or SMTP server. It kept waiting for as long as the server held the connection open. A mail server that is silent for 60 seconds ends the call with an error in the server log. After a whole message is sent, `inbaid` waits up to 10 minutes for the SMTP server's reply, also when the request is cancelled, so that a sent message is not reported as failed. See [IMAP and SMTP](examples/imap/README.md#transport-security).

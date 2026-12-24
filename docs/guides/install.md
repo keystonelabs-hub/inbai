@@ -1,4 +1,4 @@
-Status: partial — `inbai upgrade` was run only in tests with stand-ins for Docker, systemd and the release download, not on a real server. The rest of this page is current.
+Status: partial — `inbai upgrade` was run on one public Linux host with systemd, from `v0.1.0-beta.4` to `v0.1.0-beta.6`, without errors. On macOS and on a local trial install it was run only in tests with stand-ins for Docker, systemd and the release download. The rest of this page is current.
 
 # Install
 
@@ -324,7 +324,7 @@ Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every ver
 inbai upgrade
 ```
 
-It shows a plan and asks first. Then it downloads the newest release and checks it, makes a [full backup](backup.md#back-up-an-install-made-by-inbai-init), replaces `inbai` and `inbaid`, and runs `inbai init`, which keeps every stored setting. Mail pauses for a short while during the backup. When systemd runs `inbaid`, it waits until `inbaid` answers and runs `inbai doctor`. Otherwise it says how to start `inbaid` again.
+It shows a plan and asks first. Then it downloads the newest release and checks it, makes a [full backup](backup.md#back-up-an-install-made-by-inbai-init), replaces `inbai` and `inbaid`, and runs `inbai init`, which keeps every stored setting. Mail pauses for a short while during the backup. When systemd runs `inbaid`, it waits until `inbaid` answers and runs `inbai doctor`. Otherwise it says how to start `inbaid` again. The `init` step ends with a shorter `Do next` than a first install, as in [Run init again](cli.md#run-init-again).
 
 - `--dry-run` prints the plan and changes nothing.
 - `--version X.Y.Z` installs that release. It does not go back to an older one.

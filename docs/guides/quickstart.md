@@ -68,7 +68,7 @@ Server
 This setup is local: it cannot send to or receive from other mail servers. For a real mail server see https://github.com/keystonelabs-hub/inbai/blob/main/docs/guides/public-host.md or run inbai init --public.
 ```
 
-The steps under `Do next` are steps 4 and 5 of this page. The connect code lets an agent register itself with this server. You do not need it for the rest of this page. `init` shows it once, so note it if you want to try that later. See [Connect code](agents.md#connect-code).
+The steps under `Do next` are steps 4 and 5 of this page. The connect code lets an agent register itself with this server. You do not need it for the rest of this page. `init` shows it once, so note it if you want to try that later. See [Connect code](agents.md#connect-code). If you run `init` again, `Do next` no longer lists these steps. It says to stop `inbaid` if it runs and to start it again.
 
 If it fails:
 
