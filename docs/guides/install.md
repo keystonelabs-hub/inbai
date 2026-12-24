@@ -413,7 +413,7 @@ This leaves the containers, their volumes, and `config.json`. To remove those, s
 | macOS | `~/Library/Application Support/inbai` |
 | Windows | `%AppData%\inbai` |
 
-`inbai` and `inbaid serve` read the same file. `--config` chooses another path. The file mode is `0600`, and a folder that `init` creates gets mode `0700`. The file holds the service API key, the operator token, and, in Docker mode, the operator password and the database URL. Do not commit it and do not give it to an agent.
+`inbai` and `inbaid serve` read the same file. `--config` chooses another path. Without `--config`, the environment variable `INBAI_CONFIG` does, when it is set and not empty. `sudo` normally drops the variable, so pass `--config` with `sudo`. The file mode is `0600`, and a folder that `init` creates gets mode `0700`. The file holds the service API key, the operator token, and, in Docker mode, the operator password and the database URL. Do not commit it and do not give it to an agent.
 
 In Docker mode, `init` also writes the Compose files into `<config-dir>/stack`. `inbai init` overwrites `compose.yaml`, `entrypoint.sh`, `initdb/01-inbai.sql`, `.env` and, with `--public`, `Caddyfile` in that folder on every run, so do not edit them. `--stack-dir` chooses another folder.
 

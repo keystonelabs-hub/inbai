@@ -11,6 +11,8 @@ import (
 	"github.com/keystonelabs-hub/inbai/internal/version"
 )
 
+var configEnvVar = cli.EnvVar{Name: configEnv, Text: "config file when --config is not given"}
+
 // program is the inbai command table. Dispatch, help, and
 // docs/reference/cli.md all read it. A new command needs a row here.
 var program = &cli.Program{
@@ -25,8 +27,8 @@ var program = &cli.Program{
 		{Title: "Other", Names: []string{"version", "help"}},
 	},
 	Footer: `Configuration:
-  inbai/config.json in the user config directory (docs/guides/install.md), or
-  --config. Credentials, first set wins: INBAI_OPERATOR_TOKEN;
+  --config, else INBAI_CONFIG, else inbai/config.json in the user config folder.
+  Credentials, first set wins: INBAI_OPERATOR_TOKEN;
   INBAI_CLIENT_ID with INBAI_CLIENT_SECRET; inbai login; config operatorToken.
 `,
 	DocsURL:  "https://github.com/keystonelabs-hub/inbai/tree/main/docs",
@@ -60,6 +62,7 @@ var commands = []cli.Command{
 			"A rerun needs the same: without them, init stops before it changes anything. " +
 			"Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.",
 		Env: []cli.EnvVar{
+			configEnvVar,
 			{Name: "INBAI_RECOVERY_PASSWORD", Text: "Stalwart recovery password; selects external mode"},
 			{Name: "INBAI_OPERATOR_TOKEN", Text: "operator token, when the config has none yet"},
 			{Name: "COMPOSE_PROJECT_NAME", Text: "Docker Compose project name"},
@@ -200,9 +203,10 @@ var commands = []cli.Command{
 			"A user name or path with whitespace, %, $, quotes, or a backslash is refused. " +
 			"When the user is not root, each privileged step runs through sudo and may prompt. " +
 			"Run it as the user that ran inbai init. It exits 1 when the service does not answer. --dry-run prints the files and commands and changes nothing.",
+		Env:      []cli.EnvVar{configEnvVar},
 		Examples: []string{"inbai service install", "inbai service install --dry-run", "inbai service install --inbaid /opt/inbai/bin/inbaid"},
-		Run: func(args []string, stdout, stderr io.Writer, _ func(string) string) int {
-			return serviceCmd("install", args, stdout, stderr)
+		Run: func(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+			return serviceCmd("install", args, stdout, stderr, getenv)
 		},
 	},
 	{
@@ -211,8 +215,8 @@ var commands = []cli.Command{
 		Usage:       []string{"inbai service status [--config path] [--json]"},
 		Description: "status asks systemctl whether inbaid is active and enabled and whether inbaid.socket is active and holds the address of the stored API URL, and calls /healthz there. It does not call /healthz when only the socket is active, because that would start inbaid. It exits 1 unless both are active and inbaid answers.",
 		Examples:    []string{"inbai service status"},
-		Run: func(args []string, stdout, stderr io.Writer, _ func(string) string) int {
-			return serviceCmd("status", args, stdout, stderr)
+		Run: func(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+			return serviceCmd("status", args, stdout, stderr, getenv)
 		},
 	},
 	{
@@ -222,7 +226,7 @@ var commands = []cli.Command{
 		Description: "uninstall stops and disables inbaid.socket and inbaid, removes the units and the drop-ins that service install wrote, and reloads systemd. It does not touch config.json or the containers.",
 		Examples:    []string{"inbai service uninstall"},
 		Run: func(args []string, stdout, stderr io.Writer, _ func(string) string) int {
-			return serviceCmd("uninstall", args, stdout, stderr)
+			return serviceCmd("uninstall", args, stdout, stderr, nil)
 		},
 	},
 	{
@@ -650,7 +654,7 @@ var commands = []cli.Command{
 			"--full rolls back to a folder that inbai backup --full wrote. Run the inbai in that folder, so the old version does the work. " +
 			"It stops inbaid, puts the programs back, runs inbai init with the stored settings, replaces the inbAI database and starts inbaid. " +
 			"It asks first. What inbAI stored after the backup is lost. Mail stays, unless you pass --with-mail. " +
-			"Without --config it uses the config path that backup.json names.",
+			"Without --config it uses the config path that backup.json names, also when INBAI_CONFIG is set.",
 		Env:      []cli.EnvVar{{Name: "INBAI_DATABASE_URL", Text: "inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file"}},
 		Examples: []string{"inbai restore --file inbai.json", "INBAI_DATABASE_URL=postgres://... inbai restore --file inbai.json", "<folder>/bin/inbai restore --full <folder>"},
 		Run:      restoreCmd,
@@ -675,6 +679,7 @@ var commands = []cli.Command{
 			"INBAI_OPERATOR_TOKEN, client credentials in the config file, operatorToken in the config file. " +
 			"A token from client credentials is renewed before it expires.",
 		Env: []cli.EnvVar{
+			configEnvVar,
 			{Name: "INBAI_ACCESS_TOKEN", Text: "access token to use as is"},
 			{Name: "INBAI_CLIENT_ID", Text: "OAuth client id"},
 			{Name: "INBAI_CLIENT_SECRET", Text: "OAuth client secret"},

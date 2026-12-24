@@ -10,6 +10,8 @@ This page covers each `inbai` command group: what it does, its flags, and what i
 
 Every command except `backup` and `restore` reads `<config-dir>/config.json` unless `--config` names another file. The path for each OS is in [install](install.md#config-directory).
 
+Without `--config`, a command that reads a config file reads the one the environment variable `INBAI_CONFIG` names, when it is set and not empty. The command then says on stderr which file it uses. `restore --full` is the exception: without `--config` it uses the path the backup was made with.
+
 Commands that call `inbaid` authenticate with the first of these that is set:
 
 1. `INBAI_OPERATOR_TOKEN`
@@ -238,7 +240,7 @@ On Linux with systemd, it:
 
 1. Finds the user, the config file, and `inbaid`:
    - the user is the current user
-   - the absolute path of `config.json` comes from `--config`, else the default path
+   - the absolute path of `config.json` comes from `--config`, else `INBAI_CONFIG`, else the default path
    - the absolute path of `inbaid` comes from `--inbaid`, else the `inbaid` next to `inbai`, else the one on `PATH`
 
    It stops with a message if the config file does not exist or `inbaid` is not found. It refuses a user name or path that has whitespace, `%`, `$`, a quote, or a backslash, because it does not escape them for systemd.

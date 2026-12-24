@@ -36,7 +36,7 @@ func loginCmd(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		writef(stderr, "usage: inbai login [--url url] [--client-id id] [--clear] [--config path] [--json]\n")
 		return 2
 	}
-	path, err := configFilePath(*configPath)
+	path, err := configFilePath(*configPath, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config: %s\n", err)
 		return 1

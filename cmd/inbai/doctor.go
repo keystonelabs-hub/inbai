@@ -85,7 +85,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		}
 		given = net.IP(addr.AsSlice())
 	}
-	path, err := configFilePath(*configPath)
+	path, err := configFilePath(*configPath, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config directory: %s\n", err)
 		return 1

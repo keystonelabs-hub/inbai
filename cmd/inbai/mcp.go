@@ -35,7 +35,7 @@ func mcpCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	path, err := configFilePath(*configPath)
+	path, err := configFilePath(*configPath, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config: %s\n", err)
 		return 1

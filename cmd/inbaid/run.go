@@ -50,8 +50,12 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		return 2
 	}
 	imapMode := getenv != nil && getenv("INBAI_MAIL") == "imap"
-	path, err := configPathOf(*configPath)
+	path, err := configPathOf(*configPath, getenv)
+	fromEnv := *configPath == "" && getenv != nil && getenv(configEnv) != ""
 	if err == nil {
+		if fromEnv && !imapMode {
+			writef(stderr, "Using the config file in %s: %s\n", configEnv, path)
+		}
 		// Before the config is read, because a restore can replace it.
 		ready, err := waitForLock(path, passed != nil, stderr)
 		if err != nil {
@@ -82,7 +86,7 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 	token := resolveToken(cfg, getenv)
 	if token == "" {
 		if errors.Is(cfgErr, os.ErrNotExist) {
-			writef(stderr, "%s, or set INBAI_OPERATOR_TOKEN\n", missingConfigMessage(path, explicit))
+			writef(stderr, "%s, or set INBAI_OPERATOR_TOKEN\n", missingConfigMessage(path, explicit, fromEnv))
 			return 2
 		}
 		writef(stderr, "INBAI_OPERATOR_TOKEN is required\n")
@@ -97,7 +101,7 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		return 2
 	}
 	if errors.Is(cfgErr, os.ErrNotExist) {
-		writef(stderr, "%s\n", missingConfigMessage(path, explicit))
+		writef(stderr, "%s\n", missingConfigMessage(path, explicit, fromEnv))
 		return 1
 	}
 	if cfgErr != nil {
@@ -296,9 +300,17 @@ func serverMail(cfg config.File, getenv func(string) string) (config.File, bool)
 	return cfg, false
 }
 
-func configPathOf(explicit string) (string, error) {
+// configEnv names the config file when --config is not given.
+const configEnv = "INBAI_CONFIG"
+
+// configPathOf is the config file serve reads: --config, else the file
+// INBAI_CONFIG names, else the one in the user config directory.
+func configPathOf(explicit string, getenv func(string) string) (string, error) {
 	if explicit != "" {
 		return explicit, nil
+	}
+	if getenv != nil && getenv(configEnv) != "" {
+		return getenv(configEnv), nil
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -308,11 +320,14 @@ func configPathOf(explicit string) (string, error) {
 }
 
 // missingConfigMessage says the config file is not there and names the path
-// that was looked for. An explicit --config path is one the operator typed,
-// so the message points at the flag as well.
-func missingConfigMessage(path string, explicit bool) string {
+// that was looked for. A path from --config or INBAI_CONFIG is one the operator
+// typed, so the message points at where it came from as well.
+func missingConfigMessage(path string, explicit, fromEnv bool) string {
 	if explicit {
 		return "config file " + path + " does not exist: check --config, or run inbai init to write it"
+	}
+	if fromEnv {
+		return "config file " + path + " does not exist: check " + configEnv + ", or run inbai init to write it"
 	}
 	return "config file not found at " + path + ": run inbai init to write it"
 }

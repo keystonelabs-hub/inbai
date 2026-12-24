@@ -117,7 +117,7 @@ func snapshotDatabaseURL(configFlag string, stderr io.Writer, getenv func(string
 			return dsn, 0
 		}
 	}
-	path, err := configFilePath(configFlag)
+	path, err := configFilePath(configFlag, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config: %s\n", err)
 		return "", 1

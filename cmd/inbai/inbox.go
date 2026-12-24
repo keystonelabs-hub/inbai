@@ -430,7 +430,7 @@ func readAttach(path string, stderr io.Writer) ([]apiFile, int) {
 }
 
 func openAPI(configPath *string, stderr io.Writer, getenv func(string) string) (config.File, string, apiClient, int) {
-	path, err := configFilePath(*configPath)
+	path, err := configFilePath(*configPath, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config: %s\n", err)
 		return config.File{}, "", apiClient{}, 1
