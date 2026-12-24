@@ -54,6 +54,8 @@ Port 993 is IMAP over TLS. Port 587 is SMTP submission, which starts in plaintex
 
 When the SMTP server refuses the sender, a recipient, or the message, the API error shows the reply code and the server's text, for example `mail server refused the request: 550: 5.1.1 no such user`. Connection and login failures are logged on the server and not shown to the caller.
 
+A mail server that sends nothing, or takes no data, for 60 seconds ends the call. A slow transfer that keeps moving is not cut. After a whole message is sent, `inbaid` waits up to 10 minutes for the SMTP server's reply, also when the request is cancelled.
+
 `INBAI_AUTHSERV_ID` is the authserv-id your mail server writes in the `Authentication-Results` headers it adds, usually its host name, for example `mail.example.com`. A message read reports SPF, DKIM, and DMARC only from the top-most header with that authserv-id. When it is unset, a message read reports none of them. See [untrusted mail](../../docs/agents/untrusted-mail.md).
 
 The event cursor is `uidvalidity:uidnext`. A new UID is a created event. A message that is deleted is not reported, because a UIDNEXT cursor cannot see it. If the server changes UIDVALIDITY, the feed records a `resync` event and moves the cursor to the mailbox's current state. List the inbox to catch up. See [Events](../../docs/agents/events.md#feed).
