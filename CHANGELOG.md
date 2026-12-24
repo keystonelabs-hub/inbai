@@ -40,6 +40,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - The programs in a release now say that they are built from the exact source of the release. Before, `go version -m` showed `vcs.modified=true` for all but the first one built, although nothing in the source was changed.
 - `inbai backup --full` and `inbai upgrade` no longer start `inbaid` when Stalwart does not start after the copy. Both stay stopped, and the error says how to start them. See [Back up an install made by inbai init](docs/guides/backup.md#back-up-an-install-made-by-inbai-init).
 - `inbaid` and `inbai` sign in to the PostgreSQL container that `inbai init` made only with the method that container uses (`scram-sha-256`). `inbai init`, which `inbai upgrade` runs, adds this to the stored `databaseUrl`. The address of a database of your own, in `INBAI_DATABASE_URL` or in an install made with `--url`, is not changed.
+- A bounce with a long text in another language is now put on the suppression list. The reason is cut between two letters, and characters the database cannot store are left out. When one event of a call from the mail server cannot be stored, the others still are. See [Suppression](docs/agents/events.md#suppression).
 
 ## v0.1.0-beta.6 (2026-12-24)
 

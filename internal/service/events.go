@@ -4,6 +4,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -131,17 +132,23 @@ func (s *Service) BindInbox(ctx context.Context, inbox, address string) error {
 	return s.sync(ctx, inbox)
 }
 
-// Ingest is the Stalwart hint. It syncs each recipient this server already knows.
+// Ingest is the Stalwart hint. It syncs each recipient this server already knows. One that fails
+// does not stop the others. The first error is returned after them.
 func (s *Service) Ingest(ctx context.Context, recipients []string) (int, error) {
 	if s.feed == nil {
 		return 0, fmt.Errorf("%w", ErrUnavailable)
 	}
 	synced := 0
+	var failed error
 	seen := map[string]struct{}{}
 	for _, recipient := range recipients {
-		inbox, ok, err := s.feed.InboxByAddress(ctx, recipient)
+		if ctx.Err() != nil {
+			return synced, cmp.Or(failed, ctx.Err())
+		}
+		inbox, ok, err := s.feed.InboxByAddress(ctx, storableText(recipient))
 		if err != nil {
-			return synced, err
+			failed = cmp.Or(failed, err)
+			continue
 		}
 		if !ok {
 			continue
@@ -151,11 +158,12 @@ func (s *Service) Ingest(ctx context.Context, recipients []string) (int, error) 
 		}
 		seen[inbox] = struct{}{}
 		if err := s.sync(ctx, inbox); err != nil {
-			return synced, err
+			failed = cmp.Or(failed, err)
+			continue
 		}
 		synced++
 	}
-	return synced, nil
+	return synced, failed
 }
 
 // Notice is one Stalwart webhook event the server knows how to use.
@@ -166,46 +174,72 @@ type Notice struct {
 }
 
 // Observe applies ingest hints and permanent delivery failures.
-// A temporary failure does not suppress the recipient.
+// A temporary failure does not suppress the recipient. A notice that fails does not stop the
+// others. The first error is returned after them, with the counts of what was done.
 func (s *Service) Observe(ctx context.Context, notices []Notice) (int, int, error) {
 	if s.feed == nil {
 		return 0, 0, fmt.Errorf("%w", ErrUnavailable)
 	}
 	var recipients []string
+	var failed error
 	suppressed := 0
 	for _, notice := range notices {
 		switch {
 		case strings.HasPrefix(notice.Type, "message-ingest"):
 			recipients = append(recipients, notice.To...)
 		case notice.Type == "delivery.dsn-perm-fail":
-			reason := "delivery.dsn-perm-fail"
-			if details := strings.TrimSpace(notice.Details); details != "" {
-				reason += ": " + details
-			}
-			if len(reason) > 240 {
-				reason = reason[:240]
-			}
+			reason := bounceReason(notice)
 			for _, address := range notice.To {
-				address, err := plainAddress(address)
-				if err != nil {
-					continue // no send can go to it either
+				if ctx.Err() != nil {
+					return 0, suppressed, cmp.Or(failed, ctx.Err())
 				}
-				_, already, err := s.feed.Suppressed(ctx, address)
-				if err != nil {
-					return 0, suppressed, err
+				added, err := s.suppress(ctx, address, reason)
+				failed = cmp.Or(failed, err)
+				if added {
+					suppressed++
 				}
-				if already {
-					continue
-				}
-				if err := s.feed.Suppress(ctx, address, reason); err != nil {
-					return 0, suppressed, err
-				}
-				suppressed++
 			}
 		}
 	}
 	synced, err := s.Ingest(ctx, recipients)
-	return synced, suppressed, err
+	return synced, suppressed, cmp.Or(failed, err)
+}
+
+// suppress puts one bounced address on the suppression list. It reports false when nothing was
+// added: the address is listed already, or it is not one that a send can go to.
+func (s *Service) suppress(ctx context.Context, raw, reason string) (bool, error) {
+	address, err := plainAddress(raw)
+	if err != nil {
+		return false, nil //nolint:nilerr // no send can go to it, so there is nothing to stop
+	}
+	_, already, err := s.feed.Suppressed(ctx, address)
+	if err != nil || already {
+		return false, err
+	}
+	if err := s.feed.Suppress(ctx, address, reason); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// maxBounceReason is the most bytes of a bounce reason that are stored.
+const maxBounceReason = 240
+
+// bounceReason is the type of the notice and the server's text, cut between two letters.
+func bounceReason(notice Notice) string {
+	reason := notice.Type
+	if details := strings.TrimSpace(storableText(notice.Details)); details != "" {
+		reason += ": " + details
+	}
+	if len(reason) > maxBounceReason {
+		reason = strings.ToValidUTF8(reason[:maxBounceReason], "")
+	}
+	return reason
+}
+
+// storableText removes what PostgreSQL does not take in a text: NUL and bytes that are not UTF-8.
+func storableText(text string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(text, ""), "\x00", "")
 }
 
 // Suppressions returns the hard-bounce list. Only an operator may read it.

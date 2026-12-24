@@ -137,11 +137,12 @@ This route is for Stalwart. An agent does not call it and does not use the inges
 
 ## Suppression
 
-A Stalwart `delivery.dsn-perm-fail` event is a hard bounce. `inbaid` stores the recipient and a reason: `delivery.dsn-perm-fail`, followed by the `details` text when there is one, cut to 240 bytes. A later send or reply to that address is rejected with 409 before quota is consumed.
+A Stalwart `delivery.dsn-perm-fail` event is a hard bounce. `inbaid` stores the recipient and a reason: `delivery.dsn-perm-fail`, followed by the `details` text when there is one, cut to at most 240 bytes between two letters. A later send or reply to that address is rejected with 409 before quota is consumed.
 
 - `delivery.dsn-temp-fail` and `delivery.failed` are temporary and do not suppress anyone.
 - The address is matched case-insensitively.
 - The first reason is kept.
+- When one event of a call cannot be stored, the others still are. The call then answers with an error.
 
 `GET /v1/suppressions` lists the addresses. It is operator only: an agent gets `403`. The list lives in the same PostgreSQL database as the event cursor, so it is still there after `inbaid` restarts.
 
