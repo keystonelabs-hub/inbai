@@ -249,6 +249,8 @@ func (s *Service) generate(ctx context.Context, caller Caller, req GenerateReque
 // An agent's job also stops before a batch the agent may no longer create. See mayGoOn.
 // The row of a failed job lists the inboxes that were created before the error.
 // When ctx ends, the run stops and writes no result, so that another run can.
+// The row of a failed job holds jobErrorText. The returned error has the full text and the
+// job id, for the log.
 func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 	quotaBytes := payload.QuotaBytes
 	if quotaBytes == 0 {
@@ -266,6 +268,8 @@ func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 		_, _, err := s.createAll(ctx, specs, payload.Domain, nil, nil)
 		return err
 	}
+	// The caller logs the error, and the id leads from the general text a reader gets to it.
+	named := func(err error) error { return fmt.Errorf("job %s: %w", payload.JobID, err) }
 	live := func(ctx context.Context) error {
 		row, ok, err := s.db.Job(ctx, payload.JobID)
 		if err != nil {
@@ -281,7 +285,7 @@ func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 		return nil
 	}
 	if err != nil && ctx.Err() != nil {
-		return err
+		return named(err)
 	}
 	row := store.JobRow{ID: payload.JobID, Total: payload.Count, Inboxes: []byte("[]")}
 	if len(made)+len(existing) > 0 {
@@ -295,9 +299,10 @@ func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 	}
 	if err != nil {
 		row.Status = "failed"
-		row.Error = err.Error()
+		row.Reason = jobErrorText(payload.JobID, err)
+		row.Error = row.Reason
 		_ = s.db.UpdateJob(ctx, row)
-		return err
+		return named(err)
 	}
 	row.Status = "done"
 	return s.db.UpdateJob(ctx, row)
@@ -337,7 +342,11 @@ func (s *Service) loadJob(ctx context.Context, id string) (Job, error) {
 		if !ok {
 			return Job{}, ErrNotFound
 		}
-		job := Job{ID: row.ID, Status: row.Status, Total: row.Total, Created: row.Created, Error: row.Error, agent: row.Agent}
+		job := Job{ID: row.ID, Status: row.Status, Total: row.Total, Created: row.Created, Error: row.Reason, agent: row.Agent}
+		if row.Status == "failed" && row.Reason == "" {
+			// An older inbaid wrote the row. It stored the full text, in row.Error.
+			job.Error = hiddenJobError(row.ID)
+		}
 		if len(row.Inboxes) > 0 && string(row.Inboxes) != "[]" {
 			if err := decodeJobInboxes(row.Inboxes, &job); err != nil {
 				return Job{}, err
@@ -409,12 +418,15 @@ func (s *Service) finishJob(job *Job, specs []mailbackend.InboxSpec, domain stri
 	if s.jobs[job.ID] != job {
 		return
 	}
+	if err != nil {
+		s.logger().Error("a bulk job failed", "job", job.ID, "error", err.Error())
+	}
 	job.Inboxes = made
 	job.Existing = existing
 	job.Created = len(made)
 	if err != nil {
 		job.Status = "failed"
-		job.Error = err.Error()
+		job.Error = jobErrorText(job.ID, err)
 		return
 	}
 	job.Status = "done"
@@ -462,6 +474,28 @@ func (s *Service) mayGoOn(ctx context.Context, agent, domain string) error {
 		return errJobStopped("the domain is not open to agents")
 	}
 	return err
+}
+
+// jobErrorText is what a reader of the failed job id sees of err. As in the API's other answers,
+// that is the text of this package's own errors and the mail server's reason for a refusal. Any
+// other error can name hosts, accounts, and database errors, so it is only in the log.
+func jobErrorText(id string, err error) string {
+	if errors.Is(err, mailbackend.ErrBusy) {
+		return mailbackend.ErrBusy.Error()
+	}
+	var stopped errJobStopped
+	if errors.As(err, &stopped) || errors.Is(err, ErrConflict) || errors.Is(err, ErrInvalid) || errors.Is(err, mailbackend.ErrInvalid) {
+		return err.Error()
+	}
+	var refused *mailbackend.RefusedError
+	if errors.As(err, &refused) {
+		return "mail server refused the request: " + refused.Error()
+	}
+	return hiddenJobError(id)
+}
+
+func hiddenJobError(id string) string {
+	return "internal error, see the server log for job " + id
 }
 
 // errJobGone stops createAll when the job it runs for was removed or already has a result.

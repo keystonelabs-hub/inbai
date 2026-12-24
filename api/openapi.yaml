@@ -2539,7 +2539,8 @@ components:
           description: >-
             Why a failed job failed. A job stops before its next 200 inboxes when the agent that started it is
             suspended, lost inbox:provision, or may no longer create inboxes in the domain. The inboxes a failed job
-            created stay and are listed.
+            created stay and are listed. A failure that is neither inbAI's own check nor a refusal by the mail
+            server reads "internal error, see the server log for job <id>". The full text is in the server log.
         inboxes:
           type: array
           items:

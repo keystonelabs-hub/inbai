@@ -131,6 +131,9 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	if err := db.SaveJob(ctx, JobRow{ID: "job-2", Status: "running", Total: 3}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.SaveJob(ctx, JobRow{ID: "job-3", Status: "failed", Total: 3, Error: "log text", Reason: "reader text"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.SaveClient(ctx, "client-1", "ada", []byte("hash"), false); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +213,10 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	job, found, err = db.Job(ctx, "job-2")
 	if err != nil || !found || job.Status != "running" || job.Agent != "" {
 		t.Fatalf("operator job restored %+v found %v err %v", job, found, err)
+	}
+	job, found, err = db.Job(ctx, "job-3")
+	if err != nil || !found || job.Error != "log text" || job.Reason != "reader text" {
+		t.Fatalf("failed job restored %+v found %v err %v", job, found, err)
 	}
 	audits, err := db.AuditSince(ctx, 0, 10)
 	if err != nil || len(audits) != 1 || audits[0].Action != "grant" || audits[0].Target != "ada inbox-a read" {

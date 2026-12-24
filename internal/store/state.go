@@ -230,6 +230,9 @@ type JobRow struct {
 	Total   int
 	Created int
 	Error   string
+	// Reason is why a failed job failed, written for the caller that reads the job. Error is the
+	// column an older inbaid writes, with a text that is only for the log.
+	Reason  string
 	Inboxes []byte
 	Agent   string
 }
@@ -240,8 +243,8 @@ func (p *Postgres) SaveJob(ctx context.Context, row JobRow) error {
 		row.Inboxes = []byte("[]")
 	}
 	_, err := p.pool.Exec(ctx, `
-INSERT INTO bulk_job (id, status, total, created, error, inboxes, agent)
-VALUES ($1, $2, $3, $4, $5, $6, $7)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Inboxes, row.Agent)
+INSERT INTO bulk_job (id, status, total, created, error, reason, inboxes, agent)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Reason, row.Inboxes, row.Agent)
 	return err
 }
 
@@ -289,8 +292,8 @@ func (p *Postgres) UpdateJob(ctx context.Context, row JobRow) error {
 		row.Inboxes = []byte("[]")
 	}
 	_, err := p.pool.Exec(ctx, `
-UPDATE bulk_job SET status = $2, created = $3, error = $4, inboxes = $5 WHERE id = $1 AND status = 'running'`,
-		row.ID, row.Status, row.Created, row.Error, row.Inboxes)
+UPDATE bulk_job SET status = $2, created = $3, error = $4, reason = $5, inboxes = $6 WHERE id = $1 AND status = 'running'`,
+		row.ID, row.Status, row.Created, row.Error, row.Reason, row.Inboxes)
 	return err
 }
 
@@ -298,8 +301,8 @@ UPDATE bulk_job SET status = $2, created = $3, error = $4, inboxes = $5 WHERE id
 func (p *Postgres) Job(ctx context.Context, id string) (JobRow, bool, error) {
 	var row JobRow
 	err := p.pool.QueryRow(ctx, `
-SELECT id, status, total, created, error, inboxes, agent FROM bulk_job WHERE id = $1`, id).
-		Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Inboxes, &row.Agent)
+SELECT id, status, total, created, error, reason, inboxes, agent FROM bulk_job WHERE id = $1`, id).
+		Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Reason, &row.Inboxes, &row.Agent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return JobRow{}, false, nil
 	}

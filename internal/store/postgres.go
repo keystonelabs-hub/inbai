@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS bulk_job (
     total int NOT NULL,
     created int NOT NULL DEFAULT 0,
     error text NOT NULL DEFAULT '',
+    reason text NOT NULL DEFAULT '',
     inboxes jsonb NOT NULL DEFAULT '[]',
     agent text NOT NULL DEFAULT '',
     workspace_id text NOT NULL DEFAULT 'default'
@@ -323,6 +324,7 @@ func ensureWorkspace(ctx context.Context, pool *pgxpool.Pool) error {
 // meant no limit, so that row is marked unlimited once. After that 0 lets no agent register.
 var addedColumns = []string{
 	`ALTER TABLE bulk_job ADD COLUMN IF NOT EXISTS agent text NOT NULL DEFAULT ''`,
+	`ALTER TABLE bulk_job ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT ''`,
 	`ALTER TABLE webhook_subscription ADD COLUMN IF NOT EXISTS operator boolean`,
 	`UPDATE webhook_subscription SET operator = (agent = '` + legacyOperatorAgent + `') WHERE operator IS NULL`,
 	`ALTER TABLE webhook_subscription ALTER COLUMN operator SET DEFAULT false`,
@@ -1118,13 +1120,13 @@ func readGrants(ctx context.Context, tx pgx.Tx, snap *Snapshot) error {
 		return err
 	}
 	rows.Close()
-	rows, err = tx.Query(ctx, `SELECT id, status, total, created, error, inboxes, agent FROM bulk_job ORDER BY id`)
+	rows, err = tx.Query(ctx, `SELECT id, status, total, created, error, reason, inboxes, agent FROM bulk_job ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var row JobSnap
-		if err := rows.Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Inboxes, &row.Agent); err != nil {
+		if err := rows.Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Reason, &row.Inboxes, &row.Agent); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1330,7 +1332,7 @@ func writeGrants(ctx context.Context, tx pgx.Tx, snap Snapshot) error {
 		if len(inboxes) == 0 {
 			inboxes = []byte("[]")
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO bulk_job (id, status, total, created, error, inboxes, agent) VALUES ($1, $2, $3, $4, $5, $6, $7)`, row.ID, row.Status, row.Total, row.Created, row.Error, inboxes, row.Agent); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO bulk_job (id, status, total, created, error, reason, inboxes, agent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Reason, inboxes, row.Agent); err != nil {
 			return err
 		}
 	}

@@ -99,11 +99,13 @@ type IdempotencyRow struct {
 // Agent is the agent that started it. A file written before jobs recorded their agent omits it,
 // and such a job restores as one only an operator can read.
 type JobSnap struct {
-	ID      string          `json:"id"`
-	Status  string          `json:"status"`
-	Total   int             `json:"total"`
-	Created int             `json:"created"`
-	Error   string          `json:"error,omitempty"`
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Total   int    `json:"total"`
+	Created int    `json:"created"`
+	Error   string `json:"error,omitempty"`
+	// Reason is JobRow.Reason. A file written before it existed has none.
+	Reason  string          `json:"reason,omitempty"`
 	Inboxes json.RawMessage `json:"inboxes"`
 	Agent   string          `json:"agent,omitempty"`
 }

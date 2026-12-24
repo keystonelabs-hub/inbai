@@ -55,6 +55,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - With a database, one run of the hourly deletion of old mail now ends after 10 minutes, as it already did without one. A run that reached the limit is not repeated before the next hour. The next run begins with the inbox where it stopped, or with the one after it when that inbox alone took the whole run, so one large inbox does not hold back the others. With Stalwart, inbAI now asks only for the old mail of an inbox. Before, a mail server that did not answer could hold back the check for new mail and the hourly prune for much longer.
 - A bulk create that an agent started now stops before its next 200 inboxes when the agent is suspended, loses `inbox:provision`, or may no longer create inboxes in the domain. The job then ends as `failed` with the reason, and lists the inboxes it already created. Before, it went on to the end.
 - A failed bulk job now lists the inboxes it created, as far as the mail server named them. Before, the list was empty and `created` was 0.
+- The `error` of a failed bulk job now gives inbAI's own reason or why the mail server refused. For any other failure it is `internal error, see the server log for job <id>`, and the full text is in the server log under that id. This also holds for jobs that failed before the upgrade.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

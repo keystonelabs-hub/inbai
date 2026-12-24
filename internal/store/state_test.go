@@ -129,7 +129,7 @@ func TestJobKeepsTheAgentThatStartedIt(t *testing.T) {
 	}
 }
 
-func TestOlderJobTableGainsTheAgentColumn(t *testing.T) {
+func TestOlderJobTableGainsItsNewColumns(t *testing.T) {
 	dsn := os.Getenv("INBAI_TEST_DATABASE")
 	if dsn == "" {
 		t.Skip("INBAI_TEST_DATABASE is not set")
@@ -145,11 +145,11 @@ func TestOlderJobTableGainsTheAgentColumn(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Recreate the table as an older release left it, with a job already in it.
-	if _, err := opened.pool.Exec(ctx, `ALTER TABLE bulk_job DROP COLUMN agent`); err != nil {
+	if _, err := opened.pool.Exec(ctx, `ALTER TABLE bulk_job DROP COLUMN agent, DROP COLUMN reason`); err != nil {
 		opened.Close()
 		t.Fatal(err)
 	}
-	if _, err := opened.pool.Exec(ctx, `INSERT INTO bulk_job (id, status, total) VALUES ('old-job', 'done', 1)`); err != nil {
+	if _, err := opened.pool.Exec(ctx, `INSERT INTO bulk_job (id, status, total, error) VALUES ('old-job', 'failed', 1, 'log text')`); err != nil {
 		opened.Close()
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestOlderJobTableGainsTheAgentColumn(t *testing.T) {
 	}
 	defer db.Close()
 	job, found, err := db.Job(ctx, "old-job")
-	if err != nil || !found || job.Status != "done" || job.Agent != "" {
+	if err != nil || !found || job.Status != "failed" || job.Agent != "" || job.Error != "log text" || job.Reason != "" {
 		t.Fatalf("old job %+v found %v err %v", job, found, err)
 	}
 	if err := db.SaveJob(ctx, JobRow{ID: "new-job", Status: "running", Total: 1, Agent: "ada"}); err != nil {

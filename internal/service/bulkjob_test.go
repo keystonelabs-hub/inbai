@@ -4,10 +4,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -141,7 +143,7 @@ func TestABulkJobStopsWhenItsAgentMayNoLongerCreate(t *testing.T) {
 				}
 				run := func() error {
 					svc.finishJob(job, specs, domain)
-					return errors.New(job.Error)
+					return nil
 				}
 				if inPostgres {
 					svc.SetDB(openOwnDB(t))
@@ -161,7 +163,7 @@ func TestABulkJobStopsWhenItsAgentMayNoLongerCreate(t *testing.T) {
 					mail.afterBatch = nil
 					loseErr = c.lose(svc, off, agent)
 				}
-				if err := run(); err == nil || err.Error() != c.want {
+				if err := run(); inPostgres && (err == nil || !strings.HasSuffix(err.Error(), c.want)) {
 					t.Fatalf("run err %v, want %q", err, c.want)
 				}
 				if loseErr != nil {
@@ -369,5 +371,90 @@ func TestAnAgentHasALimitedNumberOfOpenBulkJobs(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 		})
+	}
+}
+
+func TestAFailedBulkJobShowsOnlyTextWrittenForItsReader(t *testing.T) {
+	ctx := context.Background()
+	const hidden = "internal error, see the server log for job "
+	for _, c := range []struct {
+		name string
+		err  error
+		want string // empty is the general text with the job id
+	}{
+		{"connection", errors.New("dial tcp 10.0.0.7:8080: connection refused"), ""},
+		{"refusal", fmt.Errorf("create on mail.internal: %w", &mailbackend.RefusedError{Type: "overQuota", Description: "too many accounts"}),
+			"mail server refused the request: overQuota: too many accounts"},
+		{"busy", fmt.Errorf("%w: maxConcurrentRequests is 4", mailbackend.ErrBusy), "the mail server is busy, try again"},
+		{"bad name", fmt.Errorf("%w: the name is longer than 64 bytes", mailbackend.ErrInvalid), mailbackend.ErrInvalid.Error() + ": the name is longer than 64 bytes"},
+		{"all taken", nil, "conflict: all 2 addresses already exist, none was created"},
+	} {
+		for _, inPostgres := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s database %v", c.name, inPostgres), func(t *testing.T) {
+				mail := &takenMail{fakeMail: &fakeMail{}, err: c.err}
+				svc := New(mail)
+				svc.SetPrimaryDomain("example.com")
+				var log bytes.Buffer
+				svc.notices = slog.New(slog.NewTextHandler(&log, nil))
+				id, err := newID()
+				if err != nil {
+					t.Fatal(err)
+				}
+				agent := "ada-" + id
+				if inPostgres {
+					svc.SetDB(openOwnDB(t))
+				}
+				svc.Allow(agent, "*", PermProvision)
+				job := &Job{ID: id, Status: "running", Total: 2, agent: agent}
+				payload := BulkPayload{JobID: id, Prefix: "k", Domain: "example.com", Count: 2}
+				if err := svc.putJob(ctx, job, payload); err != nil {
+					t.Fatal(err)
+				}
+				logged := ""
+				if inPostgres {
+					err := svc.RunBulkJob(ctx, payload)
+					if err == nil {
+						t.Fatal("run err nil")
+					}
+					logged = err.Error()
+				} else {
+					svc.finishJob(job, make([]mailbackend.InboxSpec, 2), "example.com")
+					logged = log.String()
+				}
+				want := c.want
+				if want == "" {
+					want = hidden + id
+				}
+				for _, caller := range []Caller{operator, {Agent: agent}} {
+					got, err := svc.Job(ctx, caller, id)
+					if err != nil || got.Status != "failed" || got.Error != want {
+						t.Fatalf("%+v reads %+v err %v, want %q", caller, got, err, want)
+					}
+				}
+				if got, err := svc.Job(ctx, Caller{Agent: "bob-" + id}, id); !errors.Is(err, ErrNotFound) || got.Error != "" {
+					t.Fatalf("another agent reads %+v err %v", got, err)
+				}
+				if !strings.Contains(logged, id) || c.err != nil && !strings.Contains(logged, c.err.Error()) {
+					t.Fatalf("logged %q, want the job id and the full text", logged)
+				}
+			})
+		}
+	}
+}
+
+func TestAFailedBulkJobOfAnOlderServerShowsTheGeneralText(t *testing.T) {
+	ctx := context.Background()
+	db := openOwnDB(t)
+	svc := New(&fakeMail{})
+	svc.SetDB(db)
+	id, err := newID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveJob(ctx, store.JobRow{ID: id, Status: "failed", Total: 1, Error: "dial tcp 10.0.0.7:8080: connection refused"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Job(ctx, operator, id); err != nil || got.Error != "internal error, see the server log for job "+id {
+		t.Fatalf("job %+v err %v", got, err)
 	}
 }

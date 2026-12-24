@@ -179,6 +179,8 @@ A job creates 200 inboxes at a time. Before each 200, inbAI checks that the agen
 
 A job that fails is not run again. The inboxes it already created stay, and the job lists them in `inboxes`.
 
+The `error` of a failed job is written for the agent: inbAI's own reason, or why the mail server refused. Any other failure reads `internal error, see the server log for job <id>`, and the operator finds the full text in the server log under that id.
+
 ## Read and delete messages
 
 `GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. A search looks in the whole stored message, so it can find a message by a word the preview does not show. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
