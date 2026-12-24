@@ -438,7 +438,7 @@ func (c *computed) rateOf(v string, box rates, plain, floor bool) rates {
 		return unknownMore
 	case v == opaqueValue:
 		return unknownRates
-	case v == "" || c.win.still():
+	case v == "" || c.win.still() && !c.fontBy.unknown() && !c.remBy.unknown():
 		return rates{}
 	}
 	if !strings.ContainsAny(v, "(%v") && c.fontBy == (rates{}) && c.remBy == (rates{}) {

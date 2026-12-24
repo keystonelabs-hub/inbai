@@ -40,3 +40,32 @@ func TestEdgeDecl(t *testing.T) {
 		}
 	}
 }
+
+func TestPaddingOnTwoSides(t *testing.T) {
+	for _, c := range []struct{ src, want string }{
+		{"padding-block:1px", "1px 0 1px 0"},
+		{"padding-block:1px 2em", "1px 0 2em 0"},
+		{"padding-inline:1px 5%", "0 5% 0 1px"},
+		{"padding-inline:var(--a)", "0 var() 0 var()"},
+		{"padding-block:1px 2px 3px", "0 0 0 0"},
+		{"padding-block:auto", "0 0 0 0"},
+		{"padding-inline:-1px", "0 0 0 0"},
+	} {
+		var p props
+		p.apply(parseDecls("padding:0;"+c.src, nil), 1, false)
+		got := p[pPadTop].v + " " + p[pPadRight].v + " " + p[pPadBottom].v + " " + p[pPadLeft].v
+		if got != c.want {
+			t.Errorf("%s gives the padding %s, want %s", c.src, got, c.want)
+		}
+	}
+}
+
+func TestHTMLKeepsTextBesideSpacesAndSizesFromAVariable(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:600px">`
+	checkBoxes(t, true, []boxCase{
+		{"space above it", box + `<div style="padding-block:60px">some words</div><div style="margin-top:-50px">MARKER</div></div>`},
+		{"space at the sides", box + `<div style="padding-inline:40px 20px">MARKER</div></div>`},
+		{"below letters of a size that is not known", box + `<h1 style="font-size:var(--a)">some words</h1><p>MARKER</p></div>`},
+		{"a size of its own in such letters", box + `<div style="font-size:var(--a)"><p style="font-size:16px">MARKER</p></div></div>`},
+	})
+}

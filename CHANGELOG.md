@@ -67,6 +67,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - HTML mail: a line height, a height, a width, or a padding that is worked out with math such as `calc()` and gives less than 0 now counts as 0, as in a browser. Before, inbAI could keep text in lines without a height, and leave out text that is shown.
 - HTML mail: `calc()` with a percentage is now read for the real box around the text, when inbAI knows how wide that box is and where it stands. Before, text in a box placed with `left: calc(50% - 150px)` could be left out although a person sees it.
 - HTML mail: text in a band that is as wide as the window, inside a narrower wrapper, is now kept. Before, inbAI left out such text when the band started more than 500 px to the left of its wrapper.
+- HTML mail: in a box that cuts off its text, inbAI now also counts `padding-block` and `padding-inline`, and a `font-size` it cannot work out, when it works out where the text after them stands.
 
 ### Security
 

@@ -134,7 +134,7 @@ var longhands = map[string][]prop{
 	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
-	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
+	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
 	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
@@ -465,9 +465,14 @@ func appendDecl(out []decl, chunk string) []decl {
 		for i, p := range props {
 			add(p, side[i])
 		}
-	case "inset-inline", "inset-block", "margin-inline", "margin-block":
-		if len(f) < 1 || len(f) > 2 || (f[0] != "auto" && !validLength(f[0])) || (f[len(f)-1] != "auto" && !validLength(f[len(f)-1])) {
+	case "inset-inline", "inset-block", "margin-inline", "margin-block", "padding-inline", "padding-block":
+		if len(f) < 1 || len(f) > 2 {
 			return out
+		}
+		for _, w := range f {
+			if pad := props[0] == pPadLeft || props[0] == pPadTop; !validLength(w) && (w != "auto" || pad) || pad && w[0] == '-' {
+				return out
+			}
 		}
 		add(props[0], f[0])
 		if len(props) > 1 {

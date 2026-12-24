@@ -576,7 +576,7 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 	case "initial":
 		return 16, false, rates{}, true
 	case opaqueValue:
-		return parent.font, true, parent.fontBy, true
+		return 0, true, unknownMore, true
 	case "smaller":
 		return parent.font / 1.2, parent.fontUnknown, parent.fontBy.times(1/1.2, 1/1.2), true
 	case "larger":
@@ -585,7 +585,8 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 	if px, ok := fontSizeWords[s]; ok {
 		return px, false, rates{}, true
 	}
-	size, ok := evalSlopes(s, lenCtx{parent.font, parent.font, parent.rem, parent.win}, !parent.win.still())
+	moves := !parent.win.still() || parent.fontBy.unknown() || parent.remBy.unknown()
+	size, ok := evalSlopes(s, lenCtx{parent.font, parent.font, parent.rem, parent.win}, moves)
 	if !ok {
 		return parent.font, parent.fontUnknown, parent.fontBy, false
 	}
@@ -594,7 +595,7 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 	other, _ := evalLength(s, lenCtx{parent.font + 1, parent.font + 1, parent.rem, parent.win})
 	root, _ := evalLength(s, lenCtx{parent.font, parent.font, parent.rem + 1, parent.win})
 	unknown = (other.v != size.v && parent.fontUnknown) || (root.v != size.v && parent.remUnknown)
-	if !parent.win.still() {
+	if moves {
 		by = size.slope.follows(parent.fontBy, parent.fontBy, parent.remBy, true)
 		if strings.Contains(s, "-") {
 			by = by.or(rates{}) // it stops moving where it is 0
