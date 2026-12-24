@@ -89,13 +89,22 @@ IMAP mode, which is experimental, does the same for `subject`, and for `text` on
 
 | What inbAI cannot read | Result |
 | --- | --- |
-| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles, or anywhere in a page with a `CDATA` section, that mail apps read in different ways, or one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
+| A text part with an unknown transfer encoding or data that does not decode, an HTML part in an unknown charset, one with characters in its tags or styles, or anywhere in a page with a `CDATA` section when the message also has an SVG or MathML element, that mail apps read in different ways, one in a Chinese, Japanese, or Korean charset or UTF-16 with a damaged character anywhere, or one in ISO-2022-JP with two escape sequences in a row | `text` has nothing from any HTML part, and nothing from that part. Other plain text stays. |
 | An HTML part that has no charset in its header, and that itself names an unknown charset, UTF-16, or two charsets that read its text in different ways | `text` has nothing from any HTML part. Other plain text stays. |
 | A multipart whose boundary is missing or unclear, that has a part with two content types, more than eight values for one content field, an indented first header line, or a malformed header line after its content type, or whose parts could be split in more than one way | `text` has nothing from that multipart, and nothing from any HTML part. |
 | One form of the content in a message with several | `text` has nothing from any of the forms. |
 | A message with more than 1000 parts, a header over 1 MiB, or more than eight values for one content field in the header of the message itself | `text` is empty. |
 
-Such characters in the description of an image, a `title`, or the address of a link or an image do not count, unless a style in the message tests one of these attributes.
+Such characters do not count in a comment in a style sheet, or in the value of one of these attributes.
+
+- `alt`, `aria-label`, and `title`, but not on a `style` or `link` element
+- `href` on a link or an image map area, and `name` on a link
+- `src` on an image
+- `summary` on a table
+- `placeholder` on a form field
+- `content` on a `meta` element, but not when it has `http-equiv`, or when its name is about the viewport or the colour scheme
+
+They do count when a style in the message tests the attribute that has them, or has a test of an attribute that is written in an unusual way. They always count in the names of fonts and classes, and in `data-` attributes.
 
 A plain-text part in an unknown charset is read as UTF-8, and `hiddenTextRemoved` is set. A message that only lacks its closing boundary is read as usual. When a multipart boundary has an equals sign outside quotes, some mail apps end the boundary there and show no parts. The text stays, and `hiddenTextRemoved` is set.
 

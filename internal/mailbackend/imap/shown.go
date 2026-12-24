@@ -391,6 +391,9 @@ func decodeCharset(data []byte, label string, page bool) (text string, sure bool
 	return text, sure, nil
 }
 
+// foreignTag finds the start of an SVG or MathML element.
+var foreignTag = regexp.MustCompile(`(?i)<(?:svg|math)`)
+
 // clearMarkup reports whether the tags and styles of the HTML pages of a message can be
 // read for certain. In the text of a page an unclear character is only drawn in
 // another way. In a name it decides which style rule applies. sure tells for each
@@ -404,6 +407,7 @@ func clearMarkup(pages []string, sure []bool) bool {
 	// get a mark before the page is parsed. It is from a private use area.
 	const mark = '\ue000'
 	marked, unclear := slices.Clone(pages), make([]bool, len(pages))
+	foreign := slices.ContainsFunc(pages, foreignTag.MatchString)
 	for i, page := range pages {
 		marked[i] = strings.Map(func(c rune) rune {
 			if c == utf8.RuneError || (!sure[i] && c >= utf8.RuneSelf) {
@@ -413,8 +417,8 @@ func clearMarkup(pages []string, sure []bool) bool {
 			return c
 		}, page)
 		// In some charsets the byte takes the bracket after it along, and the section
-		// goes on past its end.
-		if unclear[i] && strings.Contains(page, "<![CDATA[") {
+		// goes on past its end. Outside of SVG and MathML there are no such sections.
+		if unclear[i] && foreign && strings.Contains(page, "<![CDATA[") {
 			return false
 		}
 	}
@@ -425,7 +429,7 @@ func clearMarkup(pages []string, sure []bool) bool {
 	if err != nil {
 		return false
 	}
-	vague := false
+	names := map[string]bool{} // the attributes with an unclear value
 	for i, doc := range docs {
 		if !unclear[i] {
 			continue
@@ -434,18 +438,23 @@ func clearMarkup(pages []string, sure []bool) bool {
 			if n.Type != html.ElementNode {
 				continue
 			}
-			if strings.ContainsRune(n.Data, mark) || strings.ContainsRune(styleText(n), mark) {
+			if strings.ContainsRune(n.Data, mark) || strings.ContainsRune(styleCode(n), mark) {
 				return false
 			}
 			for _, a := range n.Attr {
-				if strings.ContainsRune(a.Key, mark) || (strings.ContainsRune(a.Val, mark) && !aside(n, a)) {
+				if strings.ContainsRune(a.Key, mark) {
 					return false
 				}
-				vague = vague || strings.ContainsRune(a.Val, mark)
+				if strings.ContainsRune(a.Val, mark) {
+					if !aside(n, a) {
+						return false
+					}
+					names[a.Key] = true
+				}
 			}
 		}
 	}
-	return !vague || !testsAside(docs)
+	return len(names) == 0 || !tests(docs, names)
 }
 
 // styleText returns all text in the style element n, or "" when n is another
@@ -468,9 +477,76 @@ func styleText(n *html.Node) string {
 	return b.String()
 }
 
+// styleCode returns the text of the style element n with a space for each comment.
+// When it is not certain where the comments are, it returns all of the text.
+func styleCode(n *html.Node) string {
+	css := styleText(n)
+	if !strings.Contains(css, "/*") || hasElement(n) {
+		return css
+	}
+	var code strings.Builder
+	for i := 0; i < len(css); {
+		rest := css[i:]
+		if strings.HasPrefix(rest, "/*") {
+			end := strings.Index(rest[2:], "*/")
+			if end < 0 {
+				return css
+			}
+			code.WriteByte(' ')
+			i += 2 + end + 2
+			continue
+		}
+		size := cssPiece(rest)
+		if size == 0 || strings.Contains(rest[:size], "/*") {
+			return css
+		}
+		code.WriteString(rest[:size])
+		i += size
+	}
+	return code.String()
+}
+
+// cssPiece returns the length of the string, the escaped character, the address or
+// the other character that css starts with. It is 0 when that is not certain.
+func cssPiece(css string) int {
+	switch c := css[0]; {
+	case c == '"' || c == '\'':
+		for i := 1; i < len(css); i++ {
+			switch css[i] {
+			case c:
+				return i + 1
+			case '\\':
+				i++
+			case '\n', '\r', '\f':
+				return 0
+			}
+		}
+		return 0
+	case c == '\\':
+		// An escaped letter or digit can be part of the name url. A slash and a star start
+		// a comment for some mail apps, also when the slash is escaped.
+		if len(css) == 1 || !strings.Contains(`:/.!#%&*+,-@_`, css[1:2]) || strings.HasPrefix(css, `\/*`) {
+			return 0
+		}
+		return 2
+	case hasPrefixFold(css, "url("):
+		inside := strings.TrimLeft(css[len("url("):], " \t\n\r\f")
+		if inside != "" && (inside[0] == '"' || inside[0] == '\'') {
+			return len(css) - len(inside)
+		}
+		end := strings.IndexAny(inside, `()"'\`)
+		if end < 0 || inside[end] != ')' {
+			return 0
+		}
+		return len(css) - len(inside) + end + 1
+	}
+	return 1
+}
+
 // aside is true for an attribute whose value does not change which text is
-// shown, unless a style tests it: a description or an address. Ordinary mail has
-// letters such as å there. The title of a style sheet can switch it off.
+// shown, unless a style tests it: a description, a name or an address. Ordinary
+// mail has letters such as å there. The title of a style sheet can switch it off,
+// and so can the content of some meta elements change how a page is drawn.
 func aside(n *html.Node, a html.Attribute) bool {
 	if n.Namespace != "" || a.Namespace != "" {
 		return false
@@ -478,6 +554,20 @@ func aside(n *html.Node, a html.Attribute) bool {
 	switch a.Key {
 	case "alt", "aria-label", "title":
 		return n.Data != "style" && n.Data != "link"
+	case "content":
+		return n.Data == "meta" && !slices.ContainsFunc(n.Attr, func(other html.Attribute) bool {
+			if other.Key != "name" {
+				return other.Key == "http-equiv"
+			}
+			name := strings.ToLower(other.Val)
+			return strings.Contains(name, "color-scheme") || strings.Contains(name, "viewport")
+		})
+	case "summary":
+		return n.Data == "table"
+	case "name":
+		return n.Data == "a"
+	case "placeholder":
+		return n.Data == "input" || n.Data == "textarea"
 	case "href":
 		return n.Data == "a" || n.Data == "area"
 	case "src":
@@ -486,29 +576,36 @@ func aside(n *html.Node, a html.Attribute) bool {
 	return false
 }
 
-func isElement(n *html.Node) bool { return n.Type == html.ElementNode }
+// hasElement reports whether there is an element in n. In a style, a browser leaves
+// out the text of one.
+func hasElement(n *html.Node) bool {
+	for c := range n.ChildNodes() {
+		if c.Type == html.ElementNode {
+			return true
+		}
+	}
+	return false
+}
 
 // plainTest is an attribute test in a style, with its name written out.
 var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
 
-// testsAside reports whether a style in one of the pages tests an attribute that
-// aside allows. A test that is not plain counts as one. The function attr() does
-// not: package visible takes any value for it.
-func testsAside(docs []*html.Node) bool {
+// tests reports whether a style in one of the pages tests an attribute in names. A
+// test that is not plain counts as one. The function attr() does not: package
+// visible takes any value for it.
+func tests(docs []*html.Node, names map[string]bool) bool {
 	for _, doc := range docs {
 		for n := range doc.Descendants() {
 			if n.Type != html.ElementNode || n.Data != "style" {
 				continue
 			}
-			css := styleText(n)
+			css := styleCode(n)
 			plain := plainTest.FindAllStringSubmatch(css, -1)
-			// A browser leaves out the text of an element in a style.
-			if len(plain) != strings.Count(css, "[") || slices.ContainsFunc(slices.Collect(n.ChildNodes()), isElement) {
+			if len(plain) != strings.Count(css, "[") || hasElement(n) {
 				return true
 			}
 			for _, test := range plain {
-				switch strings.ToLower(test[1]) {
-				case "alt", "aria-label", "title", "href", "src":
+				if names[strings.ToLower(test[1])] {
 					return true
 				}
 			}
