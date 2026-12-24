@@ -31,6 +31,18 @@ func TestHTMLReadsMathInTheRealBox(t *testing.T) {
 	})
 }
 
+// A band as wide as the window starts at the edge of it, however far that is from its wrapper.
+func TestHTMLKeepsABandAsWideAsTheWindow(t *testing.T) {
+	const wrapper = `<div style="max-width:600px;margin:0 auto">`
+	checkKept(t, map[string]string{
+		"with a margin":             wrapper + `<div style="width:100vw;margin-left:calc(50% - 50vw)">some words</div></div>`,
+		"with margins on two sides": wrapper + `<div style="margin:0 calc(50% - 50vw)">some words</div></div>`,
+		"with an offset":            wrapper + `<div style="width:100vw;position:relative;left:50%;margin-left:-50vw">some words</div></div>`,
+		"with a box in it":          wrapper + `<div style="margin:0 calc(50% - 50vw)">` + wrapper + `some words</div></div></div>`,
+		"in a wide wrapper":         `<div style="max-width:1000px;margin:0 auto"><div style="width:100vw;margin-left:calc(50% - 50vw)">some words</div></div>`,
+	})
+}
+
 func TestPlaceOfABox(t *testing.T) {
 	win := &window{w: 1000, h: 800}
 	page := pageSpan(win, true)

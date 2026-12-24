@@ -765,7 +765,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 		if !tiny(p) {
 			return false
 		}
-		if v, off, ok := c.real(p); !ok || !c.inBox(p) || max(v-off, c.least()) < endRoom {
+		if v, off, ok := c.real(p); !ok || !mathPart(own[p]) || max(v-off, c.least()) < endRoom {
 			return true
 		}
 		c.kept = true
@@ -791,7 +791,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 			if fixed, _ := c.px(p, 0); out && state == lenKnown && fixed >= 0 && v-fixed >= 100 {
 				far = true
 			}
-			if far && (!c.placed || !c.inBox(p) || p == pTop || p == pBottom) {
+			if far && (!c.placed || p == pTop || p == pBottom) {
 				return true
 			}
 			c.kept = c.kept || far
@@ -814,10 +814,10 @@ func (c *computed) hides(clips, inClip bool) bool {
 	}
 	for _, p := range []prop{pMarginLeft, pMarginTop} {
 		if c.when(p, func(v float64) bool { return v <= farMargin || v >= farAfter }, mailWidth) {
-			if !c.placed || !c.inBox(p) {
+			if !c.placed {
 				return true
 			}
-			if v, off, ok := c.real(p); p == pMarginTop && (!ok || v-off < -startRoom || v+off >= farAfter) {
+			if v, off, ok := c.real(p); p == pMarginTop && (!ok || !mathPart(own[p]) || v-off < -startRoom || v+off >= farAfter) {
 				return true
 			}
 			c.kept = true

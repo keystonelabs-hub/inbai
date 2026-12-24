@@ -382,7 +382,7 @@ func (c *computed) place(b, in *span, s *shift, free float64, parent *computed, 
 		last += b.wide + b.slack
 	}
 	for _, p := range []prop{pLeft, pRight, pMarginLeft} {
-		if c.inBox(p) {
+		if v := c.own[p]; mathPart(v) || asksWindow(v) {
 			c.off = c.off || last <= -endRoom
 		}
 	}
@@ -499,9 +499,6 @@ func (c *computed) real(p prop) (v, off float64, ok bool) {
 	}
 	return s.v, c.win.dip(s.by.plus(in.wideBy.times(s.pct[0], s.pct[1]))) + s.steep(0)*in.slack, true
 }
-
-// inBox is true when the length of p is math with a percentage and no part of the window.
-func (c *computed) inBox(p prop) bool { return mathPart(c.own[p]) && !asksWindow(c.own[p]) }
 
 // mathPart is true for math with a percentage.
 func mathPart(v string) bool { return strings.Contains(v, "%") && strings.Contains(v, "(") }
