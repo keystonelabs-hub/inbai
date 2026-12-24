@@ -7,9 +7,14 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
@@ -127,5 +132,112 @@ func TestServerClosingAfterLoginNamesTheStep(t *testing.T) {
 	_, err := backend.MailState(context.Background(), "alice")
 	if err == nil || !strings.Contains(err.Error(), "closed the connection during STATUS") {
 		t.Fatalf("error %v", err)
+	}
+}
+
+func TestARefusedLoginIsRememberedForAShortTime(t *testing.T) {
+	var logins atomic.Int32
+	backend := loginServer(t, func(tag, cmd string) string {
+		if strings.HasPrefix(cmd, "LOGIN") {
+			logins.Add(1)
+			if strings.Contains(cmd, "bob@example.com") || strings.Contains(cmd, "corrected") {
+				return tag + " OK\r\n"
+			}
+			return tag + " NO [AUTHENTICATIONFAILED] no\r\n"
+		}
+		return "* STATUS INBOX (UIDVALIDITY 3 UIDNEXT 9)\r\n" + tag + " OK\r\n"
+	})
+	backend.accounts["bob"] = Login{User: "bob@example.com", Password: "secret"}
+	ctx := context.Background()
+	check := func(what string, refused bool, want int32) {
+		t.Helper()
+		_, err := backend.MailState(ctx, "alice")
+		if errors.Is(err, mailbackend.ErrLoginRefused) != refused || logins.Load() != want {
+			t.Fatalf("%s: err %v after %d logins, want %d", what, err, logins.Load(), want)
+		}
+		if err != nil {
+			checkLoginError(t, err, `account "alice"`)
+		}
+	}
+	check("first read", true, 1)
+	check("second read", true, 1)
+	if _, _, err := backend.List(ctx, "alice", mailbackend.Page{}); !errors.Is(err, mailbackend.ErrLoginRefused) || logins.Load() != 1 {
+		t.Fatalf("list: err %v after %d logins", err, logins.Load())
+	}
+	if _, err := backend.MailState(ctx, "bob"); err != nil || logins.Load() != 2 {
+		t.Fatalf("another account: err %v after %d logins", err, logins.Load())
+	}
+
+	last := backend.refused["alice"]
+	if wait := time.Until(last.until); wait <= 0 || wait > refusedWait {
+		t.Fatalf("remembered for %s", wait)
+	}
+	last.until = time.Now()
+	backend.refused["alice"] = last
+	check("after the wait", true, 3)
+
+	backend.accounts["alice"] = Login{User: "alice@example.com", Password: "corrected"}
+	check("with a corrected password", false, 4)
+	check("again", false, 5)
+}
+
+// A mail server counts the refused logins of all accounts together. A common rule is a ban
+// at 5 in 10 minutes, or at 100 in a day.
+func TestRefusedLoginsStayBelowACommonBan(t *testing.T) {
+	for _, tc := range []struct {
+		accounts, atMost int
+		in               time.Duration
+	}{
+		{accounts: 4, in: 10 * time.Minute, atMost: 4},
+		{accounts: 1, in: 24 * time.Hour, atMost: 99},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			backend := &Backend{}
+			refused := fmt.Errorf("no: %w", mailbackend.ErrLoginRefused)
+			start := time.Now()
+			var tries []time.Time
+			for time.Since(start) < 25*time.Hour {
+				for i := range tc.accounts {
+					// The accounts do not start at the same time.
+					account := strconv.Itoa(i)
+					if time.Since(start) < time.Duration(i)*7*time.Minute || backend.refusedBefore(account, Login{User: account}) != nil {
+						continue
+					}
+					tries = append(tries, time.Now())
+					backend.noteLogin(account, Login{User: account}, refused)
+				}
+				if err := backend.refusedBefore("works", Login{User: "works"}); err != nil {
+					t.Fatalf("an account that was not refused waits: %v", err)
+				}
+				time.Sleep(10 * time.Second)
+			}
+			for i := range tries {
+				if last := i + tc.atMost; last < len(tries) && tries[last].Sub(tries[i]) <= tc.in {
+					t.Fatalf("%d accounts: more than %d refused logins in %s", tc.accounts, tc.atMost, tc.in)
+				}
+			}
+		})
+	}
+}
+
+// Only an answer that counts as a refused login is remembered.
+func TestAFailedLoginThatIsNotRefusedIsTriedAgain(t *testing.T) {
+	for _, reply := range []string{"BAD syntax", "NO [UNAVAILABLE] later", "NO [INUSE] later", "NO [SERVERBUG] later", ""} {
+		var logins atomic.Int32
+		backend := loginServer(t, func(tag, _ string) string {
+			logins.Add(1)
+			if reply == "" {
+				return ""
+			}
+			return tag + " " + reply + "\r\n"
+		})
+		for range 2 {
+			if _, err := backend.MailState(context.Background(), "alice"); err == nil || errors.Is(err, mailbackend.ErrLoginRefused) {
+				t.Errorf("%q: err %v", reply, err)
+			}
+		}
+		if logins.Load() != 2 {
+			t.Errorf("%q: %d logins, want 2", reply, logins.Load())
+		}
 	}
 }

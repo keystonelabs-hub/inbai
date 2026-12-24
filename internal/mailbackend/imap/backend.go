@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -68,6 +69,49 @@ type Backend struct {
 	dial         func(context.Context, string, string) (net.Conn, error)
 
 	authservID string
+
+	mu      sync.Mutex
+	refused map[string]refusal // by account
+}
+
+// refusedWait is how long a refused login is answered from memory. Many mail servers ban
+// an address after 5 refused logins in 10 minutes, or 100 in a day, and count all accounts
+// together. One try in 15 minutes stays below the first with four refused accounts and
+// below the second with one. There is no limit over all accounts, because it would also
+// hold back an account that was not tried yet and has the right password.
+const refusedWait = 15 * time.Minute
+
+// refusal is a login the mail server refused.
+type refusal struct {
+	login Login
+	until time.Time
+	err   error
+}
+
+// refusedBefore returns the error of a login that was refused a short time ago, or nil.
+// Another user or password in the account file is a new login.
+func (b *Backend) refusedBefore(account string, login Login) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	last, ok := b.refused[account]
+	if !ok || last.login != login || !time.Now().Before(last.until) {
+		return nil
+	}
+	return fmt.Errorf("%w (login not tried again before %s)", last.err, last.until.UTC().Format(time.TimeOnly+" UTC"))
+}
+
+// noteLogin remembers a refused login. Any other result ends what was remembered.
+func (b *Backend) noteLogin(account string, login Login, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !errors.Is(err, mailbackend.ErrLoginRefused) {
+		delete(b.refused, account)
+		return
+	}
+	if b.refused == nil {
+		b.refused = map[string]refusal{}
+	}
+	b.refused[account] = refusal{login: login, until: time.Now().Add(refusedWait), err: err}
 }
 
 // Open reads the account file and returns a backend. It does not connect yet.
@@ -495,6 +539,9 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 	if err != nil {
 		return err
 	}
+	if err := b.refusedBefore(account, login); err != nil {
+		return err
+	}
 	conn, s, err := b.openIMAP(ctx)
 	if err != nil {
 		return err
@@ -509,8 +556,11 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 		return err
 	}
 	if _, err := s.command("LOGIN", user, password); err != nil {
-		return loginError(account, err)
+		err = loginError(account, err)
+		b.noteLogin(account, login, err)
+		return err
 	}
+	b.noteLogin(account, login, nil)
 	defer func() { _, _ = s.command("LOGOUT") }()
 	return fn(s)
 }

@@ -452,8 +452,8 @@ func TestIMAPSweepDoesNotRepeatARefusedLogin(t *testing.T) {
 			t.Fatalf("%s cursor %q err %v", id, state, err)
 		}
 	}
-	// A request is not held back by the wait of the sweep.
-	if _, _, err := backend.List(ctx, "bob", mailbackend.Page{}); !errors.Is(err, mailbackend.ErrLoginRefused) || refused.Load() != 2 {
+	// A request soon after gets the same answer, without a new login.
+	if _, _, err := backend.List(ctx, "bob", mailbackend.Page{}); !errors.Is(err, mailbackend.ErrLoginRefused) || refused.Load() != 1 {
 		t.Fatalf("list err %v after %d refused logins", err, refused.Load())
 	}
 }
