@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -230,7 +231,10 @@ func fetched(items []item) map[int]item {
 // (RFC 2047) decoded and without the characters that draw nothing. removed is
 // true when one of those was left out, or when there may be another Subject field
 // that a mail app shows. A field that does not decode is kept as it is.
-func subjectOf(header []byte) (subject string, removed bool) {
+//
+// full is true for a whole header. Otherwise header is the answer of a server that
+// was asked for Subject only, and any other line in it is in doubt.
+func subjectOf(header []byte, full bool) (subject string, removed bool) {
 	cut := len(header) > maxHeaderBytes
 	if cut {
 		header = header[:maxHeaderBytes]
@@ -239,21 +243,36 @@ func subjectOf(header []byte) (subject string, removed bool) {
 	// Some mail apps read an indented first line as a field.
 	other := cut || bytes.HasPrefix(header, []byte(" ")) || bytes.HasPrefix(header, []byte("\t"))
 	in := false
+	// Some servers keep the line that starts a message in an mbox file.
+	mbox := bytes.HasPrefix(header, []byte("From "))
 	for line := range strings.SplitSeq(string(header), "\n") {
+		// Some mail apps read a bare CR as a line break.
+		bareCR := strings.Contains(strings.TrimSuffix(line, "\r"), "\r")
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
+			other = other || bareCR
 			break
 		}
 		if line[0] == ' ' || line[0] == '\t' {
 			if in {
 				fields[len(fields)-1] = append(fields[len(fields)-1], strings.TrimSpace(line))
 			}
-			continue
+		} else {
+			name, value, ok := strings.Cut(line, ":")
+			if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
+				fields = append(fields, []string{strings.TrimSpace(value)})
+			} else {
+				other = other || !full || (!ok && !mbox) || likeSubject(name)
+			}
 		}
-		name, value, ok := strings.Cut(line, ":")
-		if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
-			fields = append(fields, []string{strings.TrimSpace(value)})
+		if bareCR {
+			_, after, _ := strings.Cut(line, "\r")
+			other = other || in || slices.ContainsFunc(strings.Split(after, "\r"), func(part string) bool {
+				name, _, ok := strings.Cut(part, ":")
+				return ok && part[0] != ' ' && part[0] != '\t' && likeSubject(name)
+			})
 		}
+		mbox = false
 	}
 	for i, field := range fields {
 		value := strings.TrimSpace(strings.Join(field, " "))
@@ -272,6 +291,17 @@ func subjectOf(header []byte) (subject string, removed bool) {
 	}
 	subject, removed = visible.Clean(subject)
 	return strings.TrimSpace(lineBreaks.Replace(subject)), removed || other
+}
+
+// likeSubject reports whether name is that of a Subject field once every
+// character that is not printable ASCII is left out, as some mail apps do.
+func likeSubject(name string) bool {
+	return strings.EqualFold(strings.Map(func(c rune) rune {
+		if c <= ' ' || c > '~' {
+			return -1
+		}
+		return c
+	}, name), "subject")
 }
 
 var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)

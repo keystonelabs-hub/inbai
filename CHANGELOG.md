@@ -10,6 +10,8 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - IMAP mode: a message read now has `subject`, `messageId`, `inReplyTo`, `references`, and the right `receivedAt`. Before, a reply had the subject `Re: ` and no `In-Reply-To` or `References`, so mail apps did not show it in its thread. `hiddenTextRemoved` on a message read now covers `subject` too. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 - IMAP mode: a sent `subject` that is not ASCII, or is too long for one line, is now encoded as mail standards require. A `subject` that was already encoded by the caller is now sent as literal text, so give `subject` as plain text. At most 50 ids are sent in `References`: the first and the last 49.
+- IMAP mode: when the header of an HTML part names no charset, inbAI now looks for one in the XML declaration and in each whole meta tag. Text and links outside those tags no longer count. A page that names an unknown charset, UTF-16, or two charsets that read its text in different ways gives no text, with `hiddenTextRemoved` set.
+- IMAP mode: `hiddenTextRemoved` is now set in more cases where a mail app may show another subject than `subject`. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 
 ## v0.1.0-beta.5 (2026-12-24)
 

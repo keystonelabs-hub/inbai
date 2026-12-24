@@ -311,6 +311,76 @@ func TestUnclearBytesInAPage(t *testing.T) {
 	})
 }
 
+// A page whose header names no charset may name one itself, and mail apps do not
+// all look for it in the same places.
+func TestCharsetNamedInAPage(t *testing.T) {
+	const hello, link = "<p>Hello</p>", "<p><a href='https://x.example/?charset=utf-8&a=1'>Hello</a></p>"
+	const linked = "Hello (https://x.example/?charset=utf-8&a=1)"
+	var cases []textCase
+	for name, body := range map[string]string{
+		"declaration":                    `<?xml version="1.0" encoding="hz-gb-2312"?>` + hello,
+		"declaration, single quotes":     `<?xml version='1.0' encoding = 'hz-gb-2312'?>` + hello,
+		"declaration, upper case":        `<?XML VERSION="1.0" ENCODING="HZ-GB-2312"?>` + hello,
+		"declaration, charset":           `<?xml version="1.0" charset="hz-gb-2312"?>` + hello,
+		"declaration, no end":            `<?xml version="1.0" encoding="hz-gb-2312"`,
+		"declaration, bracket in quotes": `<?xml version="1.0>" encoding="hz-gb-2312"?>` + hello,
+		"declaration, unknown":           `<?xml version="1.0" encoding="utf-32"?>` + hello,
+		"declaration, utf-16":            `<?xml version="1.0" encoding="utf-16"?>` + hello,
+		"declaration, multi-byte":        `<?xml version="1.0" encoding="gbk"?><p>` + "\xc4\xe3</p>",
+		"declaration, space before":      " \n\f\v\t" + `<?xml version="1.0" encoding="hz-gb-2312"?>` + hello,
+		"declaration, mark before":       "\n" + bomUTF8 + `<?xml version="1.0" encoding="hz-gb-2312"?>` + hello,
+		"declaration and meta":           `<?xml version="1.0" encoding="utf-8"?><meta charset=iso-8859-1><p>` + "bl\xe5</p>",
+		"reference before the name":      `<meta http-equiv=content-type content="text/html;&#xcharset=hz-gb-2312">` + hello,
+		"reference in the name":          `<meta http-equiv=content-type content="text/html;&#x63;harset=hz-gb-2312">` + hello,
+		"reference in the value":         `<meta charset=h&#122;-gb-2312>` + hello,
+		"control character":              "<meta charset\x01=\x02hz-gb-2312>" + hello,
+		"line breaks":                    "<meta\ncharset\n=\n'\nhz-gb-2312'>" + hello,
+		"slash":                          "<meta/charset=hz-gb-2312/>" + hello,
+		"unknown":                        `<meta charset="x-other">` + hello,
+		"bracket in quotes":              `<meta name="a>b" content='>' charset="hz-gb-2312">` + hello,
+		"quote in a value":               `<meta a=b" c=">" charset=hz-gb-2312>` + hello,
+		"quote in a name":                `<meta a"b c=">" charset=hz-gb-2312>` + hello,
+		"equals sign first":              `<meta ="x=">" charset=hz-gb-2312>` + hello,
+		"equals sign after a slash":      `<meta a/="x=">" charset=hz-gb-2312>` + hello,
+		"equals sign after a value":      `<meta a="b"="x=">" charset=hz-gb-2312>` + hello,
+		"space around an equals sign":    "<meta a \n= \t'>' charset=hz-gb-2312>" + hello,
+		"other quote in double quotes":   `<meta a=b" c="' '>" charset=hz-gb-2312>` + hello,
+		"other quote in single quotes":   `<meta a=b" c='"' d= '>' charset=hz-gb-2312>` + hello,
+		"quote with a loose end":         `<meta a "> b" charset=hz-gb-2312>` + hello,
+		"single quote with a loose end":  `<meta a '> b' charset=hz-gb-2312>` + hello,
+		"no quote at the end":            `<meta a=">` + hello + `<p>charset=hz-gb-2312`,
+		"no end":                         `<p>Hello</p><meta charset=hz-gb-2312`,
+		"in a tag with no end":           `<meta a="<meta charset=hz-gb-2312>` + hello,
+		"in a comment":                   `<!-- <meta charset=hz-gb-2312> -->` + hello,
+		"after a comment in a title":     `<title><!--</title><meta charset=hz-gb-2312>` + hello,
+		"in a script":                    `<script>"<meta charset=hz-gb-2312>"</script>` + hello,
+		"in an attribute":                `<p title="<meta charset=hz-gb-2312>">Hello</p>`,
+		"far into the page":              hello + strings.Repeat("<!-- a -->", 1000) + `<meta charset=hz-gb-2312>`,
+		"second in one tag":              `<meta charset=utf-8 content="charset=hz-gb-2312">` + hello,
+		"two that differ":                "<meta charset=iso-8859-1><meta charset=iso-8859-5><p>\xb4\xd0</p>",
+		"two that differ, UTF-8":         "<meta charset=utf-8><meta charset=iso-8859-5><p>blå</p>",
+	} {
+		cases = append(cases, textCase{name: name, raw: leaf("text/html", body), removed: true})
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"in a link", `<meta name="viewport" content="width=device-width">` + link, linked},
+		{"in a link, after a charset", `<meta charset="utf-8">` + link, linked},
+		{"in the text", `<meta name=viewport content=a><p>Set charset=utf-8.</p>`, "Set charset=utf-8."},
+		{"in the text, before the tag", `<p>Set charset=utf-8.</p><meta name=viewport content=a />`, "Set charset=utf-8."},
+		{"in the text, after quotes", `<meta name="it's" content='a "b" c'><p>Set charset=utf-8.</p>`, "Set charset=utf-8."},
+		{"in the text, declaration", `<?xml version="1.0" encoding="utf-8"?><p>encoding=x charset=y</p>`, "encoding=x charset=y"},
+		{"in the text, other start", `<p>&lt;?xml encoding="hz-gb-2312"?> &lt;meta charset=x></p>`, `<?xml encoding="hz-gb-2312"?> <meta charset=x>`},
+		{"picks one", "<meta charset=iso-8859-1><p>bl\xe5</p>", "blå"},
+		{"picks one after a bracket", "<meta a='>' charset=iso-8859-5><p>\xb4\xd0</p>", "Да"},
+		{"picks that of a declaration", "<?xml version='1.0' encoding='iso-8859-5'?><p>\xb4\xd0</p>", "Да"},
+		{"names for one charset", "<?xml version='1.0' encoding='windows-1252'?><meta charset=iso-8859-1><meta charset=latin1><p>bl\xe5</p>", "blå"},
+		{"two that differ, ASCII", "<meta charset=utf-8><meta charset=iso-8859-1>" + hello, "Hello"},
+	} {
+		cases = append(cases, textCase{name: tc.name, raw: leaf("text/html", tc.body), want: tc.want})
+	}
+	checkTexts(t, maxMessageBytes, cases)
+}
+
 // Ordinary mail has letters in descriptions and addresses. They matter only when
 // a style tests them.
 func TestUnclearBytesInADescription(t *testing.T) {
@@ -603,25 +673,55 @@ func TestSubjects(t *testing.T) {
 	for _, tc := range []struct {
 		name, header, want string
 		removed            bool
+		others             bool // it has other lines, which the answer to a Subject-only fetch must not have
 	}{
 		{name: "one line", header: "Subject: Hello\r\n\r\n", want: "Hello"},
 		{name: "any case", header: "SUBJECT:Hello\r\n\r\n", want: "Hello"},
 		{name: "none", header: "\r\n"},
 		{name: "folded", header: "Subject: Hello\r\n there\r\n\tyou\r\n\r\n", want: "Hello there you"},
 		{name: "folded after the name", header: "Subject:\r\n Hello\r\n\r\n", want: "Hello"},
-		{name: "next field", header: "Subject: Hello\r\nTo: Ada\r\n\r\n", want: "Hello"},
+		{name: "next field", header: "Subject: Hello\r\nTo: Ada\r\n\r\n", want: "Hello", others: true},
 		{name: "first of two", header: "Subject: Hello\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
-		{name: "first of two, folded", header: "Subject: Hello\r\nTo: Ada\r\nSubject:\r\n there\r\n\r\n", want: "Hello", removed: true},
+		{name: "first of two, folded", header: "Subject: Hello\r\nTo: Ada\r\nSubject:\r\n there\r\n\r\n", want: "Hello", removed: true, others: true},
 		{name: "empty, then another", header: "Subject:\r\nSubject: there\r\n\r\n", removed: true},
 		{name: "space before the colon", header: "Subject \t: Hello\r\n\r\n", want: "Hello"},
 		{name: "space before the colon, then another", header: "Subject : Hello\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
 		{name: "tab before the colon of the second", header: "Subject: Hello\r\nSubject\t: there\r\n\r\n", want: "Hello", removed: true},
 		{name: "indented first line", header: " Subject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
 		{name: "indented first line, tab", header: "\tSubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
-		{name: "longer name", header: "Subject-A: Hello\r\nA Subject: Hello\r\nSubject: there\r\n\r\n", want: "there"},
-		{name: "same twice", header: "Subject: Hello\r\nX-A: a\r\nsubject:\r\n Hello\r\n\r\n", want: "Hello"},
+		{name: "longer name", header: "Subject-A: Hello\r\nA Subject: Hello\r\nSubject: there\r\n\r\n", want: "there", others: true},
+		{name: "space before the colon, one line", header: "Subject : Lunch\r\n\r\n", want: "Lunch"},
+		{name: "colon on the next line", header: "Subject\r\n: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "colon on the next line, indented", header: "Subject\r\n : Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "form feed before the colon", header: "Subject\f: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "vertical tab before the name", header: "\vSubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "vertical tab before the second name", header: "Subject: Hello\r\n\v \tSUBJECT \f: there\r\n\r\n", want: "Hello", removed: true},
+		{name: "form feed, no other subject", header: "\fSubject: Hello\r\n\r\n", removed: true},
+		{name: "line with no colon", header: "Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "NUL in the subject", header: "Subject: Hello\x00 there\r\n\r\n", want: "Hello there", removed: true},
+		{name: "NUL in the folded line", header: "Subject: Hello\r\n \x00there\r\n\r\n", want: "Hello there", removed: true},
+		{name: "NUL in the name", header: "Sub\x00ject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "NUL after the name", header: "Subject\x00: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "NUL in another field", header: "X-A: a\x00\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "bare CR in the subject", header: "Subject: Hello\rthere\r\n\r\n", want: "Hello there", removed: true},
+		{name: "bare CR before the line break", header: "Subject: Hello\r\r\n\r\n", want: "Hello", removed: true},
+		{name: "bare CR in the folded line", header: "Subject: Hello\r\n there\r \r\n\r\n", want: "Hello there", removed: true},
+		{name: "bare CR in the name", header: "Sub\rject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "bare CR before a subject", header: "X-A: a\rSubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "bare CR before a subject, folded", header: "X-A: a\r\n b\rc\r\vsubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "bare CR before the empty line", header: "Subject: Hello\r\n\r\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
+		{name: "bare CR in another field", header: "X-A: a\rb\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "bare CR and a folded line in another field", header: "X-A: a\r subject: b\r\n c\r\tsubject: d\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "LF line breaks", header: "Subject: Hello\n there\n\n", want: "Hello there"},
+		{name: "names in a signature", header: "DKIM-Signature: v=1; h=From:To:\r\n\tSubject:Date;\r\n Subject : a\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "mbox line", header: "From ada@example.com Thu Dec 24 08:00:00 2026\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "mbox line with no time", header: "From ada@example.com\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "mbox line, then a line with no colon", header: "From ada@example.com\r\nHello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "mbox line that is not the first", header: "Subject: Hello\r\nFrom ada@example.com\r\n\r\n", want: "Hello", removed: true},
+		{name: "odd names", header: "X-A:\r\n:\r\nx a: b\r\nX-\xe5: c\r\nThread-Topic: d\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
+		{name: "same twice", header: "Subject: Hello\r\nX-A: a\r\nsubject:\r\n Hello\r\n\r\n", want: "Hello", others: true},
 		{name: "after the header", header: "Subject: Hello\r\n\r\nSubject: there\r\n", want: "Hello"},
-		{name: "folded line of another field", header: "Subject: Hello\r\nX-A: a\r\n there\r\n\r\n", want: "Hello"},
+		{name: "folded line of another field", header: "Subject: Hello\r\nX-A: a\r\n there\r\n\r\n", want: "Hello", others: true},
 		{name: "long header", header: "Subject: Hello\r\nX-A: " + strings.Repeat("a", maxHeaderBytes) + "\r\n\r\n", want: "Hello", removed: true},
 		{name: "encoded UTF-8", header: "Subject: Re: =?utf-8?B?YmzDpWLDpnI=?= x\r\n\r\n", want: "Re: blåbær x"},
 		{name: "encoded words over two lines", header: "Subject: =?UTF-8?Q?bl=C3=A5?=\r\n =?UTF-8?Q?b=C3=A6r?=\r\n\r\n", want: "blåbær"},
@@ -638,9 +738,11 @@ func TestSubjects(t *testing.T) {
 		{name: "characters that draw nothing, raw", header: "Subject: Hel" + zw + "lo\r\n\r\n", want: "Hello", removed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, removed := subjectOf([]byte(tc.header))
-			if got != tc.want || removed != tc.removed {
-				t.Errorf("subject %q removed %v, want %q %v", got, removed, tc.want, tc.removed)
+			for _, full := range []bool{true, false} {
+				want := tc.removed || (tc.others && !full)
+				if got, removed := subjectOf([]byte(tc.header), full); got != tc.want || removed != want {
+					t.Errorf("full %v: subject %q removed %v, want %q %v", full, got, removed, tc.want, want)
+				}
 			}
 		})
 	}
@@ -665,6 +767,8 @@ func TestLargeMessagesTakeBoundedTime(t *testing.T) {
 		"many parts":               inner + "b\n\n" + repeat("--b\n\n"),
 		"nested, cut boundaries":   cuts + "\n" + strings.Repeat("--\n", 2000000),
 		"meta tags":                "Content-Type: text/html\n\n" + repeat("<meta "),
+		"meta tags in a quote":     "Content-Type: text/html\n\n" + strings.Repeat("<meta a=\"'", 400000),
+		"closed meta tags":         "Content-Type: text/html\n\n" + strings.Repeat("<meta>", 600000),
 		"names of charsets":        "Content-Type: text/html\n\n<meta " + strings.Repeat("charset=l1 ", 90000),
 		"base64 of nothing":        "Content-Type: text/html\nContent-Transfer-Encoding: base64\n\n" + repeat("*"),
 		"quoted-printable":         "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n" + repeat("=\n"),
@@ -722,7 +826,7 @@ func FuzzMessageText(f *testing.F) {
 		if took := time.Since(start); took > 5*time.Second {
 			t.Errorf("%d bytes took %v", len(raw), took)
 		}
-		if subject, _ := subjectOf(raw); !utf8.ValidString(subject) || strings.ContainsAny(subject, "\r\n") {
+		if subject, _ := subjectOf(raw, limit%2 == 0); !utf8.ValidString(subject) || strings.ContainsAny(subject, "\r\n") {
 			t.Errorf("subject %q", subject)
 		}
 	})

@@ -343,11 +343,15 @@ func charsetReader(label string, input io.Reader) (io.Reader, error) {
 	return decoder(input), nil
 }
 
+// namedValue matches the value after the name. Some browsers skip control characters
+// as white space.
+const namedValue = `[\x00-\x20]*=[\x00-\x20]*["']?[\x00-\x20]*([^\s"'/>;]+)`
+
 var (
-	// metaCharset finds the charset an HTML part names itself.
-	metaCharset = regexp.MustCompile(`(?i)<meta[^>]*` + anyCharset.String())
-	// anyCharset finds it in a tag written in an odd way too, and also in text.
-	anyCharset = regexp.MustCompile(`(?i)charset\s*=\s*["']?\s*([^\s"'/>;]+)`)
+	// metaCharset finds the charset in a meta tag, also one written in an odd way.
+	metaCharset = regexp.MustCompile(`(?i)charset` + namedValue)
+	// xmlCharset finds it in an XML declaration.
+	xmlCharset = regexp.MustCompile(`(?i)(?:encoding|charset)` + namedValue)
 )
 
 const (
@@ -642,23 +646,134 @@ func strictJIS(data []byte) bool {
 func guessCharset(data []byte, page, ascii bool) (string, error) {
 	name := "windows-1252"
 	if page {
-		if bytes.Contains(bytes.ToLower(data), []byte("<meta")) {
-			for _, label := range anyCharset.FindAllStringSubmatch(html.UnescapeString(string(data)), -1) {
-				_, named, err := lookup(label[1])
-				// Not every mail app looks at this tag.
-				if err != nil || strings.HasPrefix(named, "utf-16") || (multiByte[named] && !ascii) {
-					return "", errUnreadable
-				}
-			}
+		named, err := namedCharset(data, ascii)
+		if err != nil {
+			return "", err
 		}
-		if meta := metaCharset.FindSubmatch(data); meta != nil {
-			if _, named, err := lookup(string(meta[1])); err == nil {
-				name = named
-			}
+		if named != "" {
+			name = named
 		}
 	}
 	if utf8.Valid(data) {
 		return "utf-8", nil
 	}
 	return name, nil
+}
+
+// namedCharset returns the charset an HTML part names itself, or "". Not every
+// mail app looks there, or in the same way, so it is an error when that would
+// change how the part is read. ascii tells that data is all ASCII.
+func namedCharset(data []byte, ascii bool) (name string, err error) {
+	check := func(tag []byte, label *regexp.Regexp) error {
+		// Some mail apps look before character references are decoded.
+		for _, text := range []string{string(tag), html.UnescapeString(string(tag))} {
+			for _, found := range label.FindAllStringSubmatch(text, -1) {
+				_, next, err := lookup(found[1])
+				if err != nil || strings.HasPrefix(next, "utf-16") ||
+					(!ascii && (multiByte[next] || (name != "" && next != name))) {
+					return errUnreadable
+				}
+				name = next
+			}
+		}
+		return nil
+	}
+	const declaration = "<?xml"
+	if start := bytes.TrimLeft(data, " \t\r\n\f\v\ufeff"); hasPrefixFold(string(start[:min(len(start), len(declaration))]), declaration) {
+		if err := check(tags(start, declaration)[0], xmlCharset); err != nil {
+			return "", err
+		}
+	}
+	for _, tag := range tags(data, "<meta") {
+		if err := check(tag, metaCharset); err != nil {
+			return "", err
+		}
+	}
+	return name, nil
+}
+
+// tagState is where in a tag a reader is.
+type tagState uint8
+
+const (
+	tagEnd tagState = iota
+	// As the HTML standard reads a tag: a quote counts only at the start of a value.
+	beforeName
+	inName
+	beforeValue
+	inValue
+	inDouble
+	inSingle
+	// As a simpler reader does: every quote counts.
+	loose
+	looseDouble
+	looseSingle
+	tagStates
+)
+
+func (s tagState) next(c byte) tagState {
+	space := c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+	switch {
+	case (s == inDouble && c == '"') || (s == inSingle && c == '\''):
+		return beforeName
+	case (s == looseDouble && c == '"') || (s == looseSingle && c == '\''):
+		return loose
+	case s == inDouble || s == inSingle || s == looseDouble || s == looseSingle:
+		return s
+	case c == '>':
+		return tagEnd
+	case s == beforeValue && c == '"':
+		return inDouble
+	case s == beforeValue && c == '\'':
+		return inSingle
+	case s == beforeValue && !space:
+		return inValue
+	case s == inValue && space:
+		return beforeName
+	case s == loose && c == '"':
+		return looseDouble
+	case s == loose && c == '\'':
+		return looseSingle
+	case s == beforeValue || s == inValue || s == loose:
+		return s
+	case c == '/' || (s == beforeName && space):
+		return beforeName
+	case s == inName && c == '=':
+		return beforeValue
+	}
+	return inName
+}
+
+// tags returns what follows each open in data, up to the end of the tag. It
+// looks everywhere, also in a comment, a script or another tag, because mail apps
+// do not agree on where those end. A tag goes on until it has ended for both
+// readers of tagState, and one that has no end is the rest of the page.
+//
+// It takes one pass. Tags that overlap are returned as one.
+func tags(data []byte, open string) (found [][]byte) {
+	var states uint16 // a bit for each state that a reader of a tag is in
+	from := 0
+	for i, c := range data {
+		if states != 0 {
+			next := uint16(0)
+			for s := beforeName; s < tagStates; s++ {
+				if states&(1<<s) != 0 {
+					next |= 1 << s.next(c)
+				}
+			}
+			if states = next &^ (1 << tagEnd); states == 0 {
+				found = append(found, data[from:i])
+			}
+		}
+		if at := i + 1 - len(open); at >= 0 && data[at] == '<' && strings.EqualFold(string(data[at:i+1]), open) {
+			if states == 0 {
+				from = i + 1
+			}
+			states |= 1<<beforeName | 1<<loose
+		}
+	}
+	if states != 0 {
+		found = append(found, data[from:])
+	}
+	return found
 }
