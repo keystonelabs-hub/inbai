@@ -4,6 +4,13 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- IMAP mode: a message read now has `subject`, `messageId`, `inReplyTo`, `references`, and the right `receivedAt`. Before, a reply had the subject `Re: ` and no `In-Reply-To` or `References`, so mail apps did not show it in its thread. `hiddenTextRemoved` on a message read now covers `subject` too. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
+- IMAP mode: a sent `subject` that is not ASCII, or is too long for one line, is now encoded as mail standards require. A `subject` that was already encoded by the caller is now sent as literal text, so give `subject` as plain text. At most 50 ids are sent in `References`: the first and the last 49.
+
 ## v0.1.0-beta.5 (2026-12-24)
 
 Beta release. Changes since `v0.1.0-beta.4`. No upgrade steps.
