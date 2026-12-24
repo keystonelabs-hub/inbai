@@ -63,6 +63,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - `inbai backup --file` now copies the inbAI database as it was at one moment, also when `inbaid` is running. Before, a write during the backup could make `inbai restore` refuse the file. Still stop `inbaid` and Stalwart first when you back up the whole server by hand, so that all copies match. See [Back up by hand](docs/guides/backup.md#back-up-by-hand).
 - Reading an HTML message with a very long style value takes less time.
 - HTML mail: in a box that cuts off its text, inbAI now leaves out text that stands after a height, a margin, a padding, or a width it cannot work out, such as one with `var()`. `hiddenTextRemoved` is then set. Before, it counted such a size as 0 and kept the text.
+- HTML mail: in a box that cuts off its text, inbAI now reads a margin or a padding in percent at more window sizes, and leaves out text that such a space pushes out of the box in a wide window or in a narrow one. `hiddenTextRemoved` is then set. Before, it read only one size.
 
 ### Security
 

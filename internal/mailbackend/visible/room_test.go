@@ -53,3 +53,16 @@ func TestHTMLKeepsTextThatALengthThatIsNotKnownDoesNotMove(t *testing.T) {
 		{"padding below in the clipping box", `<div style="--a:20px;overflow:hidden;height:100px;padding-bottom:var(--a)">MARKER</div>`},
 	})
 }
+
+// The same space is no reason to leave out text that fits every window.
+func TestHTMLKeepsTextBelowASpaceInPercent(t *testing.T) {
+	low := func(height, in string) string {
+		return `<div style="overflow:hidden;height:` + height + `">` + in + `</div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"nothing clips", `<div style="padding-top:29%">MARKER</div>`},
+		{"the box has no height", `<div style="overflow:hidden;border-radius:8px"><div style="padding-top:20%"></div><p>MARKER</p></div>`},
+		{"a box around it has a width", `<div style="max-width:600px">` + low("400px", `<div style="padding-top:29%">MARKER</div>`) + `</div>`},
+		{"it fits every window", low("400px", `<div style="padding-top:10%">MARKER</div>`)},
+	})
+}

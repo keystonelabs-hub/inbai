@@ -114,6 +114,7 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		dark, light := readAsks(doc, all, &ask)
 		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
 	}
+	ask.fits()
 	m := matcher{steps: maxSteps - all.work}
 	for _, r := range all.inUse {
 		m.steps -= all.settle(r.decls)
@@ -230,6 +231,9 @@ func mayAsk(s string) bool {
 		return true
 	}
 	s = asciiLower(s)
+	if strings.Contains(s, "%") && (strings.Contains(s, "margin") || strings.Contains(s, "padding")) {
+		return true
+	}
 	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility"} {
 		if strings.Contains(s, name) {
 			return true

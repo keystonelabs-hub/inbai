@@ -143,6 +143,7 @@ type asks struct {
 	width, height bool // the size of the window, in a length
 	both          bool // one length depends on the two
 	joins         bool // two lengths can hide text together: see add
+	spaces        bool // a space or an offset grows with a box, which can grow with the window
 	dark          bool // color-scheme allows a dark page
 	darkOnly      bool // color-scheme allows no light one
 }
@@ -206,8 +207,17 @@ func (a *asks) add(d decl) {
 		return
 	}
 	// A percentage is a part of the window too, when no box around it has a width. It
-	// matters when math makes it grow in another way than the window does.
-	if a.width || !strings.Contains(d.v, "%") || !strings.Contains(d.v, "(") {
+	// matters when math makes it grow in another way than the window does, and when a box
+	// that clips does not grow with it: see fits.
+	if a.width || !strings.Contains(d.v, "%") {
+		return
+	}
+	if !strings.Contains(d.v, "(") {
+		switch d.p {
+		case pMarginTop, pMarginBottom, pPadTop, pPadBottom:
+			l, ok := evalLength(d.v, lenCtx{pct: 100})
+			a.spaces = a.spaces || (ok && l.v != 0)
+		}
 		return
 	}
 	var at [3]float64
@@ -222,10 +232,16 @@ func (a *asks) add(d decl) {
 	switch d.p {
 	case pWidth, pMaxWidth, pMinWidth:
 		a.width = at[0] < at[1]*0.2 || at[2] < at[1]*0.9
-	case pLeft, pRight, pMarginLeft, pMarginRight, pMarginTop, pPadLeft, pPadRight, pPadTop, pTextIndent, pTranslate:
+	case pLeft, pRight, pMarginLeft, pMarginRight, pMarginTop, pMarginBottom, pPadLeft, pPadRight, pPadTop, pPadBottom,
+		pTextIndent, pTranslate, pGapX, pGapY:
 		a.width = max(math.Abs(at[0]), math.Abs(at[1]), math.Abs(at[2])) > 100
+		a.spaces = a.spaces || at[0] != at[1] || at[1] != at[2]
 	}
 }
+
+// fits is called after the last add. In a box that clips, a space of any size can put text
+// past the edge, in a wide window or in a narrow one.
+func (a *asks) fits() { a.width = a.width || (a.spaces && a.joins) }
 
 // schemes reads the value of color-scheme.
 func schemes(v string) (dark, light bool) {
