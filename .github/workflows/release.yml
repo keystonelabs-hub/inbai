@@ -4,10 +4,14 @@ name: Release
 # - Actions > Release > Run workflow, on main, with a version. dry_run is on by
 #   default. The workflow creates the tag itself, right before it publishes.
 # - Pushing a v* tag.
-# The check job is read-only and refuses a release that is not ready. Only then
-# does the release job get the release environment and a write token. It builds
-# everything, and publishes only when dry_run is off. The checks are in
-# packaging/release/check.sh and docs/contributing/releasing.md.
+# The check job is read-only and refuses a release that is not ready. The test
+# job then runs the tests, read-only too. Only after both does the release job
+# get the release environment, with the Homebrew tap token in it, and a write
+# token. It builds everything, and publishes only when dry_run is off. The
+# checks are in packaging/release/check.sh and docs/contributing/releasing.md.
+#
+# Actions are pinned to a commit, with the version behind it. Dependabot raises
+# both.
 
 on:
   push:
@@ -30,8 +34,7 @@ on:
         type: string
         default: ""
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release
@@ -51,7 +54,7 @@ jobs:
       dry_run: ${{ steps.resolve.outputs.dry_run }}
       tag_state: ${{ steps.resolve.outputs.tag_state }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -131,19 +134,18 @@ jobs:
           SHA: ${{ steps.resolve.outputs.sha }}
         run: bash packaging/release/check.sh ci "$SHA"
 
-  release:
-    name: release
+  test:
+    name: test
     needs: check
     runs-on: ubuntu-latest
-    environment: release
     permissions:
-      contents: write
+      contents: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
-      - uses: actions/setup-go@v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -152,6 +154,25 @@ jobs:
           go test ./...
           go run ./tools/reference -check
           go run ./tools/docscheck
+
+  release:
+    name: release
+    needs: [check, test]
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Published programs are built from source only, not from build files
+          # that another run left in the cache.
+          cache: false
 
       - name: Build release archives
         shell: bash
@@ -274,7 +295,8 @@ jobs:
       - name: Update Homebrew tap
         shell: bash
         env:
-          # A dry run never gets the tap token.
+          # The token is a secret of the release environment. A dry run never
+          # gets it.
           HOMEBREW_TAP_TOKEN: ${{ needs.check.outputs.dry_run == 'false' && secrets.HOMEBREW_TAP_TOKEN || '' }}
           HAS_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
           TAP_REPO: keystonelabs-hub/homebrew-tap
@@ -284,7 +306,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$HAS_TAP_TOKEN" != true ]; then
-            echo "::warning title=Homebrew tap not updated::HOMEBREW_TAP_TOKEN is not set, so Formula/inbai.rb is not pushed to ${TAP_REPO}."
+            echo "::warning title=Homebrew tap not updated::HOMEBREW_TAP_TOKEN is not set in the release environment, so Formula/inbai.rb is not pushed to ${TAP_REPO}."
             exit 0
           fi
           if [ "$DRY_RUN" != false ]; then
@@ -292,7 +314,16 @@ jobs:
             exit 0
           fi
           bash packaging/release/check.sh tag-at "$TAG" "$SHA"
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${TAP_REPO}.git" tap
+          # Git reads the token from its environment, for this address only. It
+          # is not part of the address, of a command line, or of tap/.git.
+          TAP_URL="https://github.com/${TAP_REPO}.git"
+          TAP_AUTH="$(printf 'x-access-token:%s' "$HOMEBREW_TAP_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$TAP_AUTH"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${TAP_URL}.extraheader"
+          export GIT_CONFIG_VALUE_0="Authorization: Basic ${TAP_AUTH}"
+          unset HOMEBREW_TAP_TOKEN TAP_AUTH
+          git clone "$TAP_URL" tap
           mkdir -p tap/Formula
           cp dist/inbai.rb tap/Formula/inbai.rb
           cd tap
