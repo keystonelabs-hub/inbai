@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -27,13 +28,33 @@ type QueueJob struct {
 	LastError string          `json:"lastError,omitempty"`
 }
 
+// ErrHoldLost is returned when a worker writes to a job it no longer holds: another worker
+// claimed the job, the job has ended, or it was deleted.
+var ErrHoldLost = errors.New("the job is no longer held by this worker")
+
+// Kinds limits a claim to some kinds of job. The zero value is every kind.
+type Kinds struct {
+	Only   []string
+	Except []string
+}
+
+func (k Kinds) match(kind string) bool {
+	return (len(k.Only) == 0 || slices.Contains(k.Only, kind)) && !slices.Contains(k.Except, kind)
+}
+
 // Queue is the durable background job queue claimed by workers across replicas.
+//
+// ClaimJob gives the caller a hold on the job until the lease ends. The hold is named by the
+// job id and the attempt ClaimJob returned: every claim raises the attempt, so a hold that was
+// taken over never matches again. RenewJob extends the hold. RenewJob, AckJob, RetryJob, and
+// FailJob return ErrHoldLost and change nothing when the hold is not the current one.
 type Queue interface {
 	Enqueue(ctx context.Context, kind, uniqueKey string, payload []byte, runAt time.Time) (int64, bool, error)
-	ClaimJob(ctx context.Context, now time.Time, lease time.Duration) (QueueJob, bool, error)
-	AckJob(ctx context.Context, id int64, now time.Time) error
-	RetryJob(ctx context.Context, id int64, next time.Time, lastErr string) error
-	FailJob(ctx context.Context, id int64, now time.Time, lastErr string) error
+	ClaimJob(ctx context.Context, now time.Time, lease time.Duration, kinds Kinds) (QueueJob, bool, error)
+	RenewJob(ctx context.Context, id int64, attempt int, until time.Time) error
+	AckJob(ctx context.Context, id int64, attempt int, now time.Time) error
+	RetryJob(ctx context.Context, id int64, attempt int, next time.Time, lastErr string) error
+	FailJob(ctx context.Context, id int64, attempt int, now time.Time, lastErr string) error
 }
 
 // Enqueue adds a job to job_queue. When uniqueKey is non-empty and an open job
@@ -64,8 +85,8 @@ RETURNING id`, kind, payload, runAt).Scan(&id)
 	return id, err == nil, err
 }
 
-// ClaimJob claims the next due job using FOR UPDATE SKIP LOCKED and extends its lease.
-func (p *Postgres) ClaimJob(ctx context.Context, now time.Time, lease time.Duration) (QueueJob, bool, error) {
+// ClaimJob claims the next due job of kinds using FOR UPDATE SKIP LOCKED and starts its lease.
+func (p *Postgres) ClaimJob(ctx context.Context, now time.Time, lease time.Duration, kinds Kinds) (QueueJob, bool, error) {
 	if lease <= 0 {
 		lease = 30 * time.Second
 	}
@@ -74,6 +95,7 @@ func (p *Postgres) ClaimJob(ctx context.Context, now time.Time, lease time.Durat
 WITH claimed AS (
     SELECT id FROM job_queue
     WHERE done_at IS NULL AND failed_at IS NULL AND next_at <= $1
+      AND (cardinality($3::text[]) = 0 OR kind = ANY($3)) AND kind <> ALL($4::text[])
     ORDER BY next_at, id
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -83,7 +105,7 @@ SET attempt = job.attempt + 1, next_at = $2
 FROM claimed
 WHERE job.id = claimed.id
 RETURNING job.id, job.kind, job.payload, job.unique_key, job.attempt, job.next_at, job.last_error`,
-		now, now.Add(lease)).Scan(
+		now, now.Add(lease), textArray(kinds.Only), textArray(kinds.Except)).Scan(
 		&job.ID, &job.Kind, &job.Payload, &job.UniqueKey, &job.Attempt, &job.Next, &job.LastError,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -95,22 +117,45 @@ RETURNING job.id, job.kind, job.payload, job.unique_key, job.attempt, job.next_a
 	return job, true, nil
 }
 
+// textArray is list as a PostgreSQL array that is empty, not NULL, without elements.
+func textArray(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
+}
+
+// RenewJob extends the hold on a claimed job to until.
+func (p *Postgres) RenewJob(ctx context.Context, id int64, attempt int, until time.Time) error {
+	return p.held(ctx, `UPDATE job_queue SET next_at = $3`, id, attempt, until)
+}
+
 // AckJob marks a claimed job complete.
-func (p *Postgres) AckJob(ctx context.Context, id int64, now time.Time) error {
-	_, err := p.pool.Exec(ctx, `UPDATE job_queue SET done_at = $2, last_error = '' WHERE id = $1`, id, now)
-	return err
+func (p *Postgres) AckJob(ctx context.Context, id int64, attempt int, now time.Time) error {
+	return p.held(ctx, `UPDATE job_queue SET done_at = $3, last_error = ''`, id, attempt, now)
 }
 
 // RetryJob schedules a claimed job to run again at next.
-func (p *Postgres) RetryJob(ctx context.Context, id int64, next time.Time, lastErr string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE job_queue SET next_at = $2, last_error = $3 WHERE id = $1`, id, next, lastErr)
-	return err
+func (p *Postgres) RetryJob(ctx context.Context, id int64, attempt int, next time.Time, lastErr string) error {
+	return p.held(ctx, `UPDATE job_queue SET next_at = $3, last_error = $4`, id, attempt, next, lastErr)
 }
 
 // FailJob marks a claimed job permanently failed.
-func (p *Postgres) FailJob(ctx context.Context, id int64, now time.Time, lastErr string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE job_queue SET failed_at = $2, last_error = $3 WHERE id = $1`, id, now, lastErr)
-	return err
+func (p *Postgres) FailJob(ctx context.Context, id int64, attempt int, now time.Time, lastErr string) error {
+	return p.held(ctx, `UPDATE job_queue SET failed_at = $3, last_error = $4`, id, attempt, now, lastErr)
+}
+
+// held runs update on the job the hold names, and returns ErrHoldLost when there is no such hold.
+func (p *Postgres) held(ctx context.Context, update string, id int64, attempt int, args ...any) error {
+	tag, err := p.pool.Exec(ctx, update+` WHERE id = $1 AND attempt = $2 AND done_at IS NULL AND failed_at IS NULL`,
+		append([]any{id, attempt}, args...)...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrHoldLost
+	}
+	return nil
 }
 
 func readQueue(ctx context.Context, tx pgx.Tx, snap *Snapshot) error {
@@ -209,7 +254,7 @@ func (m *MemoryQueue) Enqueue(_ context.Context, kind, uniqueKey string, payload
 	return m.next, true, nil
 }
 
-func (m *MemoryQueue) ClaimJob(_ context.Context, now time.Time, lease time.Duration) (QueueJob, bool, error) {
+func (m *MemoryQueue) ClaimJob(_ context.Context, now time.Time, lease time.Duration, kinds Kinds) (QueueJob, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if lease <= 0 {
@@ -222,7 +267,7 @@ func (m *MemoryQueue) ClaimJob(_ context.Context, now time.Time, lease time.Dura
 		return m.jobs[i].Next.Before(m.jobs[j].Next)
 	})
 	for _, job := range m.jobs {
-		if job.Done || job.Failed || job.Next.After(now) {
+		if job.Done || job.Failed || job.Next.After(now) || !kinds.match(job.Kind) {
 			continue
 		}
 		job.Attempt++
@@ -234,45 +279,44 @@ func (m *MemoryQueue) ClaimJob(_ context.Context, now time.Time, lease time.Dura
 	return QueueJob{}, false, nil
 }
 
-func (m *MemoryQueue) AckJob(_ context.Context, id int64, now time.Time) error {
+// held runs change on the job the hold names, and returns ErrHoldLost when there is no such hold.
+func (m *MemoryQueue) held(id int64, attempt int, change func(job *QueueJob)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, job := range m.jobs {
-		if job.ID == id {
-			job.Done = true
-			m.end(id, now)
-			job.LastError = ""
+		if job.ID == id && job.Attempt == attempt && !job.Done && !job.Failed {
+			change(job)
 			return nil
 		}
 	}
-	return nil
+	return ErrHoldLost
 }
 
-func (m *MemoryQueue) RetryJob(_ context.Context, id int64, next time.Time, lastErr string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, job := range m.jobs {
-		if job.ID == id {
-			job.Next = next
-			job.LastError = lastErr
-			return nil
-		}
-	}
-	return nil
+func (m *MemoryQueue) RenewJob(_ context.Context, id int64, attempt int, until time.Time) error {
+	return m.held(id, attempt, func(job *QueueJob) { job.Next = until })
 }
 
-func (m *MemoryQueue) FailJob(_ context.Context, id int64, now time.Time, lastErr string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, job := range m.jobs {
-		if job.ID == id {
-			job.Failed = true
-			m.end(id, now)
-			job.LastError = lastErr
-			return nil
-		}
-	}
-	return nil
+func (m *MemoryQueue) AckJob(_ context.Context, id int64, attempt int, now time.Time) error {
+	return m.held(id, attempt, func(job *QueueJob) {
+		job.Done = true
+		m.end(id, now)
+		job.LastError = ""
+	})
+}
+
+func (m *MemoryQueue) RetryJob(_ context.Context, id int64, attempt int, next time.Time, lastErr string) error {
+	return m.held(id, attempt, func(job *QueueJob) {
+		job.Next = next
+		job.LastError = lastErr
+	})
+}
+
+func (m *MemoryQueue) FailJob(_ context.Context, id int64, attempt int, now time.Time, lastErr string) error {
+	return m.held(id, attempt, func(job *QueueJob) {
+		job.Failed = true
+		m.end(id, now)
+		job.LastError = lastErr
+	})
 }
 
 // Jobs returns a snapshot copy of all jobs in the memory queue.

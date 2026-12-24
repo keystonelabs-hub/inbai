@@ -235,6 +235,10 @@ When that database is configured, these run from PostgreSQL queues claimed with 
 - retention sweeps,
 - an hourly prune.
 
+A replica holds a job for two minutes and renews that while the job runs, so a long job is not started again by another replica. When a replica stops, another one starts the job again when the two minutes are over. A replica that can no longer renew its hold ends the run and writes no result. A bulk job that is done or failed keeps its result.
+
+Each replica runs one bulk generation at a time and, beside it, one of the other jobs at a time, so a long bulk generation does not hold back the sweeps or the prune.
+
 The prune deletes, a thousand rows per statement:
 
 | Rows | Deleted |

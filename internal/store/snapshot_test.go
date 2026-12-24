@@ -227,7 +227,7 @@ func TestPostgresBackupRoundTrip(t *testing.T) {
 	if err != nil || !bytes.Equal(key, []byte("signing-key-0123456789abcdef0123456789")) {
 		t.Fatalf("signing key %q err %v", key, err)
 	}
-	claimed, ok, err := db.ClaimJob(ctx, time.Now().UTC().Add(2*time.Hour), time.Minute)
+	claimed, ok, err := db.ClaimJob(ctx, time.Now().UTC().Add(2*time.Hour), time.Minute, Kinds{})
 	if err != nil || !ok || claimed.Kind != "cursor.sweep" || claimed.UniqueKey != "singleton" {
 		t.Fatalf("queue job %+v ok %v err %v", claimed, ok, err)
 	}

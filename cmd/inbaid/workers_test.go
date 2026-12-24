@@ -144,3 +144,54 @@ func TestWorkerRunsThePruneJob(t *testing.T) {
 		t.Fatalf("prune calls %+v", pruner.calls)
 	}
 }
+
+// blockingMail holds a bulk create until release is closed.
+type blockingMail struct {
+	stubWorkerMail
+	started chan struct{}
+	release chan struct{}
+}
+
+func (m *blockingMail) CreateInboxes(ctx context.Context, specs []mailbackend.InboxSpec) ([]string, error) {
+	close(m.started)
+	<-m.release
+	return m.stubWorkerMail.CreateInboxes(ctx, specs)
+}
+
+type signalPruner struct{ called chan struct{} }
+
+func (p signalPruner) Prune(context.Context, time.Time, store.Retention) (store.Pruned, error) {
+	close(p.called)
+	return store.Pruned{}, nil
+}
+
+func TestABulkJobDoesNotHoldBackThePrune(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	q := &store.MemoryQueue{}
+	mail := &blockingMail{started: make(chan struct{}), release: make(chan struct{})}
+	pruner := signalPruner{called: make(chan struct{})}
+	worker := newWorker(q, service.New(mail), nil, nil, 0, pruner, store.Retention{}, nil)
+	raw, err := json.Marshal(service.BulkPayload{JobID: "j1", Prefix: "u", Domain: "example.com", Count: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().UTC().Add(-time.Minute)
+	if _, _, err := q.Enqueue(ctx, jobs.KindBulkGenerate, "j1", raw, past); err != nil {
+		t.Fatal(err)
+	}
+	// Run enqueues the prune at once, after the bulk job.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		worker.Run(ctx)
+	}()
+	<-mail.started
+	select {
+	case <-pruner.called:
+	case <-time.After(20 * time.Second):
+		t.Error("the prune waited for the bulk job")
+	}
+	close(mail.release)
+	cancel()
+	<-stopped
+}

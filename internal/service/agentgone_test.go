@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/store"
 )
 
 // On PostgreSQL a write that gives an agent something is checked again where the row is
@@ -323,7 +324,7 @@ func TestBulkJobInPostgresOfADeletedAgentCreatesNothing(t *testing.T) {
 		if err != nil || got.JobID == "" {
 			t.Fatalf("generate %+v err %v", got, err)
 		}
-		claimed, ok, err := db.ClaimJob(ctx, time.Now().UTC().Add(time.Second), time.Minute)
+		claimed, ok, err := db.ClaimJob(ctx, time.Now().UTC().Add(time.Second), time.Minute, store.Kinds{})
 		if err != nil || !ok || claimed.UniqueKey != got.JobID {
 			t.Fatalf("claim %+v ok %v err %v", claimed, ok, err)
 		}

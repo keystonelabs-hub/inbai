@@ -157,10 +157,10 @@ func checkPruneJobs(t *testing.T, queue prunableQueue) {
 		}
 	}
 	for _, finish := range []func(int64) error{
-		func(id int64) error { return queue.AckJob(ctx, id, now) },
-		func(id int64) error { return queue.FailJob(ctx, id, now, "broken") },
+		func(id int64) error { return queue.AckJob(ctx, id, 1, now) },
+		func(id int64) error { return queue.FailJob(ctx, id, 1, now, "broken") },
 	} {
-		job, ok, err := queue.ClaimJob(ctx, now, time.Minute)
+		job, ok, err := queue.ClaimJob(ctx, now, time.Minute, Kinds{})
 		if err != nil || !ok {
 			t.Fatalf("claim ok %v err %v", ok, err)
 		}
@@ -177,11 +177,11 @@ func checkPruneJobs(t *testing.T, queue prunableQueue) {
 	if got, err := queue.Prune(ctx, now.Add(8*day), testRetention); err != nil || got.Jobs != 1 {
 		t.Fatalf("after 8 days pruned %+v err %v", got, err)
 	}
-	open, ok, err := queue.ClaimJob(ctx, now.Add(9*day), time.Minute)
+	open, ok, err := queue.ClaimJob(ctx, now.Add(9*day), time.Minute, Kinds{})
 	if err != nil || !ok || open.UniqueKey != "open" {
 		t.Fatalf("open job %+v ok %v err %v", open, ok, err)
 	}
-	if _, ok, err := queue.ClaimJob(ctx, now.Add(10*day), time.Minute); err != nil || !ok {
+	if _, ok, err := queue.ClaimJob(ctx, now.Add(10*day), time.Minute, Kinds{}); err != nil || !ok {
 		t.Fatalf("only the open job is left, ok %v err %v", ok, err)
 	}
 }

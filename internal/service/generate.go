@@ -238,8 +238,9 @@ func (s *Service) generate(ctx context.Context, caller Caller, req GenerateReque
 // RunBulkJob executes one queued bulk-create job and updates its status row.
 // Generate checked the domain when it queued the job. It is not checked again here.
 // With a database the job row is read before each batch of addresses. When it is gone,
-// because the agent that started the job was deleted, nothing more is created and the
-// result is nil: the queue entry is done, not failed.
+// because the agent that started the job was deleted, or when it already has a result,
+// nothing more is created and the result is nil: the queue entry is done, not failed.
+// When ctx ends, the run stops and writes no result, so that another run can.
 func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 	quotaBytes := payload.QuotaBytes
 	if quotaBytes == 0 {
@@ -258,12 +259,15 @@ func (s *Service) RunBulkJob(ctx context.Context, payload BulkPayload) error {
 		return err
 	}
 	live := func(ctx context.Context) (bool, error) {
-		_, ok, err := s.db.Job(ctx, payload.JobID)
-		return ok, err
+		row, ok, err := s.db.Job(ctx, payload.JobID)
+		return ok && row.Status == "running", err
 	}
 	made, existing, err := s.createAll(ctx, specs, payload.Domain, nil, live)
 	if errors.Is(err, errJobGone) {
 		return nil
+	}
+	if err != nil && ctx.Err() != nil {
+		return err
 	}
 	row := store.JobRow{ID: payload.JobID, Total: payload.Count, Inboxes: []byte("[]")}
 	if err != nil {
@@ -403,14 +407,14 @@ func (s *Service) jobLive(job *Job) bool {
 	return s.jobs[job.ID] == job
 }
 
-// errJobGone stops createAll when the job it runs for was removed.
+// errJobGone stops createAll when the job it runs for was removed or already has a result.
 var errJobGone = errors.New("job is gone")
 
 // createAll creates the addresses and returns the new inboxes and the
 // addresses that were already taken. Those are skipped, not returned as
 // inboxes. When every address was taken, nothing was created and it is ErrConflict.
 // domain is the full name of the domain the addresses are in.
-// live, when set, is asked before each batch whether the job still exists. When it does not,
+// live, when set, is asked before each batch whether the job is still to be done. When it is not,
 // createAll stops with errJobGone. Addresses from earlier batches stay.
 func (s *Service) createAll(ctx context.Context, specs []mailbackend.InboxSpec, domain string, progress func(done, total int), live func(context.Context) (bool, error)) ([]Inbox, []string, error) {
 	made := make([]Inbox, 0, len(specs))

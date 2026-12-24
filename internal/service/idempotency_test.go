@@ -609,11 +609,11 @@ func TestRepeatedQueuedGenerateReturnsTheSameJob(t *testing.T) {
 			t.Fatalf("different count err = %v, want ErrKeyReused", err)
 		}
 		if svc.db != nil {
-			claimed, ok, err := svc.db.ClaimJob(ctx, svc.now().UTC().Add(time.Second), time.Minute)
+			claimed, ok, err := svc.db.ClaimJob(ctx, svc.now().UTC().Add(time.Second), time.Minute, store.Kinds{})
 			if err != nil || !ok || claimed.UniqueKey != first.JobID {
 				t.Fatalf("claim %+v ok %v err %v", claimed, ok, err)
 			}
-			if extra, ok, err := svc.db.ClaimJob(ctx, svc.now().UTC().Add(time.Second), time.Minute); err != nil || ok {
+			if extra, ok, err := svc.db.ClaimJob(ctx, svc.now().UTC().Add(time.Second), time.Minute, store.Kinds{}); err != nil || ok {
 				t.Fatalf("a second job was queued: %+v err %v", extra, err)
 			}
 			return

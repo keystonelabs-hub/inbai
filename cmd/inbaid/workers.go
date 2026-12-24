@@ -69,6 +69,8 @@ func newWorker(queue store.Queue, svc *service.Service, feed *events.Feed, watch
 		}
 		return nil
 	})
+	// Thousands of addresses take minutes. The sweeps and the prune do not wait for them.
+	worker.Apart(jobs.KindBulkGenerate)
 	worker.Handle(jobs.KindCursorSweep, func(ctx context.Context, _ json.RawMessage) error {
 		if feed == nil || watch == nil {
 			return nil

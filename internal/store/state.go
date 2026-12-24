@@ -245,13 +245,14 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`, row.ID, row.Status, row.Total, row.Created
 	return err
 }
 
-// UpdateJob replaces the status of a job that was already saved.
+// UpdateJob replaces the status of a job that was already saved and is still running.
+// A job that is done or failed keeps its result.
 func (p *Postgres) UpdateJob(ctx context.Context, row JobRow) error {
 	if row.Inboxes == nil {
 		row.Inboxes = []byte("[]")
 	}
 	_, err := p.pool.Exec(ctx, `
-UPDATE bulk_job SET status = $2, created = $3, error = $4, inboxes = $5 WHERE id = $1`,
+UPDATE bulk_job SET status = $2, created = $3, error = $4, inboxes = $5 WHERE id = $1 AND status = 'running'`,
 		row.ID, row.Status, row.Created, row.Error, row.Inboxes)
 	return err
 }
