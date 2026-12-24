@@ -749,11 +749,11 @@ func toolDefs() []map[string]any {
 			"inbox": inbox, "messageId": map[string]any{"type": "string"},
 			"blobId": map[string]any{"type": "string", "description": "The attachment's blobId. get_message returns it in attachments."},
 		})),
-		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox.", []string{"inbox", "to", "subject"}, map[string]any{
+		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox. When the error says that the message may have gone out, do not call again at once: check whether it arrived first.", []string{"inbox", "to", "subject"}, map[string]any{
 			"inbox": inbox, "from": from, "to": map[string]any{"type": "string"},
 			"subject": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
 		}),
-		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References.", []string{"inbox", "messageId"}, map[string]any{
+		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. When the error says that the message may have gone out, do not call again at once: check whether it arrived first.", []string{"inbox", "messageId"}, map[string]any{
 			"inbox": inbox, "messageId": map[string]any{"type": "string"}, "from": from,
 			"to":      map[string]any{"type": "string", "description": "Optional. Omit it to reply to the original sender. A different address needs send on the inbox as well as reply."},
 			"subject": map[string]any{"type": "string", "description": "Optional. Omit it and the server uses the original subject, with Re: added unless it already starts with Re:."},

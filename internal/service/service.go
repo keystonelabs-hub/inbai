@@ -580,19 +580,44 @@ func (s *Service) Deliver(ctx context.Context, caller Caller, msg mailbackend.Ou
 
 // submitOnce submits msg unless the key already finished. The key is held while the message is
 // submitted, released when the submit fails, and marked done when it succeeds.
+//
+// Once the message is handed to the mail server the key is never free for a second submit, unless
+// the mail server refused the message. submit stores sendingPayload on the key first. When the send
+// ends with mailbackend.ErrUnsure the key keeps unsurePayload. When the process stops, or the result
+// cannot be stored, it keeps sendingPayload. A repeat is then ErrMaybeSent: at once for the first,
+// and after idempotencyTakeover for the second, because until then the first request may still run.
+// A message that went out is a success, also when the key cannot be marked done.
 func (s *Service) submitOnce(ctx context.Context, kind, key, hash string, msg mailbackend.Outbound) error {
-	hold, _, done, err := s.reserve(ctx, kind, key, hash)
+	hold, noted, done, err := s.reserve(ctx, kind, key, hash)
+	if errors.Is(err, ErrInProgress) &&
+		(noted == unsurePayload || noted == sendingPayload && hold.at.Before(s.now().Add(-idempotencyTakeover))) {
+		return ErrMaybeSent
+	}
 	if err != nil || done {
 		return err
 	}
-	if err := s.submit(ctx, msg); err != nil {
-		s.release(ctx, hold)
+	if err := s.submit(ctx, hold, msg); err != nil {
+		if !errors.Is(err, mailbackend.ErrUnsure) {
+			s.release(ctx, hold)
+			return err
+		}
+		if _, noteErr := s.note(ctx, hold, unsurePayload); noteErr != nil {
+			s.logger().WarnContext(ctx, "could not record that a send got no clear answer; until the wait is over, a repeat with its Idempotency-Key is told that it still runs",
+				"inbox", msg.AccountID, "wait", idempotencyTakeover, "error", noteErr.Error())
+		}
 		return err
 	}
-	return s.complete(ctx, hold, "")
+	if err := s.complete(ctx, hold, ""); err != nil {
+		s.logger().WarnContext(ctx, "message sent, but its Idempotency-Key could not be marked done; a repeat with that key is refused and sends nothing",
+			"inbox", msg.AccountID, "error", err.Error())
+	}
+	return nil
 }
 
-func (s *Service) submit(ctx context.Context, msg mailbackend.Outbound) error {
+// submit sends msg once the suppression list and the send limits allow it. hold is the claim of
+// its Idempotency-Key. Right before the message is handed to the mail server, the key gets
+// sendingPayload. When that cannot be stored, or another request took the key over, nothing is sent.
+func (s *Service) submit(ctx context.Context, hold claim, msg mailbackend.Outbound) error {
 	if s.feed != nil {
 		reason, suppressed, err := s.feed.Suppressed(ctx, msg.To)
 		if err != nil {
@@ -610,6 +635,14 @@ func (s *Service) submit(ctx context.Context, msg mailbackend.Outbound) error {
 	// the day or the minute changes while the message is submitted.
 	limits := s.sendBuckets(msg, local)
 	if err := s.consume(ctx, limits); err != nil {
+		return err
+	}
+	ours, err := s.note(ctx, hold, sendingPayload)
+	if err == nil && !ours {
+		err = ErrInProgress
+	}
+	if err != nil {
+		s.refund(ctx, msg.AccountID, limits)
 		return err
 	}
 	if err := s.mail.Deliver(ctx, msg); err != nil {

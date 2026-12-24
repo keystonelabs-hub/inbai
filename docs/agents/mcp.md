@@ -235,6 +235,7 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 
 - Without `from` the message uses the inbox's own address.
 - Any other `from` must be an address the mail server lets that inbox send as. Otherwise the tool returns an error and nothing is sent.
+- An error that says the message may have gone out means that the mail server gave no clear answer. Check whether the message arrived before you call the tool again, because a second call sends a second message.
 
 `reply_message` sends to the original message's first `Reply-To` address, or to its `From` when it has no `Reply-To`:
 

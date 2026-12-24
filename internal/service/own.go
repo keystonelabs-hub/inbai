@@ -217,7 +217,9 @@ func (s *Service) createOwner(ctx context.Context, caller Caller, spec mailbacke
 		s.release(ctx, hold)
 		return "", err
 	}
-	if err := s.note(ctx, hold, id); err != nil {
+	// When another request took the key over meanwhile, nothing is noted and this one goes on: it
+	// made the account, and the other one was refused because the name is taken.
+	if _, err := s.note(ctx, hold, id); err != nil {
 		s.warnOrphan(caller, id, err)
 		return "", err
 	}

@@ -801,7 +801,7 @@ func TestRepeatWithTheKeyFinishesTheGrants(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := env.svc.note(ctx, hold, id); err != nil {
+		if _, err := env.svc.note(ctx, hold, id); err != nil {
 			t.Fatal(err)
 		}
 		if got := env.held(t, ada); len(got) != 0 {
@@ -888,7 +888,7 @@ func TestDeletingAnUnownedAccountForgetsItsKey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := env.svc.note(ctx, hold, id); err != nil {
+		if _, err := env.svc.note(ctx, hold, id); err != nil {
 			t.Fatal(err)
 		}
 		// The operator deletes the account no one owns. A repeat then creates a new account

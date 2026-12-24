@@ -158,6 +158,7 @@ type IdempotencyClaim struct {
 	State       string
 	RequestHash string
 	Payload     string
+	ReservedAt  time.Time
 }
 
 // ReserveIdempotency inserts the key as in progress, reserved at at, with the request hash.
@@ -180,8 +181,8 @@ RETURNING 1`, kind, key, hash, at, stale).Scan(&one)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return false, IdempotencyClaim{}, err
 		}
-		err = p.pool.QueryRow(ctx, `SELECT state, request_hash, payload FROM idempotency WHERE kind = $1 AND key = $2`, kind, key).
-			Scan(&found.State, &found.RequestHash, &found.Payload)
+		err = p.pool.QueryRow(ctx, `SELECT state, request_hash, payload, reserved_at FROM idempotency WHERE kind = $1 AND key = $2`, kind, key).
+			Scan(&found.State, &found.RequestHash, &found.Payload, &found.ReservedAt)
 		if err == nil {
 			return false, found, nil
 		}
@@ -204,11 +205,12 @@ WHERE kind = $1 AND key = $2 AND state = 'in_progress' AND reserved_at = $3`, ki
 
 // NoteIdempotency stores payload on a key reserved at at that is still in progress. A key in
 // progress with a payload is not taken over by ReserveIdempotency, and a repeat finds the payload.
-func (p *Postgres) NoteIdempotency(ctx context.Context, kind, key string, at time.Time, payload string) error {
-	_, err := p.pool.Exec(ctx, `
+// held is false, and nothing is stored, when the key is not held by that reservation any more.
+func (p *Postgres) NoteIdempotency(ctx context.Context, kind, key string, at time.Time, payload string) (held bool, err error) {
+	tag, err := p.pool.Exec(ctx, `
 UPDATE idempotency SET payload = $4
 WHERE kind = $1 AND key = $2 AND state = 'in_progress' AND reserved_at = $3`, kind, key, at, payload)
-	return err
+	return tag.RowsAffected() > 0, err
 }
 
 // ReleaseIdempotency deletes a key reserved at at that is still in progress, so a retry can run.

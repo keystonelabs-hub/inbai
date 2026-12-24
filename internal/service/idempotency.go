@@ -18,6 +18,11 @@ import (
 // ErrInProgress is returned when another request with the same Idempotency-Key has not finished.
 var ErrInProgress = errors.New("a request with this Idempotency-Key is still in progress; retry later")
 
+// ErrMaybeSent is returned when a send or reply is repeated with an Idempotency-Key whose first
+// request handed its message to the mail server and has no known result: the mail server gave no
+// clear answer, or no result was stored within idempotencyTakeover. See submitOnce.
+var ErrMaybeSent = errors.New("the first request with this Idempotency-Key has no clear result, so its message may have gone out; nothing was sent now; check whether it arrived before you send again with a new key")
+
 // ErrKeyReused is returned when an Idempotency-Key is repeated with a different request.
 var ErrKeyReused = errors.New("this Idempotency-Key was used for a different request")
 
@@ -31,12 +36,26 @@ const (
 	kindGenerate = "generate"
 )
 
+// The payloads of a send or reply key that is still in progress. A key with a payload is not taken
+// over, so its message is never submitted again. See submitOnce.
+const (
+	// sendingPayload is stored right before the message is handed to the mail server. A repeat is
+	// ErrInProgress until the key is older than idempotencyTakeover, and ErrMaybeSent from then on.
+	sendingPayload = "sending"
+	// unsurePayload replaces it when the send ended with mailbackend.ErrUnsure. A repeat is
+	// ErrMaybeSent at once.
+	unsurePayload = "unsure"
+)
+
 // idempotencyTakeover is how old an in-progress key must be before another request may take it over.
-// A request whose process stopped mid-send never finishes its key. The listener's WriteTimeout ends
-// the response, not the handler. In IMAP mode a send waits up to 10 minutes for the SMTP server's
-// final reply (finalReplyLimit in internal/mailbackend/imap), after the time it took to send the
-// message. 15 minutes leaves room for the usual upload before that. A live request can still
-// outlast it: the upload has a 60 second limit per write and no total limit.
+// A request whose process stopped never finishes its key. A key with a payload is not taken over.
+// For a send or reply that was handed to the mail server, this is instead the time after which a
+// repeat no longer hears that the first request still runs, but that its message may have gone out.
+//
+// The listener's WriteTimeout ends the response, not the handler. In IMAP mode a send waits up to
+// 10 minutes for the SMTP server's final reply (finalReplyLimit in internal/mailbackend/imap), after
+// the time it took to send the message. 15 minutes leaves room for the usual upload before that. A
+// live request can still outlast it: the upload has a 60 second limit per write and no total limit.
 const idempotencyTakeover = 15 * time.Minute
 
 // idemEntry is one key held in memory when no database is configured.
@@ -47,7 +66,8 @@ type idemEntry struct {
 	at      time.Time
 }
 
-// claim is a key this request reserved. The zero claim means the request has no key.
+// claim is a key this request reserved. A claim without a key does nothing: the request has no
+// key, or another request holds it, and at is then when that one reserved it.
 type claim struct {
 	kind, key string
 	at        time.Time
@@ -55,9 +75,9 @@ type claim struct {
 
 // reserve holds key for this request before the work is done.
 // done is true when the same request already finished, with its payload.
-// The same request still in progress is ErrInProgress. A different request is ErrKeyReused.
+// The same request still in progress is ErrInProgress, with its payload and, in c, its time. A different request is ErrKeyReused.
 // An in-progress key older than idempotencyTakeover is taken over, unless note gave it a
-// payload: that request did work a repeat must finish, not redo. See createOwned.
+// payload: that request did work a repeat must finish, not redo. See createOwned and submitOnce.
 // A key stored before requests were hashed has no hash and matches any request.
 func (s *Service) reserve(ctx context.Context, kind, key, hash string) (c claim, payload string, done bool, err error) {
 	if key == "" {
@@ -73,7 +93,7 @@ func (s *Service) reserve(ctx context.Context, kind, key, hash string) (c claim,
 		if reserved {
 			return claim{kind: kind, key: key, at: at}, "", false, nil
 		}
-		return claim{}, found.Payload, true, held(found.State == store.IdempotencyDone, found.RequestHash, hash)
+		return claim{at: found.ReservedAt}, found.Payload, true, held(found.State == store.IdempotencyDone, found.RequestHash, hash)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -83,7 +103,7 @@ func (s *Service) reserve(ctx context.Context, kind, key, hash string) (c claim,
 		s.idem[id] = idemEntry{hash: hash, at: at}
 		return claim{kind: kind, key: key, at: at}, "", false, nil
 	}
-	return claim{}, entry.payload, true, held(entry.done, entry.hash, hash)
+	return claim{at: entry.at}, entry.payload, true, held(entry.done, entry.hash, hash)
 }
 
 // held is the answer for a key another request holds. nil means that request finished and matches.
@@ -117,10 +137,11 @@ func (s *Service) complete(ctx context.Context, c claim, payload string) error {
 }
 
 // note stores payload on a claim that is still in progress. A repeat of the request then gets
-// ErrInProgress with that payload, and the key is not taken over. See createOwned.
-func (s *Service) note(ctx context.Context, c claim, payload string) error {
+// ErrInProgress with that payload, and the key is not taken over. See createOwned and submitOnce.
+// ours is false, and nothing is stored, when another request took the key over before this call.
+func (s *Service) note(ctx context.Context, c claim, payload string) (ours bool, err error) {
 	if c.key == "" {
-		return nil
+		return true, nil
 	}
 	ctx = context.WithoutCancel(ctx)
 	if s.db != nil {
@@ -129,22 +150,28 @@ func (s *Service) note(ctx context.Context, c claim, payload string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := c.kind + "\n" + c.key
-	if entry, ok := s.idem[id]; ok && !entry.done && entry.at.Equal(c.at) {
-		entry.payload = payload
-		s.idem[id] = entry
+	entry, ok := s.idem[id]
+	if !ok || entry.done || !entry.at.Equal(c.at) {
+		return false, nil
 	}
-	return nil
+	entry.payload = payload
+	s.idem[id] = entry
+	return true, nil
 }
 
 // release drops the claim after the work failed, so a retry with the same key can run.
-// A failed release leaves the key to be taken over after idempotencyTakeover.
+// A failed release is logged. It leaves the key to be taken over after idempotencyTakeover, or, for
+// a message that was handed to the mail server, to answer ErrMaybeSent from then on.
 func (s *Service) release(ctx context.Context, c claim) {
 	if c.key == "" {
 		return
 	}
 	ctx = context.WithoutCancel(ctx)
 	if s.db != nil {
-		_ = s.db.ReleaseIdempotency(ctx, c.kind, c.key, c.at)
+		if err := s.db.ReleaseIdempotency(ctx, c.kind, c.key, c.at); err != nil {
+			s.logger().WarnContext(ctx, "request failed, but giving its Idempotency-Key back failed too; a repeat with that key is refused for now",
+				"operation", c.kind, "error", err.Error())
+		}
 		return
 	}
 	s.mu.Lock()

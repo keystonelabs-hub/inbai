@@ -307,7 +307,7 @@ Create, bulk generate, send, and reply accept an `Idempotency-Key`. A completed 
 
 The key is held while the request runs and bound to the request, so a concurrent repeat is `409` and the same key with a different request is `422`.
 
-A failed request releases the key, and a key left by a server that stopped is taken over after 15 minutes.
+A failed request releases the key, and a key left by a server that stopped is taken over after 15 minutes. A send or reply that got no clear answer from the mail server keeps its key, because the message may have gone out. The same goes for one that was handed to the mail server and has no stored result after 15 minutes. A repeat is then `409` and sends nothing.
 
 ### Quotas
 
@@ -329,7 +329,7 @@ List responses page with `limit` and an opaque `cursor`, and include `next` when
 
 ### Counters and idempotency keys
 
-With a database, quota counters and idempotency keys are in PostgreSQL. Without it they stay in the server process, an hourly sweep drops counters whose day or minute has passed, and an idempotency key is remembered for 24 hours where PostgreSQL keeps a finished key.
+With a database, quota counters and idempotency keys are in PostgreSQL. Without it they stay in the server process, an hourly sweep drops counters whose day or minute has passed, and an idempotency key is remembered for 24 hours where PostgreSQL keeps a finished key and the key of a send without a clear answer.
 
 ### Credentials and the signing key
 

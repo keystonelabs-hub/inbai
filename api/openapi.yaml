@@ -1716,12 +1716,14 @@ paths:
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
+          description: The recipient is suppressed, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
         "422":
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/SendLimit"
         "502":
           $ref: "#/components/responses/Problem"
+          description: The mail server failed. When the detail says that the message may have gone out, check whether it arrived before you send it again.
         "503":
           $ref: "#/components/responses/Problem"
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
@@ -1853,12 +1855,14 @@ paths:
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
+          description: The recipient is suppressed, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
         "422":
           $ref: "#/components/responses/Problem"
         "429":
           $ref: "#/components/responses/SendLimit"
         "502":
           $ref: "#/components/responses/Problem"
+          description: The mail server failed. When the detail says that the message may have gone out, check whether it arrived before you send it again.
         "503":
           $ref: "#/components/responses/Problem"
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
@@ -2085,7 +2089,10 @@ components:
         sending again. On createInbox, generateInboxes, sendMessage, and replyMessage the key is held
         while the request runs and bound to its body. There a repeat while the first request runs is 409, the same key with
         a different body is 422, a failed request gives the key back, and a key held by a server that
-        stopped is taken over after 15 minutes. A key that holds a control character is 400.
+        stopped is taken over after 15 minutes. On sendMessage and replyMessage the key is kept
+        when the mail server gave no clear answer, or when the message was handed to the mail server and has
+        no stored result after 15 minutes. The message may have gone out, so a repeat is
+        409 with the title Message may have been sent and sends nothing. A key that holds a control character is 400.
       schema:
         type: string
     PageLimit:

@@ -32,13 +32,17 @@ func TestOwnershipGrantsInPostgres(t *testing.T) {
 	if reserved, _, err := db.ReserveIdempotency(ctx, "created", "ada\nbox\nk", "h", at, at.Add(-time.Hour)); err != nil || !reserved {
 		t.Fatalf("reserve %v %v", reserved, err)
 	}
-	if err := db.NoteIdempotency(ctx, "created", "ada\nbox\nk", at, "inbox-a"); err != nil {
-		t.Fatal(err)
+	if held, err := db.NoteIdempotency(ctx, "created", "ada\nbox\nk", at, "inbox-a"); err != nil || !held {
+		t.Fatalf("note held %v err %v", held, err)
+	}
+	// Only the request that holds the key can store a payload on it.
+	if held, err := db.NoteIdempotency(ctx, "created", "ada\nbox\nk", at.Add(-time.Second), "inbox-b"); err != nil || held {
+		t.Fatalf("note with another time held %v err %v", held, err)
 	}
 	// A key in progress with a payload is not taken over.
 	later := at.Add(time.Hour)
 	reserved, found, err := db.ReserveIdempotency(ctx, "created", "ada\nbox\nk", "h", later, later.Add(-time.Minute))
-	if err != nil || reserved || found.State != IdempotencyInProgress || found.Payload != "inbox-a" {
+	if err != nil || reserved || found.State != IdempotencyInProgress || found.Payload != "inbox-a" || !found.ReservedAt.Equal(at) {
 		t.Fatalf("takeover reserved %v found %+v err %v", reserved, found, err)
 	}
 	own := Ownership{Agent: "ada", Inbox: "inbox-a", Owner: "owner", Perms: perms, Limit: 1, Kind: "created", Key: "ada\nbox\nk"}

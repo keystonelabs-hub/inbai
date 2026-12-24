@@ -1152,6 +1152,7 @@ var serviceProblems = []struct {
 	{service.ErrConflict, http.StatusConflict, "Conflict"},
 	{service.ErrUnsupported, http.StatusNotImplemented, "Not implemented"},
 	{service.ErrInProgress, http.StatusConflict, "Request in progress"},
+	{service.ErrMaybeSent, http.StatusConflict, "Message may have been sent"},
 	{service.ErrKeyReused, http.StatusUnprocessableEntity, "Idempotency-Key reused"},
 	{service.ErrUnauthorized, http.StatusUnauthorized, "Unauthorized"},
 	{service.ErrRegistrationUnavailable, http.StatusServiceUnavailable, "Registration unavailable"},
@@ -1200,12 +1201,20 @@ func writeServiceError(w http.ResponseWriter, err error) {
 // hiddenDetail is the problem detail for an error outside the service
 // sentinels. The error text can name backend hosts, accounts, and database
 // errors, so it goes to the request log line and the caller gets the request
-// id. A refusal by the mail server is the exception: its reason is shown.
+// id. There are two exceptions. A refusal by the mail server shows its reason,
+// and a send without a clear answer says that the message may have gone out.
 func hiddenDetail(w http.ResponseWriter, err error) string {
 	id := logError(w, err)
 	var refused *mailbackend.RefusedError
 	if errors.As(err, &refused) {
 		return "mail server refused the request: " + refused.Error()
+	}
+	if errors.Is(err, mailbackend.ErrUnsure) {
+		detail := "no clear answer from the mail server: the message may have gone out, so check whether it arrived before you send it again"
+		if id != "" {
+			detail += "; the server log has the cause under request id " + id
+		}
+		return detail
 	}
 	if id == "" {
 		return "internal error"

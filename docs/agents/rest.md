@@ -232,8 +232,13 @@ The key is held from the moment the request starts.
 | A repeat while the first request is still running | `409` with `a request with this Idempotency-Key is still in progress; retry later`. |
 | The same key from the same caller, for the same inbox or `localPart`, with a different request | `422` with `this Idempotency-Key was used for a different request`. Nothing is created or sent. |
 | The first request failed | The key is given back, so a retry with that key runs again. |
-| A server stopped mid-request and left the key running | A retry takes the key over after 15 minutes. |
+| The mail server gave no clear answer to the first send or reply | The first answer is `502`, and its message may have gone out. The key stays in use: a retry with that key is `409` with the title `Message may have been sent`, and sends nothing. See below. |
+| A server stopped mid-request and left the key running | A retry takes the key over after 15 minutes. A send or reply that was already handed to the mail server is not sent again: the retry is then `409` with the title `Message may have been sent`. |
+| A send or reply still runs after 15 minutes | A repeat is `409` with the title `Message may have been sent`, and sends nothing. |
+| The database fails, so the key cannot be stored before a send or reply is handed to the mail server | The call is an error and nothing is sent. |
 | A key stored by an older server, before keys were bound to a request | The key still answers any repeat with its first result. |
+
+A send has no clear answer when, for example, the connection to the mail server breaks after the whole message went out. Check whether the message arrived before you send it again, and use a new key if you do. When the message went out but the database fails right after it, the answer is still `submitted`, and a retry with that key is `409`. With a database the old key stays in use, also after `inbaid` restarts. Without one, `inbaid` forgets it after 24 hours and when it restarts.
 
 ## Send limits
 
