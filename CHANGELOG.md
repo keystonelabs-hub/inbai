@@ -8,7 +8,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Changed
 
-- When `inbai init` runs again on the same install, as it does in `inbai upgrade`, `Do next` no longer lists the steps of a first install. A public host is told to run `inbai doctor`, and a local install to start `inbaid` again. A changed mail host or API host name, and the first `--public`, still give the full list.
+- When `inbai init` runs again on the same install, as it does in `inbai upgrade`, `Do next` no longer lists the steps of a first install. A public host is told to run `inbai doctor`, and a local install to start `inbaid` again. On a public host, a changed mail host or API host name still gives the full list, and so does the first `--public`.
 
 ### Fixed
 

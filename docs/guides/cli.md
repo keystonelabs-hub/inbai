@@ -190,7 +190,7 @@ On a rerun of the same install, `Do next` leaves out the steps of a first instal
 - On a public host with the same domain, mail host name and API host name, it says to run `inbai doctor`. Before that it has a step to start or repair `inbaid`, or to make a connect code, when one is needed. `Required DNS records` is still printed.
 - On a local install, it says to stop `inbaid` if it runs and to start it again. It has a step to make a connect code when one is needed.
 
-A changed mail host or API host name, and the first `--public` on a local install, give the full list.
+On a public host, a changed mail host or API host name gives the full list. So does the first `--public` on a local install.
 
 Running init again reuses what is already saved on disk: the domain, the roles, the accounts, the PostgreSQL password, the operator password, the operator token, and the retention period.
 
