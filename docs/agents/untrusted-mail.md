@@ -53,7 +53,7 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 | A message read | 1 MiB | `text` has nothing from the HTML. `textTruncated` and `hiddenTextRemoved` are true. |
 | A list or search entry | 256 KiB | `preview` has nothing from the HTML. `hiddenTextRemoved` is true. Read the message. |
 
-HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs too much work to read, is left out the same way, with `hiddenTextRemoved` set to true.
+HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. The list, the search, and the other messages are not affected.
 
 ### What this does not cover
 

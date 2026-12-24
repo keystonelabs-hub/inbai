@@ -664,6 +664,50 @@ func TestListGivesNoPreviewOfTooMuchHTML(t *testing.T) {
 	}
 }
 
+// A message whose HTML takes too much to read has no preview and no text. The list, the
+// search and the other messages are as usual.
+func TestMessagesStopAtTheParserLimit(t *testing.T) {
+	page := func(size int) string {
+		var b strings.Builder
+		b.WriteString("<p>")
+		for i := range 400 {
+			fmt.Fprintf(&b, "<b id=%d>", i)
+		}
+		return b.String() + strings.Repeat("<p>x", (size-b.Len())/4)
+	}
+	inbox := &fakeInbox{t: t, order: []string{"one", "costly", "two"}, mail: map[string]map[string]stored{"alice-id": {
+		"one":    htmlMail("one", "b1", "<p>MARKER-1</p>"),
+		"costly": htmlMail("costly", "b2", page(previewBodyBytes-1000)),
+		"two":    htmlMail("two", "b3", "<p>MARKER-2</p>"),
+	}}}
+	check := func(got []mailbackend.Message, err error) {
+		t.Helper()
+		if err != nil || len(got) != 3 {
+			t.Fatalf("%d messages, %v", len(got), err)
+		}
+		for i, want := range []string{"MARKER-1", "", "MARKER-2"} {
+			if got[i].Preview != want || got[i].HiddenTextRemoved != (want == "") || got[i].Subject != inbox.order[i] {
+				t.Errorf("message %d: %+v", i, got[i])
+			}
+		}
+	}
+	mail := Mail{Client: inbox.client()}
+	listed, _, err := mail.List(context.Background(), "alice-id", mailbackend.Page{})
+	check(listed, err)
+	mail = Mail{Client: inbox.client()}
+	found, _, err := mail.Search(context.Background(), "alice-id", "x", mailbackend.Page{})
+	check(found, err)
+
+	client := readServer(t, map[string]any{
+		"id": "msg", "htmlBody": []any{part("1", "text/html")},
+		"bodyValues": map[string]any{"1": value(page(mailbackend.MaxTextBytes))},
+	}, nil)
+	read, err := GetMessage(context.Background(), client, "alice-id", "msg", "")
+	if err != nil || read.Text != "" || !read.HiddenTextRemoved || read.TextTruncated {
+		t.Errorf("read: %d bytes, HiddenTextRemoved %v TextTruncated %v, %v", len(read.Text), read.HiddenTextRemoved, read.TextTruncated, err)
+	}
+}
+
 func TestListKeepsPreviewsBetweenCalls(t *testing.T) {
 	inbox := &fakeInbox{t: t, order: []string{"m1", "m2"}, mail: map[string]map[string]stored{
 		"alice-id": {

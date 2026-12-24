@@ -4,7 +4,7 @@ Status: current
 
 ## Prerequisites
 
-- Go 1.27.4 or newer
+- Go 1.27.5 or newer
 - Git
 - `make`, on macOS and Linux
 
