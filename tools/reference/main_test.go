@@ -4,6 +4,8 @@
 package main
 
 import (
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -44,6 +46,35 @@ func TestHTTPReferenceListsEveryOperation(t *testing.T) {
 		if !strings.Contains(page, "`"+id+"`") {
 			t.Fatalf("missing %s\n%s", id, page)
 		}
+	}
+}
+
+// A colon with a space after it, or a # with a space before it, ends or breaks
+// a YAML value without quotes. This repo reads openapi.yaml line by line and
+// does not notice, but YAML parsers stop at the file.
+func TestOpenAPIPlainTextIsValidYAML(t *testing.T) {
+	root, err := moduleRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(root + "/api/openapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := regexp.MustCompile(`^\s*(?:- )?(?:description|summary|title): +([^\s'"|>\[{].*)$`)
+	found := 0
+	for i, line := range strings.Split(string(data), "\n") {
+		m := plain.FindStringSubmatch(strings.TrimRight(line, "\r"))
+		if m == nil {
+			continue
+		}
+		found++
+		if strings.Contains(m[1], ": ") || strings.HasSuffix(m[1], ":") || strings.Contains(m[1], " #") {
+			t.Errorf("api/openapi.yaml:%d: put this text in quotes, or write it without \": \" and \" #\"", i+1)
+		}
+	}
+	if found == 0 {
+		t.Fatal("no description found")
 	}
 }
 
