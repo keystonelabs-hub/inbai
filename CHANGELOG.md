@@ -8,7 +8,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Fixed
 
-- A failed send no longer uses up the send limits when the caller has disconnected, or when the day or minute changes during the send. If inbAI cannot give the use back, it logs a warning.
+- A failed send no longer uses up the send limits when the message was not sent, also when the caller has disconnected or the day or minute changes during the send. A send without a clear answer from the mail server counts, because the message may be on its way. If inbAI cannot give a use back, it logs a warning.
 
 ## v0.1.0-beta.5 (2026-12-24)
 

@@ -12,7 +12,9 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
@@ -38,6 +40,13 @@ type Client struct {
 
 	previews previewCache
 }
+
+// notTakenError wraps an error of a request the mail server did not act on: no
+// connection was made, or the answer refuses the whole request. The text is
+// that of the error.
+type notTakenError struct{ error }
+
+func (e notTakenError) Unwrap() error { return e.error }
 
 type jmapCall struct {
 	Name string
@@ -131,7 +140,11 @@ func (c *Client) invokeMany(ctx context.Context, calls []jmapCall) (map[string]j
 		return nil, fmt.Errorf("stalwart %s: %w (more than %d MiB)", label, errResponseTooLarge, maxJMAPResponse>>20)
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("stalwart %s returned HTTP %d", label, status)
+		err := fmt.Errorf("stalwart %s returned HTTP %d", label, status)
+		if status >= 400 && status < 500 {
+			return nil, notTakenError{err}
+		}
+		return nil, err
 	}
 	var parsed jmapResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -223,9 +236,13 @@ func (c *Client) sendOnce(ctx context.Context, method, endpoint, contentType str
 	if payload != nil {
 		body = bytes.NewReader(payload)
 	}
+	var connected atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	})
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, notTakenError{err}
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -242,6 +259,9 @@ func (c *Client) sendOnce(ctx context.Context, method, endpoint, contentType str
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		if !connected.Load() {
+			return 0, nil, notTakenError{err}
+		}
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()

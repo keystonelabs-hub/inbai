@@ -188,7 +188,13 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 		_ = writer.Close()
 		return err
 	}
-	return refused("DATA", writer.Close())
+	// Close sends the final dot. Without a clear reply to it, the server may have the message.
+	err = refused("DATA", writer.Close())
+	var refusal *mailbackend.RefusedError
+	if err != nil && !errors.As(err, &refusal) {
+		return fmt.Errorf("%w: %w", mailbackend.ErrUnsure, err)
+	}
+	return err
 }
 
 // List returns the inbox messages with their subjects, newest first.

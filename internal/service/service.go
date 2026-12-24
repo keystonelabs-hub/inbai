@@ -613,7 +613,10 @@ func (s *Service) submit(ctx context.Context, msg mailbackend.Outbound) error {
 		return err
 	}
 	if err := s.mail.Deliver(ctx, msg); err != nil {
-		s.refund(ctx, msg.AccountID, limits)
+		// Without a clear answer the message may be on its way, so the send stays counted.
+		if !errors.Is(err, mailbackend.ErrUnsure) {
+			s.refund(ctx, msg.AccountID, limits)
+		}
 		return err
 	}
 	return nil
@@ -1118,11 +1121,15 @@ func (s *Service) consumeMemory(buckets []store.BucketLimit) int {
 	return -1
 }
 
+// refundTimeout is how long refund waits for the database.
+const refundTimeout = 10 * time.Second
+
 // refund gives back one use of every counter consume counted. limits must be the value
 // consume was given. It runs even when the caller has gone away, because the send was already
 // counted. A failure is logged as a warning, and the use then stays until the limit resets.
 func (s *Service) refund(ctx context.Context, inbox string, limits []sendLimit) {
-	ctx = context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundTimeout)
+	defer cancel()
 	if s.db != nil {
 		keys := make([]string, len(limits))
 		for i, l := range limits {

@@ -249,7 +249,7 @@ A send is `429` when one of four limits is used up. The `detail` names the limit
 | Sends per recipient domain per UTC minute | `send limit reached: 60 sends a minute to example.com; try again in a minute` |
 | Any of the four set to `0` | `sending is turned off on this server` |
 
-The `Retry-After` header gives the whole seconds until the limit resets: to the next 00:00 UTC for a daily limit, or to the next UTC minute. A limit of `0` has no `Retry-After`. A refused send is not counted, and a failed send is given back.
+The `Retry-After` header gives the whole seconds until the limit resets: to the next 00:00 UTC for a daily limit, or to the next UTC minute. A limit of `0` has no `Retry-After`. A refused send is not counted, and a send the mail server did not take is given back. A send without a clear answer from the mail server stays counted, because the message may be on its way.
 
 Mail between inboxes on this server counts only toward the limit per inbox, so only that limit can refuse it. That is mail to the primary domain or to a domain on `inbai domain list`.
 

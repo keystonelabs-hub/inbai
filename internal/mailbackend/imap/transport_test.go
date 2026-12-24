@@ -59,6 +59,7 @@ type fakeOptions struct {
 	mail     string // reply to MAIL, default 250
 	done     string // reply after the DATA body, default 250
 	auth     string // reply to AUTH, default 235
+	hangUp   bool   // close the connection after the DATA body, with no reply
 }
 
 // fakeIMAPTLS is an IMAP server that answers CAPABILITY, STARTTLS, LOGIN,
@@ -189,6 +190,9 @@ func fakeSMTPTLS(t *testing.T, cfg *tls.Config, opts fakeOptions, seen *record) 
 					if part == ".\r\n" {
 						break
 					}
+				}
+				if opts.hangUp {
+					return
 				}
 				say(write, "%s", reply(opts.done, "250 queued"))
 			case "QUIT":
@@ -337,6 +341,28 @@ func TestOpenChoosesSecurityByPortAndRefusesRemotePlaintext(t *testing.T) {
 		if imapMode, smtpMode := backend.Security(); imapMode != tc.imap || smtpMode != tc.smtp {
 			t.Errorf("%+v: imap %s smtp %s, want %s %s", tc.cfg, imapMode, smtpMode, tc.imap, tc.smtp)
 		}
+	}
+}
+
+func TestDeliverSaysWhenTheMessageMayBeTaken(t *testing.T) {
+	cases := []struct {
+		name   string
+		opts   fakeOptions
+		unsure bool
+	}{
+		{"no reply to the message", fakeOptions{hangUp: true}, true},
+		{"message refused", fakeOptions{done: "554 5.7.1 message rejected as spam"}, false},
+		{"recipient refused", fakeOptions{rcpt: "550 5.1.1 no such user"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen record
+			backend := &Backend{smtp: fakeSMTPTLS(t, nil, tc.opts, &seen), accounts: ada}
+			err := backend.Deliver(context.Background(), outbound())
+			if err == nil || errors.Is(err, mailbackend.ErrUnsure) != tc.unsure {
+				t.Fatalf("deliver error %v, want ErrUnsure %v", err, tc.unsure)
+			}
+		})
 	}
 }
 
