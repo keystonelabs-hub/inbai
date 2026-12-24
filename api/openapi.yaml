@@ -2410,7 +2410,7 @@ components:
           description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox.
         subject:
           type: string
-          description: Optional. The original subject after a Re prefix when omitted.
+          description: 'Optional. When omitted, the original subject, with "Re: " added unless it already starts with "Re:".'
         text:
           type: string
         attachments:

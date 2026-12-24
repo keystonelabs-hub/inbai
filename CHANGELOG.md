@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- A reply with no subject of its own no longer adds a second `Re:` when the original subject already starts with `Re:`, in any letter case. One effect on retries: if such a reply to a `Re:` message finished before the upgrade, and you repeat it afterwards with the same idempotency key and still no subject, it is refused as a reused key instead of answered as already sent.
+
 ## v0.1.0-beta.5 (2026-12-24)
 
 Beta release. Changes since `v0.1.0-beta.4`. No upgrade steps.
