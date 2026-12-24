@@ -93,7 +93,50 @@ func TestSweepSkipsAnInboxThatIsGone(t *testing.T) {
 	}
 }
 
-func TestSweepStopsOnAnotherInboxError(t *testing.T) {
+func TestSweepGoesOnAfterAnInboxThatFails(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	refused := errors.New("login refused")
+	broken := errors.New("broken")
+	mail := &goneMail{
+		fakeMail: &fakeMail{
+			accounts: []mailbackend.Account{{ID: "bad-id", Local: "bad"}, {ID: "alice-id", Local: "alice"}, {ID: "worse-id", Local: "worse"}},
+			messages: []mailbackend.Message{{ID: "old", ReceivedAt: now.AddDate(0, 0, -31)}},
+		},
+		gone: map[string]error{"bad-id": fmt.Errorf("list: %w", refused), "worse-id": broken},
+	}
+	svc := New(mail)
+	svc.now = func() time.Time { return now }
+	if n, err := svc.Sweep(context.Background(), Caller{Agent: "ada"}, 30); !errors.Is(err, ErrForbidden) || n != 0 || len(mail.removed) != 0 {
+		t.Fatalf("agent sweep deleted %d removed %v err %v", n, mail.removed, err)
+	}
+	n, err := svc.Sweep(context.Background(), Caller{Operator: true}, 30)
+	if n != 1 || len(mail.removed) != 1 || mail.removed[0] != "old" {
+		t.Fatalf("deleted %d removed %v err %v", n, mail.removed, err)
+	}
+	if !errors.Is(err, refused) || !errors.Is(err, broken) || !strings.Contains(err.Error(), "inbox bad-id: ") || !strings.Contains(err.Error(), "inbox worse-id: ") {
+		t.Fatalf("sweep err %v, want both failures with their inbox", err)
+	}
+}
+
+func TestSweepStopsWhenTheContextEnds(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	mail := &goneMail{
+		fakeMail: &fakeMail{
+			accounts: []mailbackend.Account{{ID: "slow-id", Local: "slow"}, {ID: "alice-id", Local: "alice"}},
+			messages: []mailbackend.Message{{ID: "old", ReceivedAt: now.AddDate(0, 0, -31)}},
+		},
+		gone: map[string]error{"slow-id": context.Canceled},
+	}
+	svc := New(mail)
+	svc.now = func() time.Time { return now }
+	if n, err := svc.Sweep(ctx, Caller{Operator: true}, 30); !errors.Is(err, context.Canceled) || n != 0 || len(mail.removed) != 0 {
+		t.Fatalf("deleted %d removed %v err %v", n, mail.removed, err)
+	}
+}
+
+func TestSweepGoesOnAfterABusyInbox(t *testing.T) {
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	mail := &goneMail{
 		fakeMail: &fakeMail{
@@ -105,7 +148,7 @@ func TestSweepStopsOnAnotherInboxError(t *testing.T) {
 	svc := New(mail)
 	svc.now = func() time.Time { return now }
 	n, err := svc.Sweep(context.Background(), Caller{Operator: true}, 30)
-	if !errors.Is(err, mailbackend.ErrBusy) || n != 0 || len(mail.removed) != 0 {
+	if !errors.Is(err, mailbackend.ErrBusy) || !strings.Contains(err.Error(), "inbox busy-id: ") || n != 1 || len(mail.removed) != 1 {
 		t.Fatalf("deleted %d removed %v err %v", n, mail.removed, err)
 	}
 }
