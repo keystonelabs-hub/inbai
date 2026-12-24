@@ -215,7 +215,7 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 It:
 
 1. Shows the plan and asks. `--yes` skips the question. `--dry-run` stops after the plan and changes nothing.
-2. Downloads the release from GitHub and checks it against `checksums.txt`. When the download or the check fails, nothing is changed.
+2. Downloads the release from GitHub and checks it against `checksums.txt`. When the download or the check fails, nothing is changed. The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release.
 3. Makes the backup of `inbai backup --full`. `--no-backup` skips it.
 4. Replaces `inbai` and `inbaid` in their folder, with `sudo` when you cannot write to it.
 5. Runs the new `inbai init` with the config file and no other flag.

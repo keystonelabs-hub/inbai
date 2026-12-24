@@ -77,6 +77,7 @@ var commands = []cli.Command{
 		Usage:   []string{upgradeUsage},
 		Description: "upgrade is for an install that inbai init made in Docker mode, on Linux or macOS. It asks before it changes anything. " +
 			"It downloads the newest release, or the one --version names, and checks it against checksums.txt. " +
+			"The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release. " +
 			"Then it makes a full backup as inbai backup --full does, and mail pauses for a short while during the copy. " +
 			"It replaces inbai and inbaid in the folder of the running program and runs the new inbai init, which keeps every stored setting. " +
 			"When systemd runs inbaid, it waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.\n\n" +
