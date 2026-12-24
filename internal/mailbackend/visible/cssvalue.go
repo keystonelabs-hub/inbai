@@ -1,0 +1,602 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+// opaqueValue stands for a value set through var(), env() or attr(). It is valid CSS and
+// its result is not known here, so it counts as hiding.
+const opaqueValue = "var()"
+
+const cssSpaces = " \t\n\r\f"
+
+func cssSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func cssTrim(s string) string { return strings.Trim(s, cssSpaces) }
+
+// cssFields splits at CSS white space. A no-break space is not CSS white space.
+func cssFields(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r < 0x80 && cssSpace(byte(r)) })
+}
+
+// asciiLower lowers A to Z only. CSS matches names that way, and Unicode case folding
+// would make a Kelvin sign equal a k.
+func asciiLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] >= 'A' && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
+}
+
+func isOpaque(v string) bool {
+	if strings.Contains(v, "cq") && hasUnit(v, containerUnits) {
+		return true
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] != '(' {
+			continue
+		}
+		j := i
+		for j > 0 && nameChar(v[j-1]) {
+			j--
+		}
+		switch name := v[j:i]; {
+		case opaqueFuncs[name]:
+			return true
+		case mathFuncs[name]:
+			// Math that cannot be worked out here, such as a division by zero or
+			// "infinity", still has a value in a mail app. So does math whose result goes both
+			// up and down when a window grows: no list of windows shows all it does.
+			p := lenParser{s: v, i: j, c: lenCtx{16, 100, 16, nil}}
+			l, ok := p.value()
+			if !ok || math.IsNaN(l.v) || math.IsInf(l.v, 0) || l.turns() {
+				return true
+			}
+			i = p.i - 1
+		}
+	}
+	return false
+}
+
+// opaqueFuncs are the functions whose result is not known here.
+var opaqueFuncs = words("var env attr round mod rem sin cos tan asin acos atan atan2 pow sqrt hypot log exp abs sign " +
+	"calc-size anchor anchor-size sibling-index sibling-count if random progress inherit toggle")
+
+var mathFuncs = words("calc -webkit-calc -moz-calc min max clamp")
+
+func nameChar(c byte) bool {
+	return c >= 0x80 || c == '-' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+// skipString returns the index after the CSS string that starts at s[i]. A string ends at
+// its quote or at a line break, as in a browser.
+func skipString(s string, i int) int {
+	quote := s[i]
+	for i++; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '\n':
+			return i
+		case quote:
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
+// stripComments replaces each CSS comment with a space, so a comment still splits a word.
+func stripComments(s string) string {
+	if !strings.Contains(s, "/*") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		switch {
+		case s[i] == '"' || s[i] == '\'':
+			end := skipString(s, i)
+			b.WriteString(s[i:end])
+			i = end
+		case s[i] == '/' && i+1 < len(s) && s[i+1] == '*':
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				return b.String()
+			}
+			b.WriteByte(' ')
+			i += end + 4
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String()
+}
+
+// escaped decodes the CSS escape that follows a backslash. n is the number of bytes read.
+func escaped(rest string) (r rune, n int) {
+	if rest == "" {
+		return utf8.RuneError, 0
+	}
+	if hexVal(rest[0]) < 0 {
+		if rest[0] == '\n' {
+			return utf8.RuneError, 1
+		}
+		return utf8.DecodeRuneInString(rest)
+	}
+	v := 0
+	for n < 6 && n < len(rest) && hexVal(rest[n]) >= 0 {
+		v = v*16 + hexVal(rest[n])
+		n++
+	}
+	if n < len(rest) && cssSpace(rest[n]) {
+		n++
+	}
+	if v == 0 || v > utf8.MaxRune || (v >= 0xD800 && v <= 0xDFFF) {
+		return utf8.RuneError, n
+	}
+	return rune(v), n
+}
+
+// unescape decodes CSS escapes in a property name or value. An escape may spell a letter,
+// or a hex digit of a #colour. Any other escaped character would not mean in CSS what the
+// bare character means, so it becomes U+FFFD and the declaration is dropped.
+func unescape(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	hash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '"', '\'':
+			end := skipString(s, i)
+			b.WriteString(s[i:end])
+			i = end - 1
+			hash = false
+		case '\\':
+			r, n := escaped(s[i+1:])
+			i += n
+			letter := r < 0x80 && ((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_')
+			if !letter && r < 0x80 && (!hash || hexVal(byte(r)) < 0) {
+				r = utf8.RuneError
+			}
+			b.WriteRune(r)
+		default:
+			if c == '#' {
+				hash = true
+			} else if !nameChar(c) {
+				hash = false
+			}
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// splitTop splits s at each sep that is outside a string and outside brackets.
+func splitTop(s string, sep func(byte) bool) []string {
+	var out []string
+	start, depth := 0, 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '"' || c == '\'':
+			i = skipString(s, i) - 1
+		case c == '\\':
+			i++
+		case c == '(' || c == '[':
+			depth++
+		case c == ')' || c == ']':
+			if depth > 0 {
+				depth--
+			}
+		case depth == 0 && sep(c):
+			if start < i {
+				out = append(out, s[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+func isComma(c byte) bool { return c == ',' }
+
+// cssFunc is one name(args) of a value such as a transform.
+type cssFunc struct{ name, args string }
+
+// funcList reads a value made only of functions. ok is false when it has anything else.
+func funcList(v string) (out []cssFunc, ok bool) {
+	for _, f := range splitTop(v, cssSpace) {
+		open := strings.IndexByte(f, '(')
+		if open <= 0 || f[len(f)-1] != ')' {
+			return nil, false
+		}
+		out = append(out, cssFunc{f[:open], f[open+1 : len(f)-1]})
+	}
+	return out, len(out) > 0
+}
+
+// list splits the arguments at commas and white space.
+func (f cssFunc) list() []string {
+	return splitTop(f.args, func(c byte) bool { return c == ',' || cssSpace(c) })
+}
+
+// length is a CSS length in px. unitless is true for a plain number and pct for a value
+// that has a percentage in it.
+type length struct {
+	v        float64
+	unitless bool
+	pct      bool
+	slope    *slopes // nil when nothing in it depends on what is around it
+}
+
+// slopes says how much a length grows when 1px is added to what a relative unit is a part
+// of: the least and the most, because min(), max() and clamp() bend it.
+type slopes [byUnits]struct{ lo, hi float64 }
+
+const (
+	byWidth = iota // of the window
+	byHeight
+	byPct
+	byEm
+	byRem
+	byUnits
+)
+
+// turns is true for a length that goes both up and down when one thing around it grows.
+func (l length) turns() bool {
+	const none = 1e-9
+	if l.slope != nil {
+		for _, s := range l.slope {
+			if s.lo < -none && s.hi > none {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (l length) times(k float64) length {
+	l.v *= k
+	if l.slope != nil {
+		s := *l.slope
+		for i := range s {
+			if s[i].lo, s[i].hi = s[i].lo*k, s[i].hi*k; k < 0 {
+				s[i].lo, s[i].hi = s[i].hi, s[i].lo
+			}
+		}
+		l.slope = &s
+	}
+	return l
+}
+
+func (l length) plus(o length) length {
+	l.v, l.unitless, l.pct = l.v+o.v, l.unitless && o.unitless, l.pct || o.pct
+	switch {
+	case l.slope == nil:
+		l.slope = o.slope
+	case o.slope != nil:
+		s := *l.slope
+		for i := range s {
+			s[i].lo, s[i].hi = s[i].lo+o.slope[i].lo, s[i].hi+o.slope[i].hi
+		}
+		l.slope = &s
+	}
+	return l
+}
+
+// bend is the slope of what min(), max() or clamp() picks from args.
+func bend(args []length) *slopes {
+	var out *slopes
+	for n, a := range args {
+		var s slopes
+		if a.slope != nil {
+			s = *a.slope
+			if out == nil {
+				out = &slopes{} // the ones before it have no slope
+				if n == 0 {
+					*out = s
+				}
+			}
+		}
+		if out != nil {
+			for i := range s {
+				out[i].lo, out[i].hi = min(out[i].lo, s[i].lo), max(out[i].hi, s[i].hi)
+			}
+		}
+	}
+	return out
+}
+
+// lenCtx says what a relative unit is worth in px: 1em, 100% and 1rem. A nil window is the
+// desktop.
+type lenCtx struct {
+	em, pct, rem float64
+	win          *window
+}
+
+// window is the size of the window a message is read in.
+type window struct {
+	w, h float64
+	bars float64 // the part of the height left when the bars of a browser are shown
+}
+
+var desktopWindow = window{screenWidth, screenHeight, 1}
+
+var units = map[string]float64{
+	"px": 1, "pt": 4.0 / 3, "pc": 16, "in": 96, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6,
+}
+
+// windowUnits are the units that are a part of the window. The value is true for one that
+// is smaller when the bars of a browser are shown.
+var windowUnits = map[string]bool{
+	"vw": false, "vh": false, "vmin": false, "vmax": false, "vi": false, "vb": false,
+	"svw": false, "svh": true, "svmin": true, "svmax": true, "svi": false, "svb": true,
+	"lvw": false, "lvh": false, "lvmin": false, "lvmax": false, "lvi": false, "lvb": false,
+	"dvw": false, "dvh": true, "dvmin": true, "dvmax": true, "dvi": false, "dvb": true,
+}
+
+// containerUnits are a part of a container. Which box that is, is not worked out here.
+var containerUnits = words("cqw cqh cqi cqb cqmin cqmax")
+
+// part is what one of a window unit is worth, and what of it comes from each side.
+func (w *window) part(unit string) (px, byW, byH float64) {
+	if w == nil {
+		w = &desktopWindow
+	}
+	high := w.h
+	if windowUnits[unit] {
+		high *= w.bars
+	}
+	switch {
+	case strings.HasSuffix(unit, "vmin"):
+		return min(w.w, high) / 100, 0.01, 0.01
+	case strings.HasSuffix(unit, "vmax"):
+		return max(w.w, high) / 100, 0.01, 0.01
+	case strings.HasSuffix(unit, "w"), strings.HasSuffix(unit, "i"):
+		return w.w / 100, 0.01, 0
+	}
+	return high / 100, 0, 0.01
+}
+
+// evalLength works out a length, a percentage or a number, also inside calc(), min(),
+// max() and clamp(). ok is false when s is none of those.
+func evalLength(s string, c lenCtx) (length, bool) {
+	p := lenParser{s: s, c: c}
+	v, ok := p.value()
+	p.ws()
+	if !ok || p.i != len(p.s) || math.IsNaN(v.v) || math.IsInf(v.v, 0) {
+		return length{}, false
+	}
+	return v, true
+}
+
+type lenParser struct {
+	s     string
+	i     int
+	c     lenCtx
+	depth int
+}
+
+func (p *lenParser) ws() bool {
+	start := p.i
+	for p.i < len(p.s) && cssSpace(p.s[p.i]) {
+		p.i++
+	}
+	return p.i > start
+}
+
+func (p *lenParser) eat(prefix string) bool {
+	if strings.HasPrefix(p.s[p.i:], prefix) {
+		p.i += len(prefix)
+		return true
+	}
+	return false
+}
+
+func (p *lenParser) value() (length, bool) {
+	p.ws()
+	if p.depth++; p.depth > 32 {
+		return length{}, false
+	}
+	defer func() { p.depth-- }()
+	switch {
+	case p.eat("calc("), p.eat("-webkit-calc("), p.eat("-moz-calc("), p.eat("("):
+		v, ok := p.sum()
+		p.ws()
+		return v, ok && p.eat(")")
+	case p.eat("min("):
+		return p.fold(math.Min, 0)
+	case p.eat("max("):
+		return p.fold(math.Max, 0)
+	case p.eat("clamp("):
+		return p.fold(nil, 3)
+	}
+	return p.number()
+}
+
+// fold reads the arguments of min(), max() or clamp().
+func (p *lenParser) fold(pick func(a, b float64) float64, want int) (length, bool) {
+	var args []length
+	for {
+		v, ok := p.sum()
+		if !ok {
+			return length{}, false
+		}
+		args = append(args, v)
+		p.ws()
+		if p.eat(")") {
+			break
+		}
+		if !p.eat(",") {
+			return length{}, false
+		}
+	}
+	if want > 0 && len(args) != want {
+		return length{}, false
+	}
+	out := args[0]
+	out.slope = bend(args)
+	if pick == nil {
+		out.v = math.Max(args[0].v, math.Min(args[1].v, args[2].v))
+	}
+	for _, a := range args[1:] {
+		if pick != nil {
+			out.v = pick(out.v, a.v)
+		}
+		out.pct = out.pct || a.pct
+		out.unitless = out.unitless && a.unitless
+	}
+	return out, true
+}
+
+func (p *lenParser) sum() (length, bool) {
+	v, ok := p.product()
+	for ok {
+		spaced := p.ws()
+		if !spaced || p.i+1 >= len(p.s) || (p.s[p.i] != '+' && p.s[p.i] != '-') || !cssSpace(p.s[p.i+1]) {
+			break
+		}
+		minus := p.s[p.i] == '-'
+		p.i++
+		var rhs length
+		if rhs, ok = p.product(); !ok {
+			break
+		}
+		if minus {
+			rhs = rhs.times(-1)
+		}
+		v = v.plus(rhs)
+	}
+	return v, ok
+}
+
+func (p *lenParser) product() (length, bool) {
+	v, ok := p.value()
+	for ok {
+		// The space before a + or a - is for sum to see.
+		before := p.i
+		p.ws()
+		if p.i >= len(p.s) || (p.s[p.i] != '*' && p.s[p.i] != '/') {
+			p.i = before
+			break
+		}
+		div := p.s[p.i] == '/'
+		p.i++
+		var rhs length
+		if rhs, ok = p.value(); !ok {
+			break
+		}
+		if div {
+			if rhs.v == 0 || !rhs.unitless {
+				return length{}, false
+			}
+			rhs.v = 1 / rhs.v
+		}
+		out := v.times(rhs.v)
+		if v.slope == nil {
+			out.slope = rhs.times(v.v).slope
+		}
+		out.unitless, out.pct = v.unitless && rhs.unitless, v.pct || rhs.pct
+		v = out
+	}
+	return v, ok
+}
+
+func (p *lenParser) number() (length, bool) {
+	start := p.i
+	if p.i < len(p.s) && (p.s[p.i] == '+' || p.s[p.i] == '-') {
+		p.i++
+	}
+	digits := 0
+	for ; p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9'; p.i++ {
+		digits++
+	}
+	if p.i+1 < len(p.s) && p.s[p.i] == '.' && p.s[p.i+1] >= '0' && p.s[p.i+1] <= '9' {
+		for p.i++; p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9'; p.i++ {
+			digits++
+		}
+	}
+	if digits == 0 {
+		return length{}, false
+	}
+	// An exponent needs a digit after it. Without one the e starts a unit such as em.
+	if j := p.i; j < len(p.s) && p.s[j] == 'e' {
+		if j++; j < len(p.s) && (p.s[j] == '+' || p.s[j] == '-') {
+			j++
+		}
+		if j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9' {
+			for ; j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9'; j++ {
+			}
+			p.i = j
+		}
+	}
+	v, err := strconv.ParseFloat(p.s[start:p.i], 64)
+	if err != nil {
+		return length{}, false
+	}
+	unitStart := p.i
+	for p.i < len(p.s) && (p.s[p.i] == '%' || (p.s[p.i] >= 'a' && p.s[p.i] <= 'z')) {
+		p.i++
+	}
+	unit := p.s[unitStart:p.i]
+	switch unit {
+	case "":
+		return length{v: v, unitless: true}, true
+	case "%":
+		return p.relative(length{v: v * p.c.pct / 100, pct: true}, byPct, v/100), true
+	case "em", "ic":
+		return p.relative(length{v: v * p.c.em}, byEm, v), true
+	case "ex", "ch", "cap":
+		return p.relative(length{v: v * p.c.em / 2}, byEm, v/2), true
+	case "lh":
+		return p.relative(length{v: v * p.c.em * 1.2}, byEm, v*1.2), true
+	case "rem", "ric":
+		return p.relative(length{v: v * p.c.rem}, byRem, v), true
+	case "rex", "rch", "rcap":
+		return p.relative(length{v: v * p.c.rem / 2}, byRem, v/2), true
+	case "rlh":
+		return p.relative(length{v: v * p.c.rem * 1.2}, byRem, v*1.2), true
+	}
+	if _, ok := windowUnits[unit]; ok {
+		px, byW, byH := p.c.win.part(unit)
+		return p.relative(p.relative(length{v: v * px}, byWidth, v*byW), byHeight, v*byH), true
+	}
+	scale, ok := units[unit]
+	return length{v: v * scale}, ok
+}
+
+// relative notes the slope of a number inside math. Outside it every length has one slope.
+func (p *lenParser) relative(l length, by int, slope float64) length {
+	if p.depth < 2 || slope == 0 {
+		return l
+	}
+	s := slopes{}
+	if l.slope != nil {
+		s = *l.slope
+	}
+	s[by].lo, s[by].hi = slope, slope
+	l.slope = &s
+	return l
+}

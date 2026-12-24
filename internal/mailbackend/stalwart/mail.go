@@ -140,7 +140,7 @@ func (m Mail) SenderAddresses(ctx context.Context, accountID string) ([]string, 
 }
 
 func (m Mail) List(ctx context.Context, accountID string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
-	raw, next, err := queryMessages(ctx, m.Client, accountID, nil, page, false)
+	raw, next, err := queryMessages(ctx, m.Client, accountID, nil, page)
 	if err != nil {
 		return nil, "", noInbox(err)
 	}
@@ -151,7 +151,7 @@ func (m Mail) List(ctx context.Context, accountID string, page mailbackend.Page)
 }
 
 func (m Mail) Search(ctx context.Context, accountID, query string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
-	raw, next, err := queryMessages(ctx, m.Client, accountID, map[string]any{"text": query}, page, false)
+	raw, next, err := queryMessages(ctx, m.Client, accountID, map[string]any{"text": query}, page)
 	if err != nil {
 		return nil, "", noInbox(err)
 	}
@@ -240,18 +240,19 @@ func toMessage(message Message) mailbackend.Message {
 		files[i] = mailbackend.Attachment{Name: file.Name, Type: file.Type, Size: file.Size, BlobID: file.BlobID}
 	}
 	return mailbackend.Message{
-		ID:             message.ID,
-		Subject:        message.Subject,
-		Preview:        message.Preview,
-		Text:           message.Text,
-		TextTruncated:  message.TextTruncated,
-		MessageID:      message.MessageID,
-		InReplyTo:      message.InReplyTo,
-		References:     message.References,
-		ReceivedAt:     message.ReceivedAt,
-		From:           message.From,
-		ReplyTo:        message.ReplyTo,
-		Attachments:    files,
-		Authentication: message.Authentication,
+		ID:                message.ID,
+		Subject:           message.Subject,
+		Preview:           message.Preview,
+		Text:              message.Text,
+		TextTruncated:     message.TextTruncated,
+		HiddenTextRemoved: message.HiddenTextRemoved,
+		MessageID:         message.MessageID,
+		InReplyTo:         message.InReplyTo,
+		References:        message.References,
+		ReceivedAt:        message.ReceivedAt,
+		From:              message.From,
+		ReplyTo:           message.ReplyTo,
+		Attachments:       files,
+		Authentication:    message.Authentication,
 	}
 }

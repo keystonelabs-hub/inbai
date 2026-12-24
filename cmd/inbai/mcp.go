@@ -328,7 +328,8 @@ func toMessages(in []apiMessage) []mailbackend.Message {
 	out := make([]mailbackend.Message, len(in))
 	for i, message := range in {
 		out[i] = mailbackend.Message{
-			ID: message.ID, Subject: message.Subject, Preview: message.Preview, Text: message.Text, TextTruncated: message.TextTruncated,
+			ID: message.ID, Subject: message.Subject, Preview: message.Preview, Text: message.Text,
+			TextTruncated: message.TextTruncated, HiddenTextRemoved: message.HiddenTextRemoved,
 			MessageID: message.MessageID, InReplyTo: message.InReplyTo, References: message.References, ReceivedAt: message.ReceivedAt,
 			From: message.From, ReplyTo: message.ReplyTo, Authentication: message.Authentication, SenderAllowed: message.SenderAllowed,
 		}

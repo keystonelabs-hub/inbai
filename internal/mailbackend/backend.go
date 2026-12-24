@@ -117,19 +117,34 @@ type Outbound struct {
 const MaxTextBytes = 1 << 20
 
 // Message is one message stored for an inbox.
+//
+// The Stalwart backend fills Subject, Preview, Text and attachment names with
+// what a person sees in a mail app, as far as package visible can tell: text
+// that an HTML message hides and characters that draw nothing are left out.
+// The IMAP backend does the same for Text on a read and for Subject in a list or
+// search result. It gives no Preview, no Attachments, and no Subject on a read.
 type Message struct {
-	ID            string       `json:"id"`
-	Subject       string       `json:"subject"`
-	Preview       string       `json:"preview"`
-	Text          string       `json:"text,omitempty"`
-	TextTruncated bool         `json:"textTruncated,omitempty"`
-	MessageID     []string     `json:"messageId,omitempty"`
-	InReplyTo     []string     `json:"inReplyTo,omitempty"`
-	References    []string     `json:"references,omitempty"`
-	ReceivedAt    time.Time    `json:"receivedAt,omitempty"`
-	From          string       `json:"from,omitempty"`
-	ReplyTo       string       `json:"replyTo,omitempty"`
-	Attachments   []Attachment `json:"attachments,omitempty"`
+	ID      string `json:"id"`
+	Subject string `json:"subject"`
+	// Preview is the start of the text, on one line.
+	Preview string `json:"preview"`
+	// Text is the body. For an HTML message it is the visible text of the HTML
+	// part, not the text/plain alternative, which a mail app does not show.
+	Text          string `json:"text,omitempty"`
+	TextTruncated bool   `json:"textTruncated,omitempty"`
+	// HiddenTextRemoved is set when something was left out of Subject, Preview,
+	// Text or an attachment name because a person would not see it. On a read
+	// it covers all four. In a list or search result it covers the subject and
+	// the body the preview was made from, not attachment names. It is also set
+	// when an HTML body could not be read safely and was left out whole.
+	HiddenTextRemoved bool         `json:"hiddenTextRemoved,omitempty"`
+	MessageID         []string     `json:"messageId,omitempty"`
+	InReplyTo         []string     `json:"inReplyTo,omitempty"`
+	References        []string     `json:"references,omitempty"`
+	ReceivedAt        time.Time    `json:"receivedAt,omitempty"`
+	From              string       `json:"from,omitempty"`
+	ReplyTo           string       `json:"replyTo,omitempty"`
+	Attachments       []Attachment `json:"attachments,omitempty"`
 	// Authentication is set on a message read, even when nothing was recorded,
 	// so it marshals as {}. It is nil in list and search results, so the key is absent.
 	Authentication *Authentication `json:"authentication,omitempty"`

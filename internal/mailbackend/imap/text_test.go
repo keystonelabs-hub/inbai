@@ -17,14 +17,14 @@ import (
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
 
-// partial is the <offset.count> range of a partial BODY[TEXT] fetch.
-var partial = regexp.MustCompile(`BODY\.PEEK\[TEXT\]<0\.(\d+)>`)
+// partial is the <offset.count> range of a partial BODY[] fetch.
+var partial = regexp.MustCompile(`BODY\.PEEK\[\]<0\.(\d+)>`)
 
-// getBody reads message 8 from a fake server whose body is body. When honour
-// is true the server sends only the range a partial fetch asks for, as RFC
-// 3501 requires; when false it sends the whole body. It returns the message
-// and the body fetch command the server saw.
-func getBody(t *testing.T, body string, honour bool) (mailbackend.Message, string) {
+// getRaw reads message 8 from a fake server that stores raw. When honour is
+// true the server sends only the range a partial fetch asks for, as RFC 3501
+// requires; when false it sends the whole message. It returns the message and
+// the fetch command the server saw.
+func getRaw(t *testing.T, raw string, honour bool) (mailbackend.Message, string) {
 	t.Helper()
 	var mu sync.Mutex
 	var fetch string
@@ -56,14 +56,14 @@ func getBody(t *testing.T, body string, honour bool) (mailbackend.Message, strin
 				mu.Lock()
 				fetch = cmd
 				mu.Unlock()
-				sent, origin := body, ""
+				sent, origin := raw, ""
 				if m := partial.FindStringSubmatch(cmd); m != nil {
 					origin = "<0>"
 					if n, _ := strconv.Atoi(m[1]); honour && n < len(sent) {
 						sent = sent[:n]
 					}
 				}
-				say(write, "* 1 FETCH (UID 8 BODY[TEXT]%s {%d}\r\n%s)\r\n%s OK\r\n", origin, len(sent), sent, tag)
+				say(write, "* 1 FETCH (UID 8 BODY[]%s {%d}\r\n%s)\r\n%s OK\r\n", origin, len(sent), sent, tag)
 			case strings.HasPrefix(cmd, "LOGOUT"):
 				say(write, "* BYE\r\n%s OK\r\n", tag)
 				_ = write.Flush()
@@ -110,9 +110,9 @@ func TestGetCapsTheTextBody(t *testing.T) {
 				name = tc.name + "/server sends everything"
 			}
 			t.Run(name, func(t *testing.T) {
-				got, fetch := getBody(t, tc.body, honour)
-				if !strings.Contains(fetch, "BODY.PEEK[TEXT]<0."+strconv.Itoa(limit+1)+">") {
-					t.Fatalf("fetch %q does not ask for at most %d bytes", fetch, limit+1)
+				got, fetch := getRaw(t, "\r\n"+tc.body, honour)
+				if want := "BODY.PEEK[]<0." + strconv.Itoa(maxMessageBytes+1) + ">"; !strings.Contains(fetch, want) {
+					t.Fatalf("fetch %q does not ask for %s", fetch, want)
 				}
 				if got.TextTruncated != tc.truncated {
 					t.Fatalf("TextTruncated = %v, want %v", got.TextTruncated, tc.truncated)

@@ -1,0 +1,743 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// prop is a CSS property this package reads. Every other property is ignored.
+type prop uint8
+
+const (
+	pDisplay prop = iota
+	pContentVisibility
+	pOpacity
+	pFilter
+	pZoom
+	pOverflowX
+	pOverflowY
+	pHeight
+	pMaxHeight
+	pWidth
+	pMaxWidth
+	pPosition
+	pLeft
+	pTop
+	pRight
+	pBottom
+	pTextIndent
+	pMarginLeft
+	pMarginTop
+	pTransform
+	pScale
+	pTranslate
+	pClip
+	pClipPath
+	pBlend
+	pMask
+	pBgColour
+	pBgImage
+	pMinHeight
+	pMarginBottom
+	pPadTop
+	pPadRight
+	pPadBottom
+	pPadLeft
+	pBoxSizing
+	pFloat
+	pFlexDirection
+	pContain
+	pLineClamp
+	pBackface
+	pMarginRight
+	pMinWidth
+	pJustify
+	pAlignItems
+	pAlignContent
+	pAlignSelf
+	pFlexWrap
+	pOrder
+	pPlace
+	pGapX
+	pGapY
+	// The properties from here on are inherited.
+	pVisibility
+	pFontSize
+	pColour
+	pFill
+	pWhiteSpace
+	pTextWrap
+	pTextAlign
+	pDirection
+	pLineHeight
+	pLetterSpacing
+	pSecurity
+	pScheme
+	nProps
+)
+
+const firstInherited = pVisibility
+
+// decl is one valid declaration of a read property. A shorthand becomes several.
+type decl struct {
+	p         prop
+	v         string
+	important bool
+	quirk     bool // valid only in a mail app that reads the message the way old pages are read
+}
+
+// nestedRule is a style rule written inside another rule.
+type nestedRule struct{ prelude, body string }
+
+// aliases maps another name of a property to the name read here.
+var aliases = map[string]string{
+	"-webkit-transform": "transform", "-ms-transform": "transform", "-moz-transform": "transform",
+	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
+	"block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
+	"inset-inline-start": "left", "inset-inline-end": "right", "inset-block-start": "top", "inset-block-end": "bottom",
+	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
+	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
+	"margin-inline-end": "margin-right", "-webkit-margin-end": "margin-right", "min-inline-size": "min-width",
+	"-webkit-justify-content": "justify-content", "-webkit-align-items": "align-items",
+	"margin-block-end": "margin-bottom", "min-block-size": "min-height",
+	"padding-inline-start": "padding-left", "padding-inline-end": "padding-right",
+	"padding-block-start": "padding-top", "padding-block-end": "padding-bottom",
+	"-webkit-box-sizing": "box-sizing", "-moz-box-sizing": "box-sizing", "-webkit-line-clamp": "line-clamp",
+	"-webkit-flex-direction": "flex-direction", "-webkit-flex-flow": "flex-flow", "text-wrap-mode": "text-wrap",
+	"-webkit-align-content": "align-content", "-webkit-align-self": "align-self", "-webkit-order": "order",
+	"-webkit-flex-wrap": "flex-wrap", "supported-color-schemes": "color-scheme",
+	"-webkit-backface-visibility": "backface-visibility", "-moz-backface-visibility": "backface-visibility",
+}
+
+// longhands lists the read properties each name sets.
+var longhands = map[string][]prop{
+	"display": {pDisplay}, "content-visibility": {pContentVisibility},
+	"opacity": {pOpacity}, "filter": {pFilter}, "zoom": {pZoom},
+	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
+	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
+	"position": {pPosition}, "left": {pLeft}, "top": {pTop}, "right": {pRight}, "bottom": {pBottom},
+	"inset": {pTop, pRight, pBottom, pLeft}, "inset-inline": {pLeft, pRight}, "inset-block": {pTop, pBottom},
+	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
+	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
+	"transform": {pTransform}, "scale": {pScale}, "translate": {pTranslate},
+	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
+	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
+	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
+	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight},
+	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing},
+	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
+	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
+	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
+	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat},
+	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
+	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
+	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
+	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme},
+	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
+	"place-items": {pAlignItems}, "place-self": {pAlignSelf}, "order": {pOrder},
+	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
+	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
+	"grid-area": {pPlace}, "grid-row": {pPlace}, "grid-row-start": {pPlace}, "grid-row-end": {pPlace},
+	"grid-column": {pPlace}, "grid-column-start": {pPlace}, "grid-column-end": {pPlace},
+	"color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
+}
+
+func words(list string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(list) {
+		m[w] = true
+	}
+	return m
+}
+
+var alignWords = words("normal stretch center start end flex-start flex-end self-start self-end left right " +
+	"baseline first last space-between space-around space-evenly safe unsafe")
+
+// plainWords are the values of the properties that take only words.
+var plainWords = map[string]map[string]bool{
+	"box-sizing":          words("border-box content-box padding-box"),
+	"float":               words("left right none inline-start inline-end"),
+	"backface-visibility": words("visible hidden"),
+	"flex-direction":      words("row row-reverse column column-reverse"),
+	"flex-flow":           words("row row-reverse column column-reverse wrap nowrap wrap-reverse"),
+	"contain":             words("none strict content size inline-size layout style paint"),
+	"text-wrap":           words("wrap nowrap balance pretty stable"),
+	"direction":           words("ltr rtl"),
+	"text-align": words("left right center start end justify " +
+		"-webkit-left -webkit-right -webkit-center -moz-left -moz-right -moz-center"),
+	"flex-wrap":       words("wrap nowrap wrap-reverse"),
+	"justify-content": alignWords,
+	"align-items":     alignWords,
+	"align-content":   alignWords,
+	"align-self":      words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+	"place-content":   alignWords,
+	"place-items":     words("legacy " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+	"place-self":      words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+}
+
+var (
+	globalWords  = words("inherit initial unset revert revert-layer")
+	displayWords = words("none block inline inline-block flex inline-flex grid inline-grid table inline-table " +
+		"table-row table-cell table-row-group table-header-group table-footer-group table-column " +
+		"table-column-group table-caption list-item contents flow-root flow run-in ruby ruby-base ruby-text " +
+		"ruby-base-container ruby-text-container math")
+	overflowWords = words("visible hidden clip scroll auto overlay")
+	sizeWords     = words("auto none min-content max-content fit-content stretch intrinsic min-intrinsic " +
+		"-webkit-fill-available -moz-available -webkit-min-content -webkit-max-content -webkit-fit-content " +
+		"-moz-min-content -moz-max-content -moz-fit-content")
+	fontSizeWords = map[string]float64{
+		"xx-small": 9, "x-small": 10, "small": 13, "medium": 16, "large": 18, "x-large": 24,
+		"xx-large": 32, "xxx-large": 48,
+	}
+	fontLeadWords = words("normal italic oblique bold bolder lighter small-caps ultra-condensed " +
+		"extra-condensed condensed semi-condensed semi-expanded expanded extra-expanded ultra-expanded")
+	systemFonts    = words("caption icon menu message-box small-caption status-bar")
+	filterFuncs    = words("blur brightness contrast drop-shadow grayscale hue-rotate invert opacity saturate sepia url alpha")
+	transformFuncs = words("matrix matrix3d translate translatex translatey translatez translate3d scale scalex " +
+		"scaley scalez scale3d rotate rotatex rotatey rotatez rotate3d skew skewx skewy perspective")
+	clipPathFuncs   = words("inset circle ellipse polygon path rect xywh url")
+	boxWords        = words("border-box padding-box content-box margin-box fill-box stroke-box view-box text")
+	backgroundWords = words("none left right top bottom center repeat repeat-x repeat-y no-repeat space round " +
+		"scroll fixed local auto cover contain /")
+	blendWords = words("normal multiply screen overlay darken lighten color-dodge color-burn hard-light " +
+		"soft-light difference exclusion hue saturation color luminosity plus-darker plus-lighter")
+	imageFuncs = []string{"url(", "linear-gradient(", "radial-gradient(", "conic-gradient(", "repeating-",
+		"image(", "image-set(", "-webkit-image-set(", "cross-fade(", "element(", "paint(",
+		"-webkit-gradient(", "-webkit-linear-gradient(", "-webkit-radial-gradient(", "-moz-linear-gradient(",
+		"-moz-radial-gradient(", "-o-linear-gradient(", "-ms-linear-gradient("}
+)
+
+// parseDecls reads the declarations of a rule body or a style attribute. Comments are
+// already gone. A rule written inside the body is added to nested when that is not nil.
+func parseDecls(body string, nested *[]nestedRule) []decl {
+	var out []decl
+	start, depth := 0, 0
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case c == '"' || c == '\'':
+			i = skipString(body, i) - 1
+		case c == '\\':
+			i++
+		case c == '(' || c == '[':
+			depth++
+		case c == ')' || c == ']':
+			if depth > 0 {
+				depth--
+			}
+		case c == '{' && depth == 0:
+			end := matchBrace(body, i)
+			if nested != nil {
+				*nested = append(*nested, nestedRule{body[start:i], body[i+1 : end]})
+			}
+			i, start = end, end+1
+		case c == ';' && depth == 0:
+			out = appendDecl(out, body[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(body) {
+		out = appendDecl(out, body[start:])
+	}
+	return out
+}
+
+// matchBrace returns the index of the } that closes the { at s[i], or len(s).
+func matchBrace(s string, i int) int {
+	depth := 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'':
+			i = skipString(s, i) - 1
+		case '\\':
+			i++
+		case '{':
+			depth++
+		case '}':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(s)
+}
+
+// appendDecl adds the declaration in chunk when it sets a read property to a valid value.
+// An invalid declaration is dropped, as in a browser, so it does not replace an earlier one.
+func appendDecl(out []decl, chunk string) []decl {
+	colon := strings.IndexByte(chunk, ':')
+	if colon < 0 {
+		return out
+	}
+	name := asciiLower(cssTrim(unescape(chunk[:colon])))
+	if to, ok := aliases[name]; ok {
+		name = to
+	}
+	props, ok := longhands[name]
+	if !ok {
+		return out
+	}
+	val := cssTrim(chunk[colon+1:])
+	important := false
+	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
+		if asciiLower(cssTrim(val[bang+1:])) == "important" {
+			important, val = true, val[:bang]
+		} else if !strings.ContainsAny(val, `"'`) {
+			return out
+		}
+	}
+	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
+	if val == "" || strings.ContainsRune(val, '\uFFFD') {
+		return out
+	}
+	quirk := false
+	add := func(p prop, v string) { out = append(out, decl{p, v, important, quirk}) }
+	// sized takes a length. A number without a unit is a length in px only in a mail app
+	// that reads the message the way old pages are read, so it is marked as a quirk.
+	sized := func(w string) (string, bool) {
+		if validLength(w) {
+			return w, true
+		}
+		if l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); ok && l.unitless && !strings.Contains(w, "(") {
+			quirk = true
+			return w + "px", true
+		}
+		return "", false
+	}
+	if isOpaque(val) || globalWords[val] {
+		if isOpaque(val) {
+			val = opaqueValue
+		}
+		for _, p := range props {
+			add(p, val)
+		}
+		return out
+	}
+	f := splitTop(val, cssSpace)
+	switch name {
+	case "display":
+		ok := len(f) <= 3
+		for _, w := range f {
+			ok = ok && displayWords[w] && (w != "none" || len(f) == 1)
+		}
+		if ok {
+			add(pDisplay, val)
+		}
+	case "visibility":
+		if val == "visible" || val == "hidden" || val == "collapse" {
+			add(pVisibility, val)
+		}
+	case "content-visibility":
+		if val == "visible" || val == "auto" || val == "hidden" {
+			add(pContentVisibility, val)
+		}
+	case "opacity", "zoom":
+		v, ok := evalLength(val, lenCtx{16, 1, 16, nil})
+		// A negative opacity is valid and counts as 0. A negative zoom is not valid.
+		if (ok && (v.unitless || v.pct) && (v.v >= 0 || name == "opacity")) || (name == "zoom" && (val == "normal" || val == "reset")) {
+			add(props[0], val)
+		}
+	case "filter":
+		if val == "none" || knownFuncs(val, filterFuncs) || strings.HasPrefix(val, "progid:") {
+			add(pFilter, val)
+		}
+	case "overflow":
+		if len(f) >= 1 && len(f) <= 2 && overflowWords[f[0]] && overflowWords[f[len(f)-1]] {
+			add(pOverflowX, f[0])
+			add(pOverflowY, f[len(f)-1])
+		}
+	case "overflow-x", "overflow-y":
+		if overflowWords[val] {
+			add(props[0], val)
+		}
+	case "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
+		"direction", "text-align", "justify-content", "align-items", "flex-wrap",
+		"align-content", "align-self", "place-content", "place-items", "place-self":
+		for _, w := range f {
+			if !plainWords[name][w] {
+				return out
+			}
+		}
+		for _, p := range props {
+			add(p, val)
+		}
+	case "order":
+		if _, ok := evalLength(val, lenCtx{16, 100, 16, nil}); ok {
+			add(pOrder, val)
+		}
+	case "grid-area", "grid-row", "grid-row-start", "grid-row-end", "grid-column", "grid-column-start", "grid-column-end":
+		add(pPlace, val)
+	case "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap":
+		for i, w := range f {
+			if w != "normal" && !validLength(w) || i >= len(props) {
+				return out
+			}
+		}
+		for i, p := range props {
+			add(p, f[min(i, len(f)-1)])
+		}
+	case "color-scheme":
+		add(pScheme, val)
+	case "line-clamp":
+		if lines, err := strconv.Atoi(f[0]); err == nil && lines > 0 {
+			add(pLineClamp, f[0]+"px") // a number of lines, kept as a size
+		} else if val == "none" {
+			add(pLineClamp, val)
+		}
+	case "height", "max-height", "min-height", "width", "max-width", "min-width":
+		if sizeWords[val] || strings.HasPrefix(val, "fit-content(") {
+			add(props[0], val)
+		} else if v, ok := sized(val); ok && val[0] != '-' {
+			add(props[0], v)
+		}
+	case "position":
+		switch val {
+		case "static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky":
+			add(pPosition, val)
+		}
+	case "padding-top", "padding-right", "padding-bottom", "padding-left":
+		if v, ok := sized(val); ok && val[0] != '-' {
+			add(props[0], v)
+		}
+	case "left", "top", "right", "bottom", "margin-left", "margin-right", "margin-top", "margin-bottom":
+		if val == "auto" {
+			add(props[0], val)
+		} else if v, ok := sized(val); ok {
+			add(props[0], v)
+		}
+	case "inset", "margin", "padding":
+		if len(f) < 1 || len(f) > 4 {
+			return out
+		}
+		for i, w := range f {
+			if w == "auto" && name != "padding" {
+				continue
+			}
+			v, ok := sized(w)
+			if !ok || (quirk && name == "inset") || (name == "padding" && w[0] == '-') {
+				return out
+			}
+			f[i] = v
+		}
+		// The four sides are top, right, bottom and left. A missing side copies its opposite.
+		side := [4]string{f[0], f[0], f[0], f[0]}
+		if len(f) > 1 {
+			side[1], side[3] = f[1], f[1]
+		}
+		if len(f) > 2 {
+			side[2] = f[2]
+		}
+		if len(f) > 3 {
+			side[3] = f[3]
+		}
+		if name == "margin" {
+			add(pMarginTop, side[0])
+			add(pMarginRight, side[1])
+			add(pMarginLeft, side[3])
+			add(pMarginBottom, side[2])
+			return out
+		}
+		for i, p := range props {
+			add(p, side[i])
+		}
+	case "inset-inline", "inset-block", "margin-inline", "margin-block":
+		if len(f) < 1 || len(f) > 2 || (f[0] != "auto" && !validLength(f[0])) || (f[len(f)-1] != "auto" && !validLength(f[len(f)-1])) {
+			return out
+		}
+		add(props[0], f[0])
+		if len(props) > 1 {
+			add(props[1], f[len(f)-1])
+		}
+	case "text-indent":
+		size := ""
+		for _, w := range f {
+			switch {
+			case w == "hanging" || w == "each-line":
+			case size == "":
+				v, ok := sized(w)
+				if !ok {
+					return out
+				}
+				size = v
+			default:
+				return out
+			}
+		}
+		if size != "" {
+			add(pTextIndent, size)
+		}
+	case "transform":
+		if val == "none" || knownFuncs(val, transformFuncs) {
+			add(pTransform, val)
+		}
+	case "scale", "translate":
+		ok := len(f) >= 1 && len(f) <= 3
+		for _, w := range f {
+			v, valid := evalLength(w, lenCtx{16, 100, 16, nil})
+			ok = ok && valid && (name == "translate" || v.unitless || v.pct)
+		}
+		if ok || val == "none" {
+			add(props[0], val)
+		}
+	case "clip":
+		if val == "auto" || (strings.HasPrefix(val, "rect(") && strings.HasSuffix(val, ")")) {
+			add(pClip, val)
+		}
+	case "clip-path":
+		ok := len(f) >= 1 && len(f) <= 2
+		for _, w := range f {
+			ok = ok && (boxWords[w] || knownFuncs(w, clipPathFuncs))
+		}
+		if ok || val == "none" {
+			add(pClipPath, val)
+		}
+	case "font-size":
+		if validFontSize(val) {
+			add(pFontSize, val)
+		} else if v, ok := sized(val); ok && quirk && val[0] != '-' {
+			add(pFontSize, v)
+		}
+	case "letter-spacing":
+		if val == "normal" {
+			add(pLetterSpacing, val)
+		} else if v, ok := sized(val); ok {
+			add(pLetterSpacing, v)
+		}
+	case "-webkit-text-security", "text-security":
+		switch val {
+		case "none", "disc", "circle", "square":
+			add(pSecurity, val)
+		}
+	case "font":
+		// A browser takes "12px / 0" and "12px/0" as the same.
+		val = strings.ReplaceAll(strings.ReplaceAll(val, " /", "/"), "/ ", "/")
+		if size, line, ok := fontShorthand(splitTop(val, cssSpace)); ok {
+			add(pFontSize, size)
+			add(pLineHeight, line)
+		}
+	case "line-height":
+		if validLineHeight(val) {
+			add(pLineHeight, val)
+		}
+	case "mix-blend-mode":
+		if blendWords[val] {
+			add(pBlend, val)
+		}
+	case "mask", "mask-image", "-webkit-mask", "-webkit-mask-image":
+		if val == "none" {
+			add(pMask, "none")
+		} else {
+			add(pMask, "mask")
+		}
+	case "color", "-webkit-text-fill-color", "background-color":
+		switch _, kind := parseColour(val); kind {
+		case colourBad:
+			// Old pages may leave out the # of a colour.
+			if name != "-webkit-text-fill-color" && hashless(val) {
+				quirk = true
+				add(props[0], "#"+val)
+			}
+		case colourOpaque:
+			add(props[0], opaqueValue)
+		default:
+			add(props[0], val)
+		}
+	case "background-image":
+		image, drawn, flat := false, false, ""
+		for i, layer := range splitTop(val, isComma) {
+			layer = cssTrim(layer)
+			if layer != "none" && !isImage(layer) {
+				return out
+			}
+			if colour, ok := flatGradient(layer); ok && i == 0 {
+				flat = colour
+			}
+			image = image || layer != "none"
+			drawn = drawn || isGradient(layer)
+		}
+		add(pBgImage, imageWord(image, drawn, flat))
+	case "background":
+		colour, image, drawn, flat, placed := "transparent", false, false, "", false
+		for _, w := range splitTop(val, func(c byte) bool { return c == ',' || c == '/' || cssSpace(c) }) {
+			switch _, kind := parseColour(w); {
+			case isImage(w):
+				if one, ok := flatGradient(w); ok && !image {
+					flat = one
+				}
+				image = true
+				drawn = drawn || isGradient(w)
+			case backgroundWords[w] || boxWords[w] || validLength(w):
+				// A gradient with a size or a place may cover only part of the box.
+				placed = placed || !boxWords[w]
+			case kind == colourOpaque:
+				colour = opaqueValue
+			case kind != colourBad:
+				colour = w
+			default:
+				return out
+			}
+		}
+		if placed {
+			flat = ""
+		}
+		add(pBgColour, colour)
+		add(pBgImage, imageWord(image, drawn, flat))
+	case "white-space":
+		switch val {
+		case "normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces":
+			add(pWhiteSpace, val)
+		}
+	}
+	return out
+}
+
+// hashless is true for three or six hex digits, a colour without its #.
+func hashless(v string) bool {
+	if len(v) != 3 && len(v) != 6 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if hexVal(v[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// The values of pBgImage. A gradient is drawn from the message alone, in colours this
+// package does not work out, so the colour behind the text is not known. A gradient whose
+// colours all look the same is that colour: bgFlat and the colour. A picture is fetched,
+// and a mail app shows a message without its pictures until a person allows them. So a
+// picture changes nothing: text has to be readable on the colour under it.
+const (
+	bgGradient = "image"
+	bgPicture  = "picture"
+	bgFlat     = "flat "
+)
+
+func imageWord(image, drawn bool, flat string) string {
+	switch {
+	case flat != "":
+		return bgFlat + flat
+	case drawn:
+		return bgGradient
+	case image:
+		return bgPicture
+	}
+	return "none"
+}
+
+// isGradient is true for an image function that draws a gradient.
+func isGradient(v string) bool {
+	name, _, _ := strings.Cut(v, "(")
+	return strings.Contains(name, "gradient")
+}
+
+var gradientWords = words("to at from in left right top bottom center circle ellipse closest-side " +
+	"closest-corner farthest-side farthest-corner")
+
+// flatGradient returns the colour of a gradient whose colours all look the same to a
+// person, such as linear-gradient(#fff, #fefefe). It is used only to hide text of that
+// colour. ok is false for any gradient this function does not read in full.
+func flatGradient(v string) (colour string, ok bool) {
+	open := strings.IndexByte(v, '(')
+	if !isGradient(v) || open < 0 || v[len(v)-1] != ')' || strings.HasPrefix(v, "-webkit-gradient(") {
+		return "", false
+	}
+	var first rgba
+	for _, arg := range splitTop(v[open+1:len(v)-1], isComma) {
+		for _, w := range splitTop(arg, cssSpace) {
+			col, kind := parseColour(w)
+			switch {
+			case kind == colourValue && col.a >= 1 && colour == "":
+				first, colour = col, w
+			case kind == colourValue && col.a >= 1 && contrast(col, first) < minContrast:
+			case kind != colourValue && (gradientWords[w] || validLength(w) || validAngle(w)):
+			default:
+				return "", false
+			}
+		}
+	}
+	return colour, colour != ""
+}
+
+// validAngle is true for a number with an angle unit.
+func validAngle(w string) bool {
+	for _, unit := range []string{"deg", "grad", "rad", "turn"} {
+		if number, found := strings.CutSuffix(w, unit); found && number != "" {
+			_, err := strconv.ParseFloat(number, 64)
+			return err == nil
+		}
+	}
+	return false
+}
+
+func isImage(v string) bool {
+	for _, f := range imageFuncs {
+		if strings.HasPrefix(v, f) {
+			return true
+		}
+	}
+	return false
+}
+
+// knownFuncs is true when v is a list of functions that are all in names.
+func knownFuncs(v string, names map[string]bool) bool {
+	list, ok := funcList(v)
+	for _, f := range list {
+		ok = ok && names[f.name]
+	}
+	return ok
+}
+
+// validLength is true for a length or a percentage. A number without a unit is one only
+// when it is zero.
+func validLength(v string) bool {
+	l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
+	return ok && (!l.unitless || l.v == 0)
+}
+
+func validFontSize(v string) bool {
+	if _, ok := fontSizeWords[v]; ok || v == "smaller" || v == "larger" || v == "math" {
+		return true
+	}
+	return validLength(v) && v[0] != '-'
+}
+
+func validLineHeight(v string) bool {
+	if v == "normal" {
+		return true
+	}
+	l, ok := evalLength(v, lenCtx{16, 16, 16, nil})
+	return ok && l.v >= 0
+}
+
+// fontShorthand finds the size and the line height in the words of a font shorthand, as
+// in "bold 0/0 a".
+func fontShorthand(f []string) (size, line string, ok bool) {
+	if len(f) == 1 && systemFonts[f[0]] {
+		return "13px", "normal", true
+	}
+	for i, w := range f {
+		if fontLeadWords[w] {
+			continue
+		}
+		if l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); ok && l.unitless && l.v != 0 {
+			continue // a weight such as 400
+		}
+		size, line, hasLine := strings.Cut(w, "/")
+		if !hasLine {
+			line = "normal"
+		}
+		// A size must be followed by a family.
+		if !validFontSize(size) || !validLineHeight(line) || i == len(f)-1 {
+			return "", "", false
+		}
+		return size, line, true
+	}
+	return "", "", false
+}

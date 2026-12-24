@@ -27,7 +27,7 @@ func TestGetSearchAndDelete(t *testing.T) {
 			props, _ := args[0]["properties"].([]any)
 			for _, prop := range props {
 				if prop == "bodyValues" {
-					if _, ok := args[0]["fetchTextBodyValues"]; !ok {
+					if args[0]["fetchHTMLBodyValues"] != true {
 						t.Errorf("get did not ask for body values")
 					}
 				}
@@ -36,7 +36,8 @@ func TestGetSearchAndDelete(t *testing.T) {
 			sawAuth := false
 			sawFrom := false
 			for _, prop := range props {
-				if prop == "bodyValues" {
+				// Only a read asks for the attachments.
+				if prop == "attachments" {
 					full = true
 				}
 				if prop == "headers" {
@@ -55,7 +56,7 @@ func TestGetSearchAndDelete(t *testing.T) {
 			writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": []any{map[string]any{
 				"id": "msg", "subject": "hello", "preview": "body",
 				"messageId":  []string{"<a@example.com>"},
-				"textBody":   []any{map[string]any{"partId": "p"}},
+				"htmlBody":   []any{map[string]any{"partId": "p", "type": "text/plain"}},
 				"bodyValues": map[string]any{"p": map[string]any{"value": "body"}},
 				"from":       []any{map[string]any{"email": "ada@example.com"}},
 				"keywords":   map[string]bool{"$junk": true},
@@ -91,13 +92,14 @@ func TestGetSearchAndDelete(t *testing.T) {
 		t.Fatalf("get %+v %v", got, err)
 	}
 	found, err := SearchMessages(context.Background(), client, "alice-id", "hello")
-	if err != nil || len(found) != 1 {
+	if err != nil || len(found) != 1 || found[0].Preview != "body" {
 		t.Fatalf("search %+v %v", found, err)
 	}
 	if err := DeleteMessage(context.Background(), client, "alice-id", "msg"); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(methods, ",") != "Email/get,Mailbox/query,Email/query,Email/get,Email/set" {
+	// A search reads the subjects, then the bodies its previews are made from.
+	if strings.Join(methods, ",") != "Email/get,Mailbox/query,Email/query,Email/get,Email/get,Email/set" {
 		t.Fatalf("methods %v", methods)
 	}
 }
@@ -318,7 +320,7 @@ func TestQueryMessagesSortsNewestFirstAndAnchorsAfterTheCursor(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := &Client{BaseURL: srv.URL, APIKey: "key"}
-	_, next, err := queryMessages(context.Background(), client, "alice-id", nil, mailbackend.Page{After: "d", Limit: 2}, false)
+	_, next, err := queryMessages(context.Background(), client, "alice-id", nil, mailbackend.Page{After: "d", Limit: 2})
 	if err != nil || next != "b" {
 		t.Fatalf("next %q err %v", next, err)
 	}

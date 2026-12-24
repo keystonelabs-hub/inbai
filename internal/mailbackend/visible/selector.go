@@ -1,0 +1,670 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strconv"
+	"strings"
+
+	"golang.org/x/net/html"
+)
+
+type simpleKind uint8
+
+const (
+	sTag simpleKind = iota
+	sID
+	sClass
+	sAttr
+	sTrue  // a part this package does not read: taken to match, and the rule is unsure
+	sFalse // a state such as :hover, which is never true in a message at rest
+	sNot
+	sIs
+	sLink
+	sChecked
+	sRoot
+	sEmpty
+	sNth
+)
+
+// simple is one test of a compound selector, such as .name or [type=x].
+type simple struct {
+	kind   simpleKind
+	name   string
+	op     byte // of an attribute test: 0 is presence, otherwise = ~ | ^ $ *
+	val    string
+	fold   bool // the attribute test ignores case
+	list   []*selector
+	a, b   int  // :nth-child(an+b)
+	ofType bool // count only siblings with the same tag
+	last   bool // count from the end
+}
+
+// selector is a complex selector: compound selectors joined by combinators.
+type selector struct {
+	parts [][]simple
+	combs []byte // combs[i] joins parts[i] and parts[i+1]: ' ', '>', '+' or '~'
+	spec  uint32 // specificity: ids, classes and types, 8 bits each
+	never bool   // names a pseudo-element, so it matches no element
+}
+
+const (
+	maxCompounds     = 32
+	maxSelectorDepth = 4 // of :not() and :is() inside each other
+)
+
+// stateWords are pseudo-classes for a state a message at rest is not in.
+var stateWords = words("hover active focus focus-within focus-visible visited target target-within " +
+	"fullscreen modal picture-in-picture popover-open user-invalid user-valid autofill -webkit-autofill " +
+	"playing paused current past future")
+
+// boxPseudoElements are pseudo-elements that style something other than the element's own text.
+var boxPseudoElements = words("before after marker placeholder selection backdrop file-selector-button " +
+	"cue grammar-error spelling-error target-text highlight")
+
+type selParser struct {
+	s      string
+	i      int
+	unsure bool // something was not understood: the rule may or may not apply
+	depth  int
+}
+
+// parseSelectors reads a selector list. ok is false when it cannot be read at all.
+// unsure is true when part of it was not understood and was taken to match.
+func parseSelectors(s string) (sels []*selector, unsure, ok bool) {
+	p := &selParser{s: s}
+	sels, ok = p.list()
+	return sels, p.unsure, ok && p.i == len(p.s)
+}
+
+func (p *selParser) ws() bool {
+	start := p.i
+	for p.i < len(p.s) && cssSpace(p.s[p.i]) {
+		p.i++
+	}
+	return p.i > start
+}
+
+func (p *selParser) peek() byte {
+	if p.i < len(p.s) {
+		return p.s[p.i]
+	}
+	return 0
+}
+
+func (p *selParser) list() ([]*selector, bool) {
+	var out []*selector
+	for {
+		sel, ok := p.complex()
+		if !ok {
+			return nil, false
+		}
+		out = append(out, sel)
+		if p.peek() != ',' {
+			return out, true
+		}
+		p.i++
+	}
+}
+
+func (p *selParser) complex() (*selector, bool) {
+	sel := &selector{}
+	var spec [3]int
+	for {
+		p.ws()
+		c, ok := p.compound(sel, &spec)
+		if !ok || len(sel.parts) >= maxCompounds {
+			return nil, false
+		}
+		sel.parts = append(sel.parts, c)
+		spaced := p.ws()
+		comb := p.peek()
+		switch comb {
+		case 0, ',', ')':
+			for _, n := range spec {
+				sel.spec = sel.spec<<8 | uint32(min(n, 255))
+			}
+			return sel, true
+		case '>', '+', '~':
+			p.i++
+		default:
+			if !spaced {
+				return nil, false
+			}
+			comb = ' '
+		}
+		sel.combs = append(sel.combs, comb)
+	}
+}
+
+func (p *selParser) compound(sel *selector, spec *[3]int) ([]simple, bool) {
+	var c []simple
+	n := 0
+	switch ch := p.peek(); {
+	case ch == '*':
+		p.i++
+		n++
+	case ch == '\\' || (nameChar(ch) && (ch < '0' || ch > '9')):
+		name, ok := p.ident()
+		if !ok {
+			return nil, false
+		}
+		c = append(c, simple{kind: sTag, name: asciiLower(name)})
+		spec[2]++
+		n++
+	}
+	if p.peek() == '|' { // a namespace
+		return nil, false
+	}
+	for {
+		switch p.peek() {
+		case '#', '.':
+			kind := sClass
+			if p.s[p.i] == '#' {
+				kind = sID
+				spec[0]++
+			} else {
+				spec[1]++
+			}
+			p.i++
+			name, ok := p.name()
+			if !ok {
+				return nil, false
+			}
+			c = append(c, simple{kind: kind, name: name})
+		case '[':
+			s, ok := p.attr()
+			if !ok {
+				return nil, false
+			}
+			c = append(c, s)
+			spec[1]++
+		case ':':
+			if !p.pseudo(sel, &c, spec) {
+				return nil, false
+			}
+		default:
+			return c, n > 0
+		}
+		n++
+	}
+}
+
+// ident reads a CSS identifier and decodes its escapes.
+func (p *selParser) ident() (string, bool) {
+	if ch := p.peek(); ch >= '0' && ch <= '9' {
+		return "", false
+	}
+	return p.name()
+}
+
+func (p *selParser) name() (string, bool) {
+	var b strings.Builder
+	for p.i < len(p.s) {
+		c := p.s[p.i]
+		switch {
+		case nameChar(c):
+			b.WriteByte(c)
+			p.i++
+		case c == '\\':
+			r, n := escaped(p.s[p.i+1:])
+			b.WriteRune(r)
+			p.i += 1 + n
+		default:
+			return b.String(), b.Len() > 0
+		}
+	}
+	return b.String(), b.Len() > 0
+}
+
+func (p *selParser) attr() (simple, bool) {
+	s := simple{kind: sAttr}
+	p.i++ // [
+	p.ws()
+	name, ok := p.ident()
+	if !ok {
+		return s, false
+	}
+	s.name = asciiLower(name)
+	p.ws()
+	if p.peek() == ']' {
+		p.i++
+		return s, true
+	}
+	switch op := p.peek(); op {
+	case '=':
+		s.op = '='
+		p.i++
+	case '~', '|', '^', '$', '*':
+		if p.i+1 >= len(p.s) || p.s[p.i+1] != '=' {
+			return s, false
+		}
+		s.op = op
+		p.i += 2
+	default:
+		return s, false
+	}
+	p.ws()
+	if q := p.peek(); q == '"' || q == '\'' {
+		end := skipString(p.s, p.i)
+		if end > len(p.s) || p.s[end-1] != q || end-1 == p.i {
+			return s, false
+		}
+		s.val = unquote(p.s[p.i+1 : end-1])
+		p.i = end
+	} else if s.val, ok = p.name(); !ok {
+		return s, false
+	}
+	p.ws()
+	if flag := p.peek(); flag == 'i' || flag == 'I' || flag == 's' || flag == 'S' {
+		s.fold = flag == 'i' || flag == 'I'
+		p.i++
+		p.ws()
+	}
+	if p.peek() != ']' {
+		return s, false
+	}
+	p.i++
+	return s, true
+}
+
+// unquote decodes the escapes inside a CSS string.
+func unquote(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == '\n' {
+			i++
+			continue
+		}
+		r, n := escaped(s[i+1:])
+		b.WriteRune(r)
+		i += n
+	}
+	return b.String()
+}
+
+// pseudo reads a pseudo-class or pseudo-element at p.i and adds its test to c.
+func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
+	p.i++
+	element := p.peek() == ':'
+	if element {
+		p.i++
+	}
+	raw, ok := p.ident()
+	if !ok {
+		return false
+	}
+	name, args, hasArgs := asciiLower(raw), "", false
+	if p.peek() == '(' {
+		end := matchParen(p.s, p.i)
+		if end < 0 {
+			return false
+		}
+		args, hasArgs = cssTrim(p.s[p.i+1:end]), true
+		p.i = end + 1
+	}
+	switch name {
+	case "first-line", "first-letter":
+		// These style the element's own text. The rule is kept and may only hide.
+		p.unsure = true
+		spec[2]++
+		return true
+	case "before", "after":
+		element = true
+	}
+	if element {
+		sel.never = true
+		spec[2]++
+		// A browser drops a whole rule over a pseudo-element it does not know.
+		p.unsure = p.unsure || !boxPseudoElements[name]
+		return true
+	}
+	add := func(s simple) { *c = append(*c, s) }
+	spec[1]++
+	switch {
+	case stateWords[name]:
+		add(simple{kind: sFalse})
+	case name == "checked":
+		add(simple{kind: sChecked})
+	case name == "disabled":
+		add(simple{kind: sAttr, name: "disabled"})
+	case name == "link" || name == "any-link":
+		add(simple{kind: sLink})
+	case name == "root":
+		add(simple{kind: sRoot})
+	case name == "empty":
+		add(simple{kind: sEmpty})
+	case name == "first-child":
+		add(simple{kind: sNth, b: 1})
+	case name == "last-child":
+		add(simple{kind: sNth, b: 1, last: true})
+	case name == "only-child":
+		add(simple{kind: sNth, b: 1})
+		add(simple{kind: sNth, b: 1, last: true})
+	case name == "first-of-type":
+		add(simple{kind: sNth, b: 1, ofType: true})
+	case name == "last-of-type":
+		add(simple{kind: sNth, b: 1, ofType: true, last: true})
+	case name == "only-of-type":
+		add(simple{kind: sNth, b: 1, ofType: true})
+		add(simple{kind: sNth, b: 1, ofType: true, last: true})
+	case hasArgs && strings.HasPrefix(name, "nth-"):
+		s := simple{kind: sNth, ofType: strings.HasSuffix(name, "of-type"), last: strings.HasPrefix(name, "nth-last-")}
+		switch name {
+		case "nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type":
+			if s.a, s.b, ok = nth(args); ok {
+				add(s)
+				return true
+			}
+		}
+		p.unsure = true
+	case hasArgs && (name == "not" || name == "is" || name == "where" || name == "matches" || name == "-webkit-any" || name == "-moz-any"):
+		if p.depth >= maxSelectorDepth {
+			p.unsure = true
+			return true
+		}
+		spec[1]--
+		inner := &selParser{s: args, depth: p.depth + 1}
+		list, ok := inner.list()
+		for _, s := range list {
+			ok = ok && !s.never
+		}
+		if !ok || inner.i != len(args) || inner.unsure {
+			p.unsure = true
+			spec[1]++
+			return true
+		}
+		kind, top := sIs, uint32(0)
+		if name == "not" {
+			kind = sNot
+		}
+		for _, s := range list {
+			top = max(top, s.spec)
+		}
+		if name != "where" {
+			spec[0] += int(top >> 16)
+			spec[1] += int(top >> 8 & 0xFF)
+			spec[2] += int(top & 0xFF)
+		}
+		add(simple{kind: kind, list: list})
+	default:
+		p.unsure = true
+	}
+	return true
+}
+
+// matchParen returns the index of the ) that closes the ( at s[i], or -1.
+func matchParen(s string, i int) int {
+	depth := 0
+	for ; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'':
+			i = skipString(s, i) - 1
+		case '\\':
+			i++
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// nth reads the an+b of :nth-child().
+func nth(s string) (a, b int, ok bool) {
+	s = asciiLower(strings.Join(cssFields(s), ""))
+	switch s {
+	case "odd":
+		return 2, 1, true
+	case "even":
+		return 2, 0, true
+	}
+	head, tail, hasN := strings.Cut(s, "n")
+	if !hasN {
+		b, err := strconv.Atoi(s)
+		return 0, b, err == nil
+	}
+	switch head {
+	case "", "+":
+		a = 1
+	case "-":
+		a = -1
+	default:
+		var err error
+		if a, err = strconv.Atoi(head); err != nil {
+			return 0, 0, false
+		}
+	}
+	if tail != "" {
+		var err error
+		if b, err = strconv.Atoi(tail); err != nil || (tail[0] != '+' && tail[0] != '-') {
+			return 0, 0, false
+		}
+	}
+	return a, b, true
+}
+
+// matcher matches selectors against elements and counts the work it does.
+type matcher struct {
+	steps int  // work left
+	spent bool // the work budget ran out
+	loose bool // the last match needed a class, id or value that differs in case only
+}
+
+func (m *matcher) step() bool {
+	if m.steps--; m.steps < 0 {
+		m.spent = true
+	}
+	return !m.spent
+}
+
+func (m *matcher) matches(sel *selector, n *html.Node) bool {
+	return !sel.never && m.from(sel, len(sel.parts)-1, n)
+}
+
+func (m *matcher) from(sel *selector, i int, n *html.Node) bool {
+	if !m.step() || !m.compound(sel.parts[i], n) {
+		return false
+	}
+	if i == 0 {
+		return true
+	}
+	switch sel.combs[i-1] {
+	case '>':
+		p := parentElement(n)
+		return p != nil && m.from(sel, i-1, p)
+	case '+':
+		p := m.prevElement(n)
+		return p != nil && m.from(sel, i-1, p)
+	case '~':
+		for p := m.prevElement(n); p != nil && !m.spent; p = m.prevElement(p) {
+			if m.from(sel, i-1, p) {
+				return true
+			}
+		}
+	default:
+		for p := parentElement(n); p != nil && !m.spent; p = parentElement(p) {
+			if m.from(sel, i-1, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func parentElement(n *html.Node) *html.Node {
+	if p := n.Parent; p != nil && p.Type == html.ElementNode {
+		return p
+	}
+	return nil
+}
+
+func (m *matcher) prevElement(n *html.Node) *html.Node {
+	for n = n.PrevSibling; n != nil && n.Type != html.ElementNode; n = n.PrevSibling {
+		m.steps--
+	}
+	return n
+}
+
+func attrOf(n *html.Node, name string) (string, bool) {
+	for _, a := range n.Attr {
+		if a.Key == name && a.Namespace == "" {
+			return a.Val, true
+		}
+	}
+	return "", false
+}
+
+// same compares a name in a selector with one in the message. A match that differs only
+// in case is true in some mail apps and false in others, so it is marked loose.
+func (m *matcher) same(got, want string, fold bool) bool {
+	if got == want {
+		return true
+	}
+	if len(got) != len(want) || !strings.EqualFold(got, want) {
+		return false
+	}
+	m.loose = m.loose || !fold
+	return true
+}
+
+func (m *matcher) compound(c []simple, n *html.Node) bool {
+	for i := range c {
+		if !m.simple(&c[i], n) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *matcher) simple(s *simple, n *html.Node) bool {
+	switch s.kind {
+	case sTag:
+		return n.Data == s.name
+	case sID:
+		id, ok := attrOf(n, "id")
+		return ok && m.same(id, s.name, false)
+	case sClass:
+		class, _ := attrOf(n, "class")
+		m.steps -= len(class) / 32
+		for class != "" {
+			class = strings.TrimLeft(class, cssSpaces)
+			end := strings.IndexAny(class, cssSpaces)
+			if end < 0 {
+				end = len(class)
+			}
+			if end > 0 && m.same(class[:end], s.name, false) {
+				return true
+			}
+			class = class[end:]
+		}
+		return false
+	case sAttr:
+		got, ok := attrOf(n, s.name)
+		m.steps -= len(got) / 32
+		return ok && m.attr(s, got)
+	case sTrue:
+		return true
+	case sNot, sIs:
+		outer := m.loose
+		m.loose = false
+		hit := false
+		for _, sel := range s.list {
+			if hit = m.matches(sel, n); hit || m.spent {
+				break
+			}
+		}
+		if inner := m.loose; inner {
+			// Unsure either way: say it matches and let the caller treat the rule as unsure.
+			return true
+		}
+		m.loose = outer
+		return hit == (s.kind == sIs)
+	case sLink:
+		_, ok := attrOf(n, "href")
+		return ok && (n.Data == "a" || n.Data == "area")
+	case sChecked:
+		_, checked := attrOf(n, "checked")
+		_, selected := attrOf(n, "selected")
+		return checked || selected
+	case sRoot:
+		return n.Parent != nil && n.Parent.Type == html.DocumentNode
+	case sEmpty:
+		for c := n.FirstChild; c != nil && m.step(); c = c.NextSibling {
+			if c.Type == html.ElementNode || (c.Type == html.TextNode && c.Data != "") {
+				return false
+			}
+		}
+		return true
+	case sNth:
+		index := 1
+		for c := n; m.step(); index++ {
+			for {
+				if s.last {
+					c = c.NextSibling
+				} else {
+					c = c.PrevSibling
+				}
+				if c == nil || (c.Type == html.ElementNode && (!s.ofType || c.Data == n.Data)) {
+					break
+				}
+				m.steps--
+			}
+			if c == nil {
+				break
+			}
+		}
+		if s.a == 0 {
+			return index == s.b
+		}
+		return (index-s.b)%s.a == 0 && (index-s.b)/s.a >= 0
+	}
+	return false
+}
+
+func (m *matcher) attr(s *simple, got string) bool {
+	want := s.val
+	switch s.op {
+	case 0:
+		return true
+	case '=':
+		return m.same(got, want, s.fold)
+	case '~':
+		for _, w := range cssFields(got) {
+			if m.same(w, want, s.fold) {
+				return true
+			}
+		}
+		return false
+	case '|':
+		return m.same(got, want, s.fold) || (len(got) > len(want) && got[len(want)] == '-' && m.same(got[:len(want)], want, s.fold))
+	}
+	if want == "" || len(got) < len(want) {
+		return false
+	}
+	switch s.op {
+	case '^':
+		return m.same(got[:len(want)], want, s.fold)
+	case '$':
+		return m.same(got[len(got)-len(want):], want, s.fold)
+	}
+	if strings.Contains(got, want) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+		m.loose = m.loose || !s.fold
+		return true
+	}
+	return false
+}

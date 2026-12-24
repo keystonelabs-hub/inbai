@@ -20,7 +20,7 @@ func TestGetMessageReportsATruncatedBody(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": []any{map[string]any{
 					"id": "msg", "subject": "s",
-					"textBody":   []any{map[string]any{"partId": "p"}},
+					"htmlBody":   []any{map[string]any{"partId": "p", "type": "text/plain"}},
 					"bodyValues": map[string]any{"p": value},
 				}}}, "g"}})
 			}))

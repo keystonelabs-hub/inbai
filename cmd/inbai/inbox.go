@@ -265,6 +265,9 @@ func messageGet(args []string, stdout, stderr io.Writer, getenv func(string) str
 	if message.TextTruncated {
 		writef(stdout, "note: the body was cut at the 1 MiB limit; the message is longer than shown\n")
 	}
+	if message.HiddenTextRemoved {
+		writef(stdout, "note: text or characters a person would not see were left out\n")
+	}
 	for _, file := range message.Attachments {
 		if file.BlobID == "" {
 			writef(stdout, "attachment %s\n", file.Name)

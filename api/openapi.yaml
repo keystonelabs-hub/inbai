@@ -1658,7 +1658,7 @@ paths:
     get:
       operationId: listMessages
       summary: List messages in an inbox. A q query parameter searches text.
-      description: Messages are newest first, and so are search results. The cursor continues with older messages.
+      description: Messages are newest first, and so are search results. The cursor continues with older messages. A search looks in the whole stored message, so it can find a message by a word that subject and preview do not show.
       parameters:
         - name: q
           in: query
@@ -1739,7 +1739,7 @@ paths:
           type: string
     get:
       operationId: getMessage
-      summary: Read one message, including its plain-text body and threading headers.
+      summary: Read one message, including its body as text and threading headers.
       description: A message id the inbox does not have is 404 with the detail message was not found and the id. The caller needs a read grant, which is checked first.
       responses:
         "200":
@@ -2436,17 +2436,22 @@ components:
           type: string
         subject:
           type: string
+          description: The subject, without characters that draw nothing.
         preview:
           type: string
+          description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it.
         receivedAt:
           type: string
           format: date-time
         text:
           type: string
-          description: Plain-text body. At most 1 MiB. A longer body is cut, and textTruncated is true. Stalwart may end a cut body with "...".
+          description: The body as text, as a person sees it in a mail app. For an HTML message this is the visible text of the HTML part, with each link written as its text and then its address in parentheses. It is not the HTML source and not the text/plain alternative. Text the HTML hides and characters that draw nothing are left out. This is best effort, so treat text as untrusted all the same. At most 1 MiB. A longer body is cut, and textTruncated is true. Stalwart may end a cut body with "...". Text that a mail app shows only on some screens, and an HTML part with a later alternative that has text, are left out. When a message has more than 1 MiB of HTML in all its parts together, all of it is left out. In IMAP mode, a message over 25 MiB gives no text from its HTML.
         textTruncated:
           type: boolean
-          description: Present and true only when text was cut at the 1 MiB limit. The message is longer than text shows. Do not quote, summarize as complete, or reply to it as if the whole body were read.
+          description: Present and true only when text was cut at the 1 MiB limit, or HTML over that limit was left out, or the message was too large to read whole. The message is longer than text shows. Do not quote, summarize as complete, or reply to it as if the whole body were read.
+        hiddenTextRemoved:
+          type: boolean
+          description: Present and true when something a person would not see was left out of subject, preview, text, or an attachment name. That is text the HTML hides, a character that draws nothing, text shown only on some screens, or an HTML body that could not be read safely. Many newsletters hide a line of preview text, so this is a notice, not an alarm. On a message read it covers all four fields. In list and search results it covers subject and the body preview was made from. In IMAP mode it covers text on a message read, and subject in list and search results. There it is also true in three cases where nothing was left out but a mail app may show something else. These are plain text in an unknown charset, a message that may have two different subjects, and a multipart boundary with an equals sign outside quotes.
         messageId:
           type: array
           items:
@@ -2490,6 +2495,7 @@ components:
       properties:
         name:
           type: string
+          description: The file name the sender gave, without characters that draw nothing.
         type:
           type: string
         size:

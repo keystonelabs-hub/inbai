@@ -5,16 +5,20 @@ package imap
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/visible"
 )
 
 type item struct {
@@ -222,15 +226,57 @@ func fetched(items []item) map[int]item {
 	return out
 }
 
-func subjectOf(header []byte) string {
-	for _, line := range strings.Split(string(header), "\n") {
+// subjectOf returns the first Subject field on one line, with its encoded words
+// (RFC 2047) decoded and without the characters that draw nothing. removed is
+// true when one of those was left out, or when there may be another Subject field
+// that a mail app shows. A field that does not decode is kept as it is.
+func subjectOf(header []byte) (subject string, removed bool) {
+	cut := len(header) > maxHeaderBytes
+	if cut {
+		header = header[:maxHeaderBytes]
+	}
+	var fields [][]string // the lines of each Subject field
+	// Some mail apps read an indented first line as a field.
+	other := cut || bytes.HasPrefix(header, []byte(" ")) || bytes.HasPrefix(header, []byte("\t"))
+	in := false
+	for line := range strings.SplitSeq(string(header), "\n") {
 		line = strings.TrimRight(line, "\r")
-		if len(line) >= 8 && strings.EqualFold(line[:8], "subject:") {
-			return strings.TrimSpace(line[8:])
+		if line == "" {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if in {
+				fields[len(fields)-1] = append(fields[len(fields)-1], strings.TrimSpace(line))
+			}
+			continue
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
+			fields = append(fields, []string{strings.TrimSpace(value)})
 		}
 	}
-	return ""
+	for i, field := range fields {
+		value := strings.TrimSpace(strings.Join(field, " "))
+		if i == 0 {
+			subject = value
+		} else if value != subject {
+			other = true
+		}
+	}
+	// Mail apps read iso-8859-1 as windows-1252, which has quotes and dashes in
+	// place of control characters. WordDecoder does not.
+	subject = latin1Word.ReplaceAllString(subject, "=?windows-1252?")
+	words := mime.WordDecoder{CharsetReader: charsetReader}
+	if decoded, err := words.DecodeHeader(subject); err == nil {
+		subject = decoded
+	}
+	subject, removed = visible.Clean(subject)
+	return strings.TrimSpace(lineBreaks.Replace(subject)), removed || other
 }
+
+var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ")
 
 // internalDate reads the quoted date-time after INTERNALDATE. The RFC 3501
 // date-time allows a space-padded day, so the value is trimmed before parsing.

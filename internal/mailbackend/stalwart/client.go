@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -27,12 +28,15 @@ var jmapUsing = []string{
 }
 
 // Client calls Stalwart's JMAP endpoint. It does not import Stalwart source.
+// Use it through a pointer: it holds the previews every request shares.
 type Client struct {
 	BaseURL  string
 	User     string
 	Password string
 	HTTP     *http.Client
 	APIKey   string
+
+	previews previewCache
 }
 
 type jmapCall struct {
@@ -70,11 +74,16 @@ func (m *jmapMethodResponse) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(parts[2], &m.ID)
 }
 
-// maxJMAPResponse bounds one JMAP response. A message body is capped at
+// maxJMAPResponse bounds one JMAP response. One body part is capped at
 // maxBodyValueBytes, which JSON escaping can expand about six-fold, so 16 MiB
-// holds the largest response the code asks for. A bigger one is an error, not
-// a cut-off document.
+// holds a message with one or two full parts. A bigger response is
+// errResponseTooLarge, not a cut-off document.
 const maxJMAPResponse = 16 << 20
+
+// errResponseTooLarge is a JMAP response over maxJMAPResponse, or one with
+// values nested deeper than encoding/json reads. A message with thousands of
+// multiparts in each other gives such a bodyStructure.
+var errResponseTooLarge = errors.New("response too large")
 
 // methodError is a JMAP method-level error, such as cannotCalculateChanges.
 type methodError struct {
@@ -119,13 +128,16 @@ func (c *Client) invokeMany(ctx context.Context, calls []jmapCall) (map[string]j
 		return nil, err
 	}
 	if len(body) > maxJMAPResponse {
-		return nil, fmt.Errorf("stalwart %s: response too large (more than %d MiB)", label, maxJMAPResponse>>20)
+		return nil, fmt.Errorf("stalwart %s: %w (more than %d MiB)", label, errResponseTooLarge, maxJMAPResponse>>20)
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("stalwart %s returned HTTP %d", label, status)
 	}
 	var parsed jmapResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
+		if strings.Contains(err.Error(), "max depth") {
+			return nil, fmt.Errorf("stalwart %s: %w (nested too deep)", label, errResponseTooLarge)
+		}
 		return nil, fmt.Errorf("stalwart %s returned %w", label, err)
 	}
 	out := make(map[string]json.RawMessage, len(parsed.MethodResponses))
