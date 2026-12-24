@@ -130,6 +130,7 @@ type computed struct {
 	rtl               bool    // lines go from right to left
 	kids              kids    // how the elements in it are laid out
 	wide              float64 // the width of the text in the nearest box, in px
+	slim              float64 // how narrow that is in the narrowest window, when the message is read in one
 	room              float64 // the same for the box around this one: what a percentage is a part of
 	align             string  // where lines go: text-align
 	minH, maxH        float64 // the height of the box, in px
@@ -155,6 +156,12 @@ type computed struct {
 	up          float64 // how far it and the boxes around it are moved up
 	odd         bool    // something not read here can move it, or one around it
 	mixed       bool    // it may have more than one style
+	root        bool    // neither margins nor floats go through it, whatever its display says
+	zoom        float64 // how much larger the box is than its lengths say, or 0: see zoomed
+	less        bool    // it can be less high than what is in it, one below the other
+	most        float64 // how wide the text in it can be on one line, or 0 when that is not known
+	clamps      bool    // it shows no more lines than line-clamp says
+	indent      float64 // how far to the right the first line in it starts, in px
 	strays      bool    // it is not known to be in the boxes that clip it
 	past        bool    // the end of it is not, and lines in it do not start at the start
 	placed      bool    // its place is known, and on the screen
@@ -192,8 +199,8 @@ func (c *computed) sameText(o *computed) bool {
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy = rates{}, rates{}
-		s.box, s.around, s.pos, s.out, s.up = span{}, nil, span{}, nil, 0
-		s.odd, s.mixed, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false
+		s.box, s.around, s.pos, s.out, s.up, s.indent = span{}, nil, span{}, nil, 0, 0
+		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
 }
@@ -291,6 +298,8 @@ func hints(n *html.Node, p *props) {
 		}
 		switch {
 		case v != "left" && v != "right" && v != "center" && v != "justify":
+		case n.Data == "img" && v != "center" && v != "justify":
+			set(pFloat, v)
 		case n.Data != "table":
 			set(pTextAlign, v)
 		case v == "center":
@@ -301,6 +310,24 @@ func hints(n *html.Node, p *props) {
 		}
 	}
 	switch n.Data {
+	case "img":
+		for i, attr := range [...]string{"hspace", "vspace"} {
+			if v, ok := attrOf(n, attr); ok {
+				if d, ok := dimension(v); ok {
+					set([...]prop{pMarginLeft, pMarginTop}[i], d)
+					set([...]prop{pMarginRight, pMarginBottom}[i], d)
+				}
+			}
+		}
+	case "br":
+		if v, ok := attrOf(n, "clear"); ok {
+			switch v = strings.ToLower(v); v {
+			case "left", "right":
+				set(pClear, v)
+			case "all", "both":
+				set(pClear, "both")
+			}
+		}
 	case "dialog":
 		if _, open := attrOf(n, "open"); !open {
 			set(pDisplay, "none")
@@ -385,6 +412,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	c.blockify(n.Data, parent)
+	c.zoom = 0
 
 	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
 	switch v := p[pScheme]; {
@@ -557,7 +585,14 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
+	c.root = n.Data == "fieldset" || c.own[pColumns] != ""
+	clamps := c.own[pOldBox] == oldBox && strings.HasSuffix(c.own[pOrient], "l") && c.own[pLineClamp] != ""
+	c.clamps = clamps && onlyText(n)
+	c.less = c.own[pColumns] != "" || (clamps && !c.clamps)
 	c.measure(n.Data, parent.kids != kidsFlow)
+	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
+		c.indent, _ = c.px(pTextIndent, c.wide)
+	}
 	c.around, c.out = &parent.box, &parent.pos
 	c.known(n.Data, parent, parent.kids != kidsFlow, floated, pulled)
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
@@ -1122,3 +1157,22 @@ func (c *computed) transformHides() bool {
 	}
 	return false
 }
+
+// oldBox is the value of pOldBox for the kind of flex box that line-clamp works in.
+const oldBox = "box"
+
+// onlyText is true for a short element with nothing in it but text and line breaks, so that
+// all its lines have the same height.
+func onlyText(n *html.Node) bool {
+	left := 64
+	for ch := range n.ChildNodes() {
+		if left--; left < 0 || ch.Type == html.ElementNode && ch.Data != "br" {
+			return false
+		}
+	}
+	return true
+}
+
+// severalColumns is the value of pColumns and pGridColumns when boxes or lines can stand
+// beside each other in columns.
+const severalColumns = "several"

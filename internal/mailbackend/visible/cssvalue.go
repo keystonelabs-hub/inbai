@@ -288,37 +288,51 @@ const maxRate = 1e6
 // rateOver is the rate from lo to hi, or the one that is not known when either is greater
 // than maxRate or is not a number. Whatever is worked out from a rate that is not known
 // is not known either.
-func rateOver(lo, hi float64) rate {
-	if lo >= -maxRate && hi <= maxRate {
+func rateOver(lo, hi float64) rate { return rateWithin(maxRate, lo, hi) }
+
+func rateWithin(most, lo, hi float64) rate {
+	if lo >= -most && hi <= most {
 		return rate{lo, hi}
 	}
 	return rate{math.Inf(-1), math.Inf(1)}
 }
 
 // rates has the rate for the width of the window and the one for its height. The third one
-// is for the lengths that are not known here, such as var(), and that count as 0: lo is
-// below 0 when the real length can be less than that, and hi above 0 when it can be more.
+// is not a rate. It is how many px less, and how many px more, a length can be than it is
+// taken to be. One that is not known at all, such as var(), counts as 0 and can be any
+// number of px more, and less when it can be below 0.
 // Two places with the same such length above them are still a known distance apart: see
 // rates.since.
 type rates [3]rate
 
+var mostOf = [3]float64{maxRate, maxRate, mostPx}
+
 var (
-	unknownRates = rates{2: {-1, 1}}
-	unknownMore  = rates{2: {0, 1}} // for a length that is never below 0
+	unknownRates = rates{2: {-unknownPx, unknownPx}}
+	unknownMore  = rates{2: {0, unknownPx}} // for a length that is never below 0
 )
 
-func (r rates) unknown() bool { return r[2] != rate{} }
+const (
+	unknownPx = 1e6  // stands for any number of px
+	knownPx   = 1e5  // up to this many px, how far off a length can be is known
+	mostPx    = 1e12 // a sum of many unknownPx still has the small ones in it
+)
+
+func (r rates) unknown() bool { return r[2].lo < -knownPx || r[2].hi > knownPx }
+
+// less is for a length that can be up to px shorter than it is taken to be.
+func less(px float64) rates { return rates{2: {-max(px, 0), 0}} }
 
 func (r rates) plus(o rates) rates {
 	for i := range r {
-		r[i] = rateOver(r[i].lo+o[i].lo, r[i].hi+o[i].hi)
+		r[i] = rateWithin(mostOf[i], r[i].lo+o[i].lo, r[i].hi+o[i].hi)
 	}
 	return r
 }
 
 func (r rates) minus(o rates) rates {
 	for i := range r {
-		r[i] = rateOver(r[i].lo-o[i].hi, r[i].hi-o[i].lo)
+		r[i] = rateWithin(mostOf[i], r[i].lo-o[i].hi, r[i].hi-o[i].lo)
 	}
 	return r
 }
@@ -328,9 +342,18 @@ func (r rates) times(lo, hi float64) rates {
 	if lo == 0 && hi == 0 {
 		return rates{}
 	}
+	was := r
 	for i := range r {
 		a, b, c, d := r[i].lo*lo, r[i].lo*hi, r[i].hi*lo, r[i].hi*hi
-		r[i] = rateOver(min(a, b, c, d), max(a, b, c, d))
+		r[i] = rateWithin(mostOf[i], min(a, b, c, d), max(a, b, c, d))
+	}
+	if v := &r[2]; was.unknown() { // a part of any number of px is any number of px
+		if v.lo < 0 {
+			v.lo = min(v.lo, -unknownPx)
+		}
+		if v.hi > 0 {
+			v.hi = max(v.hi, unknownPx)
+		}
 	}
 	return r
 }
@@ -387,11 +410,11 @@ func (w *window) still() bool { return w == nil || w.span == [2]float64{} }
 // is taken to be, it can be any amount.
 func (w *window) dip(r rates) (px float64) {
 	const none = 1e-6
-	if r[2].lo < 0 {
+	if r[2].lo < -knownPx {
 		return infinite
 	}
-	if w == nil {
-		return 0
+	if px = -min(r[2].lo, 0); w == nil {
+		return px
 	}
 	for i, side := range r[:2] {
 		switch a, b := -side.lo, side.hi; {
@@ -400,6 +423,23 @@ func (w *window) dip(r rates) (px float64) {
 			return b
 		default:
 			px += a * b / (a + b) * w.span[i]
+		}
+	}
+	return px
+}
+
+// drift is how much lower a length that moves as fast as r can be in any window of the
+// group than it is in this one, which can be the least, the greatest or one between them.
+func (w *window) drift(r rates) (px float64) {
+	if r[2].lo < -knownPx {
+		return infinite
+	}
+	if px = -min(r[2].lo, 0); w == nil {
+		return px
+	}
+	for i, side := range r[:2] {
+		if w.span[i] > 0 {
+			px += max(-side.lo, side.hi, 0) * w.span[i]
 		}
 	}
 	return px

@@ -188,6 +188,14 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 		sh.inUse = append(sh.inUse, r)
 		for _, s := range sels {
 			sh.index(r, s)
+			if s.side != pDisplay && r.clears() {
+				of := *s // the element itself
+				of.never = false
+				own := *r
+				own.decls = []decl{{p: s.side, v: "both"}}
+				sh.inUse = append(sh.inUse, &own)
+				sh.index(&own, &of)
+			}
 		}
 	}
 	for _, n := range nested {
@@ -209,6 +217,16 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 		}
 		sh.add(strings.ReplaceAll(inner, "&", "*"), n.body, cond, true, nest+1)
 	}
+}
+
+// clears is true when what the rule styles can go below the floats before it.
+func (r *rule) clears() bool {
+	for _, d := range r.decls {
+		if d.p == pClear && d.v != "none" {
+			return true
+		}
+	}
+	return false
 }
 
 func (sh *sheet) index(r *rule, s *selector) {

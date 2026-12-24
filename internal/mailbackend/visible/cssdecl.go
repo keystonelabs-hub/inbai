@@ -65,7 +65,15 @@ const (
 	pPlace
 	pGapX
 	pGapY
-	pOdd  // set to odd by a property that is not read here and can change a width: see oddDecl
+	pOdd // set by a property that is not read here and can change a width: see oddDecl
+	pClear
+	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
+	pClearLast   // the same for one from ::after
+	pColumns     // set to severalColumns when text is set in columns
+	pGridColumns // the same for a grid
+	pIntrinsic   // the height of a box that counts as empty
+	pOldBox      // set to oldBox by the display value that line-clamp needs
+	pOrient
 	pEdge // set to edgeLine by a border above the box: see edgeDecl
 	// The properties from here on are inherited.
 	pVisibility
@@ -100,7 +108,7 @@ type nestedRule struct{ prelude, body string }
 var aliases = map[string]string{
 	"-webkit-transform": "transform", "-ms-transform": "transform", "-moz-transform": "transform",
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
-	"block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
+	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
 	"inset-inline-start": "left", "inset-inline-end": "right", "inset-block-start": "top", "inset-block-end": "bottom",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
@@ -118,7 +126,7 @@ var aliases = map[string]string{
 
 // longhands lists the read properties each name sets.
 var longhands = map[string][]prop{
-	"display": {pDisplay}, "content-visibility": {pContentVisibility},
+	"display": {pDisplay, pOldBox}, "content-visibility": {pContentVisibility},
 	"opacity": {pOpacity}, "filter": {pFilter}, "zoom": {pZoom},
 	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
@@ -135,7 +143,10 @@ var longhands = map[string][]prop{
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
-	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat},
+	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat}, "clear": {pClear},
+	"columns": {pColumns}, "column-count": {pColumns}, "column-width": {pColumns},
+	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
+	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
@@ -164,6 +175,8 @@ var alignWords = words("normal stretch center start end flex-start flex-end self
 var plainWords = map[string]map[string]bool{
 	"box-sizing":          words("border-box content-box padding-box"),
 	"float":               words("left right none inline-start inline-end"),
+	"clear":               words("left right none both inline-start inline-end"),
+	"-webkit-box-orient":  words("horizontal vertical inline-axis block-axis"),
 	"backface-visibility": words("visible hidden"),
 	"flex-direction":      words("row row-reverse column column-reverse"),
 	"flex-flow":           words("row row-reverse column column-reverse wrap nowrap wrap-reverse"),
@@ -288,8 +301,8 @@ func appendDecl(out []decl, chunk string) []decl {
 	}
 	props, ok := longhands[name]
 	if !ok {
-		if oddDecl(name, chunk[colon+1:]) {
-			out = append(out, decl{p: pOdd, v: "odd"})
+		if v := oddDecl(name, chunk[colon+1:]); v != "" {
+			out = append(out, decl{p: pOdd, v: v})
 		}
 		if v := edgeDecl(name, chunk[colon+1:]); v != "" {
 			out = append(out, decl{p: pEdge, v: v})
@@ -345,8 +358,12 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		if ok {
 			add(pDisplay, val)
+			add(pOldBox, "")
 		} else {
 			add(pOdd, "odd")
+			if val == "-webkit-box" || val == "-webkit-inline-box" {
+				add(pOldBox, oldBox)
+			}
 		}
 	case "visibility":
 		if val == "visible" || val == "hidden" || val == "collapse" {
@@ -375,7 +392,30 @@ func appendDecl(out []decl, chunk string) []decl {
 		if overflowWords[val] {
 			add(props[0], val)
 		}
-	case "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
+	case "columns", "column-count", "column-width", "grid", "grid-template", "grid-template-columns":
+		// A value that is not read closely counts as several columns.
+		switch p := props[0]; {
+		case val == "auto", val == "none", val == "initial", val == "unset", val == "auto auto" && p != pGridColumns:
+			add(p, "")
+		case p == pGridColumns && name == "grid-template-columns" && len(f) == 1 && !strings.Contains(val, "repeat("):
+			add(p, "")
+		default:
+			add(p, severalColumns)
+		}
+	case "contain-intrinsic-size", "contain-intrinsic-height":
+		size := ""
+		for i, w := range f {
+			if w != "auto" && w != "none" && (!validLength(w) || w[0] == '-') || i > 3 {
+				return out
+			}
+			if w != "auto" {
+				size = w // the last one is the height
+			}
+		}
+		if size != "" {
+			add(pIntrinsic, size)
+		}
+	case "clear", "-webkit-box-orient", "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
 		"direction", "text-align", "justify-content", "align-items", "flex-wrap",
 		"align-content", "align-self", "place-content", "place-items", "place-self":
 		for _, w := range f {

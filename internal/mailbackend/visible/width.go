@@ -90,37 +90,42 @@ var oddNames = words("all animation animation-name aspect-ratio backdrop-filter 
 // oddValues are values of the properties in oddNames that change nothing.
 var oddValues = words("auto none normal flat horizontal-tb")
 
-// oddDecl is true for a declaration of a property that is not read here and can change a
-// width: one in oddNames, or a border that is not thin.
-func oddDecl(name, val string) bool {
+// oddDecl says that a declaration is of a property that is not read here and can change a
+// width: "odd" for one in oddNames, and the width of a border that is not thin.
+func oddDecl(name, val string) string {
 	if rest, ok := strings.CutPrefix(name, "-"); ok {
 		_, name, _ = strings.Cut(rest, "-")
 	}
-	if oddNames[name] {
-		return !oddValues[asciiLower(cssTrim(val))]
-	}
-	if !strings.HasPrefix(name, "border") {
-		return false
+	switch {
+	case oddNames[name] && !oddValues[asciiLower(cssTrim(val))]:
+		return "odd"
+	case oddNames[name] || !strings.HasPrefix(name, "border"):
+		return ""
 	}
 	switch rest, _, _ := strings.Cut(strings.TrimPrefix(name, "border-"), "-"); rest {
 	case "border", "width", "left", "right", "inline", "start", "end":
 	default:
-		return false
+		return ""
 	}
+	odd, most := "", 0.0
 	for _, w := range splitTop(asciiLower(val), cssSpace) {
 		l, ok := evalLength(w, lenCtx{16, 100, 16, nil})
 		switch {
 		case ok && l.v == 0 && !strings.Contains(w, "("):
 		case ok && l.v <= thinBorder && strings.HasSuffix(w, "px"):
+		case ok && l.v > 0 && strings.HasSuffix(w, "px"):
+			if most = max(most, l.v); most == l.v {
+				odd = w
+			}
 		case ok, w == "thick":
-			return true
+			return "odd"
 		case strings.Contains(w, "("):
 			if _, kind := parseColour(w); kind != colourValue {
-				return true
+				return "odd"
 			}
 		}
 	}
-	return false
+	return odd
 }
 
 // shift is the sum of some lengths to the side. pct is the least and the most of what a

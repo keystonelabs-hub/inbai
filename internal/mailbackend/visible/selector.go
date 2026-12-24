@@ -47,6 +47,7 @@ type selector struct {
 	combs []byte // combs[i] joins parts[i] and parts[i+1]: ' ', '>', '+' or '~'
 	spec  uint32 // specificity: ids, classes and types, 8 bits each
 	never bool   // names a pseudo-element, so it matches no element
+	side  prop   // pClearFirst or pClearLast when that is a box first or last in the element
 }
 
 const (
@@ -317,8 +318,10 @@ func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
 		p.unsure = true
 		spec[2]++
 		return true
-	case "before", "after":
-		element = true
+	case "before":
+		element, sel.side = true, pClearFirst
+	case "after":
+		element, sel.side = true, pClearLast
 	}
 	if element {
 		sel.never = true

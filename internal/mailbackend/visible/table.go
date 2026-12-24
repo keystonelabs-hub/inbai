@@ -97,6 +97,33 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 	}
 }
 
+// inColumns starts table n, or a cell, which stands at p. A cell over all the columns is as
+// wide as the table.
+func (w *walker) inColumns(n *html.Node, cell bool, p *place) {
+	if cell {
+		if w.flow.tight && w.columns > 0 && w.span(n, "colspan") >= w.columns {
+			w.flow.tight = p.before.tight
+		}
+		w.columns = 0
+		return
+	}
+	w.columns = 0
+	for part := range n.ChildNodes() {
+		for row := range part.ChildNodes() {
+			if !w.m.pay(1) {
+				return
+			}
+			count := 0
+			for cell := range row.ChildNodes() {
+				if cell.Type == html.ElementNode {
+					count += w.span(cell, "colspan")
+				}
+			}
+			w.columns = max(w.columns, count)
+		}
+	}
+}
+
 // span reads how many columns or rows an element takes.
 func (w *walker) span(n *html.Node, name string) int {
 	v, _ := attrOf(n, name)

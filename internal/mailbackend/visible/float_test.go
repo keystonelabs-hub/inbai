@@ -1,0 +1,151 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strings"
+	"testing"
+)
+
+// Text beside a box that floats starts where that box starts, and text that goes below the
+// box starts where it ends.
+func TestHTMLKeepsTextBesideAFloat(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:600px;height:100px">`
+	checkBoxes(t, true, []boxCase{
+		{"floating image", box + `<img style="float:left;width:200px;height:300px">MARKER</div>`},
+		{"image with align", box + `<img align="right" width="200" height="300"><p>MARKER</p></div>`},
+		{"floating box", box + `<div style="float:left;width:200px;height:300px"></div><p>MARKER</p></div>`},
+		{"table with align", box + `<table align="left" width="200" height="300"><tr><td>some words</td></tr></table><p>MARKER</p></div>`},
+		{"image on both sides", box + `<img align="left" width="150" height="300"><img align="right" width="150" height="300">MARKER</div>`},
+		{"heading and text", box + `<img align="left" width="200" height="90"><h1 style="margin:0">Hi</h1><p style="margin:0">MARKER</p></div>`},
+		{"box of its own", box + `<img align="left" width="200" height="300"><div style="overflow:hidden">MARKER</div></div>`},
+		{"table with a width", box + `<img align="left" width="200" height="300"><table width="300"><tr><td>MARKER</td></tr></table></div>`},
+		{"table without a width", box + `<img align="left" width="200" height="300"><table><tr><td>MARKER</td></tr></table></div>`},
+		{"two boxes in a row", box + `<div style="float:left;width:300px;height:90px">Hi</div><div style="float:left;width:300px">MARKER</div></div>`},
+		{"box without a width in a row", box + `<div style="float:left;height:90px">some words</div><div style="float:right">MARKER</div></div>`},
+		{"image that is not shown", box + `<img align="left" width="200" height="300" style="opacity:0">MARKER</div>`},
+		{"below a small image", box + `<img align="left" width="600" height="60"><p style="margin:0">MARKER</p></div>`},
+		{"below, after a clear", box + `<img align="left" width="200" height="60"><div style="clear:both">MARKER</div></div>`},
+		{"clear of the other side", box + `<img align="left" width="200" height="300"><div style="clear:right">MARKER</div></div>`},
+		{"break with a clear", box + `<img align="left" width="200" height="60"><br clear="all">MARKER</div>`},
+		{"break beside it", box + `<img align="right" width="200" height="300"><br>MARKER</div>`},
+	})
+}
+
+// A box beside a floating image is as wide as the room beside it, and so is what is in it.
+func TestHTMLKeepsTextInAColumnBesideAFloat(t *testing.T) {
+	const box = `<div style="max-width:600px;overflow:hidden"><img align="left" width="200" height="200">`
+	const words = "some words some words some words MARKER"
+	checkBoxes(t, true, []boxCase{
+		{"text", box + `<div style="overflow:hidden">` + words + `</div></div>`},
+		{"text at the end", box + `<div style="overflow:hidden"><p style="text-align:right">MARKER</p></div></div>`},
+		{"text in the middle", box + `<div style="overflow:hidden;text-align:center"><p>MARKER</p></div></div>`},
+		{"boxes in a row", box + `<div style="display:flex"><div style="width:50%">Hi</div><div style="width:50%">MARKER</div></div></div>`},
+		{"box at the end of a row", box + `<div style="display:flex;justify-content:flex-end"><div>MARKER</div></div></div>`},
+		{"cells", box + `<div style="overflow:hidden"><div style="display:grid"><div>` + words + `</div></div></div></div>`},
+	})
+}
+
+// A box in a row is not as wide as the row, but text beside or below a float in it is shown.
+func TestHTMLKeepsTextBesideAFloatInARow(t *testing.T) {
+	const box = `<div style="overflow:hidden;max-width:600px;height:300px">`
+	const img = `<img align="left" width="80" height="80" style="margin:0 12px 8px 0">`
+	const words = "some words some words some words MARKER"
+	checkBoxes(t, true, []boxCase{
+		{"item", box + `<div style="display:flex"><div style="flex:1">` + img + words + `</div><div style="flex:1">` + words + `</div></div></div>`},
+		{"next item", box + `<div style="display:flex"><div style="flex:1">` + img + `Hi</div><div style="flex:1">` + words + `</div></div></div>`},
+		{"cells", box + `<table width="100%"><tr><td>` + img + words + `</td><td>` + words + `</td></tr></table></div>`},
+		{"grid", box + `<div style="display:grid;grid-template-columns:1fr 1fr"><div>` + img + words + `</div><div>` + words + `</div></div></div>`},
+		{"only cell", `<div style="overflow:hidden;max-width:600px;height:100px"><table width="100%"><tr>
+<td><img align="left" width="200" height="200">` + words + `</td>
+</tr></table></div>`},
+		{"cell over two", `<div style="overflow:hidden;max-width:600px;height:150px"><table width="100%"><tr>
+<td colspan="2"><img align="left" width="200" height="200">` + words + `</td></tr>
+<tr><td>Hi</td><td>Hi</td></tr></table></div>`},
+		{"box beside two", box + `<div style="float:left;width:100px;height:20px"></div><div style="float:left;clear:left;width:200px;height:250px"></div><div style="overflow:hidden">` + words + `</div></div>`},
+	})
+}
+
+func TestHTMLKeepsTextAfterAFloatBelowOtherText(t *testing.T) {
+	const end = `</div>`
+	const box = `<div style="overflow:hidden;width:600px;height:160px">`
+	const clearfix = `<style>.row::after{content:"";display:table;clear:both}</style>`
+	checkBoxes(t, true, []boxCase{
+		{"bare text after a clear", box + `Hi<img align="left" width="100" height="60"><div style="clear:both"></div>MARKER` + end},
+		{"bare text after a box", box + `Hi<div style="float:left;width:300px;height:40px">some words</div><div style="clear:left">some words</div>MARKER` + end},
+		{"image with a border", box + `<img align="left" width="200" height="300" style="border:4px solid #ddd">MARKER` + end},
+		{"image with a border from an attribute", box + `<img align="left" width="200" height="300" border="2">MARKER` + end},
+		{"image with space around it", box + `<img align="left" width="200" height="300" hspace="10" vspace="5">MARKER` + end},
+		{"image with a width in percent", box + `<img align="left" width="40%" height="300">MARKER` + end},
+		{"row that ends with a clear", clearfix + box + `<div class="row"><img align="left" width="200" height="60">Hi</div>MARKER` + end},
+		{"link with space around it", box + `<img align="left" width="200" height="300"><a style="padding:0 20px">MARKER</a>` + end},
+	})
+}
+
+// Each row of a list of comments starts below the picture of the row above it.
+func TestHTMLKeepsAListOfComments(t *testing.T) {
+	const css = `<style>.cf:after{content:"";display:table;clear:both}</style>`
+	for _, size := range []string{"48", "64"} {
+		row := func(name, text string) string {
+			return `<div class="cf"><img src="https://example.com/` + name + `.png" width="` + size + `" height="` + size +
+				`" style="float:left;margin-right:12px"><div style="overflow:hidden">` + name + `<br>` + text + `</div></div>`
+		}
+		src := css + `<div style="overflow:hidden;border-radius:8px;max-width:600px">` + row("Anna", "Thanks for the notes") +
+			row("Peter", "See you on Monday") + row("Maria", "I will bring the plans") + row("Jens", "Great") + `</div>`
+		const want = "Anna\nThanks for the notes\nPeter\nSee you on Monday\nMaria\nI will bring the plans\nJens\nGreat"
+		if text, removed := HTML(src); text != want || removed {
+			t.Errorf("pictures of %s px: HTML = %q, %v; want %q, false", size, text, removed, want)
+		}
+	}
+}
+
+// A thin border around a link or a label takes next to no room from the line.
+func TestHTMLKeepsAWordWithABorderBesideAFloat(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:300px;height:100px"><img align="left" width="150" height="400">`
+	checkBoxes(t, true, []boxCase{
+		{"link", box + `<a style="border:1px solid #ccc;padding:2px 6px">MARKER</a></div>`},
+		{"label", box + `New <span style="border:2px solid red">MARKER</span></div>`},
+		{"line at the side", box + `<span style="border-left:3px solid #ccc;padding-left:8px">MARKER</span></div>`},
+		{"line below it", box + `<a style="border-bottom:1px dotted #333">MARKER</a></div>`},
+		{"words after it", box + `<b style="border:3px solid #ccc">New</b> some MARKER</div>`},
+	})
+}
+
+// A browser can count a box as if it had nothing in it.
+func TestHTMLKeepsTextAfterABoxThatCountsAsEmpty(t *testing.T) {
+	const box = `<div style="overflow:hidden;height:100px">`
+	const end = `<p style="margin:0">MARKER</p></div>`
+	checkBoxes(t, true, []boxCase{
+		{"content-visibility", box + `<div style="content-visibility:hidden">` + lines(20) + `</div>` + end},
+		{"contain size", box + `<div style="contain:size;opacity:0">` + lines(20) + `</div>` + end},
+		{"contain strict", box + `<div style="contain:strict">` + lines(20) + `</div>` + end},
+		{"zoom", box + `<div style="zoom:0.01">` + lines(20) + `</div>` + end},
+		{"zoom in percent", box + `<div style="zoom:1%"><div style="height:800px">some words</div></div>` + end},
+		{"some lines of a text", box + `<div style="opacity:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">` + manyWords(60) + `</div>` + end},
+		{"cell beside it", box + `<div style="display:flex"><div style="opacity:0;width:200px;height:300px"></div><div style="width:200px">MARKER</div></div></div>`},
+	})
+}
+
+func manyWords(n int) string { return strings.Repeat("some words ", n/2) }
+
+// A place that can be a known number of px higher is still a known place, until a length that
+// is not known at all is added to it.
+func TestRatesKeepHowFarOffAPlaceIs(t *testing.T) {
+	r := less(40).plus(less(20))
+	if r.unknown() {
+		t.Errorf("%v counts as not known", r)
+	}
+	if px := (*window)(nil).dip(r); px != 60 {
+		t.Errorf("the place can be %v px higher, want 60", px)
+	}
+	if px := (*window)(nil).dip(r.times(0.5, 0.5)); px != 30 {
+		t.Errorf("half of it can be %v px higher, want 30", px)
+	}
+	if r = r.plus(unknownRates); !r.unknown() || !r.times(1e-9, 1e-9).unknown() {
+		t.Errorf("%v counts as known", r)
+	}
+	if px := (*window)(nil).dip(r); px != infinite {
+		t.Errorf("the place can be %v px higher, want any number", px)
+	}
+}

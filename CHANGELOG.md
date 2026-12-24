@@ -69,6 +69,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - HTML mail: text in a band that is as wide as the window, inside a narrower wrapper, is now kept. Before, inbAI left out such text when the band started more than 500 px to the left of its wrapper.
 - HTML mail: in a box that cuts off its text, inbAI now also counts `padding-block` and `padding-inline`, and a `font-size` it cannot work out, when it works out where the text after them stands.
 - HTML mail: in a box that cuts off its text, inbAI now counts the room of an element it does not read, such as a drawing, a video, or a frame, and leaves out text that this element pushes out of the box. `hiddenTextRemoved` is then set. The height of a drawing can come from its `viewBox`. Text below a video with a `src` and no height of its own is left out in such a box when the box has a height of its own or a greatest one, because the height of the video is not known. Before, inbAI counted such an element as if it had no height.
+- HTML mail: in a box that cuts off its text, inbAI now keeps text that stands beside a floating image, box, or table, and text after a box that a browser counts as empty or as smaller than its content, such as one with `content-visibility: hidden`, `contain: size`, or a small `zoom`. It leaves out text that a floating box pushes out of the box. Before, it placed floating boxes one below the other, like other boxes.
 
 ### Security
 

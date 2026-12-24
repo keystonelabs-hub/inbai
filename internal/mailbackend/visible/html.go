@@ -136,6 +136,9 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		if !root.win.still() {
 			root.wideBy = rates{{1, 1}} // the page is as wide as the window
 		}
+		if root.slim = root.wide; !ask.width {
+			root.slim = min(root.wide, windowWidths[0])
+		}
 		root.box = pageSpan(root.win, ask.width)
 		root.pos = root.box
 		root.scheme = scheme
@@ -189,9 +192,11 @@ type walker struct {
 	doubt   bool                // the room of the element being read, or of one in it, is not known for sure
 	link    *link               // the link being read, or nil
 	gone    map[*html.Node]bool // table cells in a collapsed column
+	columns int                 // how many columns the table being read has, or 0 when that is not known
 	flow    flow                // where the next text goes in a box that clips
 	cuts    int                 // how many pieces of text such a box cut off
 	blank   bool                // what is being read is not shown, and only takes up room
+	sizing  bool                // see measure
 	moved   bool                // the box being read has them in an order that is not known here
 	floated bool                // there can be a float beside what is being read
 	pulled  bool                // a margin below 0 may have pulled what is being read up
@@ -463,6 +468,9 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		}
 		alt.quirk = quirks
 		c.odd = c.odd || alt.odd
+		if alt.own[pClear] != c.own[pClear] {
+			c.own[pClear] = opaqueValue
+		}
 		w.beside(&alt)
 		// The box clips at the smaller size of the two, which is that of either one in
 		// another window.
@@ -560,6 +568,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		return
 	}
 	w.doubt = w.doubt || doubt
+	if w.blank {
+		c.zoomed(n.Data)
+	}
 
 	if w.flow.on && parent.kids != kidsFlow {
 		w.moved = w.moved || c.moved()
@@ -573,6 +584,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 // room lays out an element that is left out: it still takes up room, with all that is in it.
 // Nothing of it is written. When that is not known for sure, only its own box counts.
 func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
+	c.zoomed(n.Data)
 	was, box := *w, *c
 	w.out, w.link, w.blank = writer{}, nil, true
 	w.inside(n, c, nil, item, open, depth)
@@ -580,7 +592,29 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 		w.flow = was.flow
 		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
 	}
+	w.flow.leftOut(&was.flow)
 	was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
+	*w = was
+}
+
+// measure finds out how wide a box is that is as wide as what is in it, when it has no float
+// beside it. What is in it is laid out one more time for that, but not once for each box
+// around it.
+func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
+	if w.sizing {
+		return
+	}
+	was, box, f := *w, *c, &w.flow
+	w.out, w.link, w.blank, w.sizing = writer{}, nil, true, true
+	f.x, f.line, f.taken, f.floats, f.loose = f.left, 0, beside{}, nil, false
+	from := f.left + c.pad(pMarginLeft)
+	f.far = from
+	box.own[pFloat], box.own[pClear] = "", ""
+	w.inside(n, &box, nil, false, open, depth)
+	if far := w.flow.far; !w.flow.loose && !w.m.spent {
+		c.most = max(1, (far-from)*wideLetters)
+	}
+	was.m = w.m
 	*w = was
 }
 
@@ -589,6 +623,8 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth int) {
 	item, doubt := parent.kids == kidsRow, w.doubt
 	w.doubt = false
+	was := w.flow
+	defer func() { w.flow.leftOut(&was) }()
 	c, _, _ := w.style(n, parent, alts)
 	// picture reads the attributes of n again.
 	picture := c.own[pDisplay] != "none" && w.m.read(n) && c.picture(n, w.flow.high >= 0)
@@ -613,6 +649,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.out.br()
 		if w.flow.on {
 			w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
+			if side := c.clears(); side != "" {
+				w.flow.clear(side)
+			}
 		}
 		return
 	case "img":
@@ -633,9 +672,18 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 		return
 	}
+	c.most = 0
+	if w.flow.on && !item && w.flow.crowded(c, n.Data) {
+		w.measure(n, c, open, depth)
+	}
 	at := w.flow.enter(c, n.Data, item)
 	if w.flow.on {
 		defer w.whole(c, alts)()
+		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
+			outer := w.columns
+			defer func() { w.columns = outer }()
+			w.inColumns(n, kind == layoutCell, &at)
+		}
 	}
 
 	kind := layoutOf(n.Data, c.own[pDisplay])
@@ -721,14 +769,14 @@ func (w *walker) whole(c *computed, alts []computed) (end func()) {
 		}
 	}
 	return func() {
-		if w.moved && w.cuts > cuts {
+		if (w.moved && w.cuts > cuts) || w.flow.under {
 			w.out, w.removed = out, true
 			w.out.space()
 			if link != nil {
 				link.label, link.image = link.label[:label], image
 			}
 		}
-		w.moved = moved
+		w.moved, w.flow.under = moved, false
 	}
 }
 
@@ -752,7 +800,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 		w.m.steps -= size
 	}
-	hidden := textHidden(c)
+	hidden := w.blank || textHidden(c)
 	for i := range alts {
 		hidden = hidden || textHidden(&alts[i])
 	}
@@ -763,7 +811,9 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			w.out.space()
 		}
 		if w.flow.on {
-			w.flow.text(n.Data, c, func(string, bool) {})
+			was := w.flow
+			w.flow.text(n.Data, c, nil)
+			w.flow.leftOut(&was)
 		}
 		return
 	}
