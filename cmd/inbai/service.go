@@ -877,7 +877,10 @@ func checkSocket(ctx context.Context, base, configPath string) error {
 	if uses {
 		return errors.New(text + "Run " + serviceInstallCommand + ". If the service is not in use any more, run inbai service uninstall")
 	}
-	if addrs := h.socketAddrs(ctx); len(addrs) > 0 && h.rootListens(addrs[0]) {
+	switch addrs := h.socketAddrs(ctx); {
+	case len(addrs) == 0:
+		text += "The socket of the service is not active. If you want the inbaid of the service, run inbai service status to see its state. "
+	case h.rootListens(addrs[0]):
 		text += "The service uses " + addrs[0] + ". "
 	}
 	text += "To use another inbaid, give its https address, or run it and inbai on a host without this service"

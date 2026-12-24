@@ -477,6 +477,7 @@ func TestCheckSocket(t *testing.T) {
 		another = "To use another inbaid, give its https address, or run it and inbai on a host without this service"
 		moved   = another + ". If you changed apiUrl of the service, run inbai service install"
 		uses    = "The service uses " + held + ". "
+		down    = "The socket of the service is not active. If you want the inbaid of the service, run inbai service status to see its state. "
 		stopped = "ActiveState=inactive\nListen=" + held + " (Stream)\n"
 		notHeld = "ActiveState=active\nListen=127.0.0.1:1 (Stream)\n"
 	)
@@ -494,6 +495,7 @@ func TestCheckSocket(t *testing.T) {
 		want       string // what the message says to do, or nothing when the address is fine
 	}{
 		{"held, in capitals", "HTTP://" + held, true, heldBySystemd(held), own, own, ""},
+		{"no config, not active", "http://" + held, true, stopped, own, "", down + another},
 		{"not active, in capitals", "HTTP://" + held, true, "ActiveState=inactive\n", own, own, install},
 		{"no service here", "http://" + held, false, "", "", own, ""},
 		{"held", "http://" + held, true, heldBySystemd(held), own, own, ""},
@@ -505,10 +507,11 @@ func TestCheckSocket(t *testing.T) {
 		{"another port", "http://127.0.0.1:9000", true, heldBySystemd(held), own, second, uses + another},
 		{"no port", "http://127.0.0.1", true, heldBySystemd(held), own, second, uses + another},
 		{"a new config", "http://127.0.0.1:9000", true, heldBySystemd(held), own, none, uses + another},
-		{"another config, not active", "http://127.0.0.1:9000", true, stopped, own, second, another},
+		{"another config, not active", "http://127.0.0.1:9000", true, stopped, own, second, down + another},
+		{"the address of the service in another config, not active", "http://" + held, true, stopped, own, second, down + another},
 		{"another config, and nothing is open for the service", "http://127.0.0.1:9000", true, notHeld, own, second, another},
 		{"a config that this user cannot see", "http://127.0.0.1:9000", true, heldBySystemd(held), "", second, uses + moved},
-		{"a config that this user cannot see, not active", "http://" + held, true, stopped, "", second, moved},
+		{"a config that this user cannot see, not active", "http://" + held, true, stopped, "", second, down + moved},
 		{"https", "https://inbai.example.com", true, "", own, second, ""},
 		{"another host", "http://10.0.0.5:8787", true, "", own, second, ""},
 	} {
