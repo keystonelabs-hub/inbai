@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- A long HTML message with many `<` signs that start no tag, such as pasted program code, keeps its text. Before, `text` could come with nothing from the HTML and `hiddenTextRemoved` set.
+
 ## v0.1.0-beta.7 (2026-12-25)
 
 Beta release. Changes since `v0.1.0-beta.6`. Read the **Upgrade** lines under Changed before upgrading.

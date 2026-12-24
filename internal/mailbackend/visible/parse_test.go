@@ -6,6 +6,7 @@ package visible
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -82,6 +83,15 @@ func TestParseGivesTheTreeOfThePlainParser(t *testing.T) {
 		"<textarea><!-- a > b</textarea><p>x<b> > y --></b><svg><style><!-- > --><p>z</style>",
 		"<svg><![CDATA[ a > b > <c> ]]> > d<p>e",
 		"<!--" + strings.Repeat("<w:x a='>'/>", 5000) + "--><p>x",
+		"<p>a > < b <> c << d <= e <- f <% g %> <1> <\x00> <é><b>x</b> <",
+		"<p>a > </ b> > </1> </> > <//p> > <? x ?> > <! y > > z </",
+		"<p>a > <!",
+		"<title>> < a <> </ </title><textarea>> <- <b> </textarea><xmp>> << </xmp><p>x",
+		"<script>a > < b; <!--<script> > <% </script> > <</script><style>a > b < c{}</style><p>x",
+		"<iframe>> < </iframe><noscript>> <> </noscript><noembed>> <= </noembed><noframes>> <</noframes>x",
+		"<p>x<plaintext>> < <b> </plaintext> <",
+		"<p title='> < <> <p>'>x > <\n<i a='<'>y",
+		strings.Repeat("a < b > c <> <- <% << ", 5000) + "<p>x" + strings.Repeat("> < ", 5000),
 	}, fuzzSeeds...)
 	for _, row := range hiddenRows {
 		pages = append(pages, row.src)
@@ -102,6 +112,26 @@ func TestParseGivesTheTreeOfThePlainParser(t *testing.T) {
 		}
 		if a.String() != b.String() {
 			t.Errorf("%.80q: the tree is %.200q, want %.200q", page, a.String(), b.String())
+		}
+	}
+}
+
+// A step goes on past a < only when the parser reads it as text.
+func TestStepEndsBeforeATagAsTheTokenizerReadsIt(t *testing.T) {
+	for c := range 256 {
+		page := "<i>x><" + string([]byte{byte(c)}) + "x>"
+		z := html.NewTokenizer(strings.NewReader(page))
+		want, at := len(page), 0
+		for tt := z.Next(); tt != html.ErrorToken; tt = z.Next() {
+			if at > 0 && tt != html.TextToken {
+				want = strings.LastIndexByte(page[:at], '>') + 1
+				break
+			}
+			at += len(z.Raw())
+		}
+		m := &meter{page: page, token: reflect.ValueOf(0), raw: reflect.ValueOf("")}
+		if got := m.step(len(page)); got != want {
+			t.Errorf("byte %#02x: step = %d, want %d", c, got, want)
 		}
 	}
 }
@@ -184,6 +214,12 @@ func TestPartsReadsLargeOrdinaryMail(t *testing.T) {
 		"arrows in one text":           fillTo(1<<20, "<pre>", "a -> b > c\n"),
 		"style with child selectors":   fillTo(1<<20, "<style>", "table > tbody > tr > td > p > a, .note > b{color:#336699;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:20px;text-decoration:none}\n") + "</style><p>",
 		"line breaks":                  fillTo(1<<20, "<body bgcolor=white text=black>", "a<br>"),
+		"lines of a diff":              fillTo(1<<20, "<pre>", "< "+line+"\n> "+line+"\n"),
+		"comparisons":                  fillTo(1<<20, "<pre>", "if a < b && c > d { return }\n"),
+		"channel arrows":               fillTo(1<<20, "<pre>", "v := <-ch; x -> y\n"),
+		"unequal signs":                fillTo(1<<20, "<pre>", "a <> b\n"),
+		"template tags":                fillTo(1<<20, "<pre>", "<% if x > 1 %>\n"),
+		"shifts":                       fillTo(1<<20, "<pre>", "x = y << 2 >> 1\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if text, removed := timed(t, page+"MARKER-END"); !strings.Contains(text, "MARKER-END") || removed {
