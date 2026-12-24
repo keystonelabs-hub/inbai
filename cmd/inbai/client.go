@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 	"github.com/keystonelabs-hub/inbai/internal/mcp"
@@ -215,9 +216,9 @@ func (c apiClient) createInboxKeyed(ctx context.Context, local, domain string, q
 	if quotaBytes > 0 {
 		body["quotaBytes"] = quotaBytes
 	}
-	var header http.Header
-	if key != "" {
-		header = http.Header{"Idempotency-Key": {key}}
+	header, err := keyHeader(key)
+	if err != nil {
+		return apiInbox{}, err
 	}
 	var out apiInbox
 	_, raw, err := c.callRawHeader(ctx, header, http.MethodPost, "/v1/inboxes", body)
@@ -225,6 +226,19 @@ func (c apiClient) createInboxKeyed(ctx context.Context, local, domain string, q
 		return out, err
 	}
 	return out, json.Unmarshal(raw, &out)
+}
+
+// keyHeader is the Idempotency-Key header for key, or no header when key is empty. A header cannot
+// carry a line break, so a key the server would refuse for one is refused here with the same words.
+func keyHeader(key string) (http.Header, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil, nil
+	}
+	if strings.ContainsFunc(key, unicode.IsControl) {
+		return nil, fmt.Errorf("%w: an idempotency key may not hold a control character", service.ErrInvalid)
+	}
+	return http.Header{"Idempotency-Key": {key}}, nil
 }
 
 type apiMe = mcp.Me
@@ -341,13 +355,22 @@ func (c apiClient) getMessage(ctx context.Context, accountID, messageID string) 
 	return out, err
 }
 
-func (c apiClient) send(ctx context.Context, accountID string, msg apiSend) error {
-	_, err := c.call(ctx, http.MethodPost, "/v1/inboxes/"+pathSegment(accountID)+"/messages", msg, nil)
+// send sends key as the Idempotency-Key when it is not empty. So does reply.
+func (c apiClient) send(ctx context.Context, accountID string, msg apiSend, key string) error {
+	header, err := keyHeader(key)
+	if err != nil {
+		return err
+	}
+	_, _, err = c.callRawHeader(ctx, header, http.MethodPost, "/v1/inboxes/"+pathSegment(accountID)+"/messages", msg)
 	return err
 }
 
-func (c apiClient) reply(ctx context.Context, accountID, messageID string, msg apiSend) error {
-	_, err := c.call(ctx, http.MethodPost, "/v1/inboxes/"+pathSegment(accountID)+"/messages/"+pathSegment(messageID)+"/reply", msg, nil)
+func (c apiClient) reply(ctx context.Context, accountID, messageID string, msg apiSend, key string) error {
+	header, err := keyHeader(key)
+	if err != nil {
+		return err
+	}
+	_, _, err = c.callRawHeader(ctx, header, http.MethodPost, "/v1/inboxes/"+pathSegment(accountID)+"/messages/"+pathSegment(messageID)+"/reply", msg)
 	return err
 }
 

@@ -222,7 +222,7 @@ func messageSend(args []string, stdout, stderr io.Writer, getenv func(string) st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	err := client.send(ctx, accountID, apiSend{From: fromAddress, To: *to, Subject: *subject, Text: *body, Attachments: files})
+	err := client.send(ctx, accountID, apiSend{From: fromAddress, To: *to, Subject: *subject, Text: *body, Attachments: files}, "")
 	if err != nil {
 		writef(stderr, "message send: %s\n", err)
 		return 1
@@ -373,7 +373,7 @@ func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	err := client.reply(ctx, accountID, fs.Arg(1), apiSend{From: address, To: *to, Text: *body})
+	err := client.reply(ctx, accountID, fs.Arg(1), apiSend{From: address, To: *to, Text: *body}, "")
 	if err != nil {
 		writef(stderr, "message reply: %s\n", err)
 		return 1

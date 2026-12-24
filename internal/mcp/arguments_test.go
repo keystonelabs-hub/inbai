@@ -112,7 +112,7 @@ type replyBox struct {
 	reply *mailbackend.Outbound
 }
 
-func (b replyBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound) error {
+func (b replyBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound, _ string) error {
 	*b.reply = msg
 	return nil
 }

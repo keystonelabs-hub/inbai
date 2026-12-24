@@ -45,8 +45,8 @@ func TestAPIClientEscapesPathSegments(t *testing.T) {
 			{"delete-inbox", func() error { return c.deleteInbox(ctx, id) }, []string{"delete-inbox", id}},
 			{"get-message", func() error { _, err := c.getMessage(ctx, id, id); return err }, []string{"get-message", id, id}},
 			{"download", func() error { _, err := c.download(ctx, id, id, id); return err }, []string{"download", id, id, id}},
-			{"reply", func() error { return c.reply(ctx, id, id, apiSend{}) }, []string{"reply", id, id}},
-			{"send", func() error { return c.send(ctx, id, apiSend{}) }, []string{"send", id}},
+			{"reply", func() error { return c.reply(ctx, id, id, apiSend{}, "") }, []string{"reply", id, id}},
+			{"send", func() error { return c.send(ctx, id, apiSend{}, "") }, []string{"send", id}},
 			{"list", func() error { _, _, err := c.listMessages(ctx, id, "", "", 0); return err }, []string{"list", id}},
 		}
 		for _, tc := range cases {

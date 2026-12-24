@@ -218,7 +218,7 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 
 ## Idempotency keys
 
-Create, bulk generate, send, and reply take an optional `Idempotency-Key` header. Repeating a completed key with the same request returns the first result and does not create or send again. A repeated send does not use quota.
+Create, bulk generate, send, and reply take an optional `Idempotency-Key` header. Repeating a completed key with the same request returns the first result and does not create or send again. A repeated send does not use quota. Over [MCP](mcp.md#repeat-a-send), `create_inbox`, `send_message`, and `reply_message` take the same key as the argument `idempotencyKey`.
 
 A key is kept for 7 days after its first use, or for 24 hours when `inbaid` has no database. After that the same key counts as new, so a repeat creates or sends again.
 

@@ -106,8 +106,11 @@ type Box interface {
 	// Attachment returns the bytes of one attachment of a message, and its name, type, and size
 	// as the mail server reported them. A blobID that is not on that message is an error.
 	Attachment(ctx context.Context, inbox, messageID, blobID string) ([]byte, mailbackend.Attachment, error)
-	Send(context.Context, string, mailbackend.Outbound) error
-	Reply(context.Context, string, string, mailbackend.Outbound) error
+	// Send takes the inbox, the message, and the idempotency key, which may be empty.
+	Send(context.Context, string, mailbackend.Outbound, string) error
+	// Reply takes the inbox, the id of the message it answers, the reply, and the idempotency key,
+	// which may be empty.
+	Reply(context.Context, string, string, mailbackend.Outbound, string) error
 	Delete(context.Context, string, string) error
 	// Wait returns events after the cursor, or waits for one until the timeout.
 	// A nil cursor waits for events recorded after the call starts.
@@ -295,7 +298,11 @@ func callTool(ctx context.Context, box Box, params json.RawMessage) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if err := box.Send(ctx, inbox, msg); err != nil {
+		key, err := sendKey(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		if err := box.Send(ctx, inbox, msg, key); err != nil {
 			return nil, err
 		}
 		return textResult("submitted"), nil
@@ -308,7 +315,11 @@ func callTool(ctx context.Context, box Box, params json.RawMessage) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if err := box.Reply(ctx, inbox, messageID, msg); err != nil {
+		key, err := sendKey(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		if err := box.Reply(ctx, inbox, messageID, msg, key); err != nil {
 			return nil, err
 		}
 		return textResult("submitted"), nil
@@ -641,6 +652,24 @@ func optStrArg(args map[string]any, name string) (string, error) {
 	return text, nil
 }
 
+// maxSendKey is the most characters an idempotencyKey of send_message or reply_message may have.
+// PostgreSQL cannot store a key of some thousand characters, and over stdio the key travels in an
+// HTTP header. Both would answer with an error that does not name the key.
+const maxSendKey = 255
+
+// sendKey reads the optional idempotencyKey of send_message and reply_message. The service layer
+// has the other rules for a key.
+func sendKey(args map[string]any) (string, error) {
+	key, err := optStrArg(args, "idempotencyKey")
+	if err != nil {
+		return "", err
+	}
+	if utf8.RuneCountInString(key) > maxSendKey {
+		return "", fmt.Errorf("idempotencyKey must be at most %d characters", maxSendKey)
+	}
+	return key, nil
+}
+
 // strArg is optStrArg for a required argument: left out, null, or empty is an error too.
 func strArg(args map[string]any, name string) (string, error) {
 	value, err := optStrArg(args, name)
@@ -752,6 +781,7 @@ func toolDefs() []map[string]any {
 	cursor := map[string]any{"type": "string", "description": "Optional. The next value from the previous result. Omit it for the first page."}
 	agent := map[string]any{"type": "string", "description": "The other agent's id."}
 	permission := map[string]any{"type": "string", "enum": []string{"read", "send", "reply", "delete"}, "description": "read, send, reply, or delete."}
+	idemKey := map[string]any{"type": "string", "description": "Optional. A unique string for this message, at most 255 characters and without line breaks. Reuse it only to repeat the same call with the same content. An empty string is no key."}
 	return []map[string]any{
 		readOnly(tool("whoami", "Show your agent id, whether you may create inboxes, the domains you may create them in (the primary domain is first when it is one of them), how many inboxes you may own and own now, the daily send limits, and the default storage quota in bytes (the word unlimited is no cap).", nil, map[string]any{})),
 		readOnly(tool("list_inboxes", "List the inboxes you hold a grant on, one page at a time. Each has an id, an address, and your permissions on it. The id is what the other tools take as inbox. When the result's next is not empty, pass it as cursor to get the following page.", nil, map[string]any{"cursor": cursor})),
@@ -776,15 +806,17 @@ func toolDefs() []map[string]any {
 			"inbox": inbox, "messageId": map[string]any{"type": "string"},
 			"blobId": map[string]any{"type": "string", "description": "The attachment's blobId. get_message returns it in attachments."},
 		})),
-		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox. When the error says that the message may have gone out, do not call again at once: check whether it arrived first.", []string{"inbox", "to", "subject"}, map[string]any{
+		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key.", []string{"inbox", "to", "subject"}, map[string]any{
 			"inbox": inbox, "from": from, "to": map[string]any{"type": "string", "description": "One plain address such as bob@example.com, without a name or angle brackets."},
 			"subject": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
+			"idempotencyKey": idemKey,
 		}),
-		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. When the error says that the message may have gone out, do not call again at once: check whether it arrived first.", []string{"inbox", "messageId"}, map[string]any{
+		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key.", []string{"inbox", "messageId"}, map[string]any{
 			"inbox": inbox, "messageId": map[string]any{"type": "string"}, "from": from,
-			"to":      map[string]any{"type": "string", "description": "Optional. Omit it to reply to the original sender. A different address needs send on the inbox as well as reply."},
-			"subject": map[string]any{"type": "string", "description": "Optional. Omit it and the server uses the original subject, with Re: added unless it already starts with Re:."},
-			"text":    map[string]any{"type": "string"},
+			"to":             map[string]any{"type": "string", "description": "Optional. Omit it to reply to the original sender. A different address needs send on the inbox as well as reply."},
+			"subject":        map[string]any{"type": "string", "description": "Optional. Omit it and the server uses the original subject, with Re: added unless it already starts with Re:."},
+			"text":           map[string]any{"type": "string"},
+			"idempotencyKey": idemKey,
 		}),
 		destructive(tool("delete_message", "Delete one message.", []string{"inbox", "messageId"}, map[string]any{"inbox": inbox, "messageId": map[string]any{"type": "string"}})),
 		readOnly(tool("wait_for_message", "Return message changes recorded on the event feed after the cursor, waiting up to timeoutSeconds for one. Without after it waits for changes from now on. Pass the result's after on the next call. An empty result does not mean that no mail arrived: a change can be recorded up to about 30 seconds after the mail. Each entry has id (the message id), kind (created, destroyed, or resync), and subject, which repeats kind and is kept for compatibility. An entry has no preview, receivedAt, or authentication: call get_message to read the message. A resync has no id and means changes before it may be missing, so call list_messages to catch up. An agent may have 10 calls that wait at the same time; the next is an error until one ends. Needs the event database.", []string{"inbox"}, map[string]any{
