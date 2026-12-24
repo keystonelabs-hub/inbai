@@ -176,8 +176,13 @@ func (s *Service) SetStorageQuota(ctx context.Context, caller Caller, inbox stri
 	if !ok {
 		return ErrUnsupported
 	}
+	// A cap that is already so needs no change and no audit row. When the read fails, the write
+	// below decides the answer.
+	if now, err := qb.GetStorageQuota(ctx, inbox); err == nil && max(now.LimitBytes, 0) == limitBytes {
+		return nil
+	}
 	if err := qb.SetStorageQuota(ctx, inbox, limitBytes); err != nil {
 		return err
 	}
-	return s.record(ctx, caller, "quota.set", inbox)
+	return s.record(context.WithoutCancel(ctx), caller, "quota.set", inbox)
 }

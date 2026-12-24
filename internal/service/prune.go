@@ -13,8 +13,8 @@ const (
 	// grace internal/store uses when it prunes counters in PostgreSQL.
 	quotaGrace = time.Hour
 	// idempotencyMemoryRetention is how long a service without a database remembers an
-	// Idempotency-Key. PostgreSQL keeps finished keys until the inbox is deleted. Memory
-	// does not, so a key repeated after this long runs again.
+	// Idempotency-Key. A key repeated after this long runs again. PostgreSQL keeps a key for
+	// 7 days: see store.Prune.
 	idempotencyMemoryRetention = 24 * time.Hour
 )
 

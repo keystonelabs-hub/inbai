@@ -43,7 +43,7 @@ func seedInbox(t *testing.T, db *Postgres, inbox string) {
 			}
 		}
 	}
-	if err := db.SaveAllowlist(ctx, inbox, []string{"example.org"}); err != nil {
+	if _, err := db.SaveAllowlist(ctx, inbox, []string{"example.org"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SaveRetention(ctx, "inbox:"+inbox, 7); err != nil {

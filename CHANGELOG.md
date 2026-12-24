@@ -19,6 +19,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - MCP: an argument of the wrong type now returns an error that names it, such as `to must be a string`, and the tool does nothing. An optional argument of the wrong type was treated as left out. An argument that is `null` still counts as left out. See [Results and errors](docs/agents/mcp.md#results-and-errors).
 - `tools/load` has no `-token` flag any more. It reads the operator token only from `INBAI_OPERATOR_TOKEN`.
 - An agent may have 5 bulk creates waiting or running. One more is answered with `429`. An operator has no such limit. See [Generate inboxes in bulk](docs/agents/rest.md#generate-inboxes-in-bulk).
+- With a database, an idempotency key is now kept for 7 days after its first use, and the result of a bulk job for 30 days after the job was started. Before, both were kept for ever. Audit rows are still never deleted. See [Prune](docs/guides/scaling.md#prune).
 
 ### Fixed
 
@@ -56,6 +57,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - A bulk create that an agent started now stops before its next 200 inboxes when the agent is suspended, loses `inbox:provision`, or may no longer create inboxes in the domain. The job then ends as `failed` with the reason, and lists the inboxes it already created. Before, it went on to the end.
 - A failed bulk job now lists the inboxes it created, as far as the mail server named them. Before, the list was empty and `created` was 0.
 - The `error` of a failed bulk job now gives inbAI's own reason or why the mail server refused. For any other failure it is `internal error, see the server log for job <id>`, and the full text is in the server log under that id. This also holds for jobs that failed before the upgrade.
+- A share, an unshare, an allowlist, or a storage quota call that changes nothing no longer writes an audit row.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

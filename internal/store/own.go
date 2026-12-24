@@ -139,14 +139,14 @@ WHERE kind = $1 AND key = $2 AND state = 'in_progress' AND payload = $3`, own.Ki
 // perm on that inbox, checked inside the transaction. An empty owner skips that check.
 // ErrNotHeld means owner does not hold one of them. With mustExist, agent must still exist,
 // checked under its ownership lock, or the result is ErrAgentGone. A repeat is the same grant.
-func (p *Postgres) ShareGrant(ctx context.Context, owner, ownerPerm, agent, inbox, perm string, mustExist bool) error {
+func (p *Postgres) ShareGrant(ctx context.Context, owner, ownerPerm, agent, inbox, perm string, mustExist bool) (added bool, err error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := lockInboxGrants(ctx, tx, inbox); err != nil {
-		return err
+		return false, err
 	}
 	if owner != "" {
 		var held bool
@@ -154,23 +154,24 @@ func (p *Postgres) ShareGrant(ctx context.Context, owner, ownerPerm, agent, inbo
 SELECT EXISTS(SELECT 1 FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $3)
    AND EXISTS(SELECT 1 FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $4)`,
 			owner, inbox, ownerPerm, perm).Scan(&held); err != nil {
-			return err
+			return false, err
 		}
 		if !held {
-			return ErrNotHeld
+			return false, ErrNotHeld
 		}
 	}
 	if mustExist {
 		if err := lockKnownAgent(ctx, tx, agent); err != nil {
-			return err
+			return false, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 INSERT INTO access_grant (agent, inbox, permission) VALUES ($1, $2, $3)
-ON CONFLICT DO NOTHING`, agent, inbox, perm); err != nil {
-		return err
+ON CONFLICT DO NOTHING`, agent, inbox, perm)
+	if err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return tag.RowsAffected() > 0, tx.Commit(ctx)
 }
 
 // CountGrants returns how many grants of one permission the agent holds.

@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS bulk_job (
     error text NOT NULL DEFAULT '',
     reason text NOT NULL DEFAULT '',
     inboxes jsonb NOT NULL DEFAULT '[]',
+    started_at timestamptz NOT NULL DEFAULT now(),
     agent text NOT NULL DEFAULT '',
     workspace_id text NOT NULL DEFAULT 'default'
 );
@@ -338,6 +339,10 @@ var addedColumns = []string{
 	`ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS state text NOT NULL DEFAULT 'done'`,
 	`ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS request_hash text NOT NULL DEFAULT ''`,
 	`ALTER TABLE idempotency ADD COLUMN IF NOT EXISTS reserved_at timestamptz NOT NULL DEFAULT now()`,
+	// Pruning. A bulk job stored before started_at existed counts from the upgrade.
+	`ALTER TABLE bulk_job ADD COLUMN IF NOT EXISTS started_at timestamptz NOT NULL DEFAULT now()`,
+	`CREATE INDEX IF NOT EXISTS bulk_job_ended ON bulk_job (started_at) WHERE status <> 'running'`,
+	`CREATE INDEX IF NOT EXISTS idempotency_reserved ON idempotency (reserved_at)`,
 	// Webhook delivery and pruning. mail_event.at is when the event was logged; an event stored
 	// before the column existed counts from the upgrade. sending_delivery and sending_until mark
 	// the one delivery in flight for a subscription until it finishes or its lease ends.
@@ -1120,13 +1125,13 @@ func readGrants(ctx context.Context, tx pgx.Tx, snap *Snapshot) error {
 		return err
 	}
 	rows.Close()
-	rows, err = tx.Query(ctx, `SELECT id, status, total, created, error, reason, inboxes, agent FROM bulk_job ORDER BY id`)
+	rows, err = tx.Query(ctx, `SELECT id, status, total, created, error, reason, inboxes, agent, started_at FROM bulk_job ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var row JobSnap
-		if err := rows.Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Reason, &row.Inboxes, &row.Agent); err != nil {
+		if err := rows.Scan(&row.ID, &row.Status, &row.Total, &row.Created, &row.Error, &row.Reason, &row.Inboxes, &row.Agent, &row.StartedAt); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1332,7 +1337,11 @@ func writeGrants(ctx context.Context, tx pgx.Tx, snap Snapshot) error {
 		if len(inboxes) == 0 {
 			inboxes = []byte("[]")
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO bulk_job (id, status, total, created, error, reason, inboxes, agent) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Reason, inboxes, row.Agent); err != nil {
+		started := row.StartedAt
+		if started.IsZero() {
+			started = time.Now().UTC()
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO bulk_job (id, status, total, created, error, reason, inboxes, agent, started_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, row.ID, row.Status, row.Total, row.Created, row.Error, row.Reason, inboxes, row.Agent, started); err != nil {
 			return err
 		}
 	}

@@ -181,6 +181,8 @@ A job that fails is not run again. The inboxes it already created stay, and the 
 
 The `error` of a failed job is written for the agent: inbAI's own reason, or why the mail server refused. Any other failure reads `internal error, see the server log for job <id>`, and the operator finds the full text in the server log under that id.
 
+With a database, the result of a job can be read for 30 days after the job was started. After that `GET /v1/jobs/{id}` is `404`.
+
 ## Read and delete messages
 
 `GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. A search looks in the whole stored message, so it can find a message by a word the preview does not show. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
@@ -218,6 +220,8 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 
 Create, bulk generate, send, and reply take an optional `Idempotency-Key` header. Repeating a completed key with the same request returns the first result and does not create or send again. A repeated send does not use quota.
 
+A key is kept for 7 days after its first use, or for 24 hours when `inbaid` has no database. After that the same key counts as new, so a repeat creates or sends again.
+
 A repeated generate returns the same `inboxes` and `existing`, or `202` with the same `jobId` when the first call became a job.
 
 A key belongs to the caller that sent it: the same header value from another agent, or from the operator, is another key. For a send or a reply the key also belongs to the inbox, and for a create to the `localPart`:
@@ -246,7 +250,7 @@ The key is held from the moment the request starts.
 | The database fails, so the key cannot be stored before a send or reply is handed to the mail server | The call is an error and nothing is sent. |
 | A key stored by an older server, before keys were bound to a request | The key still answers any repeat with its first result. |
 
-A send has no clear answer when, for example, the connection to the mail server breaks after the whole message went out. Check whether the message arrived before you send it again, and use a new key if you do. When the message went out but the database fails right after it, the answer is still `submitted`, and a retry with that key is `409`. With a database the old key stays in use, also after `inbaid` restarts. Without one, `inbaid` forgets it after 24 hours and when it restarts.
+A send has no clear answer when, for example, the connection to the mail server breaks after the whole message went out. Check whether the message arrived before you send it again, and use a new key if you do. When the message went out but the database fails right after it, the answer is still `submitted`, and a retry with that key is `409`. With a database the old key stays in use for 7 days, also after `inbaid` restarts. Without one, `inbaid` forgets it after 24 hours and when it restarts.
 
 ## Send limits
 
@@ -288,7 +292,9 @@ With a database, the counters are in PostgreSQL and stay there after `inbaid` re
 - added, opened, or closed a mail domain
 - set a retention period or deleted mail by retention
 
-An agent that creates, deletes, or shares an inbox, or sets an allowlist or a quota, is recorded under its own id. A bulk generate is not recorded.
+An agent that creates, deletes, or shares an inbox, or sets an allowlist or a quota, is recorded under its own id. A bulk generate is not recorded. A share, an unshare, an allowlist, or a quota call that changes nothing is not recorded either.
+
+Audit rows are never deleted.
 
 `after` is the last id the caller has seen. The response includes `next` when another page remains. An agent token is `403`.
 

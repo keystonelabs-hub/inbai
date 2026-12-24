@@ -98,6 +98,7 @@ type IdempotencyRow struct {
 // JobSnap is one bulk-create job. Inboxes is the JSON array stored with the job.
 // Agent is the agent that started it. A file written before jobs recorded their agent omits it,
 // and such a job restores as one only an operator can read.
+// StartedAt is when the job was started. A job from a file without it counts from the restore.
 type JobSnap struct {
 	ID      string `json:"id"`
 	Status  string `json:"status"`
@@ -105,9 +106,10 @@ type JobSnap struct {
 	Created int    `json:"created"`
 	Error   string `json:"error,omitempty"`
 	// Reason is JobRow.Reason. A file written before it existed has none.
-	Reason  string          `json:"reason,omitempty"`
-	Inboxes json.RawMessage `json:"inboxes"`
-	Agent   string          `json:"agent,omitempty"`
+	Reason    string          `json:"reason,omitempty"`
+	Inboxes   json.RawMessage `json:"inboxes"`
+	Agent     string          `json:"agent,omitempty"`
+	StartedAt time.Time       `json:"startedAt,omitzero"`
 }
 
 // RetentionRow is the number of days one scope keeps mail. Zero disables deletion.

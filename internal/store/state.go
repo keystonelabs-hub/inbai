@@ -43,9 +43,16 @@ ON CONFLICT DO NOTHING`, agent, inbox, permission); err != nil {
 
 // DeleteGrant removes one permission. A missing grant is not an error.
 func (p *Postgres) DeleteGrant(ctx context.Context, agent, inbox, permission string) error {
-	_, err := p.pool.Exec(ctx, `DELETE FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $3`, agent, inbox, permission)
+	_, err := p.TakeGrant(ctx, agent, inbox, permission)
 	return err
 }
+
+// TakeGrant is DeleteGrant, and reports whether there was a grant to remove.
+func (p *Postgres) TakeGrant(ctx context.Context, agent, inbox, permission string) (bool, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM access_grant WHERE agent = $1 AND inbox = $2 AND permission = $3`, agent, inbox, permission)
+	return tag.RowsAffected() > 0, err
+}
+
 func (p *Postgres) HasGrant(ctx context.Context, agent, inbox, permission string) (bool, error) {
 	var ok bool
 	err := p.pool.QueryRow(ctx, `

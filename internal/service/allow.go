@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/mail"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -20,6 +21,7 @@ const maxAllowlist = 100
 // An empty list removes it. A list for an inbox the mail server does not have is ErrNotFound.
 // An operator may do this, and so may an agent with manage on that inbox.
 // A read grant does not. The list is a signal on a later message read. It does not reject mail.
+// A call that changes nothing writes no audit row.
 func (s *Service) SetAllowlist(ctx context.Context, caller Caller, inbox string, senders []string) error {
 	if inbox == "" || strings.ContainsAny(inbox, " \t") {
 		return fmt.Errorf("%w: allowlist needs an inbox", ErrInvalid)
@@ -40,10 +42,12 @@ func (s *Service) SetAllowlist(ctx context.Context, caller Caller, inbox string,
 			return err
 		}
 	}
-	if err := s.storeAllowlist(ctx, inbox, normalized); err != nil {
+	changed, err := s.storeAllowlist(ctx, inbox, normalized)
+	if err != nil || !changed {
 		return err
 	}
-	return s.record(ctx, caller, "allowlist.set", inbox)
+	// The list is stored, so the row is written also when the caller is gone.
+	return s.record(context.WithoutCancel(ctx), caller, "allowlist.set", inbox)
 }
 
 // Allowlist returns the stored senders. set is false when the inbox has no list.
@@ -90,7 +94,8 @@ func (s *Service) applyAllowlist(ctx context.Context, inbox string, msg *mailbac
 	return nil
 }
 
-func (s *Service) storeAllowlist(ctx context.Context, inbox string, senders []string) error {
+// storeAllowlist reports whether the stored list changed. senders is sorted.
+func (s *Service) storeAllowlist(ctx context.Context, inbox string, senders []string) (changed bool, err error) {
 	if s.db != nil {
 		if len(senders) == 0 {
 			return s.db.DeleteAllowlist(ctx, inbox)
@@ -102,12 +107,16 @@ func (s *Service) storeAllowlist(ctx context.Context, inbox string, senders []st
 	if s.allow == nil {
 		s.allow = map[string][]string{}
 	}
+	old, had := s.allow[inbox]
 	if len(senders) == 0 {
 		delete(s.allow, inbox)
-		return nil
+		return had, nil
+	}
+	if had && slices.Equal(old, senders) {
+		return false, nil
 	}
 	s.allow[inbox] = append([]string(nil), senders...)
-	return nil
+	return true, nil
 }
 
 func (s *Service) allowlist(ctx context.Context, inbox string) ([]string, bool, error) {

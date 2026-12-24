@@ -247,8 +247,12 @@ The prune deletes, a thousand rows per statement:
 | Failed jobs | after 7 days |
 | Finished webhook deliveries | after `INBAI_DELIVERY_RETENTION_DAYS` (default 7) |
 | Events | after `INBAI_EVENT_RETENTION_DAYS` (default 30) |
+| Idempotency keys | 7 days after the request that first used the key, also when it never finished |
+| Ended bulk jobs, with their lists of inboxes | 30 days after the job was started |
 | Send counters | an hour after their day or minute has passed |
 | Sign-in rows: codes, tokens, connections, and clients | at the times in [Pruning](guides/agents.md#pruning) |
+
+Audit rows are never deleted.
 
 ### Ingest hint and bounces
 
@@ -336,7 +340,7 @@ List responses page with `limit` and an opaque `cursor`, and include `next` when
 
 ### Counters and idempotency keys
 
-With a database, quota counters and idempotency keys are in PostgreSQL. Without it they stay in the server process, an hourly sweep drops counters whose day or minute has passed, and an idempotency key is remembered for 24 hours where PostgreSQL keeps a finished key and the key of a send without a clear answer.
+With a database, quota counters and idempotency keys are in PostgreSQL. Without it they stay in the server process, an hourly sweep drops counters whose day or minute has passed, and an idempotency key is remembered for 24 hours where PostgreSQL keeps it for 7 days.
 
 ### Credentials and the signing key
 

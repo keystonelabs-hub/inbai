@@ -33,6 +33,10 @@ type Pruned struct {
 	Deliveries int64
 	Events     int64
 	Quotas     int64
+	// Keys counts idempotency keys.
+	Keys int64
+	// BulkJobs counts bulk_job rows, the results callers read. Jobs counts queue entries.
+	BulkJobs int64
 	// SignIn counts sign-in rows: authorization codes, refresh tokens, connections,
 	// registered clients, and reconnect codes.
 	SignIn int64
@@ -51,6 +55,11 @@ const (
 	// quotaGrace keeps a counter this long after its window ends, so a replica whose
 	// clock runs a little behind still finds the count it is adding to.
 	quotaGrace = time.Hour
+	// keyKeep keeps an idempotency key this long after the request that reserved it, whether
+	// that request finished or not.
+	keyKeep = 7 * 24 * time.Hour
+	// bulkJobKeep keeps the result of a bulk create this long after the job was started.
+	bulkJobKeep = 30 * 24 * time.Hour
 	// codeKeep keeps an authorization code this long after it expired. A code lives a
 	// minute, so a second use within the hour is still found and revokes its connection.
 	codeKeep = time.Hour
@@ -67,8 +76,9 @@ const (
 )
 
 // Prune deletes, in batches: finished and failed jobs, finished webhook deliveries,
-// events older than keep.Events that no delivery row names, and send counters whose
-// day or minute has passed. Counter keys end in a UTC day (2006-01-02) or minute
+// events older than keep.Events that no delivery row names, idempotency keys after keyKeep,
+// ended bulk jobs after bulkJobKeep, and send counters whose day or minute has passed. Audit
+// rows are kept. Counter keys end in a UTC day (2006-01-02) or minute
 // (2006-01-02T15:04) after a newline, as internal/service writes them. A counter
 // with any other key is kept. It also deletes the sign-in rows that are no longer needed;
 // see pruneSignIn.
@@ -110,6 +120,17 @@ DELETE FROM mail_event WHERE id IN (
     ORDER BY event.id LIMIT $2)`, now.Add(-keep.Events)); err != nil {
 			return out, err
 		}
+	}
+	// The locks make sure that a key a repeat takes over at this moment is seen with its new time.
+	if out.Keys, err = p.pruneBatches(ctx, `
+DELETE FROM idempotency WHERE (kind, key) IN (
+    SELECT kind, key FROM idempotency WHERE reserved_at < $1 LIMIT $2 FOR UPDATE SKIP LOCKED)`, now.Add(-keyKeep)); err != nil {
+		return out, err
+	}
+	if out.BulkJobs, err = p.pruneBatches(ctx, `
+DELETE FROM bulk_job WHERE id IN (
+    SELECT id FROM bulk_job WHERE status <> 'running' AND started_at < $1 LIMIT $2)`, now.Add(-bulkJobKeep)); err != nil {
+		return out, err
 	}
 	cutoff := now.Add(-quotaGrace)
 	out.Quotas, err = p.pruneBatches(ctx, `

@@ -88,12 +88,16 @@ Each replica posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once, 16 unless set
 
 ### Prune
 
-The prune keeps the tables from growing without bound. It deletes:
+The hourly prune deletes rows that are no longer needed, among them:
 
 - Events older than `INBAI_EVENT_RETENTION_DAYS` (default 30).
 - Finished webhook deliveries older than `INBAI_DELIVERY_RETENTION_DAYS` (default 7).
+- Idempotency keys 7 days after they were first used.
+- The results of bulk jobs 30 days after the job was started.
 
-See [Events](../agents/events.md#retention).
+[Job queues](../architecture.md#job-queues) has the whole list. See also [Events](../agents/events.md#retention).
+
+The prune never deletes audit rows, so the `audit_event` table keeps growing with use. Plan disk space for it. A sender allowlist, a storage quota, or a share that is set again to what it already is adds no row.
 
 ### Stalwart and PostgreSQL
 
