@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,6 +88,28 @@ func TestCreateInboxesMapsAnInvalidPatchRefusalToErrInvalid(t *testing.T) {
 		if errors.Is(err, mailbackend.ErrInvalid) != invalid || errors.As(err, &refused) == invalid {
 			t.Errorf("%s: err %v, ErrInvalid want %v", typ, err, invalid)
 		}
+	}
+}
+
+func TestCreateInboxesReturnsTheCreatedIDsWithARefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeMethods(w, []any{[]any{"x:Account/set", map[string]any{
+			"created":    map[string]any{"u0": map[string]any{"id": "new-0"}, "u2": map[string]any{"id": "new-2"}},
+			"notCreated": map[string]any{"u1": map[string]any{"type": "overQuota", "description": "no room for more"}},
+		}, "b"}})
+	}))
+	defer srv.Close()
+	ids, err := CreateInboxes(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, []InboxInput{
+		{DomainID: "dom", RoleID: "role", Local: "a"},
+		{DomainID: "dom", RoleID: "role", Local: "b"},
+		{DomainID: "dom", RoleID: "role", Local: "c"},
+	})
+	var refused *mailbackend.RefusedError
+	if !errors.As(err, &refused) || refused.Type != "overQuota" {
+		t.Fatalf("err %v, want the refusal", err)
+	}
+	if want := []string{"new-0", "", "new-2"}; !slices.Equal(ids, want) {
+		t.Fatalf("ids %q, want %q", ids, want)
 	}
 }
 

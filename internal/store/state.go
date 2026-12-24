@@ -245,6 +245,43 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`, row.ID, row.Status, row.Total, row.Created
 	return err
 }
 
+// QueueBulkJob stores a new bulk job and its job_queue entry together. When row names an agent
+// that already has limit jobs waiting or running, ok is false and nothing is stored.
+// The count is the open queue entries, so it holds for every inbaid on the database.
+func (p *Postgres) QueueBulkJob(ctx context.Context, row JobRow, payload []byte, runAt time.Time, limit int) (ok bool, err error) {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if row.Agent != "" {
+		// Two requests at the same moment must not both see room for one more.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('bulk_job'), hashtext($1))`, row.Agent); err != nil {
+			return false, err
+		}
+		var open int
+		if err := tx.QueryRow(ctx, `
+SELECT count(*) FROM job_queue
+JOIN bulk_job ON bulk_job.id = job_queue.unique_key
+WHERE job_queue.kind = 'bulk.generate' AND job_queue.done_at IS NULL AND job_queue.failed_at IS NULL
+  AND bulk_job.agent = $1`, row.Agent).Scan(&open); err != nil {
+			return false, err
+		}
+		if open >= limit {
+			return false, nil
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO bulk_job (id, status, total, agent) VALUES ($1, $2, $3, $4)`, row.ID, row.Status, row.Total, row.Agent); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO job_queue (kind, unique_key, payload, next_at) VALUES ('bulk.generate', $1, $2, $3)`, row.ID, payload, runAt); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}
+
 // UpdateJob replaces the status of a job that was already saved and is still running.
 // A job that is done or failed keeps its result.
 func (p *Postgres) UpdateJob(ctx context.Context, row JobRow) error {

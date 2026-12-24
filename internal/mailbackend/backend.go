@@ -165,6 +165,8 @@ type Backend interface {
 	CreateInbox(context.Context, InboxSpec) (string, error)
 	// CreateInboxes returns one id per spec, in order. An empty id means the
 	// address was already taken and the backend did not create that account.
+	// With an error it returns the ids of the accounts that were created all the same,
+	// each in the place of its spec, and an empty id does not say the address is taken.
 	CreateInboxes(context.Context, []InboxSpec) ([]string, error)
 	// Deliver submits one message. An error that wraps ErrUnsure means the mail server may
 	// have taken it. Any other error means it did not.

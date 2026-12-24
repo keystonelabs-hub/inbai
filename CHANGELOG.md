@@ -18,6 +18,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - An agent may have 10 open calls that wait for an event, `GET /v1/events` and `wait_for_message` together. The next one is `429` until one ends. The operator is not limited. A waiting call now asks the database twice a second, not 50 times, so new mail reaches it up to half a second later than before. The `read` grant is checked again right before events are returned. See [Feed](docs/agents/events.md#feed).
 - MCP: an argument of the wrong type now returns an error that names it, such as `to must be a string`, and the tool does nothing. An optional argument of the wrong type was treated as left out. An argument that is `null` still counts as left out. See [Results and errors](docs/agents/mcp.md#results-and-errors).
 - `tools/load` has no `-token` flag any more. It reads the operator token only from `INBAI_OPERATOR_TOKEN`.
+- An agent may have 5 bulk creates waiting or running. One more is answered with `429`. An operator has no such limit. See [Generate inboxes in bulk](docs/agents/rest.md#generate-inboxes-in-bulk).
 
 ### Fixed
 
@@ -52,6 +53,8 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - With a database, a bulk create that takes more than two minutes runs once and keeps its result. Before, a second run could start and end the job as failed with an empty list. A long bulk create no longer delays the hourly deletion of old mail and the hourly prune. See [Job queues](docs/architecture.md#job-queues).
 - When the deletion of old mail fails or is stopped halfway through an inbox, the messages it already deleted there are now in the count and in the audit log.
 - With a database, one run of the hourly deletion of old mail now ends after 10 minutes, as it already did without one. A run that reached the limit is not repeated before the next hour. The next run begins with the inbox where it stopped, or with the one after it when that inbox alone took the whole run, so one large inbox does not hold back the others. With Stalwart, inbAI now asks only for the old mail of an inbox. Before, a mail server that did not answer could hold back the check for new mail and the hourly prune for much longer.
+- A bulk create that an agent started now stops before its next 200 inboxes when the agent is suspended, loses `inbox:provision`, or may no longer create inboxes in the domain. The job then ends as `failed` with the reason, and lists the inboxes it already created. Before, it went on to the end.
+- A failed bulk job now lists the inboxes it created, as far as the mail server named them. Before, the list was empty and `created` was 0.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

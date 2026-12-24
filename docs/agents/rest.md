@@ -173,6 +173,12 @@ A count from 51 to 10000 returns `202` and a job id. `GET /v1/jobs/{id}` reports
 - An agent can read a job it started while it holds `inbox:provision`.
 - Any other caller gets `404`, the same as for an unknown id.
 
+An agent may have 5 jobs waiting or running. One more is `429` with `job limit reached`, and nothing is created. An operator has no such limit.
+
+A job creates 200 inboxes at a time. Before each 200, inbAI checks that the agent that started the job is not suspended, still holds `inbox:provision`, and may still create inboxes in the domain. If not, the job ends as `failed` and `error` says why.
+
+A job that fails is not run again. The inboxes it already created stay, and the job lists them in `inboxes`.
+
 ## Read and delete messages
 
 `GET /v1/inboxes/{id}/messages` returns id, subject, and preview, newest first. Add `?q=` to search message text; results are newest first too. A search looks in the whole stored message, so it can find a message by a word the preview does not show. List and search read only the Inbox folder, so mail the mail server files as spam is not listed.
@@ -301,6 +307,7 @@ A JSON body may hold only the fields its route documents.
 | `404` | The mail server has no inbox with that id, on a grant, a share, a sender allowlist that is not empty, an inbox retention setting, or a new webhook, after the permission check. Nothing is stored. | `not found: no inbox has id <id>` |
 | `429` | A send is over a daily send limit. `Retry-After` is the seconds to the next 00:00 UTC. | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC`, or the same for `this sender domain` or `this server` |
 | `429` | A send is over the per-minute limit for its recipient domain. `Retry-After` is the seconds to the next UTC minute. | `send limit reached: 60 sends a minute to <domain>; try again in a minute` |
+| `429` | An agent already has 5 bulk jobs waiting or running. There is no `Retry-After`. | `job limit reached: an agent may have 5 bulk jobs waiting or running; wait until one ends` |
 | `429` | A send limit is `0`. There is no `Retry-After`. | `sending is turned off on this server` |
 | `429` | The agent already has 10 open calls that wait on [`GET /v1/events`](events.md#feed) or `wait_for_message`. There is no `Retry-After`. | `this agent already has 10 open waiting calls, the most it may have; wait for one to end, then call again` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |

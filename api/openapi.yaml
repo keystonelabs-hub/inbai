@@ -1620,6 +1620,7 @@ paths:
           description: The Idempotency-Key was used for a generate with a different prefix, count, or domain. Nothing was created.
         "429":
           $ref: "#/components/responses/Problem"
+          description: An agent already has 5 bulk jobs waiting or running, or the client address has 10 failures in the last minute. Nothing was created.
         "503":
           $ref: "#/components/responses/Problem"
           description: The mail server had too many calls at the same moment. The detail is the mail server is busy, try again. Retry-After is 2.
@@ -2535,6 +2536,10 @@ components:
           type: integer
         error:
           type: string
+          description: >-
+            Why a failed job failed. A job stops before its next 200 inboxes when the agent that started it is
+            suspended, lost inbox:provision, or may no longer create inboxes in the domain. The inboxes a failed job
+            created stay and are listed.
         inboxes:
           type: array
           items:

@@ -236,8 +236,9 @@ func (m *batchMail) CreateInboxes(ctx context.Context, specs []mailbackend.Inbox
 // would hand finishJob.
 func agentJob(t *testing.T, svc *Service, agent string, count int) (*Job, []mailbackend.InboxSpec) {
 	t.Helper()
+	svc.SetPrimaryDomain("example.com")
 	job := &Job{ID: "job-" + agent, Status: "running", Total: count, agent: agent}
-	if err := svc.putJob(context.Background(), job); err != nil {
+	if err := svc.putJob(context.Background(), job, BulkPayload{}); err != nil {
 		t.Fatal(err)
 	}
 	specs := make([]mailbackend.InboxSpec, count)
@@ -354,6 +355,7 @@ func TestBulkJobInPostgresOfADeletedAgentCreatesNothing(t *testing.T) {
 	worker := &batchMail{fakeMail: &fakeMail{}}
 	second := New(worker)
 	second.SetDB(db)
+	second.SetPrimaryDomain("example.com")
 	if err := second.RunBulkJob(ctx, payload); err != nil {
 		t.Fatalf("run err %v, want nil", err)
 	}

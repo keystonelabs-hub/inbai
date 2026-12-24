@@ -199,6 +199,7 @@ func TestQueuedJobIsReadOnlyByItsAgentOrAnOperator(t *testing.T) {
 
 	// A second replica finishes the job. The stored agent is kept.
 	second := New(&fakeMail{})
+	second.SetPrimaryDomain("example.com")
 	second.SetDB(db)
 	claimed, ok, err := db.ClaimJob(ctx, first.now().UTC().Add(time.Second), time.Minute, store.Kinds{})
 	if err != nil || !ok || claimed.UniqueKey != got.JobID {
