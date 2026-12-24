@@ -69,6 +69,52 @@ func TestTaggedNoToLoginNamesTheAccountAndServerText(t *testing.T) {
 	})
 	_, err := backend.MailState(context.Background(), "alice")
 	checkLoginError(t, err, "LOGIN", `account "alice"`, "mailbox disabled by admin")
+	if !errors.Is(err, mailbackend.ErrLoginRefused) {
+		t.Fatalf("a NO to LOGIN is not ErrLoginRefused: %v", err)
+	}
+}
+
+// The words of the server do not count, only its code.
+func TestANoToLoginIsARefusedLoginWithoutATemporaryCode(t *testing.T) {
+	for _, text := range []string{"", " [AUTHENTICATIONFAILED] no", " [EXPIRED] change it", " [LIMIT] too many logins", " service [UNAVAILABLE] now", " UNAVAILABLE"} {
+		_, err := loginServer(t, func(tag, _ string) string { return tag + " NO" + text + "\r\n" }).MailState(context.Background(), "alice")
+		if !errors.Is(err, mailbackend.ErrLoginRefused) {
+			t.Errorf("NO%s is not ErrLoginRefused: %v", text, err)
+		}
+	}
+}
+
+func TestOnlyANoToLoginIsARefusedLogin(t *testing.T) {
+	for name, reply := range map[string]func(tag, cmd string) string{
+		"BAD to LOGIN": func(tag, _ string) string { return tag + " BAD syntax\r\n" },
+		"hangs up":     func(_, _ string) string { return "" },
+		"unavailable":  func(tag, _ string) string { return tag + " NO [UNAVAILABLE] Temporary failure\r\n" },
+		"in use":       func(tag, _ string) string { return tag + " no [inuse] try later\r\n" },
+		"server bug":   func(tag, _ string) string { return tag + " NO [SERVERBUG] internal error\r\n" },
+		"NO to STATUS": func(tag, cmd string) string {
+			if strings.HasPrefix(cmd, "LOGIN") {
+				return tag + " OK\r\n"
+			}
+			return tag + " NO try later\r\n"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loginServer(t, reply).MailState(context.Background(), "alice")
+			if err == nil || errors.Is(err, mailbackend.ErrLoginRefused) {
+				t.Fatalf("err %v", err)
+			}
+		})
+	}
+	refuses := loginServer(t, func(tag, _ string) string { return tag + " NO\r\n" })
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := refuses.MailState(cancelled, "alice"); !errors.Is(err, context.Canceled) || errors.Is(err, mailbackend.ErrLoginRefused) {
+		t.Fatalf("cancelled call: %v", err)
+	}
+	unreachable := &Backend{imap: "127.0.0.1:1", accounts: map[string]Login{"alice": {User: "alice@example.com", Password: "x"}}}
+	if _, err := unreachable.MailState(context.Background(), "alice"); err == nil || errors.Is(err, mailbackend.ErrLoginRefused) {
+		t.Fatalf("unreachable server: %v", err)
+	}
 }
 
 func TestServerClosingAfterLoginNamesTheStep(t *testing.T) {

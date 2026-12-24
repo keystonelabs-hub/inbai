@@ -52,10 +52,30 @@ func (e *closedError) Error() string {
 
 func (e *closedError) Unwrap() error { return e.cause }
 
-// statusError is a tagged NO or BAD reply. text is the server's own line.
-type statusError struct{ text string }
+// statusError is a tagged NO or BAD reply. text is the server's own line, and no
+// is false for BAD.
+type statusError struct {
+	text string
+	no   bool
+}
 
 func (e *statusError) Error() string { return "imap: " + e.text }
+
+// temporary reports whether the reply has an RFC 5530 code for a problem that can
+// pass without a change to the account. The code follows the tag and the status.
+// LIMIT is not one of them: some servers send it for too many logins, and then
+// inbaid must wait longer, not try again soon.
+func (e *statusError) temporary() bool {
+	fields := strings.Fields(e.text)
+	if len(fields) < 3 {
+		return false
+	}
+	switch strings.ToUpper(fields[2]) {
+	case "[UNAVAILABLE]", "[INUSE]", "[SERVERBUG]":
+		return true
+	}
+	return false
+}
 
 // stepName names a command for an error message, for example "SELECT" or
 // "UID FETCH".
@@ -114,7 +134,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 		if strings.HasPrefix(got.text, tag+" ") {
 			status, _, _ := strings.Cut(strings.TrimPrefix(got.text, tag+" "), " ")
 			if !strings.EqualFold(status, "OK") {
-				return nil, &statusError{text: got.text}
+				return nil, &statusError{text: got.text, no: strings.EqualFold(status, "NO")}
 			}
 			return untagged, nil
 		}

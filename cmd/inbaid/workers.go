@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"time"
 
@@ -76,6 +77,11 @@ func newWorker(queue store.Queue, svc *service.Service, feed *events.Feed, watch
 	})
 	worker.Handle(jobs.KindRetentionSweep, func(ctx context.Context, _ json.RawMessage) error {
 		_, err := svc.Sweep(ctx, service.Caller{Operator: true}, retentionDays)
+		if errors.Is(err, mailbackend.ErrLoginRefused) {
+			// A retry in a few seconds is refused again, and a mail server may ban this
+			// host for that. The next hourly sweep tries again.
+			return jobs.Permanent(err)
+		}
 		return err
 	})
 	worker.Handle(jobs.KindPrune, func(ctx context.Context, _ json.RawMessage) error {
