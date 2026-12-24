@@ -142,6 +142,7 @@ func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
 type asks struct {
 	width, height bool // the size of the window, in a length
 	both          bool // one length depends on the two
+	joins         bool // two lengths can hide text together: see add
 	dark          bool // color-scheme allows a dark page
 	darkOnly      bool // color-scheme allows no light one
 }
@@ -178,6 +179,13 @@ func (a *asks) add(d decl) {
 		a.dark, a.darkOnly = a.dark || dark, a.darkOnly || (dark && !light)
 		return
 	}
+	// In a box that clips, text is cut off by where the lengths before it put it.
+	switch d.p {
+	case pOverflowX, pOverflowY:
+		a.joins = a.joins || clipping(d.v)
+	case pContain, pContentVisibility:
+		a.joins = true
+	}
 	if asksWindow(d.v) {
 		width, height := strings.Contains(d.v, "%"), false
 		for unit, bars := range windowUnits {
@@ -188,6 +196,13 @@ func (a *asks) add(d decl) {
 			}
 		}
 		a.width, a.height, a.both = a.width || width, a.height || height, a.both || (width && height)
+		// Other lengths are a part of a font size, and a percentage is a part of a width.
+		switch d.p {
+		case pFontSize:
+			a.joins = true
+		case pWidth, pMaxWidth, pMinWidth, pPadLeft, pPadRight, pMarginLeft, pMarginRight:
+			a.joins = a.joins || height
+		}
 		return
 	}
 	// A percentage is a part of the window too, when no box around it has a width. It
@@ -244,9 +259,14 @@ type group struct {
 // when there are too many. steps pays for the work.
 //
 // One length never goes both up and down as the window grows: see length.turns. So text
-// that one length hides is hidden in the least or in the greatest window of a group. When
-// that length depends on both sides of the window, all four corners are needed. Text that
-// two lengths hide together only at some window in between is missed.
+// that one length hides is hidden in the least or in the greatest window of a group. All
+// four corners are needed when that length depends on both sides of the window, and when
+// one length depends on the width, another on the height, and the two can hide text
+// together: see asks.joins. Two lengths can also hide text only at some window in between:
+// the size of a box that clips and a length in it, or a font size and a length in em. That
+// is seen from how fast they move: see rates, window.dip, flow.unsure and computed.rateOf,
+// which take the windows of a group to lie between its corners. What follows from a size
+// that is not worked out here, such as where a line wraps, is missed.
 func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 	used := make([]bool, len(sh.conds))
 	for _, r := range sh.inUse {
@@ -364,13 +384,18 @@ func (sh *sheet) views(ask asks, steps *int) (out []screen, ok bool) {
 		}
 		if ask.width || ask.height {
 			wins = append(wins, g.corner[0], g.corner[3])
-			if ask.both {
+			if ask.both || (ask.width && ask.height && ask.joins) {
 				wins = append(wins, g.corner[1], g.corner[2])
 			}
+		}
+		var span [2]float64
+		for _, c := range g.corner {
+			span[0], span[1] = max(span[0], c.w-g.corner[0].w), max(span[1], c.h-g.corner[0].h)
 		}
 		for i, win := range wins {
 			if !slices.Contains(wins[:i], win) {
 				g.win = win
+				g.win.span = span
 				out = append(out, g.screen)
 			}
 		}

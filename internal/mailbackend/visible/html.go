@@ -124,7 +124,10 @@ func Parts(srcs []string) (texts []string, removed bool) {
 	pages := make([]*page, len(docs))
 	for v := range views {
 		root := rootStyle
-		root.win, root.wide = &views[v].win, views[v].win.w
+		root.win, root.wide, root.wideBy = &views[v].win, views[v].win.w, rates{}
+		if !root.win.still() {
+			root.wideBy = rates{{1, 1}} // the page is as wide as the window
+		}
 		root.scheme = scheme
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
@@ -173,10 +176,12 @@ type walker struct {
 	m       matcher
 	out     writer
 	removed bool
+	doubt   bool                // the room of the element being read, or of one in it, is not known for sure
 	link    *link               // the link being read, or nil
 	gone    map[*html.Node]bool // table cells in a collapsed column
 	flow    flow                // where the next text goes in a box that clips
 	cuts    int                 // how many pieces of text such a box cut off
+	blank   bool                // what is being read is not shown, and only takes up room
 	moved   bool                // the box being read has them in an order that is not known here
 }
 
@@ -220,7 +225,12 @@ func mayAsk(s string) bool {
 		return true
 	}
 	s = asciiLower(s)
-	return strings.Contains(s, "color-scheme") || asksWindow(s)
+	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility"} {
+		if strings.Contains(s, name) {
+			return true
+		}
+	}
+	return asksWindow(s)
 }
 
 // styleBlock is the text of one style element and its media query list.
@@ -281,6 +291,9 @@ func visibleText(s string) bool {
 
 // drop leaves n and all in it out of the text, and notes it when that hides text.
 func (w *walker) drop(n *html.Node) {
+	if w.blank {
+		return
+	}
 	if w.removed {
 		return
 	}
@@ -383,6 +396,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	}
 	p[0].apply(f.inline, prioInline, false)
 	p[1].apply(f.inline, prioInline, true)
+	w.doubt = w.doubt || len(unsure) > 0 || len(alts) > 0 || quirky
 	if c, hide = settle(&p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
 		return c, nil, hide
 	}
@@ -409,6 +423,18 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			return true
 		}
 		alt.quirk = quirks
+		// The box clips at the smaller size of the two, which is that of either one in
+		// another window.
+		if c.clipH == infinite {
+			c.clipHBy = alt.clipHBy
+		} else if alt.clipH < infinite {
+			c.clipHBy = c.clipHBy.or(alt.clipHBy)
+		}
+		if c.clipW == infinite {
+			c.clipWBy = alt.clipWBy
+		} else if alt.clipW < infinite {
+			c.clipWBy = c.clipWBy.or(alt.clipWBy)
+		}
 		c.clipH, c.clipW = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW)
 		if alt.sameText(&c) {
 			return false
@@ -471,14 +497,31 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 	// The children of a flex box stand beside each other unless it is a column.
 	item := parent.kids == kidsRow
+	doubt := w.doubt
+	w.doubt = false
 	c, alts, hide := w.style(n, parent, alts)
+	if w.blank && w.flow.on && (c.margin(pMarginTop, n.Data) < 0 || c.margin(pMarginBottom, n.Data) < 0) {
+		w.doubt = true // how far such a margin reaches out of the boxes around it is not worked out
+	}
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
-			w.flow.leave(&c, n.Data, w.flow.enter(&c, n.Data, item)) // it still takes up room
+			// It still takes up room, with all that is in it. Nothing of it is written.
+			// When that is not known for sure, only its own box counts.
+			was, box := *w, c
+			w.out, w.link, w.blank = writer{}, nil, true
+			w.inside(n, &c, nil, item, open, depth)
+			if w.doubt {
+				w.flow = was.flow
+				w.flow.leave(&box, n.Data, w.flow.enter(&box, n.Data, item))
+			}
+			was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
+			*w = was
 		}
+		w.doubt = w.doubt || doubt
 		w.drop(n)
 		return
 	}
+	w.doubt = w.doubt || doubt
 
 	if w.flow.on && parent.kids != kidsFlow {
 		w.moved = w.moved || c.moved()
@@ -486,15 +529,29 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 			w.moved = w.moved || alts[i].moved()
 		}
 	}
+	w.inside(n, &c, alts, item, open, depth)
+}
+
+// inside reads an element whose style is known, and what is in it. item is true when it
+// stands beside the others in a flex box, and open when it has the open attribute.
+func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
 	switch n.Data {
 	case "br":
 		w.out.br()
 		if w.flow.on {
-			w.flow.br(c.lineHeight())
+			w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
 		}
 		return
 	case "img":
-		seen := !w.flow.on || w.flow.image(n, &c)
+		if c.own[pDisplay] == "contents" { // an image without a box is not shown and takes no room
+			return
+		}
+		if w.flow.on {
+			width, _ := attrOf(n, "width")
+			height, _ := attrOf(n, "height")
+			w.m.pay((len(width) + len(height)) / 8)
+		}
+		seen := !w.flow.on || w.flow.image(n, c, item, w.blank)
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}
@@ -503,9 +560,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 		return
 	}
-	at := w.flow.enter(&c, n.Data, item)
+	at := w.flow.enter(c, n.Data, item)
 	if w.flow.on {
-		defer w.whole(&c, alts)()
+		defer w.whole(c, alts)()
 	}
 
 	kind := layoutOf(n.Data, c.own[pDisplay])
@@ -532,7 +589,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 
 	if n.Data == "table" {
-		w.collapsedCells(n, &c, alts)
+		w.collapsedCells(n, c, alts)
 	}
 	shadow := hasShadow(n)
 	// A details element that is not open shows its first summary and nothing else.
@@ -551,13 +608,13 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 		switch ch.Type {
 		case html.TextNode:
-			w.text(ch, &c, alts)
+			w.text(ch, c, alts)
 		case html.ElementNode:
-			w.element(ch, &c, alts, depth+1)
+			w.element(ch, c, alts, depth+1)
 		}
 	}
 
-	w.flow.leave(&c, n.Data, at)
+	w.flow.leave(c, n.Data, at)
 	if lk != nil {
 		w.link = outer
 		w.closeLink(lk)
@@ -616,7 +673,11 @@ func hasShadow(n *html.Node) bool {
 
 func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 	if w.seen != nil {
-		w.m.steps -= len(n.Data) / 16
+		size := len(n.Data) / 16
+		if w.flow.follows(c) {
+			size = len(n.Data) / 2 // the place of each word is worked out for the windows in between
+		}
+		w.m.steps -= size
 	}
 	hidden := textHidden(c)
 	for i := range alts {

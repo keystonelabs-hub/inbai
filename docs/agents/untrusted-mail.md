@@ -53,7 +53,7 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 | A message read | 1 MiB | `text` has nothing from the HTML. `textTruncated` and `hiddenTextRemoved` are true. |
 | A list or search entry | 256 KiB | `preview` has nothing from the HTML. `hiddenTextRemoved` is true. Read the message. |
 
-HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. The list, the search, and the other messages are not affected.
+HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. So a very large message can lose all of its HTML text, and sooner when its sizes follow the window. The list, the search, and the other messages are not affected.
 
 In a list or search entry, a subject over 64 KiB is empty, with `hiddenTextRemoved` set to true.
 
@@ -65,7 +65,7 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 - Text on top of a background image or a gradient. inbAI cannot tell the colour behind it, so it keeps the text. A gradient that has only one colour counts as that colour.
 - Style sheets that are not in the HTML itself: from another server, from a `data:` address, or from another part of the message. inbAI does not read them, and it does not fetch anything. Text that only such a sheet hides is kept, and `hiddenTextRemoved` is not set for it.
 - Exact layout. inbAI has no fonts and draws nothing, so it estimates where text ends up in a box that cuts it off. A word near the edge can be kept or left out by mistake. It does not count borders, the columns of a grid, sizes in percent of a height, or an element that a style moves a little. A box that scrolls counts as readable unless it is very low.
-- Every window. inbAI tries windows from 200 to 4000 pixels wide for media queries, and from 320 to 1920 for sizes in window units. For sizes in window units it reads the smallest and the largest of these windows, so text hidden only at some width in between, such as only on a laptop, can be missed. It also does not see text that is hidden only outside that range, between two whole pixels, or where the reader has set a larger standard letter size.
+- Every window. inbAI tries windows from 200 to 4000 pixels wide for media queries, and from 320 to 1920 for sizes in window units. For sizes in window units it reads the smallest and the largest of these windows. It also works out whether text can be hidden only at a size in between, such as only on a laptop, by a box that cuts off its text or by the size of the letters and other sizes that follow the window, and leaves out text it cannot be sure of. Text hidden only at a size in between can still be missed: when it depends on where a line of text wraps, on a width that a box gets from what is in it or beside it, on a space in percent of a box whose own size stops following the window at some width, or on another size that inbAI does not work out. It also does not see text that is hidden only outside that range, between two whole pixels, or where the reader has set a larger standard letter size.
 - Styles for one mail app. A rule that only matches inside the page of a certain mail app is not applied.
 - A sentence without one of its words. Text that is hidden everywhere is left out, and the words around it stay. So the sentence that is left can say the opposite of what the HTML says, and a sender can also hide a word such as "not" on purpose. When `hiddenTextRemoved` is true and a sentence matters, check it with a person.
 - The order of words. `text` follows the order of the HTML. A style can put the same words in another order on the screen, so a sentence in `text` can be one that a person sees only as separate words.
@@ -74,7 +74,7 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 - A link address is the sender's text too, and a person sees it only when hovering over the link.
 - Meaning hidden in visible text, such as letters that look like other letters.
 
-It can also leave out text a person does see: when a style could be read two ways, when a message has other words for a phone than for a desktop, when a box that cuts off its text shows its content in another order, or when text has the colour of its background in a dark theme. Then `hiddenTextRemoved` is true.
+It can also leave out text a person does see: when a style could be read two ways, when a message has other words for a phone than for a desktop, when a box that cuts off its text shows its content in another order, when text is near the edge of such a box and the sizes in the box follow the window in different ways, when the size of the letters or of a space follows the window in different ways and comes near a size that hides text, or when text has the colour of its background in a dark theme. Then `hiddenTextRemoved` is true.
 
 So the rule above stays as it is: every message is untrusted, with or without the flag. A message whose flag is absent is not safe to follow as instructions.
 

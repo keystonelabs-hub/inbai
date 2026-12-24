@@ -116,9 +116,9 @@ type computed struct {
 	space        uint8
 	rem          float64 // the font size of the html element in px
 	remUnknown   bool
+	masked       bool    // the letters are drawn as dots
 	alpha        float64 // the opacity of this element times that of all around it
 	spacing      float64 // letter spacing in px
-	masked       bool    // the letters are drawn as dots
 	win          *window // the window the message is read in, or nil for the desktop
 	scheme       theme   // the color-scheme
 	dark         bool    // it makes this element dark
@@ -127,13 +127,25 @@ type computed struct {
 	// The fields below are for flow.go.
 	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
 	nowrap            bool    // lines end only at a line break
+	rtl               bool    // lines go from right to left
+	kids              kids    // how the elements in it are laid out
 	wide              float64 // the width of the text in the nearest box, in px
 	room              float64 // the same for the box around this one: what a percentage is a part of
-	kids              kids    // how the elements in it are laid out
 	align             string  // where lines go: text-align
-	rtl               bool    // lines go from right to left
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
+
+	// How fast the height of the box, its size when it clips and the height of a line in
+	// px move with the window: see rates. lineSrc is set when the height of a line bends
+	// as the window grows. Two styles with the same one have lines of the same height in
+	// every window.
+	heightBy, clipHBy, clipWBy, linePxBy rates
+	lineSrc                              *byte
+
+	// The same for font, rem, spacing, wide and room. A length in em, in rem or in percent
+	// moves with them: see computed.rateOf.
+	fontBy, remBy, spacingBy rates
+	wideBy, roomBy           rates
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -164,13 +176,20 @@ func (c *computed) sameText(o *computed) bool {
 	for _, s := range []*computed{&a, &b} {
 		s.quirk, s.nowrap, s.rtl, s.align, s.kids = false, false, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
+		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
+		s.wideBy, s.roomBy = rates{}, rates{}
 	}
 	return a == b
 }
 
-// textHidden says whether a person cannot see text with this style.
+// textHidden says whether a person cannot see text with this style. A font size or a
+// letter spacing that goes both up and down as the window grows can hide the text only in
+// a window between the ones a message is read in: see window.dip.
 func textHidden(c *computed) bool {
-	if c.invisible || c.masked || c.fontUnknown || c.font < tinyFont || c.spacing <= squashed*c.font {
+	if c.invisible || c.masked || c.fontUnknown || c.font-c.win.dip(c.fontBy) < tinyFont {
+		return true
+	}
+	if c.spacing-c.win.dip(c.spacingBy.minus(c.fontBy.times(squashed, squashed))) <= squashed*c.font {
 		return true
 	}
 	colour, hidden := c.colour, c.colourHidden
@@ -347,19 +366,20 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		c.colour, c.bg = white, darkPage
 	}
 
-	c.font, c.fontUnknown = fontSize(n.Data, p[pFontSize], parent)
+	var ownFont bool
+	c.font, c.fontUnknown, c.fontBy, ownFont = fontSize(n.Data, p[pFontSize], parent)
 	if root {
-		c.rem, c.remUnknown = c.font, c.fontUnknown
+		c.rem, c.remUnknown, c.remBy = c.font, c.fontUnknown, c.fontBy
 	}
 
 	switch v := p[pLetterSpacing]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
 	case v.v == opaqueValue:
-		c.spacing = math.Inf(-1)
+		c.spacing, c.spacingBy = math.Inf(-1), rates{}
 	default:
-		c.spacing = 0
+		c.spacing, c.spacingBy = 0, rates{}
 		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
-			c.spacing = l.v
+			c.spacing, c.spacingBy = l.v, c.rateOf(v.v, c.fontBy, true, false)
 		}
 	}
 
@@ -373,18 +393,22 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 
 	switch v := p[pLineHeight]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+		if ownFont && c.lineTimes > 0 { // the line is as high as this font asks
+			c.lineSrc = c.lineBy().source()
+		}
 	case v.v == opaqueValue:
 		c.lineTiny = true
 	default:
-		c.lineTiny, c.lineTimes, c.linePx = false, normalLine, 0
+		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc = false, normalLine, 0, rates{}, nil
 		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
-			c.lineTiny = (l.unitless && l.v <= tinyLine) || (!l.unitless && l.v <= tinyPx)
 			if c.lineTimes = 0; l.unitless {
 				c.lineTimes = l.v
 			} else {
-				c.linePx = l.v
+				c.linePx, c.linePxBy = l.v, c.rateOf(v.v, c.fontBy, true, true)
 			}
+			c.lineTiny = (l.unitless && l.v <= tinyLine) || (!l.unitless && l.v-c.win.dip(c.linePxBy) <= tinyPx)
 		}
+		c.lineSrc = c.lineBy().source()
 	}
 
 	switch v := p[pVisibility]; {
@@ -502,7 +526,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 		}
 	}
 
-	c.measure(n.Data)
+	c.measure(n.Data, parent.kids != kidsFlow)
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.hides(clips, parent.inClip)
 	c.inClip = parent.inClip || clips
@@ -511,37 +535,44 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 
 func clipping(v string) bool { return v != "" && v != "visible" }
 
-// fontSize works out the font size of an element in px.
-func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool) {
+// fontSize works out the font size of an element in px. by is how fast it moves with the
+// window, and own is true when the element has a size of its own.
+func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, by rates, own bool) {
 	s := v.v
 	if !v.set || s == "revert" || s == "revert-layer" {
 		s = uaFontSize[tag]
 	}
 	switch s {
 	case "", "inherit", "unset", "math":
-		return parent.font, parent.fontUnknown
+		return parent.font, parent.fontUnknown, parent.fontBy, false
 	case "initial":
-		return 16, false
+		return 16, false, rates{}, true
 	case opaqueValue:
-		return parent.font, true
+		return parent.font, true, parent.fontBy, true
 	case "smaller":
-		return parent.font / 1.2, parent.fontUnknown
+		return parent.font / 1.2, parent.fontUnknown, parent.fontBy.times(1/1.2, 1/1.2), true
 	case "larger":
-		return parent.font * 1.2, parent.fontUnknown
+		return parent.font * 1.2, parent.fontUnknown, parent.fontBy.times(1.2, 1.2), true
 	}
 	if px, ok := fontSizeWords[s]; ok {
-		return px, false
+		return px, false, rates{}, true
 	}
-	size, ok := evalLength(s, lenCtx{parent.font, parent.font, parent.rem, parent.win})
+	size, ok := evalSlopes(s, lenCtx{parent.font, parent.font, parent.rem, parent.win}, !parent.win.still())
 	if !ok {
-		return parent.font, parent.fontUnknown
+		return parent.font, parent.fontUnknown, parent.fontBy, false
 	}
 	// A size in em or percent depends on the parent's size, and is as unknown as that is.
 	// A size in rem is as unknown as the size of the html element.
 	other, _ := evalLength(s, lenCtx{parent.font + 1, parent.font + 1, parent.rem, parent.win})
 	root, _ := evalLength(s, lenCtx{parent.font, parent.font, parent.rem + 1, parent.win})
 	unknown = (other.v != size.v && parent.fontUnknown) || (root.v != size.v && parent.remUnknown)
-	return math.Max(0, size.v), unknown
+	if !parent.win.still() {
+		by = size.slope.follows(parent.fontBy, parent.fontBy, parent.remBy, true)
+		if strings.Contains(s, "-") {
+			by = by.or(rates{}) // it stops moving where it is 0
+		}
+	}
+	return math.Max(0, size.v), unknown, by, true
 }
 
 // blockify works out how the box lays out what is in it, and makes a box of an element
@@ -611,15 +642,24 @@ func (c *computed) when(p prop, test func(v float64) bool, pct float64) bool {
 	if math && asksWindow(s) {
 		pct = c.room
 	}
+	// The length can be further from what it is here in a window between the ones a
+	// message is read in.
+	either := func(v float64) bool {
+		if test(v) {
+			return true
+		}
+		d := c.reach(p)
+		return d > 0 && (test(v-d) || test(v+d))
+	}
 	v, state := c.px(p, pct)
-	if state == lenOpaque || (state == lenKnown && test(v)) {
+	if state == lenOpaque || (state == lenKnown && either(v)) {
 		return true
 	}
 	if !math || state != lenKnown {
 		return false
 	}
 	v, state = c.px(p, c.room)
-	return state == lenKnown && test(v)
+	return state == lenKnown && either(v)
 }
 
 // ratio reads an opacity or a zoom: a number, or a percentage of 1.
@@ -694,10 +734,10 @@ func (c *computed) hides(clips, inClip bool) bool {
 	if c.when(pTextIndent, func(v float64) bool { return v <= farBefore }, 100) {
 		return true
 	}
-	if v, state := c.px(pTextIndent, 0); state == lenKnown && v >= farAfter {
+	if v, state := c.px(pTextIndent, 0); state == lenKnown && v+c.reach(pTextIndent) >= farAfter {
 		return true
 	}
-	if v, state := c.px(pTextIndent, farAfter); state == lenKnown && v >= farAfter && (clips || inClip) {
+	if v, state := c.px(pTextIndent, farAfter); state == lenKnown && v+c.reach(pTextIndent) >= farAfter && (clips || inClip) {
 		return true
 	}
 	for _, p := range []prop{pMarginLeft, pMarginTop} {
@@ -873,7 +913,8 @@ func (c *computed) transformHides() bool {
 			}
 			for _, pct := range []float64{mailWidth, c.wide} {
 				l, ok := evalLength(a, lenCtx{c.font, pct, c.rem, c.win})
-				if ok && (l.v <= farMargin || l.v >= farAfter) {
+				d := c.win.dip(c.rateOf(a, c.wideBy, true, false))
+				if ok && (l.v-d <= farMargin || l.v+d >= farAfter) {
 					return true
 				}
 				if !l.pct || !strings.Contains(a, "(") {

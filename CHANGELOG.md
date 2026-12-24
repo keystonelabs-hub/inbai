@@ -63,6 +63,10 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - `inbai backup --file` now copies the inbAI database as it was at one moment, also when `inbaid` is running. Before, a write during the backup could make `inbai restore` refuse the file. Still stop `inbaid` and Stalwart first when you back up the whole server by hand, so that all copies match. See [Back up by hand](docs/guides/backup.md#back-up-by-hand).
 - Reading an HTML message with a very long style value takes less time.
 
+### Security
+
+- HTML mail: inbAI now also leaves out text that is hidden only at a window size between the smallest and the largest one it reads, such as only on a laptop. The text can be cut off by a box, or be too small to read because its size follows the window. `hiddenTextRemoved` is then set. See [Hidden text](docs/agents/untrusted-mail.md#hidden-text).
+
 ## v0.1.0-beta.6 (2026-12-24)
 
 Beta release. Changes since `v0.1.0-beta.5`. No upgrade steps.
