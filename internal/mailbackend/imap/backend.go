@@ -256,7 +256,10 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		}
 		fields := headerFields(header)
 		result := mailbackend.AuthenticationOf(fields, b.authservID, isJunk(flagsOf(auth.text)))
-		subject, removed := subjectOf([]byte(header))
+		subject, removed := subjectOf([]byte(header), true)
+		// A server may leave out a first line that it cannot read as a field.
+		stored, unsure := subjectOf(headerOf(raw), true)
+		removed = removed || unsure || stored != subject
 		message = mailbackend.Message{
 			ID:                messageID,
 			Subject:           subject,
@@ -413,7 +416,7 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, pag
 			if len(item.literals) > 0 {
 				header = item.literals[0]
 			}
-			subject, removed := subjectOf(header)
+			subject, removed := subjectOf(header, false)
 			messages = append(messages, mailbackend.Message{
 				ID: id, Subject: subject, HiddenTextRemoved: removed, ReceivedAt: internalDate(item.text),
 			})

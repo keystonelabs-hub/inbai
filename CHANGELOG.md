@@ -20,6 +20,8 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode: when the mail server refuses an account's login, for example because of a wrong password, `inbaid` waits before it checks that account for new mail again: 5 minutes, then twice as long each time, up to 6 hours. The hourly deletion of old mail, if you turned it on, tries a refused login once an hour, not five times. Before, a wrong password could make the mail server ban `inbaid`, which cut off every account. After you correct the password, restart `inbaid`.
 - The hourly deletion of old mail goes on with the next inbox when one inbox fails, for example because of a wrong password in IMAP mode. Before, the inboxes after it kept their old mail. The log names each inbox that failed.
 - A failed send no longer uses up the send limits when the message was not sent, also when the caller has disconnected or the day or minute changes during the send. A send without a clear answer from the mail server counts, because the message may be on its way. If inbAI cannot give a use back, it logs a warning.
+- IMAP mode: when the header of an HTML part names no charset, inbAI now looks for one in the XML declaration and in each whole meta tag. Text and links outside those tags no longer count. A page that names an unknown charset, UTF-16, or two charsets that read its text in different ways gives no text, with `hiddenTextRemoved` set.
+- IMAP mode: `hiddenTextRemoved` is now set in more cases where a mail app may show another subject than `subject`. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 
 ## v0.1.0-beta.6 (2026-12-24)
 
