@@ -38,6 +38,12 @@ const goodLoginFor = time.Minute
 // not answer at all. Tests lower it.
 var loginWaitLimit = 20 * time.Second
 
+// loginLimit is the longest a login takes, from connecting to the answer to the password.
+// A server that sends a little now and then does not reach idleLimit, and the calls that
+// wait for the login would wait as long as its caller does. It is longer than idleLimit, so
+// that a silent server gets the error that says so. Tests lower it.
+var loginLimit = 90 * time.Second
+
 // leftLoginLimit is how long a login goes on after its caller left. Tests lower it.
 var leftLoginLimit = 30 * time.Second
 
@@ -66,7 +72,8 @@ type loginTry struct {
 // result. When it returns nil, the caller must close what connect opened. Otherwise logIn
 // closes it.
 //
-// Right after a good login every call logs in at once. Otherwise the first call goes
+// Right after a good login every call logs in at once, unless a login goes on whose caller
+// left. Otherwise the first call goes
 // alone, and the calls that come meanwhile wait: when it was good they go on side by side,
 // and when it was refused they get that error and do not try the same password again. When
 // it failed in another way, for example because the server is silent, the calls for the
@@ -74,13 +81,13 @@ type loginTry struct {
 //
 // When ctx ends, logIn returns at once. A password that was sent by then still gets its
 // answer, because the mail server counts a refused one all the same.
-func (b *Backend) logIn(ctx context.Context, proto protocol, account string, login Login, connect func() (*boundConn, io.Closer, error), check func() error) error {
+func (b *Backend) logIn(ctx context.Context, proto protocol, account string, login Login, connect func(context.Context) (*boundConn, io.Closer, error), check func() error) error {
 	try, err := b.waitForLogin(ctx, proto, account, login)
 	if err != nil {
 		return err
 	}
 	key := loginKey{account, proto}
-	answer, end := context.WithCancel(context.WithoutCancel(ctx))
+	answer, end := context.WithTimeout(context.WithoutCancel(ctx), loginLimit)
 	var conn *boundConn
 	var opened io.Closer
 	attempt := func() (err error) {
@@ -90,7 +97,10 @@ func (b *Backend) logIn(ctx context.Context, proto protocol, account string, log
 				err = fmt.Errorf("imap: internal error while logging in to account %q: %v", account, cause)
 			}
 		}()
-		under, closer, err := connect()
+		by, _ := answer.Deadline()
+		connecting, connected := context.WithDeadline(ctx, by)
+		defer connected()
+		under, closer, err := connect(connecting)
 		if err != nil {
 			return err
 		}
@@ -109,6 +119,9 @@ func (b *Backend) logIn(ctx context.Context, proto protocol, account string, log
 	done, left := make(chan error), make(chan struct{})
 	go func() {
 		err := attempt()
+		if err != nil && ctx.Err() == nil && errors.Is(answer.Err(), context.DeadlineExceeded) && !errors.Is(err, mailbackend.ErrLoginRefused) {
+			err = fmt.Errorf("imap: the %s login to account %q took longer than %gs", proto, account, loginLimit.Seconds())
+		}
 		b.endTry(ctx, key, try, err)
 		if err != nil && opened != nil {
 			_ = opened.Close()
@@ -157,11 +170,11 @@ func (b *Backend) waitForLogin(ctx context.Context, proto protocol, account stri
 			return nil, err
 		}
 		good := b.good[key]
-		if good.login == login && !good.checkAgain && time.Since(good.at) < goodLoginFor {
+		same := b.trying[key]
+		if same == nil && good.login == login && !good.checkAgain && time.Since(good.at) < goodLoginFor {
 			b.mu.Unlock()
 			return try, nil
 		}
-		same := b.trying[key]
 		first := same
 		if first == nil && !waited {
 			first = b.trying[loginKey{account, proto.other()}]
@@ -197,11 +210,12 @@ func (b *Backend) hold(key loginKey, try *loginTry) {
 }
 
 // mayFinish reports whether try goes on after its caller left. Of the logins that go side
-// by side, one of an account does. That is enough to learn that the password is refused.
+// by side, one of an account does for each protocol. That is enough to learn that the
+// password is refused.
 func (b *Backend) mayFinish(key loginKey, try *loginTry) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !try.over && b.trying[key] == nil && b.trying[loginKey{key.account, key.proto.other()}] == nil {
+	if !try.over && b.trying[key] == nil {
 		b.hold(key, try)
 	}
 	return b.trying[key] == try

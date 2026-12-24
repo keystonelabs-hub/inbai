@@ -276,7 +276,7 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	var client *smtp.Client
 	var conn *boundConn
 	var host string
-	err = b.logIn(ctx, sending, msg.AccountID, login, func() (_ *boundConn, _ io.Closer, err error) {
+	err = b.logIn(ctx, sending, msg.AccountID, login, func(ctx context.Context) (_ *boundConn, _ io.Closer, err error) {
 		client, conn, host, err = b.openSMTP(ctx)
 		return conn, client, err
 	}, func() error {
@@ -613,7 +613,7 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 	}
 	var conn net.Conn
 	var s *session
-	err = b.logIn(ctx, reading, account, login, func() (_ *boundConn, _ io.Closer, err error) {
+	err = b.logIn(ctx, reading, account, login, func(ctx context.Context) (_ *boundConn, _ io.Closer, err error) {
 		if conn, s, err = b.openIMAP(ctx); err != nil {
 			return nil, nil, err
 		}

@@ -1063,3 +1063,70 @@ func TestAPanicDuringALoginLetsTheNextCallIn(t *testing.T) {
 		t.Fatalf("err %v after %s", err, time.Since(start))
 	}
 }
+
+// Every line starts idleLimit again, so only loginLimit ends such a login.
+func TestAServerThatIsSlowWithEveryLineHoldsTheCallsOnce(t *testing.T) {
+	const calls = 8
+	old := loginLimit
+	loginLimit = 500 * time.Millisecond
+	t.Cleanup(func() { loginLimit = old })
+	trickle := func(first, line string) string {
+		return listen(t, func(conn net.Conn) {
+			_, _ = io.WriteString(conn, first)
+			for {
+				if _, err := io.WriteString(conn, line); err != nil {
+					return
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		})
+	}
+	for name, first := range map[string]string{"greeting": "", "login": "* OK ready\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			backend := &Backend{accounts: map[string]Login{"alice": {User: "alice@example.com", Password: "x"}}}
+			backend.imap = trickle(first, "* 1 EXISTS\r\n")
+			backend.smtp = trickle(strings.ReplaceAll(first, "* OK", "220"), "220-wait\r\n")
+			eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+				start := time.Now()
+				for _, err := range together(calls, func(int) error { return call(context.Background(), backend, "alice") }) {
+					if err == nil || !strings.Contains(err.Error(), "took longer than 0.5s") || errors.Is(err, context.DeadlineExceeded) {
+						t.Errorf("err %v", err)
+					}
+				}
+				if took := time.Since(start); took > 3*time.Second {
+					t.Errorf("took %s", took)
+				}
+			})
+		})
+	}
+}
+
+// The password changed right after a good login, and no caller waits for the answer.
+func TestCallsThatLeaveDoNotAllTryAPasswordThatChanged(t *testing.T) {
+	const calls = 5
+	refuse := func(reply string) func(string) string {
+		return func(string) string {
+			time.Sleep(200 * time.Millisecond)
+			return reply
+		}
+	}
+	backend, counts := twoServers(t, refuse("NO no"), refuse("535 no"))
+	for _, proto := range []protocol{reading, sending} {
+		backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
+	}
+	for range 10 {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+		together(2*calls, func(i int) error {
+			if i%2 == 0 {
+				return readAs(ctx, backend, "alice")
+			}
+			return sendAs(ctx, backend, "alice")
+		})
+		cancel()
+	}
+	settled(t, backend)
+	// Only the calls of the first round went side by side.
+	if imap, smtp := counts.imap.Load(), counts.smtp.Load(); imap > calls || smtp > calls {
+		t.Errorf("%d and %d logins, want at most %d each", imap, smtp, calls)
+	}
+}
