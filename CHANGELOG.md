@@ -28,6 +28,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode: an answer of the mail server that inbAI does not expect, or that is too large, now ends that call with an error in the server log. One line may have 16 MiB, and the whole answer to one command 80 MiB, so the largest allowed message still fits. In a list or a search, at most 64 KiB of a Subject field is read.
 - IMAP mode: the text of a sent message now arrives as you gave it, also with long lines, spaces at the end of a line, and letters outside ASCII. An attachment keeps its name with quotes and letters outside ASCII. An attachment `type` that is not a content type is sent as `application/octet-stream`, and one with a wrong parameter is sent without parameters. `to` must be one address without a name: anything else is refused before the mail server is asked.
 - IMAP mode: when the mail server refuses an account's login, reads of that account get the same error for 15 minutes without a new login. Before, each read tried again, which could make the mail server ban `inbaid`. After you correct the password, restart `inbaid`. See [IMAP and SMTP](examples/imap/README.md#transport-security).
+- IMAP mode: all HTML parts of a message now share one limit for the work of reading them, as in Stalwart mode. Before, one step of the reading had a limit for each part.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

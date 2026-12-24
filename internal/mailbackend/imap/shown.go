@@ -54,7 +54,8 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 	var shown []*node
 	texts := map[*node]string{}
 	var pages []string
-	size, vague := 0, false
+	var known []bool // for each page, if its charset is known for sure
+	size := 0
 	for _, n := range leaves {
 		if !n.text() || !n.inline() {
 			continue
@@ -92,15 +93,13 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 			sure, removed = false, true
 			continue
 		}
-		pages, vague = append(pages, value), vague || n.vague
+		pages, known = append(pages, value), append(known, n.known)
 		n.page = len(pages)
 		if listed && !n.drop {
 			shown = append(shown, n)
 		}
 	}
-	// A mail app that shows all parts as one page can use the styles of one part
-	// for the attributes of another.
-	if vague && sure && testsAside(pages) {
+	if sure && !clearMarkup(pages, known) {
 		sure, removed = false, true
 	}
 	if !sure {
@@ -258,7 +257,7 @@ func (n *node) decode() (text string, over bool, err error) {
 	if over = len(data) > maxDecoded; over || n.partial {
 		data = wholeRunes(data[:min(len(data), maxDecoded)])
 	}
-	text, n.vague, err = decodeCharset(data, n.charset, n.media == "text/html")
+	text, n.known, err = decodeCharset(data, n.charset, n.media == "text/html")
 	text, long := capText([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
 	return text, over || long, err
 }
@@ -371,15 +370,15 @@ var errCharset = errors.New("imap: charset cannot be used")
 // other names in it than we do. A plain part has none, so it is read as UTF-8
 // then, and the error is errCharset.
 //
-// vague is true when an unclear character is in an attribute that only a style
-// can make matter. See aside.
-func decodeCharset(data []byte, label string, page bool) (text string, vague bool, err error) {
-	text, sure, err := decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), page)
+// sure is false when a letter outside ASCII may be another one. In an HTML part,
+// clearMarkup then looks at where they are.
+func decodeCharset(data []byte, label string, page bool) (text string, sure bool, err error) {
+	text, sure, err = decodeLabel(data, strings.ToLower(strings.TrimSpace(label)), page)
 	if !page {
 		if err != nil {
 			return strings.ToValidUTF8(string(data), "\uFFFD"), false, errCharset
 		}
-		return text, false, nil
+		return text, sure, nil
 	}
 	if err != nil {
 		return "", false, err
@@ -389,59 +388,64 @@ func decodeCharset(data []byte, label string, page bool) (text string, vague boo
 	if strings.ContainsAny(text, "\x00\x1b") {
 		return "", false, errUnreadable
 	}
-	// In the text of a page an unclear character is only drawn in another way.
-	// In a name it decides which style rule applies.
-	unclear := func(c rune) bool { return c == utf8.RuneError }
-	if !sure {
-		unclear = func(c rune) bool { return c >= utf8.RuneSelf }
-	}
-	bad, vague := inMarkup(text, unclear)
-	if bad {
-		return "", false, errUnreadable
-	}
-	return text, vague, nil
+	return text, sure, nil
 }
 
-// inMarkup reports whether a character for which unclear is true is in a tag or
-// a style of an HTML page, as opposed to its text. vague is true when one is in
-// an attribute that aside allows.
-func inMarkup(page string, unclear func(rune) bool) (bad, vague bool) {
-	if strings.IndexFunc(page, unclear) < 0 {
-		return false, false
-	}
-	// In some charsets the byte takes the bracket after it along, and the section
-	// goes on past its end.
-	if strings.Contains(page, "<![CDATA[") {
-		return true, false
-	}
+// clearMarkup reports whether the tags and styles of the HTML pages of a message can be
+// read for certain. In the text of a page an unclear character is only drawn in
+// another way. In a name it decides which style rule applies. sure tells for each
+// page if its charset is known.
+//
+// The pages are parsed together, so all of them have the limits of one message. A mail
+// app that shows them as one page can also use the styles of one for the attributes
+// of another.
+func clearMarkup(pages []string, sure []bool) bool {
 	// A character reference such as &eacute; is clear, so the ones that are not
 	// get a mark before the page is parsed. It is from a private use area.
-	const mark = "\ue000"
-	page = strings.Map(func(c rune) rune {
-		if unclear(c) {
-			return []rune(mark)[0]
+	const mark = '\ue000'
+	marked, unclear := slices.Clone(pages), make([]bool, len(pages))
+	for i, page := range pages {
+		marked[i] = strings.Map(func(c rune) rune {
+			if c == utf8.RuneError || (!sure[i] && c >= utf8.RuneSelf) {
+				unclear[i] = true
+				return mark
+			}
+			return c
+		}, page)
+		// In some charsets the byte takes the bracket after it along, and the section
+		// goes on past its end.
+		if unclear[i] && strings.Contains(page, "<![CDATA[") {
+			return false
 		}
-		return c
-	}, page)
-	docs, err := visible.Parse(page)
-	if err != nil {
-		return true, false
 	}
-	for n := range docs[0].Descendants() {
-		if n.Type != html.ElementNode {
+	if !slices.Contains(unclear, true) {
+		return true
+	}
+	docs, err := visible.Parse(marked...)
+	if err != nil {
+		return false
+	}
+	vague := false
+	for i, doc := range docs {
+		if !unclear[i] {
 			continue
 		}
-		if strings.Contains(n.Data, mark) || strings.Contains(styleText(n), mark) {
-			return true, false
-		}
-		for _, a := range n.Attr {
-			if strings.Contains(a.Key, mark) || (strings.Contains(a.Val, mark) && !aside(n, a)) {
-				return true, false
+		for n := range doc.Descendants() {
+			if n.Type != html.ElementNode {
+				continue
 			}
-			vague = vague || strings.Contains(a.Val, mark)
+			if strings.ContainsRune(n.Data, mark) || strings.ContainsRune(styleText(n), mark) {
+				return false
+			}
+			for _, a := range n.Attr {
+				if strings.ContainsRune(a.Key, mark) || (strings.ContainsRune(a.Val, mark) && !aside(n, a)) {
+					return false
+				}
+				vague = vague || strings.ContainsRune(a.Val, mark)
+			}
 		}
 	}
-	return false, vague
+	return !vague || !testsAside(docs)
 }
 
 // styleText returns all text in the style element n, or "" when n is another
@@ -490,11 +494,7 @@ var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
 // testsAside reports whether a style in one of the pages tests an attribute that
 // aside allows. A test that is not plain counts as one. The function attr() does
 // not: package visible takes any value for it.
-func testsAside(pages []string) bool {
-	docs, err := visible.Parse(pages...)
-	if err != nil {
-		return true
-	}
+func testsAside(docs []*html.Node) bool {
 	for _, doc := range docs {
 		for n := range doc.Descendants() {
 			if n.Type != html.ElementNode || n.Data != "style" {

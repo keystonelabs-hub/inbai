@@ -6,6 +6,7 @@ package imap
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -827,6 +828,21 @@ func TestMessageTextStopsAtTheParserLimit(t *testing.T) {
 	text, _, removed := messageText([]byte(multi("mixed", "b", plain, html+page)), maxMessageBytes)
 	if strings.TrimSpace(text) != "MARKER-1" || !removed {
 		t.Errorf("next to plain text: text %s removed %v", short(text), removed)
+	}
+}
+
+// The parts of a message share the limits of one page, also in the look for unclear
+// characters.
+func TestThePartsOfAMessageShareOneLimit(t *testing.T) {
+	page := "<img alt=\uFFFD><p>" + slicesText("<b id=%d>", 100) + strings.Repeat("<p>x", 20)
+	pages := func(n int) ([]string, []bool) {
+		return slices.Repeat([]string{page}, n), slices.Repeat([]bool{true}, n)
+	}
+	if !clearMarkup(pages(1)) {
+		t.Error("one page is over the limit")
+	}
+	if clearMarkup(pages(50)) {
+		t.Error("50 pages are below the limit of one message")
 	}
 }
 
