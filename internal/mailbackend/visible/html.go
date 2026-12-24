@@ -540,9 +540,6 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	doubt := w.doubt
 	w.doubt = false
 	c, alts, hide := w.style(n, parent, alts)
-	if w.blank && w.flow.on && (c.margin(pMarginTop, n.Data) < 0 || c.margin(pMarginBottom, n.Data) < 0) {
-		w.doubt = true // how far such a margin reaches out of the boxes around it is not worked out
-	}
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
 			// It still takes up room, with all that is in it. Nothing of it is written.

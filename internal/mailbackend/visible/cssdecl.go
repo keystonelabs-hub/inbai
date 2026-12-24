@@ -65,7 +65,8 @@ const (
 	pPlace
 	pGapX
 	pGapY
-	pOdd // set to odd by a property that is not read here and can change a width: see oddDecl
+	pOdd  // set to odd by a property that is not read here and can change a width: see oddDecl
+	pEdge // set to edgeLine by a border above the box: see edgeDecl
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -289,6 +290,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	if !ok {
 		if oddDecl(name, chunk[colon+1:]) {
 			out = append(out, decl{p: pOdd, v: "odd"})
+		}
+		if v := edgeDecl(name, chunk[colon+1:]); v != "" {
+			out = append(out, decl{p: pEdge, v: v})
 		}
 		return out
 	}
