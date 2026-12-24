@@ -71,7 +71,8 @@ This setup is local: it cannot send to or receive from other mail servers. For a
 	}
 	assertInOrder(t, stdout, "\nConnect agents\n", "  Register URL: http://127.0.0.1:8787/v1/register\n",
 		"  Connect code: already set, not shown again. inbai connect-code rotate replaces it.\n",
-		"\nDo next\n", "  4. Read it: inbai message list alice@example.com\n", "\nServer\n")
+		"\nDo next\n  1. If inbaid runs, stop it. Then start it again so that it runs this version: inbaid serve\n\nServer\n",
+		"\nThis setup is local: ")
 }
 
 func TestInitLocalSaysHowToMakeACodeWhenItCannot(t *testing.T) {
@@ -127,4 +128,106 @@ func TestInitPrintsTheCodeEvenWhenStoppedWhileMakingIt(t *testing.T) {
 	if code != 0 || !strings.Contains(stdout, "Connect code, shown once: MADE-UP-CODE-0012\n") {
 		t.Fatalf("exit %d: %s\n%s", code, stderr, stdout)
 	}
+}
+
+// publicSteps are the first steps of a public install, which a rerun leaves out.
+var publicSteps = []string{"Publish the required DNS records below", "Open inbound TCP ports"}
+
+// doNext is the Do next group of the summary in out.
+func doNext(t *testing.T, out string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(out, "\nDo next\n")
+	if !ok {
+		t.Fatalf("no Do next group:\n%s", out)
+	}
+	steps, _, _ := strings.Cut(rest, "\n\n")
+	return steps
+}
+
+func assertFirstSteps(t *testing.T, out string) {
+	t.Helper()
+	steps := doNext(t, out)
+	for _, want := range append([]string{"Run: inbai doctor --wait 30m"}, publicSteps...) {
+		if !strings.Contains(steps, want) {
+			t.Errorf("Do next lacks %q:\n%s", want, steps)
+		}
+	}
+}
+
+// A public rerun lists only what can still be open. A changed host name lists everything
+// again, and so does the first --public on a local install.
+func TestInitPublicRerunPrintsOnlyTheOpenSteps(t *testing.T) {
+	const doctorStep = "Run inbai doctor. It checks DNS, reverse DNS, port 25, TLS and blocklists, and says what to fix."
+	for _, tc := range []struct {
+		name    string
+		changed []string
+	}{
+		{"API host", []string{"--api-host", "mcp.example.com"}},
+		{"mail host", []string{"--hostname", "mx.example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			newPreflightFakes(t)
+			useConnectCodes(t, "MADE-UP-CODE-0020")
+			useMailRecords(t, func(int) (mailRecords, error) { return fakeMailRecords(), nil })
+			useNS(t, "example.com")
+			f := &fakeRun{}
+			useServiceHost(t, fakeServiceHostValue("linux", f))
+			recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+			https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+			fakeCompose(t, "")
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			initRun := func(extra ...string) string {
+				t.Helper()
+				var stdout, stderr bytes.Buffer
+				args := dockerInitArgs(cfgPath, recovery, https, extra...)
+				if code := run(args, &stdout, &stderr, noEnv); code != 0 {
+					t.Fatalf("exit %d: %s", code, stderr.String())
+				}
+				return stdout.String()
+			}
+
+			assertFirstSteps(t, initRun("--public", "--api-url", healthServer(t, 0).URL))
+
+			out := initRun()
+			if got, want := doNext(t, out), "  1. "+doctorStep; got != want {
+				t.Errorf("rerun Do next:\n%s\nwant:\n%s", got, want)
+			}
+			assertInOrder(t, out, "\ninbAI is installed for example.com.\n", "\nDo next\n", "\nRequired DNS records\n", "\nServer\n")
+
+			// Without the service the server still has to be started.
+			out = initRun("--no-service")
+			steps := doNext(t, out)
+			assertInOrder(t, steps, "  1. Start the server.", "  2. "+doctorStep)
+
+			assertFirstSteps(t, initRun(tc.changed...))
+		})
+	}
+}
+
+func TestInitLocalToPublicPrintsEveryStepOnce(t *testing.T) {
+	newPreflightFakes(t)
+	useMailRecords(t, func(int) (mailRecords, error) { return fakeMailRecords(), nil })
+	useNS(t, "example.com")
+	recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+	https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+	fakeCompose(t, "")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	initRun := func(extra ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(dockerInitArgs(cfgPath, recovery, https, extra...), &stdout, &stderr, noEnv); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		return stdout.String()
+	}
+	initRun()
+	assertFirstSteps(t, initRun("--public", "--no-service"))
+	steps := doNext(t, initRun("--no-service"))
+	for _, gone := range publicSteps {
+		if strings.Contains(steps, gone) {
+			t.Errorf("rerun Do next has %q:\n%s", gone, steps)
+		}
+	}
+	// No database answers in this test, so there is still no connect code.
+	assertInOrder(t, steps, "  1. Start the server.", "  2. After inbaid starts, make a connect code: ", "  3. Run inbai doctor. ")
 }

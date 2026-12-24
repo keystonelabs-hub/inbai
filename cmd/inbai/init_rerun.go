@@ -45,6 +45,16 @@ func storedAPIHost(existing config.File, stackDir string) string {
 	return host
 }
 
+// sameInstall reports whether an earlier init set up the install this run sets up: for
+// a public one, with the same domain, mail host and API host. apiHost is "" on a local
+// run. It reads the stack's Caddyfile, so it runs before init writes anything.
+func sameInstall(existing config.File, stackDir, domain, mailHost, apiHost string) bool {
+	if existing.Domain != domain {
+		return false
+	}
+	return apiHost == "" || storedMailHost(existing) == mailHost && storedAPIHost(existing, stackDir) == apiHost
+}
+
 // noticeChange prints the line init prints when a flag changes a stored value.
 func noticeChange(w io.Writer, what, from, to string) {
 	writef(w, "init: %s changes from %s to %s\n", what, from, to)

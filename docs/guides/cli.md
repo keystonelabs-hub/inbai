@@ -153,7 +153,7 @@ In Docker mode, init ends with one summary on standard output, in groups:
 | --- | --- |
 | `Save now` | The connect code, when init made one. |
 | `Connect agents` | The URLs agents use. It says when a code is already set. |
-| `Do next` | The steps left, numbered. A local init lists how to start `inbaid serve` and send a first message. A public init lists the DNS records, the ports, and `inbai doctor --wait 30m`. |
+| `Do next` | The steps left, numbered. A first local init lists how to start `inbaid serve` and send a first message. A first public init lists the DNS records, the ports, and `inbai doctor --wait 30m`. A rerun lists less, as in [Run init again](#run-init-again). |
 | `Required DNS records` | Public only. Each record that mail needs, with its status. It names the optional ones. Which records are required is in [Domain setup](domain-setup.md#the-records). |
 | `Server` | The service, the config path, the stack and how to stop it, the API URL, the operator login, and the retention period. |
 
@@ -184,6 +184,13 @@ A `publicUrl` set by hand stays. The `inbaid` service stays installed; `inbai se
 ### Run init again
 
 A rerun needs no flags in Docker mode: `inbai init`. A flag you leave out keeps its stored value.
+
+On a rerun of the same install, `Do next` leaves out the steps of a first install:
+
+- On a public host with the same domain, mail host name and API host name, it says to run `inbai doctor`. Before that it has a step to start or repair `inbaid`, or to make a connect code, when one is needed. `Required DNS records` is still printed.
+- On a local install, it says to stop `inbaid` if it runs and to start it again. It has a step to make a connect code when one is needed.
+
+A changed mail host or API host name, and the first `--public` on a local install, give the full list.
 
 Running init again reuses what is already saved on disk: the domain, the roles, the accounts, the PostgreSQL password, the operator password, the operator token, and the retention period.
 

@@ -39,6 +39,9 @@ type initSummary struct {
 
 	// switched is true when --local turned a public install back into a local one.
 	switched bool
+	// rerun is true when an earlier init set up this same install, so Do next leaves
+	// out the steps of a first install.
+	rerun bool
 }
 
 // summaryWriter writes the groups of the summary, each after a blank line.
@@ -133,11 +136,14 @@ func (s initSummary) renderPublic(w io.Writer) {
 		out.line("%s", s.connectLine())
 	}
 
-	steps := []string{"Publish the required DNS records below at your DNS provider."}
-	if s.reverseDNS {
-		steps = append(steps, fmt.Sprintf("Point %s at this server with an A record, and set the server's reverse DNS (PTR) to %s at your VPS provider.", s.mailHost, s.mailHost))
+	var steps []string
+	if !s.rerun {
+		steps = append(steps, "Publish the required DNS records below at your DNS provider.")
+		if s.reverseDNS {
+			steps = append(steps, fmt.Sprintf("Point %s at this server with an A record, and set the server's reverse DNS (PTR) to %s at your VPS provider.", s.mailHost, s.mailHost))
+		}
+		steps = append(steps, "Open inbound TCP ports 25, 80 and 443.")
 	}
-	steps = append(steps, "Open inbound TCP ports 25, 80 and 443.")
 	switch {
 	case s.service == nil || !s.service.installed:
 		steps = append(steps, "Start the server. Run "+serviceInstallCommand+", or run "+s.serveCommand()+" and leave it running.")
@@ -147,7 +153,11 @@ func (s initSummary) renderPublic(w io.Writer) {
 	if step := s.connectStep(); step != "" {
 		steps = append(steps, step)
 	}
-	steps = append(steps, "Run: inbai doctor --wait 30m")
+	if s.rerun {
+		steps = append(steps, "Run inbai doctor. It checks DNS, reverse DNS, port 25, TLS and blocklists, and says what to fix.")
+	} else {
+		steps = append(steps, "Run: inbai doctor --wait 30m")
+	}
 	out.steps(steps)
 
 	s.dnsRecords(out)
@@ -229,6 +239,9 @@ func (s initSummary) renderLocal(w io.Writer) {
 			"In a second terminal, create an inbox: inbai inbox create alice",
 			fmt.Sprintf("Send a test message: inbai message send --from %s --to %s --subject hello --body hello", inbox, inbox),
 			"Read it: inbai message list " + inbox,
+		}
+		if s.rerun {
+			steps = []string{"If inbaid runs, stop it. Then start it again so that it runs this version: " + s.serveCommand()}
 		}
 		if step := s.connectStep(); step != "" {
 			steps = append(steps, step)

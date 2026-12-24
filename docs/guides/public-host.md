@@ -175,6 +175,8 @@ Anyone with the code can register an agent. Once your agents are connected, run 
 - If the service was not installed, `Server` says why, and a step says to run `inbai service install`, or `inbaid serve`.
 - If `init` could not reach the inbAI database, there is no `Save now`, and a step says to run `inbai connect-code rotate` after `inbaid` starts.
 
+A rerun with the same domain, mail host and API host leaves out the DNS, reverse DNS and port steps. Its last step says to run `inbai doctor`, which names what is still missing. The `Required DNS records` table is printed again.
+
 The `A` record for the API host shows this server's address when `init` is sure of it. That means two things hold: the mail host name resolves to exactly one public IPv4 address, and this server has that address on a network interface.
 
 Otherwise it shows `<this server's public IPv4 address>`, as it does before DNS is published, on a server behind NAT, and with `--skip-preflight`. Its status is `not checked`: `init` does not look it up.

@@ -243,6 +243,9 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			return 2
 		}
 	}
+	// Read before init writes anything. --local on a public install is not a rerun of a
+	// local one.
+	rerun := !toLocal.active && sameInstall(existing.File, stackPath, *domain, mailHostname, apiHost)
 	if !useExternal && existing.Domain != "" {
 		keepStackPorts(stderr, stackPath, *public, visited, pgPort, httpsPort, smtpPort, recoveryPort)
 	}
@@ -502,6 +505,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			retentionDays: cfg.RetentionDays,
 			connect:       connect,
 			switched:      toLocal.active,
+			rerun:         rerun,
 		}
 		if installing {
 			summary.publicURL = cfg.PublicURL
