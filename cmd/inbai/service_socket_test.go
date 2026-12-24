@@ -27,7 +27,10 @@ import (
 	"github.com/keystonelabs-hub/inbai/internal/config"
 )
 
-const showSocket = "systemctl show --property=ActiveState,Listen inbaid.socket"
+const (
+	showSocket = "systemctl show --property=ActiveState,Listen inbaid.socket"
+	showConfig = "systemctl show --property=Environment inbaid"
+)
 
 // heldBySystemd is what systemctl prints for a socket unit that holds addr.
 func heldBySystemd(addr string) string { return "ActiveState=active\nListen=" + addr + " (Stream)\n" }
@@ -458,31 +461,134 @@ func TestInstallServiceWaitsForNoOtherCommand(t *testing.T) {
 }
 
 func TestCheckSocket(t *testing.T) {
-	const held = "127.0.0.1:8787"
+	const (
+		held    = "127.0.0.1:8787"
+		install = "Run inbai service install. If the service is not in use any more, run inbai service uninstall"
+		another = "To use another inbaid, give its https address, or run it and inbai on a host without this service"
+		moved   = another + ". If you changed apiUrl of the service, run inbai service install"
+		uses    = "The service uses " + held + ". "
+		stopped = "ActiveState=inactive\nListen=" + held + " (Stream)\n"
+		notHeld = "ActiveState=active\nListen=127.0.0.1:1 (Stream)\n"
+	)
+	dir := t.TempDir()
+	own, second, none := filepath.Join(dir, "config.json"), filepath.Join(dir, "second.json"), filepath.Join(dir, "none.json")
+	for _, p := range []string{own, second} {
+		writeStored(t, p, storedConfig{File: config.File{Domain: "example.com"}})
+	}
 	for _, tc := range []struct {
 		name, base string
 		installed  bool
 		shown      string
-		ok         bool
+		service    string // the config of the service that this user can see
+		config     string // the config in use
+		want       string // what the message says to do, or nothing when the address is fine
 	}{
-		{"held, in capitals", "HTTP://" + held, true, heldBySystemd(held), true},
-		{"not active, in capitals", "HTTP://" + held, true, "ActiveState=inactive\n", false},
-		{"no service here", "http://" + held, false, "", true},
-		{"held", "http://" + held, true, heldBySystemd(held), true},
-		{"held on ::1", "http://[::1]:8787", true, heldBySystemd("[::1]:8787"), true},
-		{"not active", "http://" + held, true, "ActiveState=inactive\nListen=" + held + " (Stream)\n", false},
-		{"no socket unit", "http://" + held, true, "ActiveState=inactive\n", false},
-		{"another port", "http://127.0.0.1:9000", true, heldBySystemd(held), false},
-		{"no port", "http://127.0.0.1", true, heldBySystemd(held), false},
-		{"https", "https://inbai.example.com", true, "", true},
-		{"another host", "http://10.0.0.5:8787", true, "", true},
+		{"held, in capitals", "HTTP://" + held, true, heldBySystemd(held), own, own, ""},
+		{"not active, in capitals", "HTTP://" + held, true, "ActiveState=inactive\n", own, own, install},
+		{"no service here", "http://" + held, false, "", "", own, ""},
+		{"held", "http://" + held, true, heldBySystemd(held), own, own, ""},
+		{"held, with another config", "http://" + held, true, heldBySystemd(held), own, second, ""},
+		{"held on ::1", "http://[::1]:8787", true, heldBySystemd("[::1]:8787"), own, own, ""},
+		{"not active", "http://" + held, true, stopped, own, own, install},
+		{"no socket unit", "http://" + held, true, "ActiveState=inactive\n", own, own, install},
+		{"the service has a new apiUrl", "http://127.0.0.1:9000", true, heldBySystemd(held), own, own, install},
+		{"another port", "http://127.0.0.1:9000", true, heldBySystemd(held), own, second, uses + another},
+		{"no port", "http://127.0.0.1", true, heldBySystemd(held), own, second, uses + another},
+		{"a new config", "http://127.0.0.1:9000", true, heldBySystemd(held), own, none, uses + another},
+		{"another config, not active", "http://127.0.0.1:9000", true, stopped, own, second, another},
+		{"another config, and nothing is open for the service", "http://127.0.0.1:9000", true, notHeld, own, second, another},
+		{"a config that this user cannot see", "http://127.0.0.1:9000", true, heldBySystemd(held), "", second, uses + moved},
+		{"a config that this user cannot see, not active", "http://" + held, true, stopped, "", second, moved},
+		{"https", "https://inbai.example.com", true, "", own, second, ""},
+		{"another host", "http://10.0.0.5:8787", true, "", own, second, ""},
 	} {
-		h := fakeServiceHostValue("linux", &fakeRun{exact: map[string]string{showSocket: tc.shown}})
-		h.isFile = func(p string) bool { return tc.installed && p == serviceUnitPath }
+		f := &fakeRun{exact: map[string]string{showSocket: tc.shown, showConfig: "Environment=INBAI_CONFIG=" + own + "\n"}}
+		h := fakeServiceHostValue("linux", f)
+		h.isFile = func(p string) bool { return tc.installed && p == serviceUnitPath || p != "" && p == tc.service }
+		h.rootListens = func(addr string) bool { return addr != "127.0.0.1:1" }
 		useServiceHost(t, h)
-		if err := checkSocket(context.Background(), tc.base); (err == nil) != tc.ok || err != nil && !strings.Contains(err.Error(), "Nothing was sent there. Run inbai service install") {
-			t.Errorf("%s: %v", tc.name, err)
+		got := ""
+		if err := checkSocket(context.Background(), tc.base, tc.config); err != nil {
+			got = err.Error()
 		}
+		want := tc.want
+		if want != "" {
+			want = "the inbaid service is installed on this host, but systemd does not hold the address of " + tc.base + " for it (inbaid.socket). Nothing was sent there. " + want
+		} else if countCalls(f, "systemctl") > 1 {
+			t.Errorf("%s: ran %v", tc.name, f.calls)
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", tc.name, got, want)
+		}
+	}
+}
+
+// The config in use changes only what the message says to do, never which addresses are refused.
+func TestCheckSocketRefusesTheSameAddressesForEveryConfig(t *testing.T) {
+	const held = "127.0.0.1:8787"
+	dir := t.TempDir()
+	own, second := filepath.Join(dir, "config.json"), filepath.Join(dir, "second.json")
+	for _, p := range []string{own, second} {
+		writeStored(t, p, storedConfig{File: config.File{Domain: "example.com"}})
+	}
+	addresses := []struct {
+		base    string
+		refused bool // when systemd holds 127.0.0.1:8787
+		never   bool // not refused, whatever systemd holds
+	}{
+		{base: "http://" + held},
+		{base: "http://" + held + "/"},
+		{base: "http://localhost:8787"},
+		{base: "http://127.0.0.1:9000", refused: true},
+		{base: "http://localhost:9000", refused: true},
+		{base: "http://127.0.0.2:8787", refused: true},
+		{base: "http://[::1]:8787", refused: true},
+		{base: "http://127.0.0.1", refused: true},
+		{base: "http://" + held + "/api", refused: true},
+		{base: "https://127.0.0.1:9000", never: true},
+		{base: "https://inbai.example.com", never: true},
+		{base: "http://10.0.0.5:8787", never: true},
+	}
+	for _, state := range []struct {
+		name, shown string
+		open, held  bool
+	}{
+		{"held", heldBySystemd(held), true, true},
+		{"not active", "ActiveState=inactive\nListen=" + held + " (Stream)\n", true, false},
+		{"not open", heldBySystemd(held), false, false},
+		{"no socket unit", "", true, false},
+	} {
+		for _, visible := range []bool{true, false} {
+			for _, configPath := range []string{own, second, filepath.Join(dir, "none.json"), ""} {
+				h := fakeServiceHostValue("linux", &fakeRun{exact: map[string]string{showSocket: state.shown, showConfig: "Environment=INBAI_CONFIG=" + own + "\n"}})
+				h.isFile = func(p string) bool { return p == serviceUnitPath || visible && p == own }
+				h.rootListens = func(string) bool { return state.open }
+				useServiceHost(t, h)
+				for _, a := range addresses {
+					err := checkSocket(context.Background(), a.base, configPath)
+					if want := !a.never && (a.refused || !state.held); (err != nil) != want {
+						t.Errorf("%s, config of the service visible %v, config %q: %s: %v, want refused %v", state.name, visible, filepath.Base(configPath), a.base, err, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// login --url can name the address of another inbaid, which the config of the service does not have.
+func TestLoginToAnotherAddressThanTheService(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config.json")
+	writeStored(t, cfg, storedConfig{File: config.File{Domain: "example.com", APIURL: "http://127.0.0.1:8787"}})
+	f := &fakeRun{exact: map[string]string{showSocket: heldBySystemd("127.0.0.1:8787"), showConfig: "Environment=INBAI_CONFIG=" + cfg + "\n"}}
+	h := fakeServiceHostValue("linux", f)
+	h.isFile = func(p string) bool { return p == serviceUnitPath || p == cfg }
+	useServiceHost(t, h)
+	var stderr bytes.Buffer
+	code := run([]string{"login", "--url", "http://127.0.0.1:9000", "--config", cfg}, io.Discard, &stderr, func(name string) string {
+		return map[string]string{"INBAI_OPERATOR_TOKEN": "op-tok-0123456789abcdef0123456789abcdef"}[name]
+	})
+	if code != 1 || !strings.Contains(stderr.String(), "To use another inbaid") || strings.Contains(stderr.String(), "inbai service") {
+		t.Errorf("exit %d: %s", code, stderr.String())
 	}
 }
 
@@ -561,9 +667,10 @@ func TestCredentialsGoOnlyToTheSocket(t *testing.T) {
 			f.exact[showSocket] = heldBySystemd(strings.TrimPrefix(srv.URL, "http://"))
 		}
 		h := fakeServiceHostValue("linux", f)
-		h.isFile = func(p string) bool { return p == serviceUnitPath }
-		useServiceHost(t, h)
 		cfg := filepath.Join(t.TempDir(), "config.json")
+		f.exact[showConfig] = "Environment=INBAI_CONFIG=" + cfg + "\n"
+		h.isFile = func(p string) bool { return p == serviceUnitPath || p == cfg }
+		useServiceHost(t, h)
 		writeStored(t, cfg, storedConfig{File: config.File{Domain: "example.com", APIURL: srv.URL, OperatorToken: token}})
 		mcpIn := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_messages","arguments":{"inbox":"inbox-a"}}}`
 		for _, tc := range []struct {
@@ -594,6 +701,9 @@ func TestCredentialsGoOnlyToTheSocket(t *testing.T) {
 			{"client secret", func(stderr io.Writer) int {
 				return run([]string{"inbox", "list", "--config", cfg}, io.Discard, stderr, envClient)
 			}},
+			{"login with the same config", func(stderr io.Writer) int {
+				return run([]string{"login", "--url", srv.URL + "/", "--config", cfg}, io.Discard, stderr, envToken)
+			}},
 			{"login with a client secret", func(stderr io.Writer) int {
 				return run([]string{"login", "--url", srv.URL, "--config", filepath.Join(t.TempDir(), "config.json")}, io.Discard, stderr, envClient)
 			}},
@@ -602,9 +712,15 @@ func TestCredentialsGoOnlyToTheSocket(t *testing.T) {
 			var stderr bytes.Buffer
 			code := tc.run(&stderr)
 			// Once at the start, and again before each request with a token.
-			want := 1
+			want, advice := 1, ""
 			if held && tc.name != "login with a client secret" {
 				want = 2
+			}
+			if !held { // It asks for the config of the service too, and login with a new config for its address.
+				want, advice = 2, "Run inbai service install. If"
+				if tc.name == "login" || tc.name == "login with a client secret" {
+					want, advice = 3, "To use another inbaid"
+				}
 			}
 			if n := countCalls(f, "systemctl"); n != want {
 				t.Errorf("%s: asked systemd %d times, want %d", tc.name, n, want)
@@ -612,7 +728,7 @@ func TestCredentialsGoOnlyToTheSocket(t *testing.T) {
 			if held && (code != 0 || sent == 0) {
 				t.Errorf("%s: exit %d, sent %d: %s", tc.name, code, sent, stderr.String())
 			}
-			if !held && (code == 0 || sent != 0 || !strings.Contains(stderr.String(), "systemd does not hold the address")) {
+			if !held && (code == 0 || sent != 0 || !strings.Contains(stderr.String(), "systemd does not hold the address") || !strings.Contains(stderr.String(), advice)) {
 				t.Errorf("%s without the socket: exit %d, sent %d: %s", tc.name, code, sent, stderr.String())
 			}
 		}
@@ -620,12 +736,15 @@ func TestCredentialsGoOnlyToTheSocket(t *testing.T) {
 }
 
 func TestDoctorSaysWhenTheSocketIsMissing(t *testing.T) {
-	h := fakeServiceHostValue("linux", &fakeRun{})
-	h.isFile = func(p string) bool { return p == serviceUnitPath }
+	f := &fakeRun{}
+	h := fakeServiceHostValue("linux", f)
+	path := serviceTestConfig(t, "")
+	f.exact = map[string]string{showConfig: "Environment=INBAI_CONFIG=" + path + "\n"}
+	h.isFile = func(p string) bool { return p == serviceUnitPath || p == path }
 	useServiceHost(t, h)
 	cfg := config.File{OperatorToken: "op-tok-0123456789abcdef0123456789abcdef"}
-	got := registrationLine(context.Background(), cfg, doctorAPI{base: "http://127.0.0.1:1", getenv: noEnv})
-	if !strings.Contains(got.Text, "systemd does not hold the address") {
+	got := registrationLine(context.Background(), cfg, doctorAPI{base: "http://127.0.0.1:1", configPath: path, getenv: noEnv})
+	if !strings.Contains(got.Text, "systemd does not hold the address") || !strings.Contains(got.Text, "Run inbai service install. If") {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -686,7 +805,7 @@ func TestInitMovesAServiceWithoutTheSocket(t *testing.T) {
 		{"no service", "", "ActiveState=inactive\n", nil, 0},
 	} {
 		f := &fakeRun{exact: map[string]string{
-			showSocket: tc.shown, "systemctl show --property=Environment inbaid": "Environment=INBAI_CONFIG=" + tc.service + "\n",
+			showSocket: tc.shown, showConfig: "Environment=INBAI_CONFIG=" + tc.service + "\n",
 		}}
 		h := fakeServiceHostValue("linux", f)
 		isFile := h.isFile
@@ -739,14 +858,15 @@ func TestMCPServeSendsNothingWhenTheSocketIsGone(t *testing.T) {
 		}
 	}
 	h := fakeServiceHostValue("linux", f)
-	h.isFile = func(p string) bool { return p == serviceUnitPath }
-	useServiceHost(t, h)
 	cfg := filepath.Join(t.TempDir(), "config.json")
 	writeStored(t, cfg, storedConfig{File: config.File{Domain: "example.com", APIURL: srv.URL, OperatorToken: "op-tok"}})
+	f.exact[showConfig] = "Environment=INBAI_CONFIG=" + cfg + "\n"
+	h.isFile = func(p string) bool { return p == serviceUnitPath || p == cfg }
+	useServiceHost(t, h)
 	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_messages","arguments":{"inbox":"inbox-a"}}}` + "\n"
 	var stdout bytes.Buffer
 	_ = mcpCmd([]string{"serve", "--config", cfg}, strings.NewReader(call+call), &stdout, io.Discard, noEnv)
-	if sent != 1 || !strings.Contains(stdout.String(), "systemd does not hold the address") {
+	if sent != 1 || !strings.Contains(stdout.String(), "systemd does not hold the address") || !strings.Contains(stdout.String(), "Run inbai service install. If") {
 		t.Fatalf("sent %d requests: %s", sent, stdout.String())
 	}
 }

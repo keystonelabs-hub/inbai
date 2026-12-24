@@ -287,7 +287,7 @@ func (u *upgrade) steps(ctx context.Context, tmp string, getenv func(string) str
 			}
 			// init moves an install without the socket, and its failure to do so does not fail
 			// init. Its message is above.
-			if err := checkSocket(ctx, apiURL); err != nil {
+			if err := checkSocket(ctx, apiURL, u.configPath); err != nil {
 				return err
 			}
 			urls := []string{apiURL + "/healthz"}
