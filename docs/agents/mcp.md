@@ -246,12 +246,12 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 
 ## Repeat a send
 
-Give each `send_message` and `reply_message` an `idempotencyKey`, a unique string for that message. When the call times out or its answer is lost, repeat it with the same key and the same content. If the first call sent the message, the repeat answers `submitted` and sends nothing. Without the key, or with a new one, a repeat sends a second message.
+Give each `send_message` and `reply_message` an `idempotencyKey`, a unique string for that message. When the call times out or its answer is lost, repeat it with the same key and the same content. If the first call sent the message, the repeat answers `submitted` and sends nothing. A repeated reply is an error when the original message is deleted by then, and sends nothing either. Without the key, or with a new one, a repeat sends a second message.
 
 - The same key with other content is an error, and nothing is sent.
-- An error that says a request with the key is still in progress means that the first call still runs. Wait, then repeat with the same key.
+- An error that says a request with the key is still in progress means that the first call still runs, or that the server stopped during it. Wait, up to 15 minutes, then repeat with the same key.
 - An error that says the message may have gone out means that the first call has no clear answer from the mail server. A repeat with the same key sends nothing. Check whether the message arrived, and use a new key if you send it again.
-- After any other error, also a lost connection, use the same key again. A message that already went out is not sent a second time.
+- After any other error, also a lost connection, use the same key again. A message that already went out is not sent a second time. Without a database, `inbaid` forgets its keys when it restarts, so after a restart check whether the message arrived first.
 - A key may have 255 characters and no line break or other control character. Any other key is an error, and nothing is sent. An empty string is no key.
 
 This is the `Idempotency-Key` of the HTTP API, with the same rules. Only the limit of 255 characters is specific to these two tools. [Idempotency keys](rest.md#idempotency-keys) says how long a key is kept and what it is bound to.
