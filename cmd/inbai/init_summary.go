@@ -39,6 +39,9 @@ type initSummary struct {
 
 	// switched is true when --local turned a public install back into a local one.
 	switched bool
+	// local is for a local install whose inbaid can run as a service that an earlier command
+	// installed.
+	local localService
 	// rerun is true when an earlier init set up this same install, so Do next leaves
 	// out the steps of a first install.
 	rerun bool
@@ -54,6 +57,9 @@ func (s summaryWriter) line(format string, args ...any) {
 }
 
 func (s summaryWriter) steps(steps []string) {
+	if len(steps) == 0 {
+		return
+	}
 	s.group("Do next")
 	for i, step := range steps {
 		s.line("%d. %s", i+1, step)
@@ -232,6 +238,9 @@ func (s initSummary) renderLocal(w io.Writer) {
 		out.line("Register URL: %s", s.registerURL)
 		out.line("%s", s.connectLine())
 	}
+	if s.local.moved.installed {
+		s.service = &s.local.moved
+	}
 	if !s.switched {
 		inbox := "alice@" + s.domain
 		steps := []string{
@@ -242,6 +251,16 @@ func (s initSummary) renderLocal(w io.Writer) {
 		}
 		if s.rerun {
 			steps = []string{"If inbaid runs, stop it. Then start it again so that it runs this version: " + s.serveCommand()}
+		}
+		if s.local.uses {
+			// systemd runs inbaid, so the first step, which starts it by hand, is not right.
+			steps = steps[1:]
+			if !s.rerun {
+				steps[0] = "Create an inbox: inbai inbox create alice"
+			}
+			if step := s.local.step(); step != "" {
+				steps = append([]string{step}, steps...)
+			}
 		}
 		if step := s.connectStep(); step != "" {
 			steps = append(steps, step)
