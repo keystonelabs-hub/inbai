@@ -17,6 +17,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - `to` on a send or reply must be one plain address such as `bob@example.com`. White space inside it, an invisible character before the `@`, angle brackets, a second address, an empty part, or an IP address without square brackets is now `400`. Before, most of these ended as an error from the mail server. The suppression list and the send limits now see every spelling of a domain as one: a dot at the end is dropped, and an international domain is sent in its ASCII form (`xn--`). See [Send and reply](docs/agents/rest.md#send-and-reply).
 - An agent may have 10 open calls that wait for an event, `GET /v1/events` and `wait_for_message` together. The next one is `429` until one ends. The operator is not limited. A waiting call now asks the database twice a second, not 50 times, so new mail reaches it up to half a second later than before. The `read` grant is checked again right before events are returned. See [Feed](docs/agents/events.md#feed).
 - MCP: an argument of the wrong type now returns an error that names it, such as `to must be a string`, and the tool does nothing. An optional argument of the wrong type was treated as left out. An argument that is `null` still counts as left out. See [Results and errors](docs/agents/mcp.md#results-and-errors).
+- `tools/load` has no `-token` flag any more. It reads the operator token only from `INBAI_OPERATOR_TOKEN`.
 
 ### Fixed
 
