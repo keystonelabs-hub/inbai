@@ -709,6 +709,7 @@ func TestSubjects(t *testing.T) {
 		{name: "bare CR in the name", header: "Sub\rject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
 		{name: "bare CR before a subject", header: "X-A: a\rSubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
 		{name: "bare CR before a subject, folded", header: "X-A: a\r\n b\rc\r\vsubject: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
+		{name: "bare CR before a subject, colon on the next line", header: "X-A: a\rSubject\r\n: Hello\r\nSubject: there\r\n\r\n", want: "there", removed: true},
 		{name: "bare CR before the empty line", header: "Subject: Hello\r\n\r\r\nSubject: there\r\n\r\n", want: "Hello", removed: true},
 		{name: "bare CR in another field", header: "X-A: a\rb\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},
 		{name: "bare CR and a folded line in another field", header: "X-A: a\r subject: b\r\n c\r\tsubject: d\r\nSubject: Hello\r\n\r\n", want: "Hello", others: true},

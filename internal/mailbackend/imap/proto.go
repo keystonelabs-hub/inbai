@@ -268,8 +268,9 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 		if bareCR {
 			_, after, _ := strings.Cut(line, "\r")
 			other = other || in || slices.ContainsFunc(strings.Split(after, "\r"), func(part string) bool {
-				name, _, ok := strings.Cut(part, ":")
-				return ok && part[0] != ' ' && part[0] != '\t' && likeSubject(name)
+				// The colon can be on the next line.
+				name, _, _ := strings.Cut(part, ":")
+				return part != "" && part[0] != ' ' && part[0] != '\t' && likeSubject(name)
 			})
 		}
 		mbox = false
