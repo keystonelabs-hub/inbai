@@ -4,7 +4,13 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
-## Unreleased
+## v0.1.0-beta.7 (2026-12-25)
+
+Beta release. Changes since `v0.1.0-beta.6`. Read the **Upgrade** lines under Changed before upgrading.
+
+### Known issues
+
+- HTML mail: in a box that cuts off what does not fit, such as a card with a fixed height, some visible words beside a picture can be left out, for example the last ones. `hiddenTextRemoved` is then set. A later release fixes this.
 
 ### Changed
 
