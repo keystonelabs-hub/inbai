@@ -414,6 +414,15 @@ func TestDeliverSaysWhenTheMessageMayBeTaken(t *testing.T) {
 			writeMethods(w, []any{[]any{"error", map[string]any{"type": kind}, id}})
 		}
 	}
+	// stored answers that the message was stored and the submission failed.
+	stored := func(kind string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			writeMethods(w, []any{
+				[]any{"Email/set", map[string]any{"created": map[string]any{"m": map[string]any{"id": "e1"}}}, "e"},
+				[]any{"error", map[string]any{"type": kind}, "s"},
+			})
+		}
+	}
 	status := func(code int) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
 	}
@@ -430,7 +439,11 @@ func TestDeliverSaysWhenTheMessageMayBeTaken(t *testing.T) {
 		{"not JSON", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }, true},
 		{"server error", status(http.StatusBadGateway), true},
 		{"partial failure", problem("s", "serverPartialFail"), true},
-		{"method refused", problem("e", "serverFail"), false},
+		{"submission failed", stored("serverFail"), true},
+		{"submission unavailable", stored("serverUnavailable"), true},
+		{"submission error without a type", stored(""), true},
+		{"store failed in part", problem("e", "serverPartialFail"), true},
+		{"store refused", problem("e", "serverFail"), false},
 		{"sign-in refused", status(http.StatusUnauthorized), false},
 		{"busy", status(http.StatusTooManyRequests), false},
 	}

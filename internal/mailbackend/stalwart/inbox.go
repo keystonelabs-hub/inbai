@@ -290,7 +290,9 @@ func markUnsure(err error) error {
 	switch {
 	case errors.Is(err, mailbackend.ErrBusy), errors.As(err, &notTaken), errors.As(err, &refused):
 		return err
-	case errors.As(err, &problem) && problem.Type != "serverPartialFail":
+	case errors.As(err, &problem) && problem.CallID == "e" && problem.Type != "serverPartialFail":
+		// Without the stored message there was nothing to submit. An error on the
+		// submission itself can come after Stalwart queued the message.
 		return err
 	}
 	return fmt.Errorf("%w: %w", mailbackend.ErrUnsure, err)
