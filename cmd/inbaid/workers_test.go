@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -194,4 +195,65 @@ func TestABulkJobDoesNotHoldBackThePrune(t *testing.T) {
 	close(mail.release)
 	cancel()
 	<-stopped
+}
+
+// silentMail is a mail server that never answers: a call returns when its context ends.
+type silentMail struct {
+	stubWorkerMail
+	asked    int
+	deadline time.Time
+}
+
+func (m *silentMail) ListInboxes(ctx context.Context, _ mailbackend.Page) ([]mailbackend.Account, string, error) {
+	m.asked++
+	m.deadline, _ = ctx.Deadline()
+	if m.deadline.IsZero() {
+		return nil, "", errors.New("the call has no time limit")
+	}
+	if time.Until(m.deadline) > time.Minute {
+		return nil, "", nil
+	}
+	<-ctx.Done()
+	return nil, "", ctx.Err()
+}
+
+func TestTheRetentionJobHasATimeLimit(t *testing.T) {
+	ctx := context.Background()
+	q := &store.MemoryQueue{}
+	mail := &silentMail{}
+	worker := newWorker(q, service.New(mail), nil, nil, 30, nil, store.Retention{}, nil)
+	if _, _, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", nil, time.Now().UTC().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if ok, err := worker.RunOnce(ctx); err != nil || !ok {
+		t.Fatalf("run ok %v err %v", ok, err)
+	}
+	if job := q.Jobs()[0]; !job.Done {
+		t.Fatalf("job %+v", job)
+	}
+	if left := mail.deadline.Sub(before); left < sweepLimit || left > sweepLimit+time.Minute {
+		t.Fatalf("the run may take %s, want %s", left, sweepLimit)
+	}
+}
+
+func TestARetentionJobThatHitItsLimitWaitsForTheNextHour(t *testing.T) {
+	ctx := context.Background()
+	q := &store.MemoryQueue{}
+	mail := &silentMail{}
+	worker := jobs.New(q)
+	worker.Handle(jobs.KindRetentionSweep, sweepJob(service.New(mail), 30, 50*time.Millisecond))
+	if _, _, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", nil, time.Now().UTC().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := worker.RunOnce(ctx); err != nil || !ok {
+		t.Fatalf("run ok %v err %v", ok, err)
+	}
+	if job := q.Jobs()[0]; !job.Failed || job.Attempt != 1 || mail.asked != 1 {
+		t.Fatalf("job %+v after %d calls, want failed after one try", job, mail.asked)
+	}
+	// The next hourly run is a new job.
+	if _, added, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", nil, time.Now().UTC()); err != nil || !added {
+		t.Fatalf("next run added %v err %v", added, err)
+	}
 }

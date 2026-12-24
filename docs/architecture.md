@@ -290,6 +290,8 @@ Message retention defaults to 30 days. In IMAP mode it defaults to zero, because
 
 `inbaid` deletes a message once it is older than the period. A message with no received time is kept.
 
+The hourly run goes through the inboxes in the order of their ids and ends after 10 minutes. The next run begins with the inbox where it stopped, so that inbox has the whole run. When even that is not enough, the run after it begins with the inbox after it. The place is kept in PostgreSQL, so this also holds on another replica or after a restart. Without a database, a restart begins with the first inbox again.
+
 With a database, the period is in PostgreSQL. Without it, the period stays in that process and the config file still holds the server value.
 
 ## API

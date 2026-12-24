@@ -119,6 +119,8 @@ type Service struct {
 	nextAudit int64
 	// notices receives warnings that do not fail a request. Nil means slog.Default().
 	notices *slog.Logger
+	// swept is the inbox after which the next sweep begins. mu guards it. See Sweep.
+	swept string
 }
 
 // New returns a service over a mail backend.

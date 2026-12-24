@@ -230,7 +230,7 @@ func reserveAccounts(svc *service.Service, cfg config.File) {
 
 func retainLoop(svc *service.Service, days int, stderr io.Writer) {
 	sweep := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), sweepLimit)
 		defer cancel()
 		if _, err := svc.Sweep(ctx, service.Caller{Operator: true}, days); err != nil {
 			writef(stderr, "retention: %s\n", err)

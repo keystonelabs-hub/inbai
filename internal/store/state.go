@@ -401,6 +401,26 @@ func (p *Postgres) ListRetention(ctx context.Context) ([]RetentionRow, error) {
 	return out, rows.Err()
 }
 
+// SaveRetentionPosition stores the inbox after which the next deletion of old mail begins. A
+// backup does not have it: without it, the next run begins with the first inbox.
+func (p *Postgres) SaveRetentionPosition(ctx context.Context, inbox string) error {
+	_, err := p.pool.Exec(ctx, `
+INSERT INTO retention_position (id, inbox) VALUES (1, $1)
+ON CONFLICT (id) DO UPDATE SET inbox = EXCLUDED.inbox`, inbox)
+	return err
+}
+
+// RetentionPosition returns the inbox after which the next deletion of old mail begins, or an
+// empty string when none is stored.
+func (p *Postgres) RetentionPosition(ctx context.Context) (string, error) {
+	var inbox string
+	err := p.pool.QueryRow(ctx, `SELECT inbox FROM retention_position WHERE id = 1`).Scan(&inbox)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return inbox, err
+}
+
 // AddDomain puts a mail domain on the list as operator-only. A domain already on the list
 // is left as it is, so its open flag stays.
 func (p *Postgres) AddDomain(ctx context.Context, name string) error {

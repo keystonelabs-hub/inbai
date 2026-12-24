@@ -197,6 +197,12 @@ CREATE TABLE IF NOT EXISTS retention_policy (
     days int NOT NULL,
     workspace_id text NOT NULL DEFAULT 'default'
 );
+CREATE TABLE IF NOT EXISTS retention_position (
+    id int PRIMARY KEY,
+    inbox text NOT NULL,
+    workspace_id text NOT NULL DEFAULT 'default',
+    CONSTRAINT retention_position_singleton CHECK (id = 1)
+);
 CREATE TABLE IF NOT EXISTS mail_domain (
     name text PRIMARY KEY,
     open boolean NOT NULL DEFAULT false,
@@ -286,6 +292,7 @@ var workspaceTables = []string{
 	"reconnect_code",
 	"audit_event",
 	"retention_policy",
+	"retention_position",
 	"mail_domain",
 	"sender_allowlist",
 	"signing_key",
