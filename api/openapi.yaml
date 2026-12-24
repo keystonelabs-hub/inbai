@@ -2436,7 +2436,7 @@ components:
           type: string
         subject:
           type: string
-          description: The subject, without characters that draw nothing.
+          description: The subject, without characters that draw nothing. In IMAP mode it is at most 1000 characters, and hiddenTextRemoved is true when a longer one was cut.
         preview:
           type: string
           description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it.

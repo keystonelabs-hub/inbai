@@ -49,9 +49,9 @@ func getRaw(t *testing.T, raw string, honour bool) (mailbackend.Message, string)
 			switch {
 			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"):
 				say(write, "%s OK\r\n", tag)
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
 				header := "From: Ada <ada@example.com>\r\n\r\n"
-				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH"):
 				mu.Lock()
 				fetch = cmd

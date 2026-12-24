@@ -44,8 +44,8 @@ func replyBackend(t *testing.T, header, body string) (backend *Backend, sent cha
 				date = ` INTERNALDATE " 4-Dec-2026 13:05:00 +0100"`
 			}
 			switch {
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
-				say(conn, "* 1 FETCH (UID 8 FLAGS ()%s BODY[HEADER] {%d}\r\n%s)\r\n", date, len(header), header)
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
+				say(conn, "* 1 FETCH (UID 8 FLAGS ()%s BODY[HEADER]<0> {%d}\r\n%s)\r\n", date, len(header), header)
 			case strings.HasPrefix(cmd, "UID FETCH"):
 				raw := header + body
 				say(conn, "* 1 FETCH (UID 8%s BODY[]<0> {%d}\r\n%s)\r\n", date, len(raw), raw)
@@ -183,6 +183,32 @@ func TestGetReadsFromAndReplyTo(t *testing.T) {
 				t.Errorf("from %q replyTo %q unclear %v", got.From, got.ReplyTo, got.FromUnclear)
 			}
 		})
+	}
+}
+
+// Only the start of a very long header is read, and only its whole lines.
+func TestGetReadsTheStartOfALongHeader(t *testing.T) {
+	const from = "From: Ada <ada@example.com>\r\n"
+	fill := func(n int) string { return "X-A: " + strings.Repeat("a", n-len("X-A: \r\n")) + "\r\n" }
+	got := getStored(t, from+"Subject: Lunch\r\n"+fill(1<<16)+"Reply-To: help@example.com\r\n\r\n", "body")
+	if got.From == "" || got.ReplyTo == "" || got.FromUnclear || got.HiddenTextRemoved {
+		t.Errorf("below the limit: from %q replyTo %q unclear %v removed %v", got.From, got.ReplyTo, got.FromUnclear, got.HiddenTextRemoved)
+	}
+	// The limit is in the address.
+	start := from + "Subject: Lunch\r\n"
+	start += fill(maxHeaderBytes - len(start) - len("Reply-To: help@exa"))
+	got = getStored(t, start+"Reply-To: help@example.com\r\n\r\n", "body")
+	if got.From == "" || got.Subject != "Lunch" || got.ReplyTo != "" || !got.FromUnclear || !got.HiddenTextRemoved {
+		t.Errorf("over the limit: from %q subject %q replyTo %q unclear %v removed %v", got.From, got.Subject, got.ReplyTo, got.FromUnclear, got.HiddenTextRemoved)
+	}
+}
+
+func TestReplyToALongSubject(t *testing.T) {
+	for _, letter := range []string{"a", "å", "日"} {
+		_, subject := parseSent(t, replyTo(t, "From: bob@example.com\r\nSubject: "+strings.Repeat(letter, 5000)+"\r\n\r\n"))
+		if want := "Re: " + strings.Repeat(letter, maxSubject); subject != want {
+			t.Errorf("%s: subject of %d bytes, want %d", letter, len(subject), len(want))
+		}
 	}
 }
 

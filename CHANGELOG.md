@@ -24,6 +24,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode: `hiddenTextRemoved` is now set in more cases where a mail app may show another subject than `subject`. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 - IMAP mode: a From or Reply-To field on more than one line is now read whole. Before, `from` could lack the address, and a reply was refused.
 - `senderAllowed` is now true only when the message has one From field with one address, in Stalwart mode and in IMAP mode. Only A to Z have another case in an address: write any other letter in the list as the sender does. See [Sender allowlist](docs/agents/untrusted-mail.md#sender-allowlist).
+- IMAP mode: a message with a very large header is now read quickly. Only the first 1 MiB of a header is read. A `subject` over 1000 characters is cut there, also in the subject of a reply, and `hiddenTextRemoved` is set.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

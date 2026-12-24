@@ -245,7 +245,7 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		raw = got.literals[0]
 		// The whole header, not only the fields read here: AuthenticationOf
 		// needs where Authentication-Results sits among the other fields.
-		authItems, err := s.command("UID", "FETCH", messageID, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
+		authItems, err := s.command("UID", "FETCH", messageID, headerFetch)
 		if err != nil {
 			return err
 		}
@@ -296,6 +296,9 @@ const maxMessageBytes = 25 << 20
 // a partial fetch (RFC 3501 section 6.4.5), so the server sends no more than
 // that. The extra byte shows whether the message is longer.
 var messageFetch = fmt.Sprintf("(UID BODY.PEEK[]<0.%d>)", maxMessageBytes+1)
+
+// headerFetch asks for the header in the same way, up to one byte past maxHeaderBytes.
+var headerFetch = fmt.Sprintf("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.%d>)", maxHeaderBytes+1)
 
 // capText returns body, cut to at most mailbackend.MaxTextBytes, and whether it
 // was cut. The cut moves back past UTF-8 continuation bytes, at most three, so
@@ -515,7 +518,7 @@ func loginError(account string, err error) error {
 func fieldValue(fields []mailbackend.HeaderField, name string) string {
 	for _, field := range fields {
 		if strings.EqualFold(field.Name, name) {
-			return strings.TrimSpace(field.Value)
+			return field.Value
 		}
 	}
 	return ""
@@ -523,26 +526,37 @@ func fieldValue(fields []mailbackend.HeaderField, name string) string {
 
 // headerFields returns every field in header, in header order, with folded
 // lines joined. Reading stops at the blank line that ends the header, and at
-// a line that is neither a field nor a continuation.
+// a line that is neither a field nor a continuation. Of a header longer than
+// maxHeaderBytes only the whole lines before that are read.
 func headerFields(header string) []mailbackend.HeaderField {
+	if len(header) > maxHeaderBytes {
+		header = header[:strings.LastIndexByte(header[:maxHeaderBytes], '\n')+1]
+	}
 	var out []mailbackend.HeaderField
-	for _, line := range strings.Split(header, "\n") {
+	var value []string // the lines of the last field
+	flush := func() {
+		if len(out) > 0 {
+			out[len(out)-1].Value = strings.TrimSpace(strings.Join(value, " "))
+		}
+	}
+	for line := range strings.SplitSeq(header, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if line == "" {
 			break
 		}
 		if line[0] == ' ' || line[0] == '\t' {
-			if len(out) > 0 {
-				out[len(out)-1].Value += " " + strings.TrimSpace(line)
-			}
+			value = append(value, strings.TrimSpace(line))
 			continue
 		}
-		name, value, ok := strings.Cut(line, ":")
+		name, rest, ok := strings.Cut(line, ":")
 		if !ok {
 			break
 		}
-		out = append(out, mailbackend.HeaderField{Name: strings.TrimSpace(name), Value: strings.TrimSpace(value)})
+		flush()
+		out = append(out, mailbackend.HeaderField{Name: strings.TrimSpace(name)})
+		value = append(value[:0], strings.TrimSpace(rest))
 	}
+	flush()
 	return out
 }
 

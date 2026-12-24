@@ -80,10 +80,10 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 				say(write, "%s OK\r\n", tag)
 			case cmd == "UID SEARCH ALL" || strings.HasPrefix(cmd, "UID SEARCH TEXT"):
 				say(write, "* SEARCH 8\r\n%s OK\r\n", tag)
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
 				header := "Received: from mx.sender.example by mail.example.com with ESMTPS id 1;\r\n\tTue, 24 Nov 2026 12:00:00 +0000\r\n" +
 					"Authentication-Results: mail.example.com; spf=pass; dkim=pass; dmarc=fail\r\nFrom: Ada <ada@example.com>\r\nReply-To: Help <help@example.com>\r\n\r\n"
-				say(write, "* 1 FETCH (UID 8 FLAGS (\\Junk) BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+				say(write, "* 1 FETCH (UID 8 FLAGS (\\Junk) BODY[HEADER]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH") && strings.Contains(cmd, "HEADER"):
 				header := "Subject: =?utf-8?Q?Hel=E2=80=8Blo?=\r\n =?utf-8?Q?_you?=\r\n\r\n"
 				say(write, "* 1 FETCH (UID 8 BODY[HEADER.FIELDS (SUBJECT)] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
@@ -260,8 +260,8 @@ func getWithHeader(t *testing.T, authservID, header string) mailbackend.Authenti
 			switch {
 			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"):
 				say(write, "%s OK\r\n", tag)
-			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
-				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
+				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
 			case strings.HasPrefix(cmd, "UID FETCH"):
 				say(write, "* 1 FETCH (UID 8 BODY[]<0> {6}\r\n\r\nbody)\r\n%s OK\r\n", tag)
 			case strings.HasPrefix(cmd, "LOGOUT"):

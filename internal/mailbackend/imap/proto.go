@@ -260,7 +260,8 @@ func fetched(items []item) map[int]item {
 // subjectOf returns the first Subject field on one line, with its encoded words
 // (RFC 2047) decoded and without the characters that draw nothing. removed is
 // true when one of those was left out, or when there may be another Subject field
-// that a mail app shows. A field that does not decode is kept as it is.
+// that a mail app shows. A field that does not decode is kept as it is. A subject
+// is at most maxSubject characters, and removed is true when it was longer.
 //
 // full is true for a whole header. Otherwise header is the answer of a server that
 // was asked for Subject only, and any other line in it is in doubt.
@@ -321,8 +322,19 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 		subject = decoded
 	}
 	subject, removed = visible.Clean(subject)
-	return strings.TrimSpace(lineBreaks.Replace(subject)), removed || other
+	subject = strings.TrimSpace(lineBreaks.Replace(subject))
+	left := maxSubject
+	for i := range subject {
+		if left == 0 {
+			return strings.TrimSpace(subject[:i]), true
+		}
+		left--
+	}
+	return subject, removed || other
 }
+
+// maxSubject is how many characters of a subject are kept. A reply repeats them.
+const maxSubject = 1000
 
 // headerOf returns the header of a message, up to the empty line that ends it. It stops
 // one byte past maxHeaderBytes, so subjectOf sees that the header is longer.
