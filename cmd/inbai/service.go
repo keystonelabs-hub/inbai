@@ -751,11 +751,19 @@ func (h serviceHost) unitState(ctx context.Context, verb, unit string) string {
 
 // socketHolds reports whether systemd holds addr for inbaid now.
 func (h serviceHost) socketHolds(ctx context.Context, addr string) bool {
+	// The answer names the address in the unit. After a daemon-reload with another address
+	// nothing is open there until the socket starts again.
+	return slices.Contains(h.socketAddrs(ctx), addr) && h.rootListens(addr)
+}
+
+// socketAddrs returns the addresses in the socket unit of inbaid, or nothing when it is not active.
+func (h serviceHost) socketAddrs(ctx context.Context) []string {
 	var out bytes.Buffer
 	if err := h.run(ctx, &out, "systemctl", "show", "--property=ActiveState,Listen", socketName); err != nil {
-		return false
+		return nil
 	}
-	var active, listens bool
+	var active bool
+	var addrs []string
 	for line := range strings.Lines(out.String()) {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 		switch {
@@ -763,12 +771,13 @@ func (h serviceHost) socketHolds(ctx context.Context, addr string) bool {
 			active = value == "active"
 		case strings.HasPrefix(key, "Listen"):
 			at, _, _ := strings.Cut(value, " ")
-			listens = listens || at == addr
+			addrs = append(addrs, at)
 		}
 	}
-	// The answer names the address in the unit. After a daemon-reload with another address
-	// nothing is open there until the socket starts again.
-	return active && listens && h.rootListens(addr)
+	if !active {
+		return nil
+	}
+	return addrs
 }
 
 // rootListens looks in the kernel's list for a socket that listens on addr and that root opened.
@@ -835,10 +844,27 @@ func (h serviceHost) installedConfig(ctx context.Context) string {
 	return ""
 }
 
+// usesConfig reports whether the inbaid service of this host runs with the config at path.
+// known is false when there is no service or this user cannot see its config.
+func (h serviceHost) usesConfig(ctx context.Context, path string) (uses, known bool) {
+	service, err := os.Stat(h.installedConfig(ctx))
+	if err != nil {
+		return false, false
+	}
+	// A path can have two names, so compare the files.
+	this, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, true
+	}
+	return err == nil && os.SameFile(service, this), err == nil
+}
+
 // checkSocket returns an error when this host has the inbaid service, base is a plain http
 // address of this host, and systemd does not hold it for inbaid. Commands ask before they
-// send a token or a client secret there.
-func checkSocket(ctx context.Context, base string) error {
+// send a token or a client secret there. configPath is the config file that base comes from, or
+// nothing. It changes only what the error says to do: for the config of the service that is to
+// install the service again, which would harm the service when another config is in use.
+func checkSocket(ctx context.Context, base, configPath string) error {
 	h := serviceEnv
 	if u, err := url.Parse(base); err != nil || u.Scheme != "http" || plainRemoteHTTP(base) || h.checkHost() != nil || !h.isFile(serviceUnitPath) {
 		return nil
@@ -846,7 +872,22 @@ func checkSocket(ctx context.Context, base string) error {
 	if addr, ok := loopbackListenAddr(base); ok && h.socketHolds(ctx, addr) {
 		return nil
 	}
-	return fmt.Errorf("the inbaid service is installed on this host, but systemd does not hold the address of %s for it (%s). Nothing was sent there. Run %s. If the service is not in use any more, run inbai service uninstall", base, socketName, serviceInstallCommand)
+	text := fmt.Sprintf("the inbaid service is installed on this host, but systemd does not hold the address of %s for it (%s). Nothing was sent there. ", base, socketName)
+	uses, known := h.usesConfig(ctx, configPath)
+	if uses {
+		return errors.New(text + "Run " + serviceInstallCommand + ". If the service is not in use any more, run inbai service uninstall")
+	}
+	switch addrs := h.socketAddrs(ctx); {
+	case len(addrs) == 0:
+		text += "The socket of the service is not active. If you want the inbaid of the service, run inbai service status to see its state. "
+	case h.rootListens(addrs[0]):
+		text += "The service uses " + addrs[0] + ". "
+	}
+	text += "To use another inbaid, give its https address, or run it and inbai on a host without this service"
+	if !known {
+		text += ". If you changed apiUrl of the service, run " + serviceInstallCommand
+	}
+	return errors.New(text)
 }
 
 // waitHealthy polls GET <apiURL>/healthz until it answers 200 or healthTimeout passes.

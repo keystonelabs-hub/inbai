@@ -276,7 +276,7 @@ On macOS, Windows, or a Linux host without systemd, it changes nothing and exits
 ### Status and uninstall
 
 - `inbai service status` prints whether the service is active and enabled, whether `inbaid.socket` is active and holds the address of the API URL, and whether `/healthz` answers. When only the socket is active, it does not ask `/healthz`, because that would start `inbaid`. It exits 1 unless both are active and `inbaid` answers.
-- On a host that has the service, a command sends a token or a client secret to an `http` address of that host only when systemd holds that address for `inbaid`. Otherwise it stops and says to run `inbai service install`.
+- On a host that has the service, a command sends a token or a client secret to an `http` address of that host only when systemd holds that address for `inbaid`. Otherwise it sends nothing and stops. With the config file of the service, it says to run `inbai service install`. A second `inbaid` on another port of that host, or a tunnel to a local port, is refused too, and there is no setting that allows it. Use the `https` address of the other `inbaid`, or run it and `inbai` on a host without the service.
 - `inbai service uninstall` stops and disables the service and its socket and removes the units and the drop-ins. It leaves `config.json` and the containers alone.
 
 ## login

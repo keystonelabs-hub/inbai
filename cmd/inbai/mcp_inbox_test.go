@@ -50,7 +50,7 @@ func inboxBoxes(t *testing.T) (stdio, direct mcp.Box, svc *service.Service) {
 	if _, _, err := dir.Create("bob", false); err != nil {
 		t.Fatal(err)
 	}
-	token, err := exchangeToken(context.Background(), srv.URL, id, secret)
+	token, err := exchangeToken(context.Background(), srv.URL, "", id, secret)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -111,7 +111,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	if *tlsInsecure || loopback(cfg.StalwartURL) {
 		client.HTTP = insecureHTTP()
 	}
-	api := doctorAPI{base: apiBaseURL(cfg.APIURL, stderr), getenv: getenv}
+	api := doctorAPI{base: apiBaseURL(cfg.APIURL, stderr), configPath: path, getenv: getenv}
 	round := func(ctx context.Context) ([]doctor.Line, error) {
 		return doctorRound(ctx, client, cfg, name, doctorServer(given, cfg), api)
 	}
@@ -134,11 +134,11 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	return 0
 }
 
-// doctorAPI is where doctor asks inbaid about registration: the base URL and the
-// environment the token comes from.
+// doctorAPI is where doctor asks inbaid about registration: the base URL, the config
+// file it comes from, and the environment the token comes from.
 type doctorAPI struct {
-	base   string
-	getenv func(string) string
+	base, configPath string
+	getenv           func(string) string
 }
 
 // doctorRegistrationTimeout bounds the token exchange and the call to inbaid together, so
@@ -252,19 +252,19 @@ func registrationLine(ctx context.Context, cfg config.File, api doctorAPI) docto
 	}
 	ctx, cancel := context.WithTimeout(ctx, doctorRegistrationTimeout)
 	defer cancel()
-	token, code, _ := lookupAPIToken(ctx, api.base, cfg, api.getenv)
+	token, code, _ := lookupAPIToken(ctx, api.base, api.configPath, cfg, api.getenv)
 	switch code {
 	case 0:
 	case 2:
 		return notChecked("no operator token or client credentials")
 	default:
-		if err := checkSocket(ctx, api.base); err != nil {
+		if err := checkSocket(ctx, api.base, api.configPath); err != nil {
 			return notChecked(err.Error())
 		}
 		return notChecked("no token from inbaid at " + api.base)
 	}
 	var state apiConnectCode
-	status, err := apiClient{base: api.base, token: token}.call(ctx, http.MethodGet, "/v1/connect-code", nil, &state)
+	status, err := apiClient{base: api.base, configPath: api.configPath, token: token}.call(ctx, http.MethodGet, "/v1/connect-code", nil, &state)
 	switch {
 	case err == nil:
 	case status == http.StatusUnauthorized:
