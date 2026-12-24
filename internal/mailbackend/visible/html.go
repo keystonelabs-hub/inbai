@@ -134,10 +134,12 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		if !root.win.still() {
 			root.wideBy = rates{{1, 1}} // the page is as wide as the window
 		}
+		root.box = pageSpan(root.win, ask.width)
+		root.pos = root.box
 		root.scheme = scheme
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m}
+			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m, floated: i > 0, pulled: i > 0}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -189,6 +191,8 @@ type walker struct {
 	cuts    int                 // how many pieces of text such a box cut off
 	blank   bool                // what is being read is not shown, and only takes up room
 	moved   bool                // the box being read has them in an order that is not known here
+	floated bool                // there can be a float beside what is being read
+	pulled  bool                // a margin below 0 may have pulled what is being read up
 }
 
 // link is an a element with an address that can be shown.
@@ -327,6 +331,17 @@ func unshown(c, root *html.Node) bool {
 	return p != nil && p != root && p.Type == html.ElementNode && p.Namespace == "" && skipTags[p.Data]
 }
 
+// beside notes what an element with style c can do to the place of what comes after it.
+func (w *walker) beside(c *computed) {
+	w.floated = w.floated || c.floats()
+	for _, p := range []prop{pMarginTop, pMarginBottom} {
+		if c.own[p] != "" && !w.pulled {
+			v, _ := c.px(p, c.room)
+			w.pulled = v < -startRoom
+		}
+	}
+}
+
 // matched is what the style sheet and the style attribute say about an element.
 type matched struct {
 	rules  []matchedRule
@@ -386,7 +401,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		if !w.m.pay(p.cost(from)+len(n.Attr)/8) || (n.Data == "body" && !w.m.read(n)) {
 			return *from, true
 		}
-		return resolve(n, p, from)
+		return resolve(n, p, from, w.floated, w.pulled)
 	}
 	for _, rs := range f.rules {
 		state := w.state[rs.r.cond]
@@ -406,7 +421,19 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	}
 	p[0].apply(f.inline, prioInline, false)
 	p[1].apply(f.inline, prioInline, true)
-	w.doubt = w.doubt || len(unsure) > 0 || len(alts) > 0 || quirky
+	several := len(unsure) > 0 || len(alts) > 0 || quirky
+	w.doubt = w.doubt || several
+	mixed := parent.mixed
+	parent.mixed = mixed || several
+	defer func() {
+		parent.mixed = mixed
+		w.beside(&c)
+		c.mixed = several
+		for i := range own {
+			w.beside(&own[i])
+			own[i].mixed = true
+		}
+	}()
 	if c, hide = settle(&p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
 		return c, nil, hide
 	}
@@ -433,6 +460,8 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			return true
 		}
 		alt.quirk = quirks
+		c.odd = c.odd || alt.odd
+		w.beside(&alt)
 		// The box clips at the smaller size of the two, which is that of either one in
 		// another window.
 		if c.clipH == infinite {
@@ -503,6 +532,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	_, open := attrOf(n, "open")
 	if n.Namespace != "" || dropTags[n.Data] || hidden || popover || w.gone[n] || (n.Data == "dialog" && !open) {
 		w.drop(n)
+		w.floated = true
 		return
 	}
 	// The children of a flex box stand beside each other unless it is a column.
@@ -526,6 +556,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 			}
 			was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
 			*w = was
+		}
+		if c.own[pDisplay] != "none" { // what is in it is not looked at
+			w.floated, w.pulled = true, true
 		}
 		w.doubt = w.doubt || doubt
 		w.drop(n)

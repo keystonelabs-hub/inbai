@@ -146,6 +146,20 @@ type computed struct {
 	// moves with them: see computed.rateOf.
 	fontBy, remBy, spacingBy rates
 	wideBy, roomBy           rates
+
+	// Where the box is, and the one around it, from side to side. pos is the box that places
+	// what is in this one and out of the flow, and out the one that places this element when
+	// it is. See width.go.
+	box, pos    span
+	around, out *span
+	up          float64 // how far it and the boxes around it are moved up
+	odd         bool    // something not read here can move it, or one around it
+	mixed       bool    // it may have more than one style
+	strays      bool    // it is not known to be in the boxes that clip it
+	past        bool    // the end of it is not, and lines in it do not start at the start
+	placed      bool    // its place is known, and on the screen
+	off         bool    // its place is known to be off the screen in some window
+	kept        bool    // it or one around it is shown only because of that
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -178,6 +192,8 @@ func (c *computed) sameText(o *computed) bool {
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy = rates{}, rates{}
+		s.box, s.around, s.pos, s.out, s.up = span{}, nil, span{}, nil, 0
+		s.odd, s.mixed, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false
 	}
 	return a == b
 }
@@ -339,7 +355,7 @@ func hints(n *html.Node, p *props) {
 
 // resolve works out the style of n from the values that won the cascade and the style of
 // its parent. hide is true when n and everything in it is not shown.
-func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
+func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
 	for pr := range firstInherited {
 		v := p[pr].v
@@ -528,10 +544,21 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 	}
 
 	c.measure(n.Data, parent.kids != kidsFlow)
+	c.around, c.out = &parent.box, &parent.pos
+	c.known(n.Data, parent, parent.kids != kidsFlow, floated, pulled)
+	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
+		c.box, c.pos = nowhere, nowhere
+	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.hides(clips, parent.inClip)
 	c.inClip = parent.inClip || clips
 	return c, hide
+}
+
+// wideMargin is true when the attribute gives the page a margin of its own.
+func wideMargin(n *html.Node, attr string) bool {
+	v, ok := attrOf(n, attr)
+	return ok && strings.Trim(v, " \t\n\f\r") != "0"
 }
 
 func clipping(v string) bool { return v != "" && v != "visible" }
@@ -650,7 +677,7 @@ func (c *computed) anyPx(p prop, pct float64) (float64, lenState) {
 // box around the element, and only for it when the window is in it too.
 func (c *computed) when(p prop, test func(v float64) bool, pct float64) bool {
 	s := c.own[p]
-	math := strings.Contains(s, "%") && strings.Contains(s, "(")
+	math := mathPart(s)
 	if math && asksWindow(s) {
 		pct = c.room
 	}
@@ -674,6 +701,23 @@ func (c *computed) when(p prop, test func(v float64) bool, pct float64) bool {
 	return state == lenKnown && either(v)
 }
 
+// turns is true for an offset that moves a box far to the right in a wide window. In a narrow
+// one it can move the box to the left.
+func (c *computed) turns(p prop) bool {
+	v := c.own[p]
+	if !asksWindow(v) && (!mathPart(v) || c.roomBy[0] == (rate{})) {
+		return false
+	}
+	for _, w := range windowWidths[len(windowWidths)-2:] {
+		win := desktopWindow
+		win.w = w
+		if l, ok := evalLength(v, lenCtx{c.font, w, c.rem, &win}); ok && l.v <= farBefore {
+			return true
+		}
+	}
+	return false
+}
+
 // ratio reads an opacity or a zoom: a number, or a percentage of 1.
 func ratio(v string, unset float64) float64 {
 	switch v {
@@ -691,6 +735,9 @@ func ratio(v string, unset float64) float64 {
 // clips is true when the element clips what overflows it, and inClip when one around it does.
 func (c *computed) hides(clips, inClip bool) bool {
 	own := &c.own
+	if c.off || (c.kept && c.leaves(clips)) {
+		return true
+	}
 	if v := own[pDisplay]; v == "none" || v == opaqueValue {
 		return true
 	}
@@ -714,7 +761,17 @@ func (c *computed) hides(clips, inClip bool) bool {
 	if _, height := c.px(pHeight, 0); height == lenNone && c.containsSize() {
 		flat = true // the box is as high as if it were empty
 	}
-	if clips && (flat || tiny(pWidth) || tiny(pMaxWidth) || c.lineTiny) {
+	narrow := func(p prop) bool {
+		if !tiny(p) {
+			return false
+		}
+		if v, off, ok := c.real(p); !ok || !c.inBox(p) || max(v-off, c.least()) < endRoom {
+			return true
+		}
+		c.kept = true
+		return false
+	}
+	if clips && (flat || narrow(pWidth) || narrow(pMaxWidth) || c.lineTiny) {
 		return true
 	}
 	// A box with no height shows its text only where nothing around it clips.
@@ -726,15 +783,18 @@ func (c *computed) hides(clips, inClip bool) bool {
 	out := pos == "absolute" || pos == "fixed" || pos == opaqueValue
 	if out || pos == "relative" {
 		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
-			if c.when(p, func(v float64) bool { return v <= farBefore || v >= farAfter }, 100) {
-				return true
-			}
+			back := p == pRight && !out && !c.placed && c.auto(pLeft) && c.turns(p)
+			far := c.when(p, func(v float64) bool { return v <= farBefore || v >= farAfter || (back && v >= -farBefore) }, 100)
 			v, state := c.px(p, 100)
 			// An offset of 100% or more puts the box past the far edge of the box it is
 			// placed in.
 			if fixed, _ := c.px(p, 0); out && state == lenKnown && fixed >= 0 && v-fixed >= 100 {
+				far = true
+			}
+			if far && (!c.placed || !c.inBox(p) || p == pTop || p == pBottom) {
 				return true
 			}
+			c.kept = c.kept || far
 		}
 	}
 	if out && clipRectHides(own[pClip]) {
@@ -754,7 +814,13 @@ func (c *computed) hides(clips, inClip bool) bool {
 	}
 	for _, p := range []prop{pMarginLeft, pMarginTop} {
 		if c.when(p, func(v float64) bool { return v <= farMargin || v >= farAfter }, mailWidth) {
-			return true
+			if !c.placed || !c.inBox(p) {
+				return true
+			}
+			if v, off, ok := c.real(p); p == pMarginTop && (!ok || v-off < -startRoom || v+off >= farAfter) {
+				return true
+			}
+			c.kept = true
 		}
 	}
 	if c.when(pPadTop, func(v float64) bool { return v >= farAfter }, mailWidth) {

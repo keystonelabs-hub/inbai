@@ -65,6 +65,7 @@ const (
 	pPlace
 	pGapX
 	pGapY
+	pOdd // set to odd by a property that is not read here and can change a width: see oddDecl
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -286,6 +287,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	}
 	props, ok := longhands[name]
 	if !ok {
+		if oddDecl(name, chunk[colon+1:]) {
+			out = append(out, decl{p: pOdd, v: "odd"})
+		}
 		return out
 	}
 	val := cssTrim(chunk[colon+1:])
@@ -337,6 +341,8 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		if ok {
 			add(pDisplay, val)
+		} else {
+			add(pOdd, "odd")
 		}
 	case "visibility":
 		if val == "visible" || val == "hidden" || val == "collapse" {

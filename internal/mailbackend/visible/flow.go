@@ -90,7 +90,15 @@ type flow struct {
 // edgeRate is how fast an edge moves: it lies size from a place where the rate was at.
 type edgeRate struct{ at, size rates }
 
-type edgeRates struct{ top, right, bottom, left edgeRate }
+type edgeRates struct {
+	top, right, bottom, left edgeRate
+	// held is for a right edge that never comes nearer than w px to the place x, which moves
+	// as fast as by: the box that clips has a least width.
+	held struct {
+		x, w float64
+		by   rates
+	}
+}
 
 // since is the rate of what was added to then to get r.
 func (r rates) since(then rates) rates {
@@ -134,7 +142,8 @@ func (f *flow) unsure(win *window, x, y, slack float64, xBy, yBy, slackBy rates)
 	return (f.cut.top > -infinite && near(y+slack-f.cut.top, yBy.plus(slackBy), f.cutBy.top, false)) ||
 		(f.cut.bottom < infinite && near(f.cut.bottom-y+slack, yBy.minus(slackBy), f.cutBy.bottom, true)) ||
 		(f.cut.left > -infinite && near(x-f.cut.left+edgeRoom, xBy, f.cutBy.left, false)) ||
-		(f.cut.right < infinite && near(f.cut.right+edgeRoom-x, xBy, f.cutBy.right, true))
+		(f.cut.right < infinite && near(f.cut.right+edgeRoom-x, xBy, f.cutBy.right, true) &&
+			(x-f.cutBy.held.x > f.cutBy.held.w || xBy != f.cutBy.held.by))
 }
 
 // newline ends the current line, if there is something on it.
@@ -350,6 +359,19 @@ func (c *computed) measure(tag string, item bool) {
 		by(&broad, r, pPadLeft, pPadRight)
 	}
 	c.wide, c.wideBy = max(0, wide-padX), wideBy.minus(padBy)
+	if !table && c.auto(pWidth) && c.own[pMaxWidth] == "" && c.own[pMinWidth] == "" {
+		// All percentages are parts of the same width, so they are taken from it together.
+		left, rest := 1.0, rates{}
+		for _, p := range []prop{pMarginLeft, pMarginRight, pPadLeft, pPadRight} {
+			if v := c.own[p]; strings.HasSuffix(v, "%") {
+				px, _ := c.px(p, 1)
+				left -= px
+			} else {
+				rest = rest.plus(part(p))
+			}
+		}
+		c.wideBy = c.roomBy.times(left, left).minus(rest)
+	}
 	if kind == layoutCell || item || c.floats() || c.outOfFlow() {
 		// How wide it is also depends on what stands beside it and on what is in it.
 		c.wideBy = c.wideBy.or(rates{})
@@ -491,6 +513,15 @@ func (c *computed) offsetBy() rates {
 		return c.rate(pTop, false)
 	}
 	return rates{}.minus(c.sized(pBottom))
+}
+
+// auto is true for a height that is not set.
+func (c *computed) auto(p prop) bool {
+	switch c.own[p] {
+	case "", "auto", "initial", "unset", "revert", "revert-layer":
+		return true
+	}
+	return false
 }
 
 func (c *computed) grid() bool { return strings.Contains(c.own[pDisplay], "grid") }
@@ -755,8 +786,14 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			min(f.cut.bottom, f.y+c.clipH), max(f.cut.left, f.x),
 		}
 		f.cutBy = edgeRates{
-			nearer(was.top, by.top, f.y, f.yBy, none), nearer(was.right, by.right, f.x+c.clipW, f.xBy, c.clipWBy),
-			nearer(was.bottom, by.bottom, f.y+c.clipH, f.yBy, c.clipHBy), nearer(was.left, by.left, f.x, f.xBy, none),
+			top: nearer(was.top, by.top, f.y, f.yBy, none), right: nearer(was.right, by.right, f.x+c.clipW, f.xBy, c.clipWBy),
+			bottom: nearer(was.bottom, by.bottom, f.y+c.clipH, f.yBy, c.clipHBy), left: nearer(was.left, by.left, f.x, f.xBy, none),
+		}
+		switch least := c.least(); {
+		case math.IsInf(c.clipW, 1): // the right edge is the one of a box around it
+			f.cutBy.held = by.held
+		case math.IsInf(was.right, 1) && least > tinyPx:
+			f.cutBy.held.x, f.cutBy.held.w, f.cutBy.held.by = f.x, least, f.xBy
 		}
 	}
 	if pos := c.own[pPosition]; pos != "" && pos != "static" {
