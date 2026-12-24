@@ -397,7 +397,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 			c.lineSrc = c.lineBy().source()
 		}
 	case v.v == opaqueValue:
-		c.lineTiny = true
+		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc = true, 0, 0, unknownMore, nil
 	default:
 		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc = false, normalLine, 0, rates{}, nil
 		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
@@ -618,7 +618,7 @@ func (c *computed) px(p prop, pct float64) (float64, lenState) {
 	switch v {
 	case "":
 		return 0, lenNone
-	case opaqueValue:
+	case opaqueValue, opaqueMore:
 		return 0, lenOpaque
 	}
 	l, ok := evalLength(v, lenCtx{c.font, pct, c.rem, c.win})
@@ -746,6 +746,9 @@ func (c *computed) hides(clips, inClip bool) bool {
 		}
 	}
 	if c.when(pPadTop, func(v float64) bool { return v >= farAfter }, mailWidth) {
+		return true
+	}
+	if c.opaque(pPadLeft) && (clips || inClip) {
 		return true
 	}
 	return c.transformHides() || clipPathHides(own[pClipPath])

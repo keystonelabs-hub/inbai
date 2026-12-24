@@ -273,7 +273,14 @@ func appendDecl(out []decl, chunk string) []decl {
 	if colon < 0 {
 		return out
 	}
-	name := asciiLower(cssTrim(unescape(chunk[:colon])))
+	name := cssTrim(unescape(chunk[:colon]))
+	if strings.HasPrefix(name, "--") {
+		if !plainMore(cssTrim(chunk[colon+1:])) {
+			out = append(out, decl{p: pName, v: name})
+		}
+		return out
+	}
+	name = asciiLower(name)
 	if to, ok := aliases[name]; ok {
 		name = to
 	}
@@ -290,6 +297,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			return out
 		}
 	}
+	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
 	if val == "" || strings.ContainsRune(val, '\uFFFD') {
 		return out
@@ -311,6 +319,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	if isOpaque(val) || globalWords[val] {
 		if isOpaque(val) {
 			val = opaqueValue
+			if strings.HasPrefix(name, "margin") {
+				val = varMargin(raw)
+			}
 		}
 		for _, p := range props {
 			add(p, val)

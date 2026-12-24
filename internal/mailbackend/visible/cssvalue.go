@@ -295,8 +295,19 @@ func rateOver(lo, hi float64) rate {
 	return rate{math.Inf(-1), math.Inf(1)}
 }
 
-// rates has the rate for the width of the window and the one for its height.
-type rates [2]rate
+// rates has the rate for the width of the window and the one for its height. The third one
+// is for the lengths that are not known here, such as var(), and that count as 0: lo is
+// below 0 when the real length can be less than that, and hi above 0 when it can be more.
+// Two places with the same such length above them are still a known distance apart: see
+// rates.since.
+type rates [3]rate
+
+var (
+	unknownRates = rates{2: {-1, 1}}
+	unknownMore  = rates{2: {0, 1}} // for a length that is never below 0
+)
+
+func (r rates) unknown() bool { return r[2] != rate{} }
 
 func (r rates) plus(o rates) rates {
 	for i := range r {
@@ -372,13 +383,17 @@ func (w *window) still() bool { return w == nil || w.span == [2]float64{} }
 // length that only goes up or only goes down as the window grows is the least in one of
 // the two. One that falls by up to a and grows by up to b for each px is, between two
 // windows that are span apart, at most a*b/(a+b)*span below the smaller one of its two
-// values there. With a rate that is not known it can be any amount.
+// values there. With a rate that is not known, or a length that can be less than it
+// is taken to be, it can be any amount.
 func (w *window) dip(r rates) (px float64) {
 	const none = 1e-6
+	if r[2].lo < 0 {
+		return infinite
+	}
 	if w == nil {
 		return 0
 	}
-	for i, side := range r {
+	for i, side := range r[:2] {
 		switch a, b := -side.lo, side.hi; {
 		case w.span[i] == 0 || a <= none || b <= none:
 		case math.IsInf(b, 1):

@@ -98,6 +98,8 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		for _, b := range part {
 			if cond, ok := all.media(always, b.media); ok {
 				all.parse(b.css, cond, 0)
+			} else {
+				all.skip(b.css)
 			}
 		}
 	}
@@ -109,10 +111,13 @@ func Parts(srcs []string) (texts []string, removed bool) {
 	}
 	var scheme theme
 	for _, doc := range docs {
-		dark, light := readAsks(doc, &ask)
+		dark, light := readAsks(doc, all, &ask)
 		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
 	}
-	m := matcher{steps: maxSteps}
+	m := matcher{steps: maxSteps - all.work}
+	for _, r := range all.inUse {
+		m.steps -= all.settle(r.decls)
+	}
 	views, ok := all.views(ask, &m.steps)
 	if all.tooBig || !ok {
 		return texts, true
@@ -194,7 +199,7 @@ type link struct {
 
 // readAsks notes what the style attributes and the meta elements of a part ask about, and
 // returns the themes that its meta elements allow.
-func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
+func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light bool) {
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
@@ -212,7 +217,7 @@ func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
 		if !ok || !mayAsk(style) {
 			continue
 		}
-		for _, d := range parseDecls(stripComments(style), nil) {
+		for _, d := range all.define(parseDecls(stripComments(style), nil)) {
 			ask.add(d)
 		}
 	}
@@ -221,7 +226,7 @@ func readAsks(doc *html.Node, ask *asks) (dark, light bool) {
 
 // mayAsk is false for a style attribute that asks nothing, which is nearly every one.
 func mayAsk(s string) bool {
-	if strings.Contains(s, `\`) || (strings.Contains(s, "%") && strings.Contains(s, "(")) {
+	if strings.Contains(s, `\`) || strings.Contains(s, "--") || (strings.Contains(s, "%") && strings.Contains(s, "(")) {
 		return true
 	}
 	s = asciiLower(s)
@@ -347,7 +352,8 @@ func (w *walker) match(n *html.Node) *matched {
 		}
 	})
 	if style, ok := attrOf(n, "style"); ok {
-		f.inline = parseDecls(stripComments(style), nil)
+		f.inline = w.sheet.define(parseDecls(stripComments(style), nil))
+		w.m.pay(w.sheet.settle(f.inline))
 	}
 	if w.seen != nil {
 		w.seen[n] = f
@@ -512,7 +518,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 			w.inside(n, &c, nil, item, open, depth)
 			if w.doubt {
 				w.flow = was.flow
-				w.flow.leave(&box, n.Data, w.flow.enter(&box, n.Data, item))
+				w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
 			}
 			was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
 			*w = was
@@ -614,7 +620,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 	}
 
-	w.flow.leave(c, n.Data, at)
+	w.flow.leave(c, n.Data, item, at)
 	if lk != nil {
 		w.link = outer
 		w.closeLink(lk)

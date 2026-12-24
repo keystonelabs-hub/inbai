@@ -28,6 +28,9 @@ import (
 // A font size can depend on the window too, and so can the width of a box. A length in em,
 // in rem or in percent then moves with them, and so do the letters: see computed.rateOf.
 // How many lines the text takes is not followed that way.
+//
+// A length can also be one that is not known here, such as var(). It counts as 0, and what
+// comes after it is not known to be shown where an edge can cut it off: see unknownRates.
 
 const (
 	normalLine = 1.15 // the height of a line, times the font size
@@ -118,16 +121,20 @@ func (f *flow) unsure(win *window, x, y, slack float64, xBy, yBy, slackBy rates)
 	if xBy == (rates{}) && yBy == (rates{}) && slackBy == (rates{}) && f.cutBy == (edgeRates{}) {
 		return false
 	}
-	// The distance to an edge is the place less the edge, or the edge less the place. Both
-	// can dip by as much.
-	near := func(room float64, pos rates, e edgeRate) bool {
-		dip := win.dip(pos.since(e.at).minus(e.size))
+	// The distance to an edge at the start is the place less the edge, and to one at the end
+	// the edge less the place.
+	near := func(room float64, pos rates, e edgeRate, end bool) bool {
+		by := pos.since(e.at).minus(e.size)
+		if end {
+			by = rates{}.minus(by)
+		}
+		dip := win.dip(by)
 		return dip > 0 && room < dip
 	}
-	return (f.cut.top > -infinite && near(y+slack-f.cut.top, yBy.plus(slackBy), f.cutBy.top)) ||
-		(f.cut.bottom < infinite && near(f.cut.bottom-y+slack, yBy.minus(slackBy), f.cutBy.bottom)) ||
-		(f.cut.left > -infinite && near(x-f.cut.left+edgeRoom, xBy, f.cutBy.left)) ||
-		(f.cut.right < infinite && near(f.cut.right+edgeRoom-x, xBy, f.cutBy.right))
+	return (f.cut.top > -infinite && near(y+slack-f.cut.top, yBy.plus(slackBy), f.cutBy.top, false)) ||
+		(f.cut.bottom < infinite && near(f.cut.bottom-y+slack, yBy.minus(slackBy), f.cutBy.bottom, true)) ||
+		(f.cut.left > -infinite && near(x-f.cut.left+edgeRoom, xBy, f.cutBy.left, false)) ||
+		(f.cut.right < infinite && near(f.cut.right+edgeRoom-x, xBy, f.cutBy.right, true))
 }
 
 // newline ends the current line, if there is something on it.
@@ -284,6 +291,10 @@ func (c *computed) measure(tag string, item bool) {
 	part := func(p prop) rates { return c.rateOf(c.own[p], c.roomBy, true, noLess[p]) }
 	var high, broad sizeRate
 
+	least := c.opaque(pMaxHeight)
+	if least || c.opaque(pHeight) || c.opaque(pMinHeight) {
+		high.add(unknownMore)
+	}
 	if v, ok := c.size(pHeight); ok {
 		c.minH, c.maxH = box(v, padY), box(v, padY)
 		by(&high, c.rate(pHeight, true), pPadTop, pPadBottom)
@@ -292,6 +303,9 @@ func (c *computed) measure(tag string, item bool) {
 		c.maxH = min(c.maxH, box(v, padY))
 		c.minH = min(c.minH, c.maxH)
 		by(&high, c.rate(pMaxHeight, true), pPadTop, pPadBottom)
+	}
+	if least { // the box is at least as high as its padding and its least height
+		c.minH, c.maxH = padY, padY
 	}
 	if v, ok := c.size(pMinHeight); ok {
 		c.minH = max(c.minH, box(v, padY))
@@ -338,6 +352,9 @@ func (c *computed) measure(tag string, item bool) {
 		c.wideBy = c.wideBy.or(rates{})
 	}
 	c.clipHBy, c.clipWBy = high.by, broad.by
+	// A padding that is not known only makes the box larger than it is taken to be, and with
+	// a size of its own that is not known it shows nothing: see hides.
+	c.clipHBy[2], c.clipWBy[2] = rate{}, rate{}
 
 	hard := func(v string) bool { return v == "hidden" || v == "clip" || v == opaqueValue }
 	x, y := c.own[pOverflowX], c.own[pOverflowY]
@@ -372,6 +389,9 @@ var noLess = map[prop]bool{
 // rate is how fast the length of p moves with the window. plain is true for the size of a
 // box that clips and for a length that hides text by its value: see slopes.follows.
 func (c *computed) rate(p prop, plain bool) rates {
+	if c.remUnknown && c.opaque(p) {
+		return c.rateOf(opaqueValue, rates{}, plain, noLess[p])
+	}
 	box := c.roomBy
 	if p == pTextIndent || p == pGapX || p == pGapY {
 		box = c.wideBy
@@ -382,7 +402,12 @@ func (c *computed) rate(p prop, plain bool) rates {
 // rateOf is rate for the value v. box is the rate of what a percentage in it is a part
 // of, and floor is true for a length that is never below 0.
 func (c *computed) rateOf(v string, box rates, plain, floor bool) rates {
-	if v == "" || v == opaqueValue || c.win.still() {
+	switch {
+	case v == opaqueValue && floor, v == opaqueMore:
+		return unknownMore
+	case v == opaqueValue:
+		return unknownRates
+	case v == "" || c.win.still():
 		return rates{}
 	}
 	if !strings.ContainsAny(v, "(%v") && c.fontBy == (rates{}) && c.remBy == (rates{}) {
@@ -408,8 +433,17 @@ func (c *computed) reach(p prop) float64 {
 	return c.win.dip(c.rate(p, true))
 }
 
+// opaque is true for a length that is set to a value that is not known here.
+func (c *computed) opaque(p prop) bool {
+	_, state := c.px(p, 0)
+	return state == lenOpaque
+}
+
 // sized is the rate of a length that size reads.
 func (c *computed) sized(p prop) rates {
+	if c.opaque(p) {
+		return c.rate(p, false)
+	}
 	if _, ok := c.size(p); !ok {
 		return rates{}
 	}
@@ -695,6 +729,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 	}
 	f.x, f.xBy = f.x+c.pad(pMarginLeft), f.xBy.plus(c.rate(pMarginLeft, false))
+	if p.before.rtl && c.opaque(pMarginRight) {
+		f.xBy = f.xBy.plus(unknownRates)
+	}
 	p.x, p.y, p.xBy, p.yBy = f.x, f.y, f.xBy, f.yBy
 	if p.before.on && !c.outOfFlow() {
 		f.x += f.shift(c, tag, item, p.side)
@@ -729,7 +766,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.lineBy, f.lined, f.lineSrc = rates{}, false, nil
 	f.high, f.highBy = -1, rates{}
 	// A part of a height that is not set is none, and in a grid it is a part of the row.
-	if _, set := c.size(pHeight); set && c.minH == c.maxH && !c.grid() {
+	if _, set := c.size(pHeight); set && c.minH == c.maxH && !c.heightBy.unknown() && !c.grid() {
 		f.high = c.minH - c.pad(pPadTop) - c.pad(pPadBottom)
 		f.highBy = c.heightBy.minus(c.rate(pPadTop, false)).minus(c.rate(pPadBottom, false))
 	}
@@ -757,7 +794,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 }
 
 // leave ends the box of an element and goes to where the next one starts.
-func (f *flow) leave(c *computed, tag string, p place) {
+func (f *flow) leave(c *computed, tag string, item bool, p place) {
 	switch {
 	case !p.boxed:
 		return
@@ -778,7 +815,7 @@ func (f *flow) leave(c *computed, tag string, p place) {
 	belowBy, owedBy := c.marginBy(pMarginBottom, tag), f.marginBy
 	end := p.y + min(max(f.y-shift-p.y+c.pad(pPadBottom), c.minH), c.maxH)
 	switch {
-	case c.minH == c.maxH:
+	case c.minH == c.maxH, c.heightBy.unknown():
 		highBy = c.heightBy
 	case c.minH > 0 || c.maxH < infinite:
 		highBy = highBy.or(c.heightBy)
@@ -789,6 +826,12 @@ func (f *flow) leave(c *computed, tag string, p place) {
 	if state != lenKnown {
 		width = f.far - p.x + c.pad(pPadRight)
 		wideBy = farBy.plus(c.rate(pPadRight, false))
+	}
+	if c.opaque(pWidth) || c.opaque(pMinWidth) {
+		wideBy = wideBy.plus(unknownMore)
+	}
+	if c.opaque(pMarginRight) {
+		wideBy = wideBy.plus(unknownRates)
 	}
 	*f = p.before
 	f.far = max(f.far, p.x+width)
@@ -801,6 +844,9 @@ func (f *flow) leave(c *computed, tag string, p place) {
 		return
 	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
+	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
+		f.grow(unknownMore, nil) // what comes next can be on the line below
+	}
 	switch {
 	case c.floats():
 	case layoutOf(tag, c.own[pDisplay]) == layoutBox:
@@ -951,6 +997,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool) bool {
 			h = max(h, 0)
 		}
 	}
+	if wBy.unknown() && (!at.boxed || at.side) && !item {
+		hBy = hBy.or(unknownMore) // what comes next can be on the line below
+	}
 	x, y := f.put(w, h, true, hBy, nil)
 	unsure := f.unsure(c.win, x+w/2, y+h/2, 0, f.xBy.plus(wBy.times(0.5, 0.5)), f.yBy.plus(f.mid(hBy, nil)), rates{})
 	tall := h
@@ -959,7 +1008,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool) bool {
 	}
 	seen := !unsure && !f.cut.off(x, y, w, tall, 0)
 	f.xBy = f.xBy.plus(wBy)
-	f.leave(c, "img", at)
+	f.leave(c, "img", item, at)
 	return seen
 }
 

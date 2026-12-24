@@ -54,12 +54,16 @@ type sheet struct {
 	conds []condition    // conds[always] always holds
 	known map[string]int // the index in conds of a media query list, or -1 when it never applies
 	inUse []*rule        // the rules in the index
+
+	below  map[string]bool // the custom properties that can be below 0: see define
+	unread bool            // some can be set in a place that is not read
+	work   int             // the work of noting them
 }
 
 func newSheet() *sheet {
 	return &sheet{
 		byID: map[string][]ruleSel{}, byClass: map[string][]ruleSel{}, byTag: map[string][]ruleSel{},
-		conds: []condition{{fixed: yes}}, known: map[string]int{},
+		conds: []condition{{fixed: yes}}, known: map[string]int{}, below: map[string]bool{},
 	}
 }
 
@@ -123,7 +127,7 @@ func preludeEnd(css string, i int, at bool) (end int, block bool) {
 }
 
 func (sh *sheet) atRule(pre, body string, cond, depth int) {
-	cond, ok := sh.enter(pre, cond)
+	cond, ok := sh.enter(pre, body, cond)
 	if !ok {
 		return
 	}
@@ -134,9 +138,14 @@ func (sh *sheet) atRule(pre, body string, cond, depth int) {
 	sh.parse(body, cond, depth+1)
 }
 
-// enter returns the condition of the block of at-rule pre inside cond. ok is false when
-// the block has no style rules for a screen.
-func (sh *sheet) enter(pre string, cond int) (inner int, ok bool) {
+// enter returns the condition of the block body of at-rule pre inside cond. ok is false
+// when the block has no style rules for a screen.
+func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
+	defer func() {
+		if !ok {
+			sh.skip(pre + body)
+		}
+	}()
 	name := pre[1:]
 	if end := strings.IndexAny(name, cssSpaces+"("); end >= 0 {
 		name = name[:end]
@@ -171,7 +180,7 @@ func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nest int) {
 	var nested []nestedRule
 	sh.rules++
-	r := &rule{decls: parseDecls(body, &nested), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
+	r := &rule{decls: sh.define(parseDecls(body, &nested)), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky = r.quirky || d.quirk
 	}
@@ -184,10 +193,11 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	for _, n := range nested {
 		inner := cssTrim(n.prelude)
 		if nest >= maxNestDepth || inner == "" || sh.tooBig {
+			sh.skip(n.body)
 			continue
 		}
 		if inner[0] == '@' {
-			if within, ok := sh.enter(inner, cond); ok {
+			if within, ok := sh.enter(inner, n.body, cond); ok {
 				sh.addTo(sels, n.body, within, unsure, nest+1)
 			}
 			continue
