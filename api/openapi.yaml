@@ -2459,7 +2459,7 @@ components:
           description: The subject, without characters that draw nothing. In IMAP mode it is at most 1000 characters, and hiddenTextRemoved is true when a longer one was cut.
         preview:
           type: string
-          description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it.
+          description: The first 256 characters of text, on one line. Empty when the message has no text. In a list or search result, a message with more than 256 KiB of HTML has no preview of it, and the messages on one page share a limit on work. When a page reaches it, the HTML messages that are left have an empty preview and hiddenTextRemoved set until a later call has made them.
         receivedAt:
           type: string
           format: date-time

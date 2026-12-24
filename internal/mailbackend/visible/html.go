@@ -28,6 +28,9 @@ const (
 	// one, which mail does not have, makes it more than the page.
 	baseCSS    = 10_000
 	cssPerByte = 4
+	// sizePerStep is how much of a message counts as one step in a Budget, for the work that
+	// every message takes.
+	sizePerStep = 32
 	// seenCost is the work an element is counted as in each view after the first.
 	seenCost = 10
 )
@@ -76,20 +79,50 @@ func HTML(src string) (text string, removed bool) {
 // full, what its style does to the others is not known either: every text is empty and
 // removed is true.
 func Parts(srcs []string) (texts []string, removed bool) {
+	texts, removed, _ = parts(srcs)
+	return texts, removed
+}
+
+// Budget is the work that reading several messages may take together, such as those on one
+// page of a list. It is not safe for use from many goroutines.
+type Budget struct{ left int }
+
+// NewBudget returns a budget for the work that messages may take when each one takes the
+// most that one message may.
+func NewBudget(messages int) *Budget { return &Budget{left: messages * maxSteps} }
+
+// Parts returns what the function Parts does and takes the work from the budget. Each
+// message still has its own limit, so what it gives does not depend on the ones before it.
+// When the budget is used up, the message is not read: ok is false, every text is empty and
+// removed is true.
+func (b *Budget) Parts(srcs []string) (texts []string, removed, ok bool) {
+	if b.left <= 0 {
+		return make([]string, len(srcs)), true, false
+	}
+	texts, removed, work := parts(srcs)
+	b.left -= work
+	return texts, removed, true
+}
+
+// parts is Parts. work is what it took, in steps.
+func parts(srcs []string) (texts []string, removed bool, work int) {
 	texts = make([]string, len(srcs))
-	valid, css := make([]string, len(srcs)), baseCSS
+	valid, css, size := make([]string, len(srcs)), baseCSS, 0
 	for i, src := range srcs {
 		valid[i] = strings.ToValidUTF8(src, "\uFFFD")
 		css += cssPerByte * len(src)
+		size += len(valid[i])
 	}
-	docs, err := Parse(valid...)
+	left, m := allow(size), matcher{steps: maxSteps}
+	defer func() { work = size/sizePerStep + left.steps(size) + maxSteps - m.steps }()
+	docs, err := parseAll(left, valid)
 	if err != nil {
-		return texts, true
+		return texts, true, 0
 	}
 	blocks := make([][]styleBlock, len(srcs))
 	for i, doc := range docs {
 		if blocks[i] = styleBlocks(doc, &css); css < 0 {
-			return texts, true
+			return texts, true, 0
 		}
 	}
 	// One sheet holds the rules of every part, in the order of the parts, which is their
@@ -123,13 +156,13 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
 	}
 	ask.fits()
-	m := matcher{steps: maxSteps - all.work}
+	m.steps -= all.work
 	for _, r := range all.inUse {
 		m.steps -= all.settle(r.decls)
 	}
 	views, ok := all.views(ask, &m.steps)
 	if all.tooBig || !ok {
-		return texts, true
+		return texts, true, 0
 	}
 	var seen map[*html.Node]*matched
 	if len(views) > 1 {
@@ -175,7 +208,7 @@ func Parts(srcs []string) (texts []string, removed bool) {
 				removed = removed || w.removed || cleaned
 			}
 			if m.spent || m.steps < 0 {
-				return make([]string, len(srcs)), true
+				return make([]string, len(srcs)), true, 0
 			}
 		}
 	}
@@ -186,7 +219,7 @@ func Parts(srcs []string) (texts []string, removed bool) {
 			texts[i], removed = text, removed || dropped
 		}
 	}
-	return texts, removed
+	return texts, removed, 0
 }
 
 type walker struct {

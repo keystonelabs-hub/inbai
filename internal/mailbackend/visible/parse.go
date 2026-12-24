@@ -33,6 +33,8 @@ const (
 	attrCost = 64
 	// attrBytes is how much of the value of an attribute is counted as one more element.
 	attrBytes = 64
+	// workPerStep is how many elements looked at take as long as one step of a matcher.
+	workPerStep = 40
 	// tokenBytes is how much of a half-read token is counted as one element looked at. The
 	// parser moves the token each time it reads more.
 	tokenBytes = 32
@@ -52,6 +54,13 @@ func allow(size int) *allowance {
 	return &allowance{copies: baseCopies + copiesPerByte*size, work: baseWork + workPerByte*size}
 }
 
+// steps returns what was used of the allowance for pages of size bytes, as the steps of a
+// matcher that take as long.
+func (a *allowance) steps(size int) int {
+	all := allow(size)
+	return all.copies - a.copies + (all.work-a.work)/workPerStep
+}
+
 // Parse parses the HTML parts of one message as a mail app does, which runs no script. It
 // returns an error when one nests too deep, or when they take much more memory or time than
 // parts of their size need. The answer is the same on every computer.
@@ -60,7 +69,11 @@ func Parse(pages ...string) ([]*html.Node, error) {
 	for _, page := range pages {
 		size += len(page)
 	}
-	docs, left := make([]*html.Node, len(pages)), allow(size)
+	return parseAll(allow(size), pages)
+}
+
+func parseAll(left *allowance, pages []string) ([]*html.Node, error) {
+	docs := make([]*html.Node, len(pages))
 	for i, page := range pages {
 		doc, err := parse(page, left)
 		if err != nil {

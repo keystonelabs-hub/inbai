@@ -6,6 +6,7 @@ package stalwart
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/visible"
 )
 
 // hiddenHTML is an HTML body that shows MARKER-1 and hides MARKER-2.
@@ -1145,6 +1147,102 @@ func TestListDoesNotRememberAMessageWithoutABlobID(t *testing.T) {
 	inbox.mail["alice-id"]["m"] = htmlMail("subject", "", "<p>text</p>")
 	if got, err := ListMessages(context.Background(), client, "alice-id"); err != nil || len(got) != 1 || got[0].Subject != "subject" {
 		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+// The HTML messages that are left when the work of a page is used up have no preview, and
+// the next call makes them.
+func TestPreviewsShareTheWorkOfAPage(t *testing.T) {
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {
+		"m1": htmlMail("one", "blob-1", "<p>MARKER-1</p>"),
+		"m2": {subject: "two", blob: "blob-2", body: []any{part("1", "text/plain")}, values: map[string]any{"1": value("MARKER-2")}},
+		"m3": htmlMail("three", "blob-3", "<p>MARKER-3</p>"),
+	}}}
+	client := inbox.client()
+	ids := []string{"m1", "m2", "m3"}
+	blobs := map[string]string{"m1": "blob-1", "m2": "blob-2", "m3": "blob-3"}
+	for _, tc := range []struct {
+		name  string
+		work  int
+		want  map[string]preview
+		reads []string
+	}{
+		{"used up", 0, map[string]preview{"m1": {removed: true, unread: true}, "m2": {text: "MARKER-2"}, "m3": {removed: true, unread: true}}, ids},
+		{"the next page", previewWork, map[string]preview{"m1": {text: "MARKER-1"}, "m2": {text: "MARKER-2"}, "m3": {text: "MARKER-3"}}, []string{"m1", "m3"}},
+		{"used up, all kept", 0, map[string]preview{"m1": {text: "MARKER-1"}, "m2": {text: "MARKER-2"}, "m3": {text: "MARKER-3"}}, nil},
+	} {
+		before := len(inbox.fetched())
+		got, err := previewsOf(context.Background(), client, "alice-id", ids, blobs, visible.NewBudget(tc.work))
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %+v, %v, want %+v", tc.name, got, err, tc.want)
+		}
+		if reads := slices.Concat(inbox.fetched()[before:]...); !slices.Equal(reads, tc.reads) {
+			t.Errorf("%s: bodies read %v, want %v", tc.name, reads, tc.reads)
+		}
+	}
+}
+
+// A full page of newsletters gets all its previews in one call.
+func TestListMakesThePreviewsOfAPageOfNewsletters(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("<style>.row td{padding:8px 16px}.row a{color:#06c}@media (max-width:600px){.row td{display:block;width:100%}}</style>")
+	for i := range 200 {
+		fmt.Fprintf(&b, `<table class="row" width="600" style="max-width:600px;margin:0 auto"><tr><td width="200"><img src="p%d.png" width="180" height="120"></td><td><p style="font-size:16px;line-height:24px">A product with a short text</p><a href="https://example.com/%d">Read more</a></td></tr></table>`, i, i)
+	}
+	const count = 100
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}}
+	for i := range count {
+		id := fmt.Sprintf("m%02d", i)
+		inbox.order = append(inbox.order, id)
+		inbox.mail["alice-id"][id] = htmlMail("s", "blob-"+id, fmt.Sprintf("<p>MARKER-%d</p>", i)+b.String())
+	}
+	got, _, err := queryMessages(context.Background(), inbox.client(), "alice-id", nil, mailbackend.Page{Limit: count})
+	if err != nil || len(got) != count {
+		t.Fatalf("list %d messages, %v", len(got), err)
+	}
+	for i, m := range got {
+		if !strings.HasPrefix(m.Preview, fmt.Sprintf("MARKER-%d ", i)) {
+			t.Fatalf("message %d preview %q", i, m.Preview)
+		}
+	}
+}
+
+// goneWhen is the context of a caller that goes away as soon as gone returns true.
+type goneWhen struct {
+	context.Context
+	gone func() bool
+}
+
+func (c goneWhen) Err() error {
+	if c.gone() {
+		return context.Canceled
+	}
+	return nil
+}
+
+// The list stops between two messages when its caller has gone. What it made is kept.
+func TestPreviewsStopWhenTheCallerHasGone(t *testing.T) {
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {
+		"m1": htmlMail("one", "blob-1", "<p>MARKER-1</p>"),
+		"m2": htmlMail("two", "blob-2", "<p>MARKER-2</p>"),
+		"m3": htmlMail("three", "blob-3", "<p>MARKER-3</p>"),
+	}}}
+	client := inbox.client()
+	ids := []string{"m1", "m2", "m3"}
+	blobs := map[string]string{"m1": "blob-1", "m2": "blob-2", "m3": "blob-3"}
+	ctx := goneWhen{context.Background(), func() bool {
+		_, ok := client.previews.get(previewKey{"alice-id", "m1", "blob-1"})
+		return ok
+	}}
+	got, err := previewsOf(ctx, client, "alice-id", ids, blobs, visible.NewBudget(previewWork))
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("%+v, %v, want no answer", got, err)
+	}
+	if _, err := previewsOf(context.Background(), client, "alice-id", ids, blobs, visible.NewBudget(previewWork)); err != nil {
+		t.Fatal(err)
+	}
+	if fetched := inbox.fetched(); !reflect.DeepEqual(fetched, [][]string{ids, {"m2", "m3"}}) {
+		t.Fatalf("bodies read %v", fetched)
 	}
 }
 

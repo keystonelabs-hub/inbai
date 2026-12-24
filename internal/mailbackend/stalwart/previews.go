@@ -24,6 +24,11 @@ const (
 	// previewBatch is the most messages in one request for bodies.
 	previewBatch = 25
 
+	// previewWork is how many messages one page of a list can read when each one
+	// takes the most work that one message may. An ordinary newsletter takes less
+	// than a thirtieth of that, so a page of 100 of them stays far below it.
+	previewWork = 5
+
 	// previewCacheSize is the most entries each cache of a Client keeps. A
 	// preview is at most 256 characters, so a full cache is a few MiB.
 	previewCacheSize = 8192
@@ -34,6 +39,9 @@ const (
 type preview struct {
 	text    string
 	removed bool
+	// unread is true when the work of the page was used up before this message.
+	// Such a preview is not kept, so the next list makes it.
+	unread bool
 }
 
 // previewKey names the content of one message. A message id is only unique in
@@ -91,7 +99,10 @@ func (c *recent[K, V]) put(key K, value V) {
 // id to its blobId. A preview comes from the cache when the same content was
 // seen before, and from the message's body when not. A message without a
 // blobId is read every time. A message Stalwart no longer has gets no entry.
-func previewsOf(ctx context.Context, client *Client, accountID string, ids []string, blobs map[string]string) (map[string]preview, error) {
+//
+// The messages share the budget work. When it is used up, an HTML message that
+// is left gets an empty preview with removed set, until the next call.
+func previewsOf(ctx context.Context, client *Client, accountID string, ids []string, blobs map[string]string, work *visible.Budget) (map[string]preview, error) {
 	out := make(map[string]preview, len(ids))
 	var missing []string
 	for _, id := range ids {
@@ -103,32 +114,32 @@ func previewsOf(ctx context.Context, client *Client, accountID string, ids []str
 		}
 		missing = append(missing, id)
 	}
+	made := func(id string, value preview) {
+		out[id] = value
+		if blob := blobs[id]; blob != "" && !value.unread {
+			client.previews.put(previewKey{accountID, id, blob}, value)
+		}
+	}
 	for len(missing) > 0 {
 		batch := missing[:min(previewBatch, len(missing))]
 		missing = missing[len(batch):]
-		made, err := makePreviews(ctx, client, accountID, batch)
-		if err != nil {
+		if err := makePreviews(ctx, client, accountID, batch, work, made); err != nil {
 			return nil, err
-		}
-		for id, value := range made {
-			out[id] = value
-			if blob := blobs[id]; blob != "" {
-				client.previews.put(previewKey{accountID, id, blob}, value)
-			}
 		}
 	}
 	return out, nil
 }
 
-// makePreviews reads the bodies of ids and returns a preview of each one
-// Stalwart returned.
+// makePreviews reads the bodies of ids and gives made a preview of each one
+// Stalwart returned. It stops between two messages when the caller has gone.
+// The previews made until then are kept, so the next call starts from there.
 //
 // One message with many body parts can make the response larger than
 // maxJMAPResponse, or nested too deep to read. Then the batch is read again in
 // two halves, so the other messages still get a preview and one message cannot
 // stop an inbox from being listed. A message that is too large alone gets an
 // empty preview with removed set.
-func makePreviews(ctx context.Context, client *Client, accountID string, ids []string) (map[string]preview, error) {
+func makePreviews(ctx context.Context, client *Client, accountID string, ids []string, work *visible.Budget, made func(id string, value preview)) error {
 	raw, err := client.invoke(ctx, "g", "Email/get", map[string]any{
 		"accountId":           accountID,
 		"ids":                 ids,
@@ -139,24 +150,17 @@ func makePreviews(ctx context.Context, client *Client, accountID string, ids []s
 	})
 	if errors.Is(err, errResponseTooLarge) {
 		if len(ids) == 1 {
-			return map[string]preview{ids[0]: {removed: true}}, nil
+			made(ids[0], preview{removed: true})
+			return nil
 		}
 		half := len(ids) / 2
-		out, err := makePreviews(ctx, client, accountID, ids[:half])
-		if err != nil {
-			return nil, err
+		if err := makePreviews(ctx, client, accountID, ids[:half], work, made); err != nil {
+			return err
 		}
-		rest, err := makePreviews(ctx, client, accountID, ids[half:])
-		if err != nil {
-			return nil, err
-		}
-		for id, value := range rest {
-			out[id] = value
-		}
-		return out, nil
+		return makePreviews(ctx, client, accountID, ids[half:], work, made)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var got struct {
 		List []struct {
@@ -165,12 +169,19 @@ func makePreviews(ctx context.Context, client *Client, accountID string, ids []s
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
-		return nil, err
+		return err
 	}
-	out := make(map[string]preview, len(got.List))
 	for _, item := range got.List {
-		text, _, removed := visibleBody(item.emailBody, previewBodyBytes)
-		out[item.ID] = preview{text: visible.Preview(text), removed: removed}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		unread := false
+		text, _, removed := visibleBody(item.emailBody, previewBodyBytes, func(pages []string) ([]string, bool) {
+			texts, removed, ok := work.Parts(pages)
+			unread = !ok
+			return texts, removed
+		})
+		made(item.ID, preview{text: visible.Preview(text), removed: removed, unread: unread})
 	}
-	return out, nil
+	return nil
 }

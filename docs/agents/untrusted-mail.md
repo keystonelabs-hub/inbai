@@ -55,6 +55,8 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 
 HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. So a very large message can lose all of its HTML text, and sooner when its sizes follow the window. The list, the search, and the other messages are not affected.
 
+The messages on one page of a list or a search also share a limit on work, which a page of ordinary newsletters stays far below. When a page reaches it, each HTML message that is left has an empty `preview` with `hiddenTextRemoved` set to true. inbAI keeps the previews it made, so the next list or search of the same page goes on with the rest.
+
 In a list or search entry, a subject over 64 KiB is empty, with `hiddenTextRemoved` set to true.
 
 ### What this does not cover

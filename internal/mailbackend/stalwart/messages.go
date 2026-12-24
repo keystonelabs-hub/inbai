@@ -95,7 +95,7 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 	}
 	item := got.List[0]
 	subject, removed := visible.Clean(item.Subject)
-	text, truncated, gone := visibleBody(item.emailBody, maxBodyValueBytes)
+	text, truncated, gone := visibleBody(item.emailBody, maxBodyValueBytes, visible.Parts)
 	removed = removed || gone
 	message := Message{
 		ID:            item.ID,
@@ -155,8 +155,9 @@ type emailBody struct {
 // together, no HTML part gives any text, and both are set. The limit bounds the
 // memory one message takes. A style sheet in the missing end can hide text in the part that did
 // arrive, and in the other HTML parts where a mail app shows them as one page.
-// So what a person sees of them cannot be known. See visible.Parts.
-func visibleBody(body emailBody, limit int) (text string, truncated, removed bool) {
+// So what a person sees of them cannot be known. read turns the HTML parts into
+// text. See visible.Parts.
+func visibleBody(body emailBody, limit int, read func([]string) ([]string, bool)) (text string, truncated, removed bool) {
 	type shownPart struct {
 		value string
 		html  bool
@@ -195,7 +196,7 @@ func visibleBody(body emailBody, limit int) (text string, truncated, removed boo
 		pages = make([]string, len(pages))
 	} else if len(pages) > 0 {
 		var gone bool
-		pages, gone = visible.Parts(pages)
+		pages, gone = read(pages)
 		removed = removed || gone
 	}
 	var texts []string
@@ -417,7 +418,7 @@ func queryMessages(ctx context.Context, client *Client, accountID string, filter
 		listed[i] = item.ID
 		blobs[item.ID] = item.BlobID
 	}
-	shown, err := previewsOf(ctx, client, accountID, listed, blobs)
+	shown, err := previewsOf(ctx, client, accountID, listed, blobs, visible.NewBudget(previewWork))
 	if err != nil {
 		return nil, "", err
 	}
