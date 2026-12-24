@@ -6,9 +6,13 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ## Unreleased
 
-### Fixed
+### Added
 
 - MCP: `send_message` and `reply_message` take an optional `idempotencyKey`, over HTTP and over stdio. When a call times out, repeat it with the same key and the same content, and the message is not sent twice. Before, a repeat always sent a second message. An older `inbaid` or `inbai mcp serve` refuses the argument as unknown. See [Repeat a send](docs/agents/mcp.md#repeat-a-send).
+
+### Fixed
+
+- On a host with the systemd service, a command that uses another config file and an `http` address that systemd does not hold still sends nothing there, but it no longer tells you to reinstall or uninstall the service, unless you changed the `apiUrl` of the service. It says how to use another `inbaid`, and when the socket of the service is not active it names `inbai service status`. See [Run inbaid as a service](docs/guides/install.md#run-inbaid-as-a-service).
 
 ## v0.1.0-beta.7 (2026-12-25)
 

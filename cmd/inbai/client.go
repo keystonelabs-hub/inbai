@@ -23,8 +23,10 @@ import (
 
 // apiClient is the operator CLI's handwritten client for the inbaid HTTP API.
 type apiClient struct {
-	base  string
-	token string
+	base string
+	// configPath is the config file that base comes from, for the message of checkSocket.
+	configPath string
+	token      string
 	// src renews token when it came from a client ID and secret. It is nil for a static token.
 	src  *tokenSource
 	http *http.Client
@@ -516,7 +518,7 @@ func (c apiClient) doRequest(ctx context.Context, header http.Header, method, pa
 		req.Header[name] = values
 	}
 	// inbai mcp serve runs for long, and systemd can let go of the address after it started.
-	if err := checkSocket(ctx, c.base); err != nil {
+	if err := checkSocket(ctx, c.base, c.configPath); err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)

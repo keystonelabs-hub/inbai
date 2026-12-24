@@ -610,13 +610,8 @@ func serviceWithoutSocket(configPath, apiURL string) bool {
 	if h.checkHost() != nil {
 		return false
 	}
-	// A path can have two names, so compare the files.
-	service, err := os.Stat(h.installedConfig(ctx))
-	if err != nil {
-		return false
-	}
-	this, err := os.Stat(configPath)
-	return err == nil && os.SameFile(service, this) && !h.socketHolds(ctx, socketAddr(apiURL))
+	uses, _ := h.usesConfig(ctx, configPath)
+	return uses && !h.socketHolds(ctx, socketAddr(apiURL))
 }
 
 // installInitService installs the inbaid service for a public init. It never fails init: it

@@ -66,6 +66,11 @@ func loginCmd(args []string, stdout, stderr io.Writer, getenv func(string) strin
 		writef(stderr, "login: --url must be an http or https URL\n")
 		return 2
 	}
+	// The config that has this address, for the message of checkSocket. --url can name another one.
+	addrConfig := path
+	if base != apiURLOrDefault(cfg.APIURL) {
+		addrConfig = ""
+	}
 
 	clientID := strings.TrimSpace(*clientIDFlag)
 	clientSecret := ""
@@ -85,7 +90,7 @@ func loginCmd(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			writef(stderr, "login: OAuth login needs --client-id (or INBAI_CLIENT_ID) and INBAI_CLIENT_SECRET\n")
 			return 2
 		}
-		if _, err := exchangeToken(ctx, base, clientID, clientSecret); err != nil {
+		if _, err := exchangeToken(ctx, base, addrConfig, clientID, clientSecret); err != nil {
 			writef(stderr, "login: %s\n", err)
 			return 1
 		}
@@ -110,11 +115,11 @@ func loginCmd(args []string, stdout, stderr io.Writer, getenv func(string) strin
 			writef(stderr, "login: %s\n", err)
 			return 2
 		}
-		if err := checkSocket(ctx, base); err != nil {
+		if err := checkSocket(ctx, base, addrConfig); err != nil {
 			writef(stderr, "login: %s\n", err)
 			return 1
 		}
-		if _, err := (apiClient{base: base, token: operatorToken}).retention(ctx, ""); err != nil {
+		if _, err := (apiClient{base: base, configPath: addrConfig, token: operatorToken}).retention(ctx, ""); err != nil {
 			writef(stderr, "login: %s\n", err)
 			return 1
 		}

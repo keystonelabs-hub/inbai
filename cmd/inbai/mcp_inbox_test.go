@@ -56,7 +56,7 @@ func boxesOver(t *testing.T, mail mailbackend.Backend) (stdio, direct mcp.Box, s
 	if _, _, err := dir.Create("bob", false); err != nil {
 		t.Fatal(err)
 	}
-	token, err := exchangeToken(context.Background(), srv.URL, id, secret)
+	token, err := exchangeToken(context.Background(), srv.URL, "", id, secret)
 	if err != nil {
 		t.Fatal(err)
 	}

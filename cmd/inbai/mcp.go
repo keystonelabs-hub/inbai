@@ -46,7 +46,7 @@ func mcpCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 		return 1
 	}
 	base := apiBaseURL(cfg.APIURL, stderr)
-	token, src, err := mcpCredential(context.Background(), base, cfg, getenv)
+	token, src, err := mcpCredential(context.Background(), base, path, cfg, getenv)
 	if err != nil {
 		writef(stderr, "mcp: %s\n", err)
 		if errors.Is(err, errMissingCredential) {
@@ -54,7 +54,7 @@ func mcpCmd(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 		}
 		return 1
 	}
-	err = mcp.Serve(context.Background(), stdin, stdout, apiBox{client: apiClient{base: base, token: token, src: src}})
+	err = mcp.Serve(context.Background(), stdin, stdout, apiBox{client: apiClient{base: base, configPath: path, token: token, src: src}})
 	if err != nil {
 		writef(stderr, "mcp: %s\n", err)
 		return 1
@@ -68,9 +68,9 @@ var errMissingCredential = errors.New("missing credential")
 // credentials, env operator token, config client credentials, config
 // operator token). When it comes from a client ID and secret it also returns
 // a tokenSource that renews it; a static token returns nil.
-func mcpCredential(ctx context.Context, base string, cfg config.File, getenv func(string) string) (string, *tokenSource, error) {
+func mcpCredential(ctx context.Context, base, configPath string, cfg config.File, getenv func(string) string) (string, *tokenSource, error) {
 	exchange := func(id, secret string) (string, *tokenSource, error) {
-		src := &tokenSource{base: base, id: id, secret: secret, now: time.Now}
+		src := &tokenSource{base: base, configPath: configPath, id: id, secret: secret, now: time.Now}
 		token, err := src.current(ctx)
 		if err != nil {
 			return "", nil, err
@@ -79,7 +79,7 @@ func mcpCredential(ctx context.Context, base string, cfg config.File, getenv fun
 	}
 	if getenv != nil {
 		if token := getenv("INBAI_ACCESS_TOKEN"); token != "" {
-			return token, nil, checkSocket(ctx, base)
+			return token, nil, checkSocket(ctx, base, configPath)
 		}
 		id := getenv("INBAI_CLIENT_ID")
 		secret := getenv("INBAI_CLIENT_SECRET")
@@ -90,14 +90,14 @@ func mcpCredential(ctx context.Context, base string, cfg config.File, getenv fun
 			return exchange(id, secret)
 		}
 		if token := getenv("INBAI_OPERATOR_TOKEN"); token != "" {
-			return token, nil, checkSocket(ctx, base)
+			return token, nil, checkSocket(ctx, base, configPath)
 		}
 	}
 	if cfg.ClientID != "" && cfg.ClientSecret != "" {
 		return exchange(cfg.ClientID, cfg.ClientSecret)
 	}
 	if cfg.OperatorToken != "" {
-		return cfg.OperatorToken, nil, checkSocket(ctx, base)
+		return cfg.OperatorToken, nil, checkSocket(ctx, base, configPath)
 	}
 	return "", nil, errMissingCredential
 }
@@ -108,8 +108,8 @@ const tokenRefreshMargin = 30 * time.Second
 // tokenSource renews an access token obtained with client credentials. It is
 // shared by every copy of an apiClient and is safe for concurrent use.
 type tokenSource struct {
-	base, id, secret string
-	now              func() time.Time
+	base, configPath, id, secret string
+	now                          func() time.Time
 
 	mu      sync.Mutex
 	token   string
@@ -139,7 +139,7 @@ func (s *tokenSource) rejected(ctx context.Context, token string) (string, error
 }
 
 func (s *tokenSource) renewLocked(ctx context.Context) (string, error) {
-	token, ttl, err := exchangeTokenTTL(ctx, s.base, s.id, s.secret)
+	token, ttl, err := exchangeTokenTTL(ctx, s.base, s.configPath, s.id, s.secret)
 	if err != nil {
 		return "", err
 	}
@@ -155,13 +155,13 @@ func (s *tokenSource) renewLocked(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-func exchangeToken(ctx context.Context, base, id, secret string) (string, error) {
-	token, _, err := exchangeTokenTTL(ctx, base, id, secret)
+func exchangeToken(ctx context.Context, base, configPath, id, secret string) (string, error) {
+	token, _, err := exchangeTokenTTL(ctx, base, configPath, id, secret)
 	return token, err
 }
 
-func exchangeTokenTTL(ctx context.Context, base, id, secret string) (string, time.Duration, error) {
-	if err := checkSocket(ctx, base); err != nil {
+func exchangeTokenTTL(ctx context.Context, base, configPath, id, secret string) (string, time.Duration, error) {
+	if err := checkSocket(ctx, base, configPath); err != nil {
 		return "", 0, err
 	}
 	form := url.Values{}

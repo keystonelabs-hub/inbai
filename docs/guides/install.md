@@ -152,6 +152,8 @@ systemd holds the port, also while `inbaid` restarts. A client that connects the
 
 If another program listens on the address, `inbai service install` stops and says so. If a file cannot be written, the change to the socket fails, or you press Ctrl-C or lose the SSH session, it puts the units of an install from before back as they were. When `sudo` asks for a password, it cannot do that after the SSH session closed, and `inbaid` can stay stopped. Run `inbai service install` again then.
 
+On a host with this service, `inbai` sends a token or a client secret to an `http` address of that host only when systemd holds that address for `inbaid`. So `inbai` does not work there with a second `inbaid` on another port, or with a tunnel to a local port. Give `inbai` the `https` address of the other `inbaid`, or run it and `inbai` on a host without the service.
+
 This covers the systemd service. `inbaid serve` in a terminal, Linux without systemd, macOS, and the Compose stacks open the port when `inbaid` starts.
 
 The unit runs `inbaid serve` after Docker and the network, restarts it five seconds after a failure, and restricts what the process can do. `inbaid` sees `/home`, `/root`, and `/run/user` as empty folders except for its own files, cannot open the Docker socket or any other Unix socket, and writes no files.

@@ -441,15 +441,15 @@ func openAPI(configPath *string, stderr io.Writer, getenv func(string) string) (
 		return config.File{}, "", apiClient{}, 1
 	}
 	base := apiBaseURL(cfg.APIURL, stderr)
-	token, code := resolveAPIToken(base, cfg, stderr, getenv)
+	token, code := resolveAPIToken(base, path, cfg, stderr, getenv)
 	if code != 0 {
 		return config.File{}, "", apiClient{}, code
 	}
-	return cfg, path, apiClient{base: base, token: token}, 0
+	return cfg, path, apiClient{base: base, configPath: path, token: token}, 0
 }
 
-func resolveAPIToken(base string, cfg config.File, stderr io.Writer, getenv func(string) string) (string, int) {
-	token, code, problem := lookupAPIToken(context.Background(), base, cfg, getenv)
+func resolveAPIToken(base, configPath string, cfg config.File, stderr io.Writer, getenv func(string) string) (string, int) {
+	token, code, problem := lookupAPIToken(context.Background(), base, configPath, cfg, getenv)
 	if code != 0 {
 		writef(stderr, "%s\n", problem)
 	}
@@ -459,10 +459,10 @@ func resolveAPIToken(base string, cfg config.File, stderr io.Writer, getenv func
 // lookupAPIToken finds the bearer token in the same order as resolveAPIToken, and writes
 // nothing. On failure it returns the exit code and the message resolveAPIToken prints. A
 // token exchange ends after 30 seconds, or earlier when ctx ends.
-func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv func(string) string) (string, int, string) {
+func lookupAPIToken(ctx context.Context, base, configPath string, cfg config.File, getenv func(string) string) (string, int, string) {
 	if getenv != nil {
 		if token := getenv("INBAI_OPERATOR_TOKEN"); token != "" {
-			return operatorToken(ctx, base, token)
+			return operatorToken(ctx, base, configPath, token)
 		}
 		id := getenv("INBAI_CLIENT_ID")
 		secret := getenv("INBAI_CLIENT_SECRET")
@@ -472,7 +472,7 @@ func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv fu
 			}
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
-			token, err := exchangeToken(ctx, base, id, secret)
+			token, err := exchangeToken(ctx, base, configPath, id, secret)
 			if err != nil {
 				return "", 1, "auth: " + err.Error()
 			}
@@ -482,21 +482,21 @@ func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv fu
 	if cfg.ClientID != "" && cfg.ClientSecret != "" {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		token, err := exchangeToken(ctx, base, cfg.ClientID, cfg.ClientSecret)
+		token, err := exchangeToken(ctx, base, configPath, cfg.ClientID, cfg.ClientSecret)
 		if err != nil {
 			return "", 1, "auth: " + err.Error()
 		}
 		return token, 0, ""
 	}
 	if cfg.OperatorToken != "" {
-		return operatorToken(ctx, base, cfg.OperatorToken)
+		return operatorToken(ctx, base, configPath, cfg.OperatorToken)
 	}
 	return "", 2, "INBAI_OPERATOR_TOKEN is required, or run inbai login."
 }
 
 // operatorToken returns token when checkSocket lets it go to base.
-func operatorToken(ctx context.Context, base, token string) (string, int, string) {
-	if err := checkSocket(ctx, base); err != nil {
+func operatorToken(ctx context.Context, base, configPath, token string) (string, int, string) {
+	if err := checkSocket(ctx, base, configPath); err != nil {
 		return "", 1, err.Error()
 	}
 	return token, 0, ""

@@ -93,7 +93,7 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	var listed *apiDomain
 	code := 0
 	if !strings.EqualFold(name, cfg.Domain) || *open {
-		got, err := registerDomain(ctx, cfg, name, *open, stderr, getenv)
+		got, err := registerDomain(ctx, path, cfg, name, *open, stderr, getenv)
 		if err != nil {
 			code = 1
 		} else {
@@ -141,10 +141,10 @@ var errNotRegistered = errors.New("domain is not on the server's list")
 // registerDomain puts name on the domain list of the running inbaid, and opens it when open
 // is true. Without open a domain already on the list keeps its setting, so a rerun is safe.
 // On failure it writes what to do to stderr.
-func registerDomain(ctx context.Context, cfg config.File, name string, open bool, stderr io.Writer, getenv func(string) string) (apiDomain, error) {
+func registerDomain(ctx context.Context, configPath string, cfg config.File, name string, open bool, stderr io.Writer, getenv func(string) string) (apiDomain, error) {
 	base := apiBaseURL(cfg.APIURL, stderr)
 	retry := "The domain is in Stalwart, and inbaid does not list it yet. Run the command again: that is safe.\n"
-	token, code := resolveAPIToken(base, cfg, stderr, getenv)
+	token, code := resolveAPIToken(base, configPath, cfg, stderr, getenv)
 	if code != 0 {
 		writef(stderr, "%s", retry)
 		return apiDomain{}, errNotRegistered
@@ -153,7 +153,7 @@ func registerDomain(ctx context.Context, cfg config.File, name string, open bool
 	if open {
 		set = &open
 	}
-	got, status, err := apiClient{base: base, token: token}.setDomain(ctx, name, set)
+	got, status, err := apiClient{base: base, configPath: configPath, token: token}.setDomain(ctx, name, set)
 	if err != nil {
 		if status == 0 {
 			writef(stderr, "domain add: inbaid did not answer at %s: %s\n", base, err)

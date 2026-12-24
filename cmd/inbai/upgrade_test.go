@@ -509,7 +509,7 @@ func TestUpgradeRestartsAnInbaidThatAConnectionStarted(t *testing.T) {
 
 func TestUpgradeSaysThatTheServiceWasNotMoved(t *testing.T) {
 	h := newUpgradeHost(t)
-	h.noMove = true
+	h.noMove, h.unitConfig = true, h.config
 	code, _, stderr := h.upgrade("--yes", "--no-backup")
 	if code != 1 || !strings.Contains(stderr, "systemd does not hold the address of "+h.api.URL) || !strings.Contains(stderr, "Run "+serviceInstallCommand) {
 		t.Fatalf("exit %d: %s", code, stderr)
