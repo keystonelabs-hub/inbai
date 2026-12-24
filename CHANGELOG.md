@@ -31,6 +31,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode: when the mail server refuses an account's login, reads of that account get the same error for 15 minutes without a new login. Before, each read tried again, which could make the mail server ban `inbaid`. After you correct the password, restart `inbaid`. See [IMAP and SMTP](examples/imap/README.md#transport-security).
 - IMAP mode: all HTML parts of a message now share one limit for the work of reading them, as in Stalwart mode. Before, one step of the reading had a limit for each part.
 - IMAP mode: more ordinary HTML mail that names no charset in its header, or has a damaged character, now gives its text. Letters such as å may stand in the description of a page, a table summary, the name of a link, a placeholder, and a comment in a style sheet, and a style that tests one attribute no longer matters for the others. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
+- The programs in a release now say that they are built from the exact source of the release. Before, `go version -m` showed `vcs.modified=true` for all but the first one built, although nothing in the source was changed.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

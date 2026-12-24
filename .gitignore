@@ -3,6 +3,7 @@
 
 # Build output
 bin/
+/dist/
 coverage.out
 
 # Programs built in place (go build, go test -c)
