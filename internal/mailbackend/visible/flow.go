@@ -207,8 +207,11 @@ func (f *flow) put(w, h float64, wraps bool, by rates, src *byte) (x, y float64)
 
 // size reads a length in px. ok is false for a percentage and for a value not known here.
 func (c *computed) size(p prop) (v float64, ok bool) {
-	v, state := c.px(p, 0)
-	other, _ := c.px(p, 100)
+	v, state := c.anyPx(p, 0)
+	other, _ := c.anyPx(p, 100)
+	if noLess[p] {
+		return max(v, 0), state == lenKnown && v == other
+	}
 	return v, state == lenKnown && v == other
 }
 

@@ -719,12 +719,13 @@ func validFontSize(v string) bool {
 	return validLength(v) && v[0] != '-'
 }
 
+// validLineHeight is false for a number below 0, but math that gives one counts as 0.
 func validLineHeight(v string) bool {
 	if v == "normal" {
 		return true
 	}
 	l, ok := evalLength(v, lenCtx{16, 16, 16, nil})
-	return ok && l.v >= 0
+	return ok && (l.v >= 0 || strings.Contains(v, "("))
 }
 
 // fontShorthand finds the size and the line height in the words of a font shorthand, as

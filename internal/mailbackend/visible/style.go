@@ -401,6 +401,7 @@ func resolve(n *html.Node, p *props, parent *computed) (c computed, hide bool) {
 	default:
 		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc = false, normalLine, 0, rates{}, nil
 		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
+			l.v = max(l.v, 0) // math can give less
 			if c.lineTimes = 0; l.unitless {
 				c.lineTimes = l.v
 			} else {
@@ -613,7 +614,18 @@ const (
 	lenOpaque                 // a value that is not known here
 )
 
+// px reads a length. pct is what a percentage is a part of. One that cannot be below 0
+// is 0 where math gives less.
 func (c *computed) px(p prop, pct float64) (float64, lenState) {
+	v, state := c.anyPx(p, pct)
+	if noLess[p] {
+		v = max(v, 0)
+	}
+	return v, state
+}
+
+// anyPx is px without that.
+func (c *computed) anyPx(p prop, pct float64) (float64, lenState) {
 	v := c.own[p]
 	switch v {
 	case "":

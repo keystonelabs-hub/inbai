@@ -66,3 +66,15 @@ func TestHTMLKeepsTextBelowASpaceInPercent(t *testing.T) {
 		{"it fits every window", low("400px", `<div style="padding-top:10%">MARKER</div>`)},
 	})
 }
+
+// Math that gives less than 0 does not pull the text out of its box, and a plain number
+// below 0 does nothing.
+func TestHTMLKeepsTextBesideMathBelowZero(t *testing.T) {
+	checkBoxes(t, true, []boxCase{
+		{"a plain line height below 0", `<div style="overflow:hidden;line-height:-10px">MARKER</div>`},
+		{"height", `<div style="overflow:hidden;height:100px"><div style="height:calc(10px - 160px)">x</div>MARKER</div>`},
+		{"padding on the left", `<div style="overflow:hidden;width:300px"><div style="padding-left:calc(10px - 160px)">MARKER</div></div>`},
+		{"padding above", `<div style="overflow:hidden;height:100px"><div style="padding-top:calc(10px - 160px)">MARKER</div></div>`},
+		{"padding of the clipping box", `<div style="overflow:hidden;height:20px;padding-top:calc(10px - 160px)">MARKER</div>`},
+	})
+}
