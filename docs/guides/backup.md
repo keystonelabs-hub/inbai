@@ -29,7 +29,7 @@ inbai backup --full
 
 [`inbai upgrade`](install.md#upgrade) makes this backup itself before it replaces anything.
 
-The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
+The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. If Stalwart does not start, `inbaid` stays stopped too, and the error gives the commands that start both. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
 
 The folder is `~/inbai-backup-<time>-<version>`. `--dir` chooses another one, which must be new or empty. It holds:
 

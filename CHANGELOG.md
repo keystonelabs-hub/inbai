@@ -34,6 +34,8 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode: all HTML parts of a message now share one limit for the work of reading them, as in Stalwart mode. Before, one step of the reading had a limit for each part.
 - IMAP mode: more ordinary HTML mail that names no charset in its header, or has a damaged character, now gives its text. Letters such as å may stand in the description of a page, a table summary, the name of a link, a placeholder, and a comment in a style sheet, and a style that tests one attribute no longer matters for the others. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 - The programs in a release now say that they are built from the exact source of the release. Before, `go version -m` showed `vcs.modified=true` for all but the first one built, although nothing in the source was changed.
+- `inbai backup --full` and `inbai upgrade` no longer start `inbaid` when Stalwart does not start after the copy. Both stay stopped, and the error says how to start them. See [Back up an install made by inbai init](docs/guides/backup.md#back-up-an-install-made-by-inbai-init).
+- `inbaid` and `inbai` sign in to the PostgreSQL container that `inbai init` made only with the method that container uses (`scram-sha-256`). `inbai init`, which `inbai upgrade` runs, adds this to the stored `databaseUrl`. The address of a database of your own, in `INBAI_DATABASE_URL` or in an install made with `--url`, is not changed.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

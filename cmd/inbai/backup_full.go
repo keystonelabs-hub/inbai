@@ -548,21 +548,27 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 }
 
 // startAgain starts what a backup stopped. It runs after a failure and after Ctrl-C too, so
-// it does not stop when ctx is cancelled.
+// it does not stop when ctx is cancelled. inbaid needs Stalwart, so without Stalwart it stays
+// stopped.
 func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, inbaid bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartBudget)
 	defer cancel()
 	var started, failed []string
+	startInbaid := strings.Join(hostCommand(true, "systemctl", "start", serviceName), " ")
 	if stalwart {
 		if err := stack.compose(ctx, "start", "stalwart"); err != nil {
-			failed = append(failed, fmt.Sprintf("Stalwart is stopped: %s\nStart it by hand. In %s, run: docker compose start stalwart", err, stack.dir))
+			failed = append(failed, fmt.Sprintf("Stalwart is stopped: %s\nIf another program uses its port, stop that program first. Then start Stalwart by hand. In %s, run: docker compose start stalwart", err, stack.dir))
+			if inbaid {
+				failed = append(failed, "inbaid is stopped too, because it needs Stalwart. When Stalwart runs, start inbaid by hand: "+startInbaid)
+			}
+			inbaid = false
 		} else {
 			started = append(started, "Stalwart")
 		}
 	}
 	if inbaid {
 		if err := runHost(ctx, out, true, "systemctl", "start", serviceName); err != nil {
-			failed = append(failed, fmt.Sprintf("inbaid is stopped: %s\nStart it by hand: %s", err, strings.Join(hostCommand(true, "systemctl", "start", serviceName), " ")))
+			failed = append(failed, fmt.Sprintf("inbaid is stopped: %s\nStart it by hand: %s", err, startInbaid))
 		} else {
 			started = append(started, serviceName)
 		}

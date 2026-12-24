@@ -249,11 +249,19 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 
 	return dockerInitResult{
 		Bootstrap:   boot,
-		DatabaseURL: fmt.Sprintf("postgres://stalwart:%s@127.0.0.1:%d/inbai?sslmode=disable", url.QueryEscape(pgPassword), opts.PGPort),
+		DatabaseURL: stackDatabaseURL(pgPassword, opts.PGPort),
 		StalwartURL: opts.StalwartURL,
 		StackDir:    opts.StackDir,
 		Caddy:       caddyState,
 	}, nil
+}
+
+// stackDatabaseURL is the address of the inbAI database in the stack's
+// PostgreSQL container. Every Docker-mode run writes it anew. require_auth
+// names the one sign-in method that container uses for connections from the
+// host, so the driver uses no other.
+func stackDatabaseURL(password string, port int) string {
+	return fmt.Sprintf("postgres://stalwart:%s@127.0.0.1:%d/inbai?sslmode=disable&require_auth=scram-sha-256", url.QueryEscape(password), port)
 }
 
 // stopCaddy stops and removes the stack's Caddy container after a rerun of init

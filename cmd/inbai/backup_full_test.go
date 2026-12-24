@@ -456,13 +456,42 @@ func TestFullBackupInterrupted(t *testing.T) {
 
 func TestFullBackupSaysHowToStartByHand(t *testing.T) {
 	h := newFullHost(t)
-	h.fail["start stalwart"] = errors.New("exit status 1")
 	h.fail["start inbaid"] = errors.New("exit status 1")
 	code, _, stderr := h.backup()
 	if code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is stopped", "In "+h.stack+", run: docker compose start stalwart", "inbaid is stopped", "Start it by hand: "+callStartInbaid)
+	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is started again", "inbaid is stopped", "Start it by hand: "+callStartInbaid)
+}
+
+// inbaid needs Stalwart, so it stays stopped until Stalwart runs, and the
+// error gives both commands in the right order.
+func TestFullBackupLeavesInbaidStoppedWithoutStalwart(t *testing.T) {
+	h := newFullHost(t)
+	h.fail["start stalwart"] = errors.New("exit status 1")
+	code, _, stderr := h.backup()
+	if code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	if slices.Contains(h.calls, callStartInbaid) || h.active {
+		t.Errorf("inbaid was started without Stalwart: %v", h.calls)
+	}
+	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is stopped: ", "stop that program first",
+		"In "+h.stack+", run: docker compose start stalwart", "inbaid is stopped too", "start inbaid by hand: "+callStartInbaid)
+	if strings.Contains(stderr, "started again") {
+		t.Errorf("the error says that something runs again: %s", stderr)
+	}
+}
+
+// A host whose inbaid does not run as a service has nothing to say about it.
+func TestFullBackupWithoutAServiceAndStalwart(t *testing.T) {
+	h := newFullHost(t)
+	h.active = false
+	h.fail["start stalwart"] = errors.New("exit status 1")
+	code, _, stderr := h.backup()
+	if code != 1 || !strings.Contains(stderr, "Stalwart is stopped") || strings.Contains(stderr, "inbaid is stopped") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
 }
 
 // A sudo that fails leaves inbaid running, so there is nothing to start.
