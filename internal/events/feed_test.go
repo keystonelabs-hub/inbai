@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -139,6 +140,112 @@ func TestSweepContinuesPastAFailingInbox(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "inbox-b") || strings.Contains(err.Error(), "inbox-c") {
 		t.Fatalf("sweep err names a healthy inbox: %v", err)
+	}
+}
+
+func TestSweepWaitsLongerAfterEachRefusedLogin(t *testing.T) {
+	ctx := context.Background()
+	log := &store.Memory{}
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	feed := New(log)
+	feed.now = func() time.Time { return now }
+	for _, inbox := range []string{"bad", "good"} {
+		if err := feed.Remember(ctx, inbox, inbox+"@example.com"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := fmt.Errorf("imap: %w: NO", mailbackend.ErrLoginRefused)
+	watch := &failingWatch{fail: map[string]error{"bad": refused}}
+	// sweep syncs both inboxes and reports whether it logged in to the bad one. The
+	// good one starts without a cursor each time, so its sync asks for the state.
+	sweep := func() bool {
+		t.Helper()
+		if err := feed.Forget(ctx, "good"); err != nil {
+			t.Fatal(err)
+		}
+		if err := feed.Remember(ctx, "good", "good@example.com"); err != nil {
+			t.Fatal(err)
+		}
+		watch.asked = nil
+		err := feed.Sweep(ctx, watch)
+		if !slices.Contains(watch.asked, "good") {
+			t.Fatalf("at %s the good inbox was not checked", now)
+		}
+		tried := slices.Contains(watch.asked, "bad")
+		if want := watch.fail["bad"]; tried && !errors.Is(err, want) || !tried && err != nil {
+			t.Fatalf("at %s tried %v err %v", now, tried, err)
+		}
+		return tried
+	}
+	wantWaits := func(waits ...time.Duration) {
+		t.Helper()
+		for _, wait := range waits {
+			if !sweep() {
+				t.Fatalf("at %s no login, want one before the %s wait", now, wait)
+			}
+			now = now.Add(wait - time.Second)
+			if sweep() {
+				t.Fatalf("a login %s into a wait of %s", wait-time.Second, wait)
+			}
+			now = now.Add(time.Second)
+		}
+	}
+	wantWaits(time.Minute, 2*time.Minute, 4*time.Minute, 8*time.Minute, 16*time.Minute, 32*time.Minute, time.Hour, time.Hour)
+
+	// A lost connection does not tell whether the login works. It starts no wait and
+	// does not shorten the next one.
+	watch.fail["bad"] = errors.New("connection reset")
+	for range 2 {
+		if !sweep() {
+			t.Fatal("a lost connection started a wait")
+		}
+	}
+	watch.fail["bad"] = refused
+	wantWaits(time.Hour)
+
+	// A login that works ends the count.
+	delete(watch.fail, "bad")
+	if !sweep() {
+		t.Fatal("no login after the last wait")
+	}
+	if err := log.Forget(ctx, "bad"); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Remember(ctx, "bad", "bad@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	watch.fail["bad"] = refused
+	wantWaits(time.Minute, 2*time.Minute)
+
+	// The wait is in memory: a restart tries at once.
+	if !sweep() || sweep() {
+		t.Fatal("want one login and then a wait")
+	}
+	feed = New(log)
+	feed.now = func() time.Time { return now }
+	if !sweep() {
+		t.Fatal("no login after a restart")
+	}
+}
+
+// A cursor that exists is read with MailChanges, and a refusal there starts the wait too.
+func TestSweepWaitsAfterARefusedLoginWithACursor(t *testing.T) {
+	ctx := context.Background()
+	log := &store.Memory{}
+	if err := log.Put(ctx, "inbox-a", "a@example.com", "3:9", nil); err != nil {
+		t.Fatal(err)
+	}
+	feed := New(log)
+	watch := &lostWatch{fail: mailbackend.ErrLoginRefused}
+	if err := feed.Sweep(ctx, watch); !errors.Is(err, mailbackend.ErrLoginRefused) {
+		t.Fatalf("sweep err %v", err)
+	}
+	if err := feed.Sweep(ctx, watch); err != nil || len(watch.since) != 1 {
+		t.Fatalf("sweep err %v after %d logins", err, len(watch.since))
+	}
+	// A sync that is not the sweep does not wait.
+	if err := feed.Sync(ctx, watch, "inbox-a"); !errors.Is(err, mailbackend.ErrLoginRefused) || len(watch.since) != 2 {
+		t.Fatalf("sync err %v after %d logins", err, len(watch.since))
 	}
 }
 

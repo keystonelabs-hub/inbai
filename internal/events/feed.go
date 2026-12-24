@@ -42,6 +42,14 @@ const DefaultWebhookWorkers = 16
 // webhookPoll is how often an idle delivery loop asks for due deliveries.
 const webhookPoll = time.Second
 
+// The sweep waits after the mail server refused an inbox's login, because a server may ban
+// this host after many refused logins, and that would cut off every inbox. The wait doubles
+// with each refusal in a row.
+const (
+	firstLoginWait = time.Minute
+	maxLoginWait   = time.Hour
+)
+
 // Feed turns JMAP changes into an ordered log and signed webhook deliveries.
 type Feed struct {
 	log      store.Log
@@ -57,8 +65,18 @@ type Feed struct {
 	client       *http.Client
 	gate         Gate
 
+	// loginWaits holds the inboxes whose login was refused in the sweep, by inbox id.
+	loginMu    sync.Mutex
+	loginWaits map[string]loginWait
+
 	// logger receives cursor recovery notices. Nil means slog.Default().
 	logger *slog.Logger
+}
+
+// loginWait is how long the sweep leaves one inbox alone, and when that ends.
+type loginWait struct {
+	wait  time.Duration
+	until time.Time
 }
 
 // Gate decides, before each webhook is sent, whether the subscription's creator may still
@@ -226,6 +244,9 @@ func (f *Feed) notices() *slog.Logger {
 // Sweep syncs every inbox the log knows about.
 // A failure on one inbox does not stop the others. It returns every failure, each naming its inbox.
 // It stops early only when ctx ends.
+//
+// An inbox whose login the mail server refused is skipped, without an error, until its wait
+// is over. The waits are in memory, and a sync that works ends one. Sync itself does not wait.
 func (f *Feed) Sweep(ctx context.Context, watch mailbackend.Watcher) error {
 	inboxes, err := f.log.Inboxes(ctx)
 	if err != nil {
@@ -237,11 +258,46 @@ func (f *Feed) Sweep(ctx context.Context, watch mailbackend.Watcher) error {
 			errs = append(errs, err)
 			break
 		}
-		if err := f.Sync(ctx, watch, inbox); err != nil {
+		if f.loginWaiting(inbox) {
+			continue
+		}
+		err := f.Sync(ctx, watch, inbox)
+		switch {
+		case err == nil:
+			f.loginWorked(inbox)
+		case errors.Is(err, mailbackend.ErrLoginRefused):
+			errs = append(errs, fmt.Errorf("inbox %s: %w (not trying again for %s)", inbox, err, f.loginRefused(inbox)))
+		default:
+			// The login may not have been tried, so an earlier refusal still counts.
 			errs = append(errs, fmt.Errorf("inbox %s: %w", inbox, err))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// loginWaiting reports whether the wait after a refused login is still running.
+func (f *Feed) loginWaiting(inbox string) bool {
+	f.loginMu.Lock()
+	defer f.loginMu.Unlock()
+	return f.now().Before(f.loginWaits[inbox].until)
+}
+
+// loginRefused starts the next wait for an inbox and returns its length.
+func (f *Feed) loginRefused(inbox string) time.Duration {
+	f.loginMu.Lock()
+	defer f.loginMu.Unlock()
+	wait := min(max(2*f.loginWaits[inbox].wait, firstLoginWait), maxLoginWait)
+	if f.loginWaits == nil {
+		f.loginWaits = map[string]loginWait{}
+	}
+	f.loginWaits[inbox] = loginWait{wait: wait, until: f.now().Add(wait)}
+	return wait
+}
+
+func (f *Feed) loginWorked(inbox string) {
+	f.loginMu.Lock()
+	defer f.loginMu.Unlock()
+	delete(f.loginWaits, inbox)
 }
 
 // Forget stops sweeping an inbox and drops its address binding. Events already logged stay.

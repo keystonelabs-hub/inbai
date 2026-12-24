@@ -52,8 +52,12 @@ func (e *closedError) Error() string {
 
 func (e *closedError) Unwrap() error { return e.cause }
 
-// statusError is a tagged NO or BAD reply. text is the server's own line.
-type statusError struct{ text string }
+// statusError is a tagged NO or BAD reply. text is the server's own line, and no
+// is false for BAD.
+type statusError struct {
+	text string
+	no   bool
+}
 
 func (e *statusError) Error() string { return "imap: " + e.text }
 
@@ -104,7 +108,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 		if strings.HasPrefix(got.text, tag+" ") {
 			status, _, _ := strings.Cut(strings.TrimPrefix(got.text, tag+" "), " ")
 			if !strings.EqualFold(status, "OK") {
-				return nil, &statusError{text: got.text}
+				return nil, &statusError{text: got.text, no: strings.EqualFold(status, "NO")}
 			}
 			return untagged, nil
 		}

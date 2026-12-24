@@ -98,7 +98,7 @@ func serveIMAP(addr string, stdout, stderr io.Writer, getenv func(string) string
 		}
 		// A minute, not the 10 seconds above: this writes one row per account.
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err = watchAccounts(ctx, log, feed, backend)
+		err = watchAccounts(ctx, log, feed, backend, stderr)
 		cancel()
 		if err != nil {
 			writef(stderr, "database: event cursors: %s\n", err)
@@ -141,7 +141,10 @@ func serveIMAP(addr string, stdout, stderr io.Writer, getenv func(string) string
 // database may also hold the inboxes of Stalwart mode, and their rows are made
 // only when an inbox is created, so without them switching back would stop their
 // events for good.
-func watchAccounts(ctx context.Context, log store.Log, feed *events.Feed, backend *imap.Backend) error {
+//
+// For the same reason an account whose id is already the id of a Stalwart inbox is
+// left alone: its row keeps its address, and the account gets no events.
+func watchAccounts(ctx context.Context, log store.Log, feed *events.Feed, backend *imap.Backend, stderr io.Writer) error {
 	inFile := map[string]bool{}
 	page := mailbackend.Page{Limit: mailbackend.MaxLimit}
 	for {
@@ -151,6 +154,14 @@ func watchAccounts(ctx context.Context, log store.Log, feed *events.Feed, backen
 		}
 		for _, account := range accounts {
 			inFile[account.ID] = true
+			state, read, err := log.State(ctx, account.ID)
+			if err != nil {
+				return err
+			}
+			if read && !isIMAPCursor(state) {
+				writef(stderr, "imap: account %q gets no events: this database already has a Stalwart inbox with that id. Use another id in the account file, or another database.\n", account.ID)
+				continue
+			}
 			// The only error is a login that is not an email address. That account
 			// has no address to bind. Remember trims and lowercases the address.
 			address := ""

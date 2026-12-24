@@ -460,15 +460,18 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 }
 
 // loginError says which account and step failed. The text goes to the server
-// log and is not shown to the API caller. It never includes the password.
+// log and is not shown to the API caller. It never includes the password. A NO
+// is mailbackend.ErrLoginRefused. A BAD is not: the server did not check the login.
 func loginError(account string, err error) error {
 	var closed *closedError
 	var status *statusError
 	switch {
 	case errors.As(err, &closed):
 		return fmt.Errorf("imap: server closed the connection during LOGIN for account %q (check that this mailbox user may log in over IMAP)", account)
+	case errors.As(err, &status) && status.no:
+		return fmt.Errorf("imap: LOGIN for account %q: %w: %s", account, mailbackend.ErrLoginRefused, strings.TrimSpace(status.text))
 	case errors.As(err, &status):
-		return fmt.Errorf("imap: server refused LOGIN for account %q: %s", account, strings.TrimSpace(status.text))
+		return fmt.Errorf("imap: server rejected the LOGIN command for account %q: %s", account, strings.TrimSpace(status.text))
 	}
 	return fmt.Errorf("imap: LOGIN for account %q: %w", account, err)
 }
