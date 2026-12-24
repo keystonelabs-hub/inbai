@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -151,7 +153,9 @@ func (b *Backend) Download(context.Context, string, string) ([]byte, error) {
 	return nil, errors.New("imap: this backend has no blob download")
 }
 
-// Deliver submits one message over SMTP using the account password.
+// Deliver submits one message over SMTP using the account password. When ctx ends
+// before the end of the message is sent, the message is not sent. After that
+// Deliver waits for the server's reply, also when ctx ends.
 func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	for _, file := range msg.Attachments {
 		if err := noLineBreaks("attachment type", file.Type); err != nil {
@@ -162,7 +166,7 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	if err != nil {
 		return err
 	}
-	client, host, err := b.openSMTP(ctx)
+	client, conn, host, err := b.openSMTP(ctx)
 	if err != nil {
 		return err
 	}
@@ -188,6 +192,10 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 		_ = writer.Close()
 		return err
 	}
+	if err := conn.commit(); err != nil {
+		return err
+	}
+	// Close sends the rest of the message and the final dot, and reads the reply.
 	return refused("DATA", writer.Close())
 }
 
@@ -231,7 +239,7 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		raw = got.literals[0]
 		// The whole header, not only the fields read here: AuthenticationOf
 		// needs where Authentication-Results sits among the other fields.
-		authItems, err := s.command("UID", "FETCH", messageID, "(UID FLAGS BODY.PEEK[HEADER])")
+		authItems, err := s.command("UID", "FETCH", messageID, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])")
 		if err != nil {
 			return err
 		}
@@ -240,19 +248,31 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		if len(auth.literals) > 0 {
 			header = string(auth.literals[0])
 		}
-		result := mailbackend.AuthenticationOf(headerFields(header), b.authservID, isJunk(flagsOf(auth.text)))
+		fields := headerFields(header)
+		result := mailbackend.AuthenticationOf(fields, b.authservID, isJunk(flagsOf(auth.text)))
+		subject, removed := subjectOf([]byte(header))
 		message = mailbackend.Message{
-			ID:             messageID,
-			From:           headerField(header, "From"),
-			ReplyTo:        headerField(header, "Reply-To"),
-			Authentication: &result,
+			ID:                messageID,
+			Subject:           subject,
+			HiddenTextRemoved: removed,
+			InReplyTo:         messageIDs(fields, "In-Reply-To"),
+			References:        messageIDs(fields, "References"),
+			ReceivedAt:        internalDate(auth.text),
+			From:              headerField(header, "From"),
+			ReplyTo:           headerField(header, "Reply-To"),
+			Authentication:    &result,
+		}
+		if ids := messageIDs(fields, "Message-ID"); len(ids) > 0 {
+			message.MessageID = ids[:1]
 		}
 		return nil
 	})
 	if err != nil {
 		return mailbackend.Message{}, err
 	}
-	message.Text, message.TextTruncated, message.HiddenTextRemoved = messageText(raw, maxMessageBytes)
+	var removed bool
+	message.Text, message.TextTruncated, removed = messageText(raw, maxMessageBytes)
+	message.HiddenTextRemoved = message.HiddenTextRemoved || removed
 	return message, nil
 }
 
@@ -517,25 +537,83 @@ func (b *Backend) login(account string) (Login, error) {
 	return login, nil
 }
 
+// maxLineBytes is the longest line of a message (RFC 5322 section 2.1.1),
+// without its CRLF. foldAt is the length the same section recommends.
+const (
+	maxLineBytes = 998
+	foldAt       = 78
+)
+
+var dropLineBreaks = strings.NewReplacer("\r", "", "\n", "")
+
+// subjectWords returns subject as the words of a Subject field. The receiver
+// reads back the same text, also when it is not ASCII, is too long for one line,
+// or looks like an encoded word (RFC 2047) itself.
+func subjectWords(subject string) []string {
+	subject = dropLineBreaks.Replace(subject)
+	if encoded := mime.QEncoding.Encode("utf-8", subject); encoded != subject {
+		return strings.Split(encoded, " ")
+	}
+	looksEncoded := strings.Contains(subject, "=?") && strings.Contains(subject, "?=")
+	if len("Subject: ")+len(subject) <= maxLineBytes && !looksEncoded {
+		return []string{subject}
+	}
+	// Package mime does not encode ASCII. 45 bytes make a word of 72, and an
+	// encoded word is at most 75.
+	var words []string
+	for part := range slices.Chunk([]byte(subject), 45) {
+		words = append(words, "=?utf-8?b?"+base64.StdEncoding.EncodeToString(part)+"?=")
+	}
+	return words
+}
+
+// bracketed returns each id in angle brackets, which an id may already have. A
+// value that is not one id is left out.
+func bracketed(ids []string) []string {
+	var out []string
+	for _, id := range ids {
+		if strings.HasPrefix(id, "<") && strings.HasSuffix(id, ">") {
+			id = id[1 : len(id)-1]
+		}
+		if isMessageID(id) {
+			out = append(out, "<"+id+">")
+		}
+	}
+	return capIDs(out)
+}
+
 func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	var body strings.Builder
 	writeHeader := func(name, value string) {
 		body.WriteString(name)
 		body.WriteString(": ")
-		body.WriteString(strings.NewReplacer("\r", "", "\n", "").Replace(value))
+		body.WriteString(dropLineBreaks.Replace(value))
+		body.WriteString("\r\n")
+	}
+	// The words must not hold a line break.
+	writeFolded := func(name string, words []string) {
+		if len(words) == 0 {
+			return
+		}
+		body.WriteString(name + ":")
+		line := len(name) + 1
+		for i, word := range words {
+			if i > 0 && line+1+len(word) > foldAt {
+				body.WriteString("\r\n")
+				line = 0
+			}
+			body.WriteString(" " + word)
+			line += 1 + len(word)
+		}
 		body.WriteString("\r\n")
 	}
 	writeHeader("From", from)
 	writeHeader("To", msg.To)
-	writeHeader("Subject", msg.Subject)
+	writeFolded("Subject", subjectWords(msg.Subject))
 	writeHeader("Date", time.Now().UTC().Format(time.RFC1123Z))
 	writeHeader("Message-ID", fmt.Sprintf("<inbai.%d@localhost>", time.Now().UnixNano()))
-	if len(msg.InReplyTo) > 0 {
-		writeHeader("In-Reply-To", strings.Join(msg.InReplyTo, " "))
-	}
-	if len(msg.References) > 0 {
-		writeHeader("References", strings.Join(msg.References, " "))
-	}
+	writeFolded("In-Reply-To", bracketed(msg.InReplyTo))
+	writeFolded("References", bracketed(msg.References))
 	writeHeader("MIME-Version", "1.0")
 	if len(msg.Attachments) == 0 {
 		writeHeader("Content-Type", "text/plain; charset=utf-8")

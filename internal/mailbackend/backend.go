@@ -121,8 +121,8 @@ const MaxTextBytes = 1 << 20
 // The Stalwart backend fills Subject, Preview, Text and attachment names with
 // what a person sees in a mail app, as far as package visible can tell: text
 // that an HTML message hides and characters that draw nothing are left out.
-// The IMAP backend does the same for Text on a read and for Subject in a list or
-// search result. It gives no Preview, no Attachments, and no Subject on a read.
+// The IMAP backend does the same for Subject, and for Text on a read. It gives
+// no Preview and no Attachments.
 type Message struct {
 	ID      string `json:"id"`
 	Subject string `json:"subject"`

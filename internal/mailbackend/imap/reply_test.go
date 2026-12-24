@@ -1,0 +1,312 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package imap
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/mail"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/service"
+)
+
+// replyBackend stores one message, UID 8, and sends what is submitted to sent.
+func replyBackend(t *testing.T, header, body string) (backend *Backend, sent chan string) {
+	t.Helper()
+	sent = make(chan string, 1)
+	imapAddr := listen(t, func(conn net.Conn) {
+		defer func() { _ = conn.Close() }()
+		read := bufio.NewReader(conn)
+		say(conn, "* OK ready\r\n")
+		var state connState
+		for {
+			line, err := read.ReadString('\n')
+			if err != nil {
+				return
+			}
+			tag, cmd, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+			if refusal := state.step(cmd); refusal != "" {
+				say(conn, "%s BAD %s\r\n", tag, refusal)
+				continue
+			}
+			date := ""
+			if strings.Contains(cmd, "INTERNALDATE") {
+				date = ` INTERNALDATE " 4-Dec-2026 13:05:00 +0100"`
+			}
+			switch {
+			case strings.Contains(cmd, "BODY.PEEK[HEADER])"):
+				say(conn, "* 1 FETCH (UID 8 FLAGS ()%s BODY[HEADER] {%d}\r\n%s)\r\n", date, len(header), header)
+			case strings.HasPrefix(cmd, "UID FETCH"):
+				raw := header + body
+				say(conn, "* 1 FETCH (UID 8%s BODY[]<0> {%d}\r\n%s)\r\n", date, len(raw), raw)
+			}
+			say(conn, "%s OK\r\n", tag)
+		}
+	})
+	smtpAddr := listen(t, func(conn net.Conn) {
+		defer func() { _ = conn.Close() }()
+		read := bufio.NewReader(conn)
+		say(conn, "220 ready\r\n")
+		for {
+			line, err := read.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch verb, _, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " "); verb {
+			case "EHLO":
+				say(conn, "250-localhost\r\n250 AUTH PLAIN\r\n")
+			case "AUTH":
+				say(conn, "235 ok\r\n")
+			case "DATA":
+				say(conn, "354 go\r\n")
+				var data strings.Builder
+				for {
+					part, err := read.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if part == ".\r\n" {
+						break
+					}
+					data.WriteString(part)
+				}
+				sent <- data.String()
+				say(conn, "250 ok\r\n")
+			default:
+				say(conn, "250 ok\r\n")
+			}
+		}
+	})
+	return &Backend{imap: imapAddr, smtp: smtpAddr, accounts: ada}, sent
+}
+
+func getStored(t *testing.T, header, body string) mailbackend.Message {
+	t.Helper()
+	backend, _ := replyBackend(t, header, body)
+	message, err := backend.Get(context.Background(), "ada", "8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message
+}
+
+// replyTo replies through the service to a message with this header, and
+// returns the bytes the SMTP server got.
+func replyTo(t *testing.T, header string) string {
+	t.Helper()
+	backend, sent := replyBackend(t, header, "body\r\n")
+	err := service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", "8", mailbackend.Outbound{Body: "text"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return <-sent
+}
+
+// parseSent reads raw as a mail app does, after checking its line lengths.
+func parseSent(t *testing.T, raw string) (header mail.Header, subject string) {
+	t.Helper()
+	for line := range strings.SplitSeq(raw, "\r\n") {
+		if len(line) > 998 {
+			t.Fatalf("a line of %d characters: %.80q", len(line), line)
+		}
+		if strings.ContainsAny(line, "\r\n") {
+			t.Fatalf("a bare line break in %q", line)
+		}
+	}
+	message, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, err := io.ReadAll(message.Body); err != nil || strings.TrimSpace(string(body)) != "text" {
+		t.Fatalf("body %q err %v", body, err)
+	}
+	subject, err = new(mime.WordDecoder).DecodeHeader(message.Header.Get("Subject"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return message.Header, subject
+}
+
+func equal(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s %q, want %q", what, got, want)
+	}
+}
+
+func TestGetReturnsTheThreadingHeaders(t *testing.T) {
+	got := getStored(t, "From: Bob <bob@example.com>\r\nSubject: =?utf-8?Q?bl=C3=A5?=\r\n there\r\n"+
+		"Message-ID:\r\n <m@example.com>\r\nIn-Reply-To: <c@example.com>\r\n"+
+		"References: <a@example.com>\r\n <b@example.com>\r\n\t<c@example.com>\r\n\r\n", "body")
+	if got.Subject != "blå there" || got.HiddenTextRemoved {
+		t.Errorf("subject %q removed %v", got.Subject, got.HiddenTextRemoved)
+	}
+	equal(t, "messageId", got.MessageID, []string{"m@example.com"})
+	equal(t, "inReplyTo", got.InReplyTo, []string{"c@example.com"})
+	equal(t, "references", got.References, []string{"a@example.com", "b@example.com", "c@example.com"})
+	if want := time.Date(2026, 12, 4, 12, 5, 0, 0, time.UTC); !got.ReceivedAt.Equal(want) {
+		t.Errorf("receivedAt %v, want %v", got.ReceivedAt, want)
+	}
+}
+
+func TestReplyKeepsTheSubjectAndTheThread(t *testing.T) {
+	const from = "From: Bob <bob@example.com>\r\nSubject: Lunch\r\nMessage-ID: <m@example.com>\r\n"
+	for _, tc := range []struct{ name, header, references string }{
+		{"first message", from + "\r\n", "<m@example.com>"},
+		{"later message", from + "References: <a@example.com>\r\n <b@example.com>\r\n\r\n", "<a@example.com> <b@example.com> <m@example.com>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := replyTo(t, tc.header)
+			for _, line := range []string{"Subject: Re: Lunch", "In-Reply-To: <m@example.com>", "References: " + tc.references} {
+				if !strings.Contains(raw, "\r\n"+line+"\r\n") {
+					t.Errorf("no line %q in %q", line, raw)
+				}
+			}
+			parseSent(t, raw)
+		})
+	}
+}
+
+func TestGetFlagsWhatTheSubjectHides(t *testing.T) {
+	const page = "MIME-Version: 1.0\r\nContent-Type: text/html\r\n"
+	for _, tc := range []struct {
+		name, header, body, subject string
+		removed                     bool
+	}{
+		{"nothing hidden", "Subject: one\r\n\r\n", "body", "one", false},
+		{"two subjects", "Subject: one\r\nSubject: two\r\n\r\n", "body", "one", true},
+		{"hidden character", "Subject: o" + zw + "ne\r\n\r\n", "body", "one", true},
+		{"hidden text in the body only", "Subject: one\r\n" + page + "\r\n", `<p>body</p><p style="display:none">x</p>`, "one", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := getStored(t, tc.header, tc.body)
+			if got.Subject != tc.subject || got.HiddenTextRemoved != tc.removed || strings.TrimSpace(got.Text) != "body" {
+				t.Errorf("subject %q removed %v text %q", got.Subject, got.HiddenTextRemoved, got.Text)
+			}
+		})
+	}
+}
+
+func TestMessageIDsThatAreNotWellFormed(t *testing.T) {
+	long := strings.Repeat("a", 2000) + "@example.com"
+	for _, tc := range []struct {
+		name, field string
+		want        []string
+	}{
+		{"no brackets", "Message-ID: m@example.com\r\n", nil},
+		{"empty", "Message-ID: <>\r\n", nil},
+		{"not closed", "Message-ID: <m@example.com\r\n", nil},
+		{"space", "Message-ID: <m @example.com>\r\n", nil},
+		{"line break", "Message-ID: <m@exa\r\n mple.com>\r\n", nil},
+		{"bare CR", "Message-ID: <m@example.com\rBcc: eve@example.com>\r\n", nil},
+		{"control character", "Message-ID: <m\x00@example.com>\r\n", nil},
+		{"bracket inside", "Message-ID: <a<m@example.com>>\r\n", nil},
+		{"not ASCII", "Message-ID: <må@example.com>\r\n", nil},
+		{"too long", "Message-ID: <" + long + ">\r\n", nil},
+		{"two ids", "Message-ID: <m@example.com> <n@example.com>\r\n", []string{"m@example.com"}},
+		{"two fields", "Message-ID: <m@example.com>\r\nMessage-ID: <n@example.com>\r\n", []string{"m@example.com"}},
+		{"broken field, then a good one", "Message-ID: m\r\nMessage-ID: <n@example.com>\r\n", []string{"n@example.com"}},
+		{"comment", "Message-ID: (not (nested) \\) <a@example.com> this) <m@example.com> (or <b@example.com>)\r\n", []string{"m@example.com"}},
+		{"parentheses in the id", "Message-ID: <m(1@example.com>\r\n", []string{"m(1@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := "From: bob@example.com\r\nSubject: Lunch\r\n" + tc.field + "\r\n"
+			equal(t, "messageId", getStored(t, header, "body").MessageID, tc.want)
+			sent, _ := parseSent(t, replyTo(t, header))
+			want := ""
+			if tc.want != nil {
+				want = "<" + tc.want[0] + ">"
+			}
+			if sent.Get("In-Reply-To") != want || sent.Get("References") != want || sent.Get("Bcc") != "" {
+				t.Errorf("sent header %q", sent)
+			}
+			if _, there := sent["References"]; there != (want != "") {
+				t.Errorf("sent an empty field: %q", sent)
+			}
+		})
+	}
+}
+
+func TestLongReferencesAreCappedAndFolded(t *testing.T) {
+	var ids []string
+	for i := range 60 {
+		ids = append(ids, fmt.Sprintf("id-%02d.%s@example.com", i, strings.Repeat("x", 30)))
+	}
+	header := "From: bob@example.com\r\nSubject: Lunch\r\nMessage-ID: <m@example.com>\r\nReferences: <" + strings.Join(ids, ">\r\n <") + ">\r\n\r\n"
+	equal(t, "references", getStored(t, header, "body").References, append(ids[:1:1], ids[11:]...))
+
+	raw := replyTo(t, header)
+	for line := range strings.SplitSeq(raw, "\r\n") {
+		if len(line) > 78 {
+			t.Errorf("a line of %d characters: %q", len(line), line)
+		}
+	}
+	sent, _ := parseSent(t, raw)
+	want := "<" + strings.Join(append(append(ids[:1:1], ids[12:]...), "m@example.com"), "> <") + ">"
+	if got := sent.Get("References"); got != want {
+		t.Errorf("references %q, want %q", got, want)
+	}
+}
+
+func TestSentIDsHoldNothingElse(t *testing.T) {
+	ids := []string{
+		"a@example.com", "<b@example.com>", "", "<>", "c@example.com\r\nBcc: eve@example.com", "d@example.com> <e@example.com",
+		"<f@example.com", "g @example.com", strings.Repeat("h", 1000),
+	}
+	raw := string(messageBytes(mailbackend.Outbound{To: "bob@example.com", Body: "text", InReplyTo: ids, References: ids}, "ada@example.com"))
+	sent, _ := parseSent(t, raw)
+	for _, name := range []string{"In-Reply-To", "References"} {
+		if got := sent.Get(name); got != "<a@example.com> <b@example.com>" {
+			t.Errorf("%s %q", name, got)
+		}
+	}
+	if sent.Get("Bcc") != "" {
+		t.Errorf("sent header %q", sent)
+	}
+}
+
+func TestSentSubjectReadsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name, subject string
+		plain         bool // written as it is
+	}{
+		{"ASCII", "Lunch  at = 12?", true},
+		{"longest ASCII line", strings.Repeat("a", 998-len("Subject: ")), true},
+		{"one character longer", strings.Repeat("a", 999-len("Subject: ")), false},
+		{"long, with spaces", strings.Repeat("a  b ", 500) + "c", false},
+		{"not ASCII", "blåbær og 日本 😀", false},
+		{"long, not ASCII", strings.Repeat("blåbær 日本 ", 300) + "c", false},
+		{"looks like an encoded word", "=?utf-8?Q?bl=C3=A5?=", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := string(messageBytes(mailbackend.Outbound{To: "bob@example.com", Subject: tc.subject, Body: "text"}, "ada@example.com"))
+			if _, got := parseSent(t, raw); got != tc.subject {
+				t.Errorf("subject %q, want %q", got, tc.subject)
+			}
+			if got := strings.Contains(raw, "\r\nSubject: "+tc.subject+"\r\n"); got != tc.plain {
+				t.Errorf("written as it is: %v, want %v", got, tc.plain)
+			}
+		})
+	}
+	raw := string(messageBytes(mailbackend.Outbound{To: "bob@example.com", Subject: "blå\r\nBcc: eve@example.com", Body: "text"}, "ada@example.com"))
+	if sent, subject := parseSent(t, raw); subject != "blåBcc: eve@example.com" || sent.Get("Bcc") != "" {
+		t.Errorf("subject %q header %q", subject, sent)
+	}
+}
+
+func TestReplyRepeatsASubjectThatIsNotASCII(t *testing.T) {
+	raw := replyTo(t, "From: bob@example.com\r\nSubject: =?iso-8859-1?Q?bl=E5b=E6r?=\r\n\r\n")
+	if _, subject := parseSent(t, raw); subject != "Re: blåbær" {
+		t.Errorf("subject %q", subject)
+	}
+}
