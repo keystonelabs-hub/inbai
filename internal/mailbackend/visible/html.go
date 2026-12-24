@@ -627,11 +627,17 @@ func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth 
 	defer func() { w.flow.leftOut(&was) }()
 	c, _, _ := w.style(n, parent, alts)
 	// picture reads the attributes of n again.
-	picture := c.own[pDisplay] != "none" && w.m.read(n) && c.picture(n, w.flow.high >= 0)
+	var drawn *height
+	picture := false
+	if c.own[pDisplay] != "none" && w.m.read(n) {
+		if drawn, picture = w.flow.picture(n, &c, parent); picture {
+			c.zoomed(n.Data)
+		}
+	}
 	switch {
 	case c.own[pDisplay] == "none", picture && c.own[pDisplay] == "contents":
 	case picture:
-		w.flow.image(n, &c, item, true)
+		w.flow.image(n, &c, item, true, drawn)
 	case n.Data == "template", c.own[pContentVisibility] == "hidden": // what is in it takes up no room
 		w.flow.leave(&c, n.Data, item, w.flow.enter(&c, n.Data, item))
 	default:
@@ -663,7 +669,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			height, _ := attrOf(n, "height")
 			w.m.pay((len(width) + len(height)) / 8)
 		}
-		seen := !w.flow.on || w.flow.image(n, c, item, w.blank)
+		seen := !w.flow.on || w.flow.image(n, c, item, w.blank, nil)
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}

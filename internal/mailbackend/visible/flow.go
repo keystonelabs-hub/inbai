@@ -1368,8 +1368,9 @@ func runeWidth(r rune) float64 {
 }
 
 // image places an image and says whether it can be seen. item is as for enter, and hidden
-// is true when only the room it takes up counts.
-func (f *flow) image(n *html.Node, c *computed, item, hidden bool) bool {
+// is true when only the room it takes up counts. drawn is its height when that comes from its
+// width, or nil.
+func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height) bool {
 	size := func(p prop, attr string) float64 {
 		v, ok := c.size(p)
 		if s, has := attrOf(n, attr); has && !ok {
@@ -1388,6 +1389,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool) bool {
 	}
 	w, h := size(pWidth, "width"), size(pHeight, "height")
 	wBy, hBy := c.sized(pWidth), c.sized(pHeight)
+	if drawn != nil {
+		h, hBy = drawn.px, drawn.by
+	}
 	if f.stack || item {
 		c.own[pFloat] = ""
 	}
@@ -1443,42 +1447,66 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool) bool {
 	return seen
 }
 
+// height is how high something is, and how fast that moves with the window.
+type height struct {
+	px float64
+	by rates
+}
+
 // picture is true when element n, which is never read, is laid out as an image: a drawing, a
-// film, a page of its own. It then sets the height the element has without one of its own.
-// high is true when the box around it has a height that a percentage is a part of.
-func (c *computed) picture(n *html.Node, high bool) bool {
+// film, a page of its own. It then sets the height the element has without one of its own, or
+// returns it as drawn when it is a part of the width or of the height of the box around it.
+func (f *flow) picture(n *html.Node, c, parent *computed) (drawn *height, ok bool) {
 	has := func(attr string) bool {
 		_, ok := attrOf(n, attr)
 		return ok
 	}
 	set, part := c.own[pHeight], strings.Contains(c.own[pHeight], "%")
 	_, known := c.size(pHeight)
-	if v, ok := attrOf(n, "height"); ok && !known && (set == "" || n.Data == "canvas") {
+	if v, ok := attrOf(n, "height"); ok && !known && n.Data != "svg" && (set == "" || n.Data == "canvas") {
 		d, valid := dimension(v)
 		part = strings.HasSuffix(d, "%")
 		known = valid && !part
 	}
-	usual := "150px"
+	if v, ok := attrOf(n, "width"); ok && c.own[pWidth] == "" && (n.Data == "video" || n.Data == "iframe") {
+		c.own[pWidth], _ = dimension(v)
+	}
+	usual, wide := "150px", 300.0                   // the size of most of them
+	shape, _ := strconv.ParseFloat(c.own[pOdd], 64) // see shapeOf
 	switch n.Data {
 	case "svg":
-		if v, _ := attrOf(n, "height"); set == "" && strings.Trim(v, "0123456789.px \t\n\f\r") != "" {
-			known, usual = false, "" // in another unit
-		}
-		if has("viewBox") || (set != "" && has("height")) {
+		w, h := c.lengthAttr(n, pWidth, "width"), c.lengthAttr(n, pHeight, "height")
+		_, known = c.size(pHeight)
+		part = strings.Contains(c.own[pHeight], "%")
+		if c.opaque(pHeight) || (set != "" && has("height")) || viewShape(n) > 0 {
 			usual = ""
 		}
+		if shape == 0 && c.own[pOdd] == "" && !c.containsSize() && c.own[pContentVisibility] != "hidden" {
+			if shape = viewShape(n); set != "" && w > 0 && h > 0 {
+				shape = h / w
+			}
+		}
+		wide = 0
 	case "canvas":
 		if c.own[pWidth] != "" || c.own[pMaxWidth] != "" || c.own[pMinWidth] != "" {
 			known, usual = known && set != "", ""
 		}
+		if v, ok := attrOf(n, "width"); ok {
+			d, _ := dimension(v)
+			l, _ := evalLength(d, lenCtx{})
+			wide = l.v
+		}
 	case "video":
 		if has("src") || has("poster") || n.FirstChild != nil {
-			usual = ""
+			usual, wide = "", -1
 		}
 	case "object":
 		// What is in it is shown when the object itself cannot be.
 		if n.FirstChild != nil {
 			known, usual = false, ""
+			if d := c.own[pDisplay]; d == "" || d == "inline" {
+				c.own[pMinHeight] = "" // it is as high as the text in it
+			}
 		}
 	case "embed":
 		if !has("src") && !has("type") {
@@ -1491,23 +1519,110 @@ func (c *computed) picture(n *html.Node, high bool) bool {
 		}
 		known, usual = known && set != "", "54px"
 	case "math":
-		if usual = ""; n.FirstChild == nil {
+		if known, usual = known && set != "", ""; n.FirstChild == nil {
 			usual = "1em"
 		}
 	case "progress", "meter":
 		known, usual = known && set != "", "1em"
 	case "iframe":
 	default:
-		return n.Namespace != ""
+		return nil, n.Namespace != ""
 	}
-	switch {
+	if c.own[pOdd] != "" { // a shape of its own can change the height
+		usual = ""
+		known = known && (set != "" || n.Data != "canvas")
+	}
+	if px, sure, empty := c.empty(layoutBlock, false); empty && n.Data != "math" {
+		known = known && (set != "" || n.Data != "canvas")
+		if usual = ""; sure && c.own[pOdd] == "" {
+			usual = strconv.FormatFloat(px, 'f', -1, 64) + "px"
+		}
+		wide = -1
+	}
+	switch v, state := c.px(pHeight, f.high); {
 	case known:
-	case usual == "" || (part && high):
+	case part && f.high >= 0 && state == lenKnown && n.FirstChild == nil:
+		return &height{v, c.rateOf(c.own[pHeight], f.highBy, false, true)}, true
+	case shape > 0 && !c.opaque(pHeight):
+		if drawn = c.draw(shape, wide, parent); drawn != nil {
+			return drawn, true
+		}
+		c.own[pHeight] = opaqueValue
+	case usual == "" || (part && f.high >= 0):
 		c.own[pHeight] = opaqueValue // it depends on what is in it
 	default:
 		c.own[pHeight], c.own[pBoxSizing] = usual, ""
 	}
-	return true
+	return nil, true
+}
+
+// lengthAttr gives p the value of an attribute of a drawing that is a CSS length, unless a
+// style sets p. It returns the length in px, or 0 when it is a part of something or not known.
+func (c *computed) lengthAttr(n *html.Node, p prop, attr string) float64 {
+	v, ok := attrOf(n, attr)
+	if v = asciiLower(cssTrim(v)); !ok || v == "" {
+		return 0
+	}
+	l, ok := evalLength(v, lenCtx{c.font, 0, c.rem, c.win})
+	switch {
+	case len(v) > 64 || isOpaque(v):
+		v, l.v = opaqueValue, 0
+	case !ok || v[0] == '-':
+		v, l.v = "auto", 0
+	case l.unitless:
+		v += "px"
+	}
+	if c.own[p] == "" {
+		c.own[p] = v
+	}
+	return l.v
+}
+
+// viewShape is the height of a drawing divided by its width, from its viewBox, or 0.
+func viewShape(n *html.Node) float64 {
+	v, _ := attrOf(n, "viewBox")
+	f := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r < 0x80 && cssSpace(byte(r)) })
+	if len(v) > 100 || len(f) != 4 {
+		return 0
+	}
+	w, err := strconv.ParseFloat(f[2], 64)
+	h, err2 := strconv.ParseFloat(f[3], 64)
+	if shape := h / w; err == nil && err2 == nil && w > 0 && h > 0 && shape < infinite {
+		return shape
+	}
+	return 0
+}
+
+// draw is how high something is that is shape times as high as wide. Without a width it is
+// wide px wide, or as wide as the box around it when wide is 0. It is nil when the width is not
+// known.
+func (c *computed) draw(shape, wide float64, parent *computed) *height {
+	_, set := c.px(pWidth, 0)
+	if c.opaque(pWidth) || c.opaque(pMinWidth) || c.opaque(pMaxWidth) || (set != lenKnown && wide < 0) {
+		return nil
+	}
+	box := *c // the same thing as a block, for its width
+	box.own[pDisplay], box.own[pFloat], box.own[pPosition] = "block", "", ""
+	if set != lenKnown && wide > 0 {
+		box.own[pWidth] = strconv.FormatFloat(wide, 'f', -1, 64) + "px"
+	}
+	box.wide, box.wideBy, box.slim = parent.wide, parent.wideBy, parent.slim
+	box.measure("svg", false)
+	h := &height{px: box.wide * shape, by: box.wideBy.times(shape, shape)}
+	if _, ok := box.size(pWidth); !ok || box.slim != box.wide {
+		// It is a part of the room there is, which can be less than that, and more in a wider window.
+		if h.by[2].lo -= h.px; c.win.still() && box.slim < box.wide {
+			h.by[2].hi += h.px * (windowWidths[len(windowWidths)-1]/screenWidth - 1)
+		}
+		if z := ratio(c.own[pZoom], 1); z > 0 && (!ok || strings.Contains(c.own[pWidth], "%")) { // a zoom does not change how wide it is
+			h.px, h.by = h.px/z, h.by.times(1/z, 1/z)
+		}
+	}
+	if c.own[pBoxSizing] == "border-box" {
+		h.px += c.pad(pPadTop) + c.pad(pPadBottom) // imageHeight takes them out again
+		h.by = h.by.plus(c.rate(pPadTop, false)).plus(c.rate(pPadBottom, false))
+	}
+	return h
 }
 
 // imageHeight is how high an image is without its padding when it asks for h, and how fast
@@ -1526,8 +1641,15 @@ func (f *flow) imageHeight(c *computed, h float64, by rates, hidden bool) (float
 	// its height. One that is left out gets the room of any other box that is left out.
 	if v, ok := c.size(pMaxHeight); ok && (known || hidden) {
 		h = min(h, max(v, 0))
+	} else if v, state := c.px(pMaxHeight, f.high); state == lenOpaque || (!ok && state == lenKnown && f.high >= 0) {
+		if state == lenKnown && hidden {
+			h, by = min(h, v), by.or(c.rateOf(c.own[pMaxHeight], f.highBy, false, true))
+		} else {
+			by[2].lo -= h // it can be less high than that
+		}
 	}
 	h, by = max(h, least), by.or(c.sized(pMaxHeight)).or(leastBy)
+	by[2].lo = max(by[2].lo, -h) // it is never less than 0
 	if c.own[pBoxSizing] == "border-box" {
 		h = max(0, h-c.pad(pPadTop)-c.pad(pPadBottom))
 		by = by.minus(c.rate(pPadTop, false)).minus(c.rate(pPadBottom, false)).or(rates{})

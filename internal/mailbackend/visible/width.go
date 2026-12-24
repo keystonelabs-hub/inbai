@@ -5,6 +5,7 @@ package visible
 
 import (
 	"math"
+	"strconv"
 	"strings"
 )
 
@@ -97,6 +98,8 @@ func oddDecl(name, val string) string {
 		_, name, _ = strings.Cut(rest, "-")
 	}
 	switch {
+	case name == "aspect-ratio":
+		return shapeOf(val)
 	case oddNames[name] && !oddValues[asciiLower(cssTrim(val))]:
 		return "odd"
 	case oddNames[name] || !strings.HasPrefix(name, "border"):
@@ -126,6 +129,24 @@ func oddDecl(name, val string) string {
 		}
 	}
 	return odd
+}
+
+// shapeOf is the height of a box divided by its width, as a number, or "odd" for a value of
+// aspect-ratio that is not read here.
+func shapeOf(v string) string {
+	if oddValues[asciiLower(cssTrim(v))] {
+		return ""
+	}
+	w, h, two := strings.Cut(cssTrim(v), "/")
+	x, err := strconv.ParseFloat(cssTrim(w), 64)
+	y, err2 := 1.0, error(nil)
+	if two {
+		y, err2 = strconv.ParseFloat(cssTrim(h), 64)
+	}
+	if shape := y / x; len(v) < 40 && err == nil && err2 == nil && shape > 0 && shape < infinite {
+		return strconv.FormatFloat(shape, 'g', -1, 64)
+	}
+	return "odd"
 }
 
 // shift is the sum of some lengths to the side. pct is the least and the most of what a

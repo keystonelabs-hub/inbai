@@ -65,7 +65,7 @@ const (
 	pPlace
 	pGapX
 	pGapY
-	pOdd // set by a property that is not read here and can change a width: see oddDecl
+	pOdd // set by a property that is not read here and can change a width: see oddDecl and shapeOf
 	pClear
 	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
 	pClearLast   // the same for one from ::after

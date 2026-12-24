@@ -32,6 +32,25 @@ func TestHTMLKeepsTextAfterAnElementThatIsNotRead(t *testing.T) {
 	})
 }
 
+// The height of a drawing without one of its own comes from its width and its viewBox.
+func TestHTMLKeepsTextBelowADrawingWithAViewBox(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:600px;height:100px">`
+	const wide = `<div style="overflow:hidden;max-width:600px;max-height:600px">`
+	const end = `<p style="margin:0">MARKER</p></div>`
+	checkBoxes(t, true, []boxCase{
+		{"width of an icon", box + `<svg viewBox="0 0 24 24" width="24"></svg>` + end},
+		{"width in a style", box + `<svg viewBox="0 0 24 24" style="width:24px"></svg>` + end},
+		{"width in a style sheet", `<style>.icon{width:1.5em}</style>` + box + `<svg class="icon" viewBox="0 0 24 24"></svg>` + end},
+		{"sizes in em", box + `<svg viewBox="0 0 24 24" width="1em" height="1em"></svg>` + end},
+		{"height that is not set", box + `<svg viewBox="0 0 24 24" width="24" height="24" style="height:auto"></svg>` + end},
+		{"wide banner", wide + `<svg viewBox="0 0 600 200" width="100%"></svg>` + end},
+		{"banner as wide as the box", wide + `<svg viewBox="0 0 600 200" style="display:block"></svg>` + end},
+		{"greatest width", wide + `<svg viewBox="0,0,100,100" style="max-width:120px"></svg>` + end},
+		{"film with a shape", wide + `<video width="300" style="aspect-ratio:3/2"></video>` + end},
+		{"frame with a shape", wide + `<iframe width="300" style="aspect-ratio:2"></iframe>` + end},
+	})
+}
+
 func lines(n int) string { return strings.Repeat("<p>some words</p>", n) }
 
 func TestHTMLKeepsTheTextOfAnOrdinaryCard(t *testing.T) {
