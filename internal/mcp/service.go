@@ -54,13 +54,13 @@ func (s ServiceBox) Attachment(ctx context.Context, inbox, messageID, blobID str
 	return data, meta, s.public(err)
 }
 
-func (s ServiceBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound) error {
+func (s ServiceBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound, idempotencyKey string) error {
 	msg.AccountID = inbox
-	return s.public(s.Service.Deliver(ctx, s.Caller, msg, ""))
+	return s.public(s.Service.Deliver(ctx, s.Caller, msg, idempotencyKey))
 }
 
-func (s ServiceBox) Reply(ctx context.Context, inbox, messageID string, msg mailbackend.Outbound) error {
-	return s.public(s.Service.Reply(ctx, s.Caller, inbox, messageID, msg, ""))
+func (s ServiceBox) Reply(ctx context.Context, inbox, messageID string, msg mailbackend.Outbound, idempotencyKey string) error {
+	return s.public(s.Service.Reply(ctx, s.Caller, inbox, messageID, msg, idempotencyKey))
 }
 
 func (s ServiceBox) Delete(ctx context.Context, inbox, messageID string) error {

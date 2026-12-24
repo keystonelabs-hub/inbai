@@ -131,8 +131,8 @@ With a client id and secret, the command renews the access token itself. An agen
 | `search_messages` | `inbox`, `query` | Searches message text in the Inbox folder, newest first, one page at a time. `cursor` is optional. |
 | `get_message` | `inbox`, `messageId` | Reads one message. Each entry in its `attachments` has `name`, `type`, `size`, and `blobId`. |
 | `get_attachment` | `inbox`, `messageId`, `blobId` | Returns one attachment of up to 1 MiB. `blobId` comes from `get_message`. Needs `read`. Same as `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}`. See [Attachments](#attachments). |
-| `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `text` and `from` are optional. Needs `send`. |
-| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `from`, `subject`, and `text` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Needs `reply`. |
+| `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `text`, `from`, and `idempotencyKey` are optional. Repeat the call with the same key after a timeout, and the message is not sent twice. See [Repeat a send](#repeat-a-send). Needs `send`. |
+| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`. |
 | `delete_message` | `inbox`, `messageId` | Deletes one message. |
 | `wait_for_message` | `inbox` | Returns changes from the event feed after the cursor `after`, waiting up to `timeoutSeconds` for one. See [Wait for new mail](#wait-for-new-mail). |
 
@@ -237,13 +237,24 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 
 - Without `from` the message uses the inbox's own address.
 - Any other `from` must be an address the mail server lets that inbox send as. Otherwise the tool returns an error and nothing is sent.
-- An error that says the message may have gone out means that the mail server gave no clear answer. Check whether the message arrived before you call the tool again, because a second call sends a second message.
 
 `reply_message` sends to the original message's first `Reply-To` address, or to its `From` when it has no `Reply-To`:
 
 - With only a `reply` grant, `to` must be omitted or equal that address.
 - A different `to` also needs `send` on the inbox.
 - A message with neither header cannot be replied to.
+
+## Repeat a send
+
+Give each `send_message` and `reply_message` an `idempotencyKey`, a unique string for that message. When the call times out or its answer is lost, repeat it with the same key and the same content. If the first call sent the message, the repeat answers `submitted` and sends nothing. Without the key, or with a new one, a repeat sends a second message.
+
+- The same key with other content is an error, and nothing is sent.
+- An error that says a request with the key is still in progress means that the first call still runs. Wait, then repeat with the same key.
+- An error that says the message may have gone out means that the first call has no clear answer from the mail server. A repeat with the same key sends nothing. Check whether the message arrived, and use a new key if you send it again.
+- After any other error, also a lost connection, use the same key again. A message that already went out is not sent a second time.
+- A key may have 255 characters and no line break or other control character. Any other key is an error, and nothing is sent. An empty string is no key.
+
+This is the `Idempotency-Key` of the HTTP API, with the same rules. Only the limit of 255 characters is specific to these two tools. [Idempotency keys](rest.md#idempotency-keys) says how long a key is kept and what it is bound to.
 
 ## Wait for new mail
 

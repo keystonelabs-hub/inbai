@@ -233,12 +233,12 @@ func (b apiBox) Attachment(ctx context.Context, inbox, messageID, blobID string)
 	return data, message.Attachments[at], nil
 }
 
-func (b apiBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound) error {
-	return b.client.send(ctx, inbox, apiSend{From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body})
+func (b apiBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound, idempotencyKey string) error {
+	return b.client.send(ctx, inbox, apiSend{From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body}, idempotencyKey)
 }
 
-func (b apiBox) Reply(ctx context.Context, inbox, messageID string, msg mailbackend.Outbound) error {
-	return b.client.reply(ctx, inbox, messageID, apiSend{From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body})
+func (b apiBox) Reply(ctx context.Context, inbox, messageID string, msg mailbackend.Outbound, idempotencyKey string) error {
+	return b.client.reply(ctx, inbox, messageID, apiSend{From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body}, idempotencyKey)
 }
 
 func (b apiBox) Delete(ctx context.Context, inbox, messageID string) error {

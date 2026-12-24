@@ -294,7 +294,40 @@ func TestSendAndReplyLeaveFromAndTheReplyRecipientToTheService(t *testing.T) {
 	}
 }
 
-// Every argument the reply_message handler reads (inboxAndMessage and outbound) must be declared in its schema.
+func TestSendAndReplyPassTheKeyOn(t *testing.T) {
+	box := &recordBox{}
+	call := func(name, args string) string {
+		got, _ := Dispatch(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":{`+args+`}}}`), box)
+		return string(got)
+	}
+	const send, reply = `"inbox":"inbox-a","to":"bob@example.com","subject":"hi"`, `"inbox":"inbox-a","messageId":"m"`
+	// 255 characters of two bytes each: the limit counts characters.
+	long := strings.Repeat("å", 255)
+	for _, key := range []string{"k1", long, ""} {
+		call("send_message", send+`,"idempotencyKey":"`+key+`"`)
+		call("reply_message", reply+`,"idempotencyKey":"`+key+`"`)
+		if box.sentKey != key || box.repliedKey != key {
+			t.Fatalf("key %q: send passed %q, reply passed %q", key, box.sentKey, box.repliedKey)
+		}
+	}
+	box.sentKey, box.repliedKey = "before", "before"
+	call("send_message", send)
+	call("reply_message", reply)
+	if box.sentKey != "" || box.repliedKey != "" {
+		t.Fatalf("no key: send passed %q, reply passed %q", box.sentKey, box.repliedKey)
+	}
+	*box = recordBox{}
+	for name, args := range map[string]string{"send_message": send, "reply_message": reply} {
+		if got := call(name, args+`,"idempotencyKey":"`+long+`k"`); !strings.Contains(got, `"isError":true`) || !strings.Contains(got, "idempotencyKey must be at most 255 characters") {
+			t.Errorf("%s with 256 characters: %s", name, got)
+		}
+	}
+	if box.sent.To != "" || box.repliedKey != "" {
+		t.Fatalf("a call with a key that is too long reached the box: %+v", box)
+	}
+}
+
+// Every argument the reply_message handler reads (inboxAndMessage, outbound, and sendKey) must be declared in its schema.
 func TestReplyMessageSchemaDeclaresEveryArgumentItReads(t *testing.T) {
 	listed, _ := Dispatch(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), &recordBox{})
 	var out struct {
@@ -314,7 +347,7 @@ func TestReplyMessageSchemaDeclaresEveryArgumentItReads(t *testing.T) {
 		if tool.Name != "reply_message" {
 			continue
 		}
-		for _, arg := range []string{"inbox", "messageId", "from", "to", "subject", "text"} {
+		for _, arg := range []string{"inbox", "messageId", "from", "to", "subject", "text", "idempotencyKey"} {
 			if _, ok := tool.InputSchema.Properties[arg]; !ok {
 				t.Errorf("reply_message reads %q but its schema does not declare it", arg)
 			}
@@ -327,7 +360,8 @@ func TestReplyMessageSchemaDeclaresEveryArgumentItReads(t *testing.T) {
 // recordBox keeps the last message each tool passed on.
 type recordBox struct {
 	Box
-	sent, replied mailbackend.Outbound
+	sent, replied       mailbackend.Outbound
+	sentKey, repliedKey string
 }
 
 func (b *recordBox) List(context.Context, string, string, string) ([]mailbackend.Message, string, error) {
@@ -336,12 +370,12 @@ func (b *recordBox) List(context.Context, string, string, string) ([]mailbackend
 func (b *recordBox) Get(context.Context, string, string) (mailbackend.Message, error) {
 	return mailbackend.Message{}, nil
 }
-func (b *recordBox) Send(_ context.Context, _ string, msg mailbackend.Outbound) error {
-	b.sent = msg
+func (b *recordBox) Send(_ context.Context, _ string, msg mailbackend.Outbound, key string) error {
+	b.sent, b.sentKey = msg, key
 	return nil
 }
-func (b *recordBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound) error {
-	b.replied = msg
+func (b *recordBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound, key string) error {
+	b.replied, b.repliedKey = msg, key
 	return nil
 }
 func (b *recordBox) Delete(context.Context, string, string) error { return nil }

@@ -39,8 +39,14 @@ func (inboxMail) SetStorageQuota(context.Context, string, int64) error { return 
 // The stdio box goes through the REST API. The HTTP box calls the service the way /mcp does.
 func inboxBoxes(t *testing.T) (stdio, direct mcp.Box, svc *service.Service) {
 	t.Helper()
+	return boxesOver(t, inboxMail{})
+}
+
+// boxesOver is inboxBoxes with the mail backend the service uses.
+func boxesOver(t *testing.T, mail mailbackend.Backend) (stdio, direct mcp.Box, svc *service.Service) {
+	t.Helper()
 	dir := auth.NewDirectory([]byte("signing-key"), "http://127.0.0.1:8787")
-	svc = service.New(inboxMail{})
+	svc = service.New(mail)
 	srv := httptest.NewServer((&api.Server{Service: svc, Directory: dir, Token: "operator-token", Issuer: "http://127.0.0.1:8787", Domain: "example.com"}).Handler())
 	t.Cleanup(srv.Close)
 	id, secret, err := dir.Create("ada", false)

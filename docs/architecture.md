@@ -313,7 +313,7 @@ The operator presents the operator token as a bearer token, and an agent present
 
 ### Idempotency keys
 
-Create, bulk generate, send, and reply accept an `Idempotency-Key`. A completed key returns the first result (a repeated queued generate returns the same job) and does not create or send again.
+Create, bulk generate, send, and reply accept an `Idempotency-Key`. The MCP tools for create, send, and reply take it as `idempotencyKey`. A completed key returns the first result (a repeated queued generate returns the same job) and does not create or send again.
 
 The key is held while the request runs and bound to the request, so a concurrent repeat is `409` and the same key with a different request is `422`.
 
