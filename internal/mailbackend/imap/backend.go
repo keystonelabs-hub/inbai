@@ -245,6 +245,9 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		fields := headerFields(header)
 		result := mailbackend.AuthenticationOf(fields, b.authservID, isJunk(flagsOf(auth.text)))
 		subject, removed := subjectOf([]byte(header), true)
+		// A server may leave out a first line that it cannot read as a field.
+		stored, unsure := subjectOf(headerOf(raw), true)
+		removed = removed || unsure || stored != subject
 		message = mailbackend.Message{
 			ID:                messageID,
 			Subject:           subject,

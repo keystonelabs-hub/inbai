@@ -128,6 +128,46 @@ func TestGetCapsTheTextBody(t *testing.T) {
 	}
 }
 
+// The fake server sends "From: Ada" as the header, whatever the message has, as a server
+// does that leaves out a line it cannot read.
+func TestGetReadsTheStoredHeaderToo(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		removed      bool
+	}{
+		{name: "same", header: "From: Ada <ada@example.com>\r\n"},
+		{name: "more fields", header: "Received: x\r\nFrom: Ada <ada@example.com>\r\n"},
+		{name: "a subject", header: "Subject: other\r\nFrom: Ada <ada@example.com>\r\n", removed: true},
+		{name: "colon on the next line", header: "Subject\r\n: other\r\nFrom: Ada <ada@example.com>\r\n", removed: true},
+		{name: "vertical tab before the name", header: "\vSubject: other\r\nFrom: Ada <ada@example.com>\r\n", removed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := getRaw(t, tc.header+"\r\nHello\r\nSubject: not a field", true)
+			if got.Subject != "" || got.HiddenTextRemoved != tc.removed || !strings.HasPrefix(got.Text, "Hello") {
+				t.Fatalf("subject %q text %q removed %v, want removed %v", got.Subject, got.Text, got.HiddenTextRemoved, tc.removed)
+			}
+		})
+	}
+}
+
+func TestHeaderOf(t *testing.T) {
+	long := strings.Repeat("a", maxHeaderBytes)
+	for _, tc := range []struct{ raw, want string }{
+		{"", ""},
+		{"A: b", "A: b"},
+		{"A: b\r\n", "A: b\r\n"},
+		{"A: b\r\n\r\nc\r\n\r\n", "A: b\r\n\r\n"},
+		{"A: b\n\nc", "A: b\n\n"},
+		{"A: b\r\n\r\r\nc", "A: b\r\n\r\r\n"},
+		{"\r\nc", "\r\n"},
+		{long + "bc\r\n\r\n", long + "b"},
+	} {
+		if got := string(headerOf([]byte(tc.raw))); got != tc.want {
+			t.Errorf("%.20q: got %.20q (%d bytes), want %.20q (%d bytes)", tc.raw, got, len(got), tc.want, len(tc.want))
+		}
+	}
+}
+
 func TestCapTextBacksOffAtMostThreeBytes(t *testing.T) {
 	// Continuation bytes with no start byte are not UTF-8. The cut still
 	// lands within three bytes of the limit.

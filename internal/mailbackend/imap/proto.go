@@ -293,6 +293,23 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 	return strings.TrimSpace(lineBreaks.Replace(subject)), removed || other
 }
 
+// headerOf returns the header of a message, up to the empty line that ends it. It stops
+// one byte past maxHeaderBytes, so subjectOf sees that the header is longer.
+func headerOf(raw []byte) []byte {
+	raw = raw[:min(len(raw), maxHeaderBytes+1)]
+	for at := 0; at < len(raw); {
+		next := bytes.IndexByte(raw[at:], '\n')
+		if next < 0 {
+			break
+		}
+		if len(bytes.TrimRight(raw[at:at+next], "\r")) == 0 {
+			return raw[:at+next+1]
+		}
+		at += next + 1
+	}
+	return raw
+}
+
 // likeSubject reports whether name is that of a Subject field once every
 // character that is not printable ASCII is left out, as some mail apps do.
 func likeSubject(name string) bool {
