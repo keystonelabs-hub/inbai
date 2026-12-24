@@ -193,11 +193,14 @@ type walker struct {
 	doubt   bool                // the room of the element being read, or of one in it, is not known for sure
 	link    *link               // the link being read, or nil
 	gone    map[*html.Node]bool // table cells in a collapsed column
+	rows    *rows               // the table being read, when where its cells end matters
 	columns int                 // how many columns the table being read has, or 0 when that is not known
+	marks   []mark              // the pieces of text in the cells around what is being read
 	flow    flow                // where the next text goes in a box that clips
 	cuts    int                 // how many pieces of text such a box cut off
 	blank   bool                // what is being read is not shown, and only takes up room
 	sizing  bool                // see measure
+	ordered bool                // the same because of a style of one of them
 	moved   bool                // the box being read has them in an order that is not known here
 	floated bool                // there can be a float beside what is being read
 	pulled  bool                // a margin below 0 may have pulled what is being read up
@@ -446,10 +449,17 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			own[i].mixed = true
 		}
 	}()
-	if c, hide = settle(&p[0], parent); hide || (len(unsure) == 0 && len(alts) == 0 && !quirky) {
+	if c, hide = settle(&p[0], parent); !several || (hide && !w.flow.on) {
 		return c, nil, hide
 	}
+	maybe, high := newLeeway(&c), attrHeight(n)
+	defer func() {
+		if *maybe != *newLeeway(&c) {
+			c.widen(maybe)
+		}
+	}()
 	if len(unsure) > maxUnsure {
+		maybe.gone, maybe.more = true, unknownPx
 		return c, nil, true
 	}
 
@@ -468,8 +478,12 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			apply(&q, rs, quirks)
 		}
 		alt, hidden := settle(&q, from)
-		if hidden {
-			return true
+		if !w.m.spent {
+			maybe.add(n, &c, &alt, high)
+		}
+		// Where the room of the element matters, its other styles are read for that.
+		if hide = hide || hidden; hide {
+			return !w.flow.on
 		}
 		alt.quirk = quirks
 		c.odd = c.odd || alt.odd
@@ -501,7 +515,8 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			}
 		}
 		own = append(own, alt)
-		return len(own) > maxAlts
+		hide = len(own) > maxAlts
+		return hide && !w.flow.on
 	}
 	from := []*computed{parent}
 	for i := range alts {
@@ -524,7 +539,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 				if try(f, quirks, unsure[i]) {
 					return c, nil, true
 				}
-				for j := i + 1; j < len(unsure) && len(unsure) > 2; j++ {
+				for j := i + 1; j < len(unsure) && len(unsure) > 2 && !hide; j++ {
 					if try(f, quirks, unsure[i], unsure[j]) {
 						return c, nil, true
 					}
@@ -532,7 +547,10 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			}
 		}
 	}
-	return c, own, false
+	if hide {
+		own = nil
+	}
+	return c, own, hide
 }
 
 func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth int) {
@@ -567,6 +585,18 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 	var hide bool
 	*c, alts, hide = w.style(n, parent, alts)
+	var was *flow // before an element that may take another room than it is given
+	collapsed := c.collapsed && ((parent.kids == kidsStack && parent.flex()) || partOf(n.Data, c.own[pDisplay]) == partRow || partOf(n.Data, c.own[pDisplay]) == partRows)
+	if w.flow.on && (c.maybe != nil || parent.maybe != nil || collapsed) {
+		was = new(flow)
+		*was = w.flow
+		defer func() {
+			if collapsed { // it takes no room, but not every mail app knows that
+				w.flow.without(was, false)
+			}
+			w.flow.may(was, c, parent, n.Data, item)
+		}()
+	}
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
 			w.room(n, c, item, open, depth)
@@ -584,9 +614,11 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 
 	if w.flow.on && parent.kids != kidsFlow {
-		w.moved = w.moved || c.moved()
+		w.ordered = w.ordered || c.ordered()
+		w.moved = w.moved || c.moved() || (c.maybe != nil && c.maybe.moved)
 		for i := range alts {
 			w.moved = w.moved || alts[i].moved()
+			w.ordered = w.ordered || alts[i].ordered()
 		}
 	}
 	w.inside(n, c, alts, item, open, depth)
@@ -600,8 +632,10 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 	w.out, w.link, w.blank = writer{}, nil, true
 	w.inside(n, c, nil, item, open, depth)
 	if w.doubt {
+		whole := w.flow
 		w.flow = was.flow
 		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
+		w.flow.fills(&whole, &was.flow, item || w.flow.sideways(&box, n.Data))
 	}
 	w.flow.leftOut(&was.flow)
 	was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
@@ -635,8 +669,12 @@ func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth 
 	item, doubt := parent.kids == kidsRow, w.doubt
 	w.doubt = false
 	was := w.flow
-	defer func() { w.flow.leftOut(&was) }()
 	c, _, _ := w.style(n, parent, alts)
+	defer func() {
+		if w.flow.leftOut(&was); w.flow.on {
+			w.flow.may(&was, &c, parent, n.Data, item)
+		}
+	}()
 	// picture reads the attributes of n again.
 	var drawn *height
 	picture := false
@@ -694,6 +732,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.measure(n, c, open, depth)
 	}
 	at := w.flow.enter(c, n.Data, item)
+	leave := w.inTable(n, c, alts, at)
 	if w.flow.on {
 		defer w.whole(c, alts)()
 		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
@@ -752,7 +791,10 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 	}
 
-	w.flow.leave(c, n.Data, item, at)
+	if w.flow.on && w.ordered && c.piles() && w.flow.overflows(c.win) {
+		w.cuts++ // and any of it can be what does not fit
+	}
+	leave(w.flow.leave(c, n.Data, item, at))
 	if lk != nil {
 		w.link = outer
 		w.closeLink(lk)
@@ -774,26 +816,27 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 // what is in the box is not known, and some of it is cut off, it is not known which: then
 // all of it is left out.
 func (w *walker) whole(c *computed, alts []computed) (end func()) {
-	out, cuts, moved, link := w.out, w.cuts, w.moved, w.link
+	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, len(w.marks)
 	var label int
 	var image bool
 	if link != nil {
 		label, image = len(link.label), link.image
 	}
-	if w.moved = c.moves(); !w.moved {
+	w.ordered = strings.Contains(c.own[pFlexDirection], "column-reverse") || strings.Contains(c.own[pFlexWrap], "reverse")
+	if w.moved = c.moves() || (c.maybe != nil && c.maybe.moves); !w.moved {
 		for i := range alts {
 			w.moved = w.moved || alts[i].moves()
 		}
 	}
 	return func() {
 		if (w.moved && w.cuts > cuts) || w.flow.under {
-			w.out, w.removed = out, true
+			w.out, w.removed, w.marks = out, true, w.marks[:marks]
 			w.out.space()
 			if link != nil {
 				link.label, link.image = link.label[:label], image
 			}
 		}
-		w.moved, w.flow.under = moved, false
+		w.moved, w.ordered, w.flow.under = moved, ordered, false
 	}
 }
 
@@ -843,6 +886,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			w.out.space()
 			return
 		}
+		w.mark()
 		w.out.text(s, c.space)
 		if w.link != nil {
 			w.link.label = append(w.link.label, s...)

@@ -75,6 +75,7 @@ const (
 	pOldBox      // set to oldBox by the display value that line-clamp needs
 	pOrient
 	pEdge // set to edgeLine by a border above the box: see edgeDecl
+	pVAlign
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -157,7 +158,7 @@ var longhands = map[string][]prop{
 	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
 	"grid-area": {pPlace}, "grid-row": {pPlace}, "grid-row-start": {pPlace}, "grid-row-end": {pPlace},
 	"grid-column": {pPlace}, "grid-column-start": {pPlace}, "grid-column-end": {pPlace},
-	"color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
+	"vertical-align": {pVAlign}, "color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
 }
 
 func words(list string) map[string]bool {
@@ -181,6 +182,7 @@ var plainWords = map[string]map[string]bool{
 	"flex-direction":      words("row row-reverse column column-reverse"),
 	"flex-flow":           words("row row-reverse column column-reverse wrap nowrap wrap-reverse"),
 	"contain":             words("none strict content size inline-size layout style paint"),
+	"vertical-align":      words("baseline sub super text-top text-bottom top middle bottom"),
 	"text-wrap":           words("wrap nowrap balance pretty stable"),
 	"direction":           words("ltr rtl"),
 	"text-align": words("left right center start end justify " +
@@ -416,7 +418,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pIntrinsic, size)
 		}
 	case "clear", "-webkit-box-orient", "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
-		"direction", "text-align", "justify-content", "align-items", "flex-wrap",
+		"direction", "text-align", "vertical-align", "justify-content", "align-items", "flex-wrap",
 		"align-content", "align-self", "place-content", "place-items", "place-self":
 		for _, w := range f {
 			if !plainWords[name][w] {

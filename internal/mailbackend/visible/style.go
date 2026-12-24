@@ -142,6 +142,7 @@ type computed struct {
 	// every window.
 	heightBy, clipHBy, clipWBy, linePxBy rates
 	lineSrc                              *byte
+	lineOff                              rate // how far the height of a line can be from that: see leeway
 
 	// The same for font, rem, spacing, wide and room. A length in em, in rem or in percent
 	// moves with them: see computed.rateOf.
@@ -167,6 +168,8 @@ type computed struct {
 	placed      bool    // its place is known, and on the screen
 	off         bool    // its place is known to be off the screen in some window
 	kept        bool    // it or one around it is shown only because of that
+	rise        rise    // where what is in a cell of a table stands in a row that is higher
+	maybe       *leeway // what a rule that may or may not apply can change, or nil
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -199,7 +202,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy = rates{}, rates{}
-		s.box, s.around, s.pos, s.out, s.up, s.indent = span{}, nil, span{}, nil, 0, 0
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
@@ -365,6 +368,11 @@ func hints(n *html.Node, p *props) {
 		if v, ok := attrOf(n, "background"); ok && v != "" {
 			set(pBgImage, bgPicture)
 		}
+		if v, ok := attrOf(n, "valign"); ok {
+			if v = strings.ToLower(v); plainWords["vertical-align"][v] {
+				set(pVAlign, v)
+			}
+		}
 		if v, ok := attrOf(n, "height"); ok {
 			if d, ok := dimension(v); ok {
 				set(pHeight, d)
@@ -412,7 +420,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	c.blockify(n.Data, parent)
-	c.zoom = 0
+	c.zoom, c.maybe, c.rise = 0, nil, riseOf(n.Data, c.own[pVAlign], parent)
 
 	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
 	switch v := p[pScheme]; {
@@ -455,9 +463,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 			c.lineSrc = c.lineBy().source()
 		}
 	case v.v == opaqueValue:
-		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc = true, 0, 0, unknownMore, nil
+		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc, c.lineOff = true, 0, 0, unknownMore, nil, rate{}
 	default:
-		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc = false, normalLine, 0, rates{}, nil
+		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc, c.lineOff = false, normalLine, 0, rates{}, nil, rate{}
 		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
 			l.v = max(l.v, 0) // math can give less
 			if c.lineTimes = 0; l.unitless {

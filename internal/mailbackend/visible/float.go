@@ -364,6 +364,9 @@ func (f *flow) avoid(c *computed, tag string) float64 {
 // border.
 func (f *flow) floatImage(c *computed, w, border float64, wBy rates, h float64, hBy rates, hidden bool) bool {
 	h, hBy = f.imageHeight(c, h, hBy, hidden)
+	if c.maybe != nil {
+		hBy[2] = hBy[2].plus(c.maybe.high)
+	}
 	for _, p := range []prop{pMaxWidth, pMinWidth} {
 		if v, state := c.px(p, c.room); state != lenKnown {
 			continue
