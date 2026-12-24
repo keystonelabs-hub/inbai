@@ -150,6 +150,21 @@ func TestGetReadsTheStoredHeaderToo(t *testing.T) {
 	}
 }
 
+// The fake server sends "From: Ada" as the header.
+func TestGetComparesFromWithTheStoredHeader(t *testing.T) {
+	for header, unclear := range map[string]bool{
+		"From: Ada <ada@example.com>\r\n":                                       false,
+		"From: Bob <bob@example.com>\r\n":                                       true,
+		"\vFrom: Bob <bob@example.com>\r\nFrom: Ada <ada@example.com>\r\n":      true,
+		" From: Bob <bob@example.com>\r\nFrom: Ada <ada@example.com>\r\n":       true,
+		"To: Bob <bob@example.com>\r\nX: y\r\n From: Ada <ada@example.com>\r\n": true,
+	} {
+		if got, _ := getRaw(t, header+"\r\nHello", true); got.FromUnclear != unclear {
+			t.Errorf("%q: unclear %v, want %v", header, got.FromUnclear, unclear)
+		}
+	}
+}
+
 func TestHeaderOf(t *testing.T) {
 	long := strings.Repeat("a", maxHeaderBytes)
 	for _, tc := range []struct{ raw, want string }{

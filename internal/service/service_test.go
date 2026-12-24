@@ -107,6 +107,56 @@ func TestAllowlistIsASignalOnTheMessage(t *testing.T) {
 	}
 }
 
+func TestAllowlistNeedsOneAddressInFrom(t *testing.T) {
+	ctx := context.Background()
+	mail := &fakeMail{}
+	svc := New(mail)
+	svc.Allow("ada", "inbox-a", PermRead)
+	svc.Allow("ada", "inbox-a", PermReply)
+	svc.Allow("ada", "inbox-b", PermManage)
+	if err := svc.SetAllowlist(ctx, Caller{Operator: true}, "inbox-a", []string{"example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		from          string
+		unclear, want bool
+	}{
+		{from: "bob@example.com", want: true},
+		{from: "Bob <Bob@Example.com>", want: true},
+		{from: `"Doe, Bob" <bob@example.com>`, want: true},
+		{from: "bob@example.com (Bob)", want: true},
+		{from: "=?windows-1252?q?Bj=F8rn?= <bob@example.com>", want: true},
+		{from: "Bob [Sales] <bob@example.com>", want: true},
+		{from: "Bob <bob@example.com>", unclear: true},
+		{from: "Bob <bob@example.com>, Eve <eve@other.test>"},
+		{from: "Eve <eve@other.test>, Bob <bob@example.com>"},
+		{from: "=?windows-1252?q?Bj=F8rn?= <eve@other.test>, bob@example.com"},
+		{from: "Bob <bob@example.com>, Bob <bob@example.com>"},
+		{from: "eve@other.test [Sales] <bob@example.com>"},
+		{from: "example.com"},
+		{from: ""},
+	} {
+		mail.messages = []mailbackend.Message{{ID: "m", From: tc.from, FromUnclear: tc.unclear}}
+		got, err := svc.Get(ctx, Caller{Agent: "ada"}, "inbox-a", "m")
+		if err != nil || got.SenderAllowed == nil || *got.SenderAllowed != tc.want {
+			t.Errorf("%q unclear %v: allowed %+v err %v", tc.from, tc.unclear, got.SenderAllowed, err)
+		}
+		if !tc.want {
+			continue
+		}
+		// An allowed address is the one a reply goes to.
+		if err := svc.Reply(ctx, Caller{Agent: "ada"}, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil || !strings.EqualFold(mail.last.To, "bob@example.com") {
+			t.Errorf("%q: reply to %q err %v", tc.from, mail.last.To, err)
+		}
+	}
+	mail.got = false
+	for caller, inbox := range map[string]string{"ada": "inbox-b", "bea": "inbox-a"} {
+		if _, err := svc.Get(ctx, Caller{Agent: caller}, inbox, "m"); !errors.Is(err, ErrForbidden) || mail.got {
+			t.Errorf("%s reads %s: err %v, backend asked %v", caller, inbox, err, mail.got)
+		}
+	}
+}
+
 func TestOperatorCanCreateAnInbox(t *testing.T) {
 	mail := &fakeMail{created: "id-1"}
 	svc := New(mail)

@@ -2472,7 +2472,7 @@ components:
           description: Reply-To address when the mail server returned one. A reply goes to its first address.
         senderAllowed:
           type: boolean
-          description: Present only when the inbox has a sender allowlist. True when from matches an address or its domain on that list.
+          description: Present only when the inbox has a sender allowlist. True when from holds exactly one address, and that address or its domain is on that list. In IMAP mode, false when the message does not have exactly one From field.
         authentication:
           type: object
           description: SPF, DKIM, and DMARC results from Authentication-Results, and spam when the message is marked junk. Present on a message read, where an empty object means nothing was recorded and an absent field was not on the message. Absent in list and search results. Read the message to see it.

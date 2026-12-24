@@ -159,6 +159,40 @@ func TestGetReturnsTheThreadingHeaders(t *testing.T) {
 	}
 }
 
+func TestGetReadsFromAndReplyTo(t *testing.T) {
+	const ada, long = "Ada <ada@example.com>", "The Customer Service Team of Example Limited"
+	for _, tc := range []struct {
+		name, header, from, replyTo string
+		unclear                     bool
+	}{
+		{name: "one line", header: "From: " + ada + "\r\n", from: ada},
+		{name: "folded with a space", header: "From: " + long + "\r\n <ada@example.com>\r\n", from: long + " <ada@example.com>"},
+		{name: "folded with a tab", header: "From:\r\n\t" + ada + "\r\n", from: ada},
+		{name: "lower case", header: "from: " + ada + "\r\n", from: ada},
+		{name: "folded Reply-To", header: "From: " + ada + "\r\nReply-To: help@example.com,\r\n team@example.com\r\n", from: ada, replyTo: "help@example.com, team@example.com"},
+		{name: "mbox line first", header: "From ada@example.com Fri Dec  4 13:05:00 2026\r\nFrom: " + ada + "\r\n", from: ada},
+		{name: "two From fields", header: "From: " + ada + "\r\nFrom: Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "second name with spaces", header: "From: " + ada + "\r\nFrom : Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "colon on the next line", header: "From: " + ada + "\r\nFrom\r\n: Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "after a bare CR", header: "From: " + ada + "\r\nTo: team@example.com\rFrom: Bob <bob@example.com>\r\n", from: ada, unclear: true},
+		{name: "no From field", header: "To: " + ada + "\r\n", unclear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := getStored(t, tc.header+"\r\n", "From: Eve <eve@example.com>\r\n")
+			if got.From != tc.from || got.ReplyTo != tc.replyTo || got.FromUnclear != tc.unclear {
+				t.Errorf("from %q replyTo %q unclear %v", got.From, got.ReplyTo, got.FromUnclear)
+			}
+		})
+	}
+}
+
+func TestReplyGoesToAFromFieldOnTwoLines(t *testing.T) {
+	raw := replyTo(t, "From: The Customer Service Team of Example Limited\r\n <ada@example.com>\r\nSubject: Lunch\r\n\r\n")
+	if !strings.Contains(raw, "\r\nTo: ada@example.com\r\n") {
+		t.Errorf("sent %q", raw)
+	}
+}
+
 func TestReplyKeepsTheSubjectAndTheThread(t *testing.T) {
 	const from = "From: Bob <bob@example.com>\r\nSubject: Lunch\r\nMessage-ID: <m@example.com>\r\n"
 	for _, tc := range []struct{ name, header, references string }{

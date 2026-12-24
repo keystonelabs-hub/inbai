@@ -22,6 +22,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - A failed send no longer uses up the send limits when the message was not sent, also when the caller has disconnected or the day or minute changes during the send. A send without a clear answer from the mail server counts, because the message may be on its way. If inbAI cannot give a use back, it logs a warning.
 - IMAP mode: when the header of an HTML part names no charset, inbAI now looks for one in the XML declaration and in each whole meta tag. Text and links outside those tags no longer count. A page that names an unknown charset, UTF-16, or two charsets that read its text in different ways gives no text, with `hiddenTextRemoved` set.
 - IMAP mode: `hiddenTextRemoved` is now set in more cases where a mail app may show another subject than `subject`. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
+- IMAP mode: a From or Reply-To field on more than one line is now read whole. Before, `from` could lack the address, and a reply was refused.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

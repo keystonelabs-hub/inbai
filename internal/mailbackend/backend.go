@@ -154,6 +154,9 @@ type Message struct {
 	// so it marshals as {}. It is nil in list and search results, so the key is absent.
 	Authentication *Authentication `json:"authentication,omitempty"`
 	SenderAllowed  *bool           `json:"senderAllowed,omitempty"`
+	// FromUnclear is set when the message does not have exactly one From field. From is then
+	// the first one, and the sender allowlist does not match it.
+	FromUnclear bool `json:"-"`
 }
 
 // Backend is how the service layer stores and sends mail.

@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/mail"
 	"sort"
 	"strings"
 	"unicode"
@@ -84,7 +85,7 @@ func (s *Service) applyAllowlist(ctx context.Context, inbox string, msg *mailbac
 	if err != nil || !set {
 		return err
 	}
-	match := senderMatches(msg.From, senders)
+	match := !msg.FromUnclear && senderMatches(msg.From, senders)
 	msg.SenderAllowed = &match
 	return nil
 }
@@ -184,10 +185,19 @@ func senderMatches(from string, senders []string) bool {
 	return false
 }
 
+// senderAddress returns the one address in a From value, in lower case, or "" when there is
+// not exactly one. It is the address a reply without a Reply-To goes to.
 func senderAddress(from string) string {
-	from = strings.TrimSpace(from)
-	if start := strings.LastIndex(from, "<"); start >= 0 && strings.HasSuffix(from, ">") {
-		from = strings.TrimSpace(from[start+1 : len(from)-1])
+	if list, err := mail.ParseAddressList(from); err == nil {
+		if len(list) != 1 {
+			return ""
+		}
+		return strings.ToLower(list[0].Address)
 	}
-	return strings.ToLower(from)
+	// Package mail refuses some values that hold one address all the same, such as a name in
+	// a charset it does not know. Take the address only when nothing else can be one.
+	if strings.Count(from, "@") != 1 || strings.Count(from, "<") > 1 || strings.ContainsAny(from, ",;()\"\\\r\n\x00") {
+		return ""
+	}
+	return strings.ToLower(firstAddress(from))
 }

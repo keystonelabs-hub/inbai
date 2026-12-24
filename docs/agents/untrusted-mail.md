@@ -85,7 +85,7 @@ IMAP mode, which is experimental, does the same for `subject`, and for `text` on
 - **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text.
 - **Broken messages.** Mail apps read a malformed message in different ways. When inbAI cannot tell what a person sees, it leaves text out and sets `hiddenTextRemoved`. See the table below. It never returns the source of the message instead.
 - **Two subjects.** When a message has two different subjects, `subject` is the first, and `hiddenTextRemoved` is set. It is also set when some mail apps may read a subject that inbAI does not. Examples are an indented first header line, a header line without a colon, and a field name that is `Subject` with control characters in it. For list and search results inbAI asks the mail server only for the subject, and any other line in the answer sets the flag. Some servers leave such a line out. Then the flag is not set.
-- **From and Reply-To.** `from` and `replyTo` are returned as stored: not decoded, and with characters that draw nothing left in. The sender allowlist is matched against `from`, so inbAI does not change it.
+- **From and Reply-To.** `from` and `replyTo` are returned as stored: not decoded, and with characters that draw nothing left in. A field on more than one line is joined to one. The sender allowlist is matched against `from`, so inbAI does not change it.
 
 | What inbAI cannot read | Result |
 | --- | --- |
@@ -201,7 +201,9 @@ The list does not reject mail. When a list is stored, a message read includes `s
 
 | Case | `senderAllowed` |
 | --- | --- |
-| `from` is one of the addresses, or the domain of `from` is one of the domains | true |
+| `from` holds exactly one address, and that address or its domain is on the list | true |
+| `from` holds more than one address | false |
+| In IMAP mode, the message does not have exactly one From field | false |
 | Otherwise | false |
 | The inbox has no list | absent |
 

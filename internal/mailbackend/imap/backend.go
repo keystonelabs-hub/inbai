@@ -267,10 +267,13 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 			InReplyTo:         messageIDs(fields, "In-Reply-To"),
 			References:        messageIDs(fields, "References"),
 			ReceivedAt:        internalDate(auth.text),
-			From:              headerField(header, "From"),
-			ReplyTo:           headerField(header, "Reply-To"),
+			From:              fieldValue(fields, "From"),
+			ReplyTo:           fieldValue(fields, "Reply-To"),
 			Authentication:    &result,
 		}
+		// The same check on both copies, as for the subject.
+		message.FromUnclear = !oneFrom([]byte(header)) || !oneFrom(headerOf(raw)) ||
+			fieldValue(headerFields(string(headerOf(raw))), "From") != message.From
 		if ids := messageIDs(fields, "Message-ID"); len(ids) > 0 {
 			message.MessageID = ids[:1]
 		}
@@ -508,12 +511,11 @@ func loginError(account string, err error) error {
 	return fmt.Errorf("imap: LOGIN for account %q: %w", account, err)
 }
 
-func headerField(header, name string) string {
-	prefix := strings.ToLower(name) + ":"
-	for _, line := range strings.Split(header, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if strings.HasPrefix(strings.ToLower(line), prefix) {
-			return strings.TrimSpace(line[len(name)+1:])
+// fieldValue returns the value of the first field called name, or "".
+func fieldValue(fields []mailbackend.HeaderField, name string) string {
+	for _, field := range fields {
+		if strings.EqualFold(field.Name, name) {
+			return strings.TrimSpace(field.Value)
 		}
 	}
 	return ""

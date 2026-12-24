@@ -292,7 +292,7 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 			if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
 				fields = append(fields, []string{strings.TrimSpace(value)})
 			} else {
-				other = other || !full || (!ok && !mbox) || likeSubject(name)
+				other = other || !full || (!ok && !mbox) || likeField(name, "subject")
 			}
 		}
 		if bareCR {
@@ -300,7 +300,7 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 			other = other || in || slices.ContainsFunc(strings.Split(after, "\r"), func(part string) bool {
 				// The colon can be on the next line.
 				name, _, _ := strings.Cut(part, ":")
-				return part != "" && part[0] != ' ' && part[0] != '\t' && likeSubject(name)
+				return part != "" && part[0] != ' ' && part[0] != '\t' && likeField(name, "subject")
 			})
 		}
 		mbox = false
@@ -341,15 +341,42 @@ func headerOf(raw []byte) []byte {
 	return raw
 }
 
-// likeSubject reports whether name is that of a Subject field once every
-// character that is not printable ASCII is left out, as some mail apps do.
-func likeSubject(name string) bool {
+// oneFrom reports whether a header has exactly one From field. A line that only some mail
+// apps read as a From field counts too. A header that was cut never has one for sure.
+func oneFrom(header []byte) bool {
+	if len(header) > maxHeaderBytes {
+		return false
+	}
+	count := 0
+	for i, line := range bytes.Split(header, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if len(line) == 0 {
+			break
+		}
+		// Some mail apps read a bare CR as a line break, and an indented first line as a field.
+		for j, part := range bytes.Split(line, []byte("\r")) {
+			if len(part) > 0 && (part[0] == ' ' || part[0] == '\t') && i+j > 0 {
+				continue
+			}
+			// The colon can be on the next line.
+			name, _, _ := bytes.Cut(part, []byte(":"))
+			if likeField(string(name), "from") {
+				count++
+			}
+		}
+	}
+	return count == 1
+}
+
+// likeField reports whether name is the field name want once every character that is not
+// printable ASCII is left out, as some mail apps do.
+func likeField(name, want string) bool {
 	return strings.EqualFold(strings.Map(func(c rune) rune {
 		if c <= ' ' || c > '~' {
 			return -1
 		}
 		return c
-	}, name), "subject")
+	}, name), want)
 }
 
 var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)
