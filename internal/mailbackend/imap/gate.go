@@ -65,7 +65,11 @@ type goodLogin struct {
 type loginTry struct {
 	done chan struct{}
 	err  error // for the calls that waited, set before done is closed
-	over bool  // guarded by Backend.mu
+
+	// Guarded by Backend.mu.
+	sent bool // the password may be on its way
+	left bool // the caller left before that
+	over bool
 }
 
 // logIn connects, runs check, which sends the password and reads the answer, and notes the
@@ -73,11 +77,11 @@ type loginTry struct {
 // closes it.
 //
 // Right after a good login every call logs in at once, unless a login goes on whose caller
-// left. Otherwise the first call goes
-// alone, and the calls that come meanwhile wait: when it was good they go on side by side,
-// and when it was refused they get that error and do not try the same password again. When
-// it failed in another way, for example because the server is silent, the calls for the
-// same protocol get its error, so they do not wait for that one after the other.
+// left. Otherwise the first call goes alone, and the calls that come meanwhile wait: when
+// it was good they go on side by side, and when it was refused they get that error and do
+// not try the same password again. When it failed in another way, for example because the
+// server is silent, the calls for the same protocol get its error, so they do not wait for
+// that one after the other.
 //
 // When ctx ends, logIn returns at once. A password that was sent by then still gets its
 // answer, because the mail server counts a refused one all the same.
@@ -87,7 +91,8 @@ func (b *Backend) logIn(ctx context.Context, proto protocol, account string, log
 		return err
 	}
 	key := loginKey{account, proto}
-	answer, end := context.WithTimeout(context.WithoutCancel(ctx), loginLimit)
+	by := time.Now().Add(loginLimit)
+	answer, end := context.WithDeadline(context.WithoutCancel(ctx), by)
 	var conn *boundConn
 	var opened io.Closer
 	attempt := func() (err error) {
@@ -97,7 +102,6 @@ func (b *Backend) logIn(ctx context.Context, proto protocol, account string, log
 				err = fmt.Errorf("imap: internal error while logging in to account %q: %v", account, cause)
 			}
 		}()
-		by, _ := answer.Deadline()
 		connecting, connected := context.WithDeadline(ctx, by)
 		defer connected()
 		under, closer, err := connect(connecting)
@@ -112,6 +116,9 @@ func (b *Backend) logIn(ctx context.Context, proto protocol, account string, log
 		if err := conn.rebind(answer); err != nil {
 			return err
 		}
+		if !b.maySend(try) {
+			return ctx.Err()
+		}
 		err = check()
 		b.noteLogin(proto, account, login, err)
 		return err
@@ -119,7 +126,8 @@ func (b *Backend) logIn(ctx context.Context, proto protocol, account string, log
 	done, left := make(chan error), make(chan struct{})
 	go func() {
 		err := attempt()
-		if err != nil && ctx.Err() == nil && errors.Is(answer.Err(), context.DeadlineExceeded) && !errors.Is(err, mailbackend.ErrLoginRefused) {
+		// The clock says it for both contexts that end at by. One of them ends first.
+		if err != nil && ctx.Err() == nil && !time.Now().Before(by) && !errors.Is(err, mailbackend.ErrLoginRefused) {
 			err = fmt.Errorf("imap: the %s login to account %q took longer than %gs", proto, account, loginLimit.Seconds())
 		}
 		b.endTry(ctx, key, try, err)
@@ -209,12 +217,24 @@ func (b *Backend) hold(key loginKey, try *loginTry) {
 	b.trying[key] = try
 }
 
+// maySend reports whether try may send the password. It may not when its caller has left.
+func (b *Backend) maySend(try *loginTry) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	try.sent = !try.left
+	return try.sent
+}
+
 // mayFinish reports whether try goes on after its caller left. Of the logins that go side
-// by side, one of an account does for each protocol. That is enough to learn that the
-// password is refused.
+// by side and have sent the password, one of an account does for each protocol. That is
+// enough to learn that the password is refused.
 func (b *Backend) mayFinish(key loginKey, try *loginTry) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !try.sent {
+		try.left = true
+		return false
+	}
 	if !try.over && b.trying[key] == nil {
 		b.hold(key, try)
 	}

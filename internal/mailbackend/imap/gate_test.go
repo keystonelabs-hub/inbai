@@ -1111,6 +1111,13 @@ func TestCallsThatLeaveDoNotAllTryAPasswordThatChanged(t *testing.T) {
 		}
 	}
 	backend, counts := twoServers(t, refuse("NO no"), refuse("535 no"))
+	// Some calls still connect when they leave, and others have sent the password.
+	var dials atomic.Int32
+	backend.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		time.Sleep(time.Duration(dials.Add(1)%5) * 15 * time.Millisecond)
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, addr)
+	}
 	for _, proto := range []protocol{reading, sending} {
 		backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
 	}
@@ -1128,5 +1135,82 @@ func TestCallsThatLeaveDoNotAllTryAPasswordThatChanged(t *testing.T) {
 	// Only the calls of the first round went side by side.
 	if imap, smtp := counts.imap.Load(), counts.smtp.Load(); imap > calls || smtp > calls {
 		t.Errorf("%d and %d logins, want at most %d each", imap, smtp, calls)
+	}
+}
+
+// A login that still connects when its caller leaves teaches nothing, so it must not take
+// the place of one that has sent the password.
+func TestALoginThatStillConnectsDoesNotEndOneThatSentThePassword(t *testing.T) {
+	eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+		reached, answer := make(chan struct{}), make(chan struct{})
+		hold := func(reply string) func(string) string {
+			var once sync.Once
+			return func(string) string {
+				once.Do(func() { close(reached) })
+				<-answer
+				return reply
+			}
+		}
+		backend, counts := twoServers(t, hold("NO no"), hold("535 no"))
+		finish := sync.OnceFunc(func() { close(answer) })
+		defer finish()
+		for _, proto := range []protocol{reading, sending} {
+			backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
+		}
+		var dials atomic.Int32
+		connecting, release := make(chan struct{}), make(chan struct{})
+		letGo := sync.OnceFunc(func() { close(release) })
+		defer letGo()
+		backend.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dials.Add(1) == 2 {
+				close(connecting)
+				<-release // it goes on after ctx, as a slow lookup can
+				return nil, ctx.Err()
+			}
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, network, addr)
+		}
+		leave := make([]context.CancelFunc, 2)
+		left := make([]chan error, 2)
+		for i, ready := range []chan struct{}{reached, connecting} {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			leave[i], left[i] = cancel, make(chan error, 1)
+			go func() { left[i] <- call(ctx, backend, "alice") }()
+			<-ready
+		}
+		for _, i := range []int{1, 0} {
+			leave[i]()
+			if err := <-left[i]; !errors.Is(err, context.Canceled) {
+				t.Errorf("err %v", err)
+			}
+		}
+		letGo()
+		finish()
+		settled(t, backend)
+		if err := call(context.Background(), backend, "alice"); !errors.Is(err, mailbackend.ErrLoginRefused) {
+			t.Errorf("err %v, want the refusal", err)
+		}
+		if n := counts.total(); n != 1 {
+			t.Errorf("%d logins, want 1", n)
+		}
+	})
+}
+
+// Two contexts end at the limit, and either can be the first.
+func TestALoginThatTakesTooLongAlwaysSaysSo(t *testing.T) {
+	old := loginLimit
+	loginLimit = time.Millisecond
+	t.Cleanup(func() { loginLimit = old })
+	backend := &Backend{}
+	untilTheLimit := func(ctx context.Context) (*boundConn, io.Closer, error) {
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	}
+	for range 1000 {
+		err := backend.logIn(context.Background(), reading, "alice", Login{}, untilTheLimit, nil)
+		if err == nil || !strings.Contains(err.Error(), "took longer than") || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err %v", err)
+		}
 	}
 }
