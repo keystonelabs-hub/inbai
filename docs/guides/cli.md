@@ -143,7 +143,7 @@ If the service cannot be installed, init still succeeds. That covers no systemd,
 
 With `--json`, init does not prompt. It installs the service only when it is root or `sudo -n true` succeeds. It adds a `service` object (`installed`, `detail`) to the output.
 
-Local init and external mode never touch systemd.
+Local init and external mode do not install the service. When the service of this host uses this config and has no active `inbaid.socket`, as an older version leaves it, they run `inbai service install` once to add the socket. A service that uses another config stays as it is. `--no-service` skips that too.
 
 ### The summary
 
@@ -219,7 +219,7 @@ It:
 3. Makes the backup of `inbai backup --full`. `--no-backup` skips it.
 4. Replaces `inbai` and `inbaid` in their folder, with `sudo` when you cannot write to it.
 5. Runs the new `inbai init` with the config file and no other flag.
-6. When systemd runs `inbaid`, restarts it if `init` did not, waits until it answers, and runs `inbai doctor`.
+6. When systemd runs `inbaid`, restarts it if `init` did not, checks that systemd holds its port, waits until it answers, and runs `inbai doctor`.
 
 `--version` chooses a release. An older one than the installed version is refused. `--config` chooses the config file.
 
@@ -246,22 +246,38 @@ On Linux with systemd, it:
    The unit hides the home folders from `inbaid`. `BindReadOnlyPaths=` shows it the config file, and, when they are in a home folder, `inbaid` itself and the files that the database address in the config uses. The drop-in adds `RestrictAddressFamilies=AF_UNIX` when that address is a Unix socket.
 
    It adds `ExecStart=` in two cases, both described in [install](install.md#run-inbaid-as-a-service): `inbaid` is not at `/usr/local/bin/inbaid`, or `apiUrl` is an `http` loopback address with a port, other than `http://127.0.0.1:8787`. In the second case `ExecStart=` carries `--addr` with that address.
-3. Runs `systemctl daemon-reload` and `systemctl enable --now inbaid`. When the service was already running, it also runs `systemctl restart inbaid`, so a changed drop-in takes effect.
+
+   In the same way it writes `inbaid.socket` and a drop-in, `inbaid.socket.d/10-inbai.conf`, with `ListenStream=` set to the same address. With that socket systemd holds the port, also while `inbaid` restarts.
+3. Runs `systemctl daemon-reload`, enables both units, stops `inbaid`, starts the socket, and starts `inbaid`. When systemd holds the address already, it only restarts `inbaid`.
+
+   | What goes wrong | What it does |
+   | --- | --- |
+   | Another program listens on the address, and `inbaid` does not run | Says so. Nothing is changed. |
+   | A file cannot be written, on an install from before | Puts the old files back. An `inbaid` that ran still runs. |
+   | A later step fails, on an install from before | Puts the old units back as they were: running or stopped, and enabled or disabled. |
+   | A later step fails when systemd holds the address already | Leaves the new units. systemd still holds the address. |
+   | A step fails on a first install | Leaves the new files. Run it again to finish. |
+   | You press Ctrl-C, or the SSH session closes, in one of these steps | Does the same as when that step fails. |
+
+   When the address is another one than before, restart every running `inbai mcp serve`. It keeps the address it started with, and sends nothing there when systemd does not hold it any more.
+
+   When `sudo` asks for a password, it cannot ask after the SSH session closed. `inbaid` can then stay stopped with the new units. Run `inbai service install` again.
 4. Waits up to 30 seconds for `GET <apiUrl>/healthz` to answer 200. On a timeout it prints `journalctl -u inbaid -e` and exits 1.
 
 When the user is not root, each privileged step runs through `sudo`, which may prompt. If `sudo` is not installed, the command prints the commands to run as root.
 
 | Flag | What it does |
 | --- | --- |
-| `--dry-run` | Prints the two files and every command, and changes nothing. |
+| `--dry-run` | Prints the four files and every command, and changes nothing. |
 | `--json` | Prints the result. |
 
 On macOS, Windows, or a Linux host without systemd, it changes nothing and exits 1.
 
 ### Status and uninstall
 
-- `inbai service status` prints whether the service is active and enabled, and whether `/healthz` answers. It exits 1 unless the service is active and answering.
-- `inbai service uninstall` stops and disables the service and removes the unit and the drop-in. It leaves `config.json` and the containers alone.
+- `inbai service status` prints whether the service is active and enabled, whether `inbaid.socket` is active and holds the address of the API URL, and whether `/healthz` answers. When only the socket is active, it does not ask `/healthz`, because that would start `inbaid`. It exits 1 unless both are active and `inbaid` answers.
+- On a host that has the service, a command sends a token or a client secret to an `http` address of that host only when systemd holds that address for `inbaid`. Otherwise it stops and says to run `inbai service install`.
+- `inbai service uninstall` stops and disables the service and its socket and removes the units and the drop-ins. It leaves `config.json` and the containers alone.
 
 ## login
 

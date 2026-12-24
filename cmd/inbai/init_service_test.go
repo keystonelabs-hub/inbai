@@ -83,7 +83,7 @@ func TestInitPublicMakesTheConnectCodeAfterTheServiceStep(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if n := countCalls(f, "enable --now inbaid"); n != 1 {
+	if n := countCalls(f, "enable inbaid.socket inbaid"); n != 1 {
 		t.Fatalf("the service was installed %d times: %v", n, f.calls)
 	}
 	if codesBefore != 0 || printed != "" {

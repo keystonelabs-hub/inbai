@@ -257,7 +257,7 @@ func TestLoopbackListenAddr(t *testing.T) {
 	for raw, want := range map[string]string{
 		"http://127.0.0.1:8787":    "127.0.0.1:8787",
 		"http://127.0.0.1:9000/":   "127.0.0.1:9000",
-		"http://localhost:9000":    "localhost:9000",
+		"http://localhost:9000":    "127.0.0.1:9000",
 		"http://[::1]:9000":        "[::1]:9000",
 		"http://127.0.0.2:00090":   "127.0.0.2:90",
 		"https://127.0.0.1:9000":   "",

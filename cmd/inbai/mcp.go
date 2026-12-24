@@ -79,7 +79,7 @@ func mcpCredential(ctx context.Context, base string, cfg config.File, getenv fun
 	}
 	if getenv != nil {
 		if token := getenv("INBAI_ACCESS_TOKEN"); token != "" {
-			return token, nil, nil
+			return token, nil, checkSocket(ctx, base)
 		}
 		id := getenv("INBAI_CLIENT_ID")
 		secret := getenv("INBAI_CLIENT_SECRET")
@@ -90,14 +90,14 @@ func mcpCredential(ctx context.Context, base string, cfg config.File, getenv fun
 			return exchange(id, secret)
 		}
 		if token := getenv("INBAI_OPERATOR_TOKEN"); token != "" {
-			return token, nil, nil
+			return token, nil, checkSocket(ctx, base)
 		}
 	}
 	if cfg.ClientID != "" && cfg.ClientSecret != "" {
 		return exchange(cfg.ClientID, cfg.ClientSecret)
 	}
 	if cfg.OperatorToken != "" {
-		return cfg.OperatorToken, nil, nil
+		return cfg.OperatorToken, nil, checkSocket(ctx, base)
 	}
 	return "", nil, errMissingCredential
 }
@@ -161,6 +161,9 @@ func exchangeToken(ctx context.Context, base, id, secret string) (string, error)
 }
 
 func exchangeTokenTTL(ctx context.Context, base, id, secret string) (string, time.Duration, error) {
+	if err := checkSocket(ctx, base); err != nil {
+		return "", 0, err
+	}
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", id)

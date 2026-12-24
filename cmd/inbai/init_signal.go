@@ -22,6 +22,8 @@ func (e interruptedError) name() string {
 		return "SIGINT"
 	case syscall.SIGTERM:
 		return "SIGTERM"
+	case syscall.SIGHUP:
+		return "SIGHUP"
 	}
 	return e.sig.String()
 }
@@ -37,11 +39,17 @@ func (e interruptedError) exitCode() int {
 
 // interruptible returns a context that SIGINT or SIGTERM cancels, and a stop
 // function that restores the default handling. Until stop, a second signal does
-// not kill the process, so cleanup that does not use ctx can finish.
-func interruptible(parent context.Context) (context.Context, func()) {
+// not kill the process, so cleanup that does not use ctx can finish. The signals in more
+// cancel it too, except one that the process ignores, as under nohup.
+func interruptible(parent context.Context, more ...os.Signal) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(parent)
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	for _, sig := range more {
+		if !signal.Ignored(sig) {
+			signal.Notify(ch, sig)
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		select {

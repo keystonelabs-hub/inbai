@@ -218,7 +218,7 @@ Agents send through the inbAI API, so the stack publishes no SMTP submission por
 
 The `inbaid` row follows the API URL that `init` stores.
 
-With `--public`, when that URL is `http`, on a loopback host (`127.0.0.1`, `localhost`, or `[::1]`), with a port, Caddy proxies to that host and port. `inbai service install` starts `inbaid serve --addr` with the same address. For example, `inbai init --public --domain agents.example.com --api-url http://127.0.0.1:9000` makes Caddy proxy to `127.0.0.1:9000` and the service listen there.
+With `--public`, when that URL is `http`, on a loopback host (`127.0.0.1`, `localhost`, or `[::1]`), with a port, Caddy proxies to that host and port. `inbai service install` lets systemd hold the same address for `inbaid`. For `localhost` that address is `127.0.0.1`. For example, `inbai init --public --domain agents.example.com --api-url http://127.0.0.1:9000` makes Caddy proxy to `127.0.0.1:9000` and the service listen there.
 
 Any other API URL (a remote host, `https`, or no port) leaves Caddy on `127.0.0.1:8787`, and `init` prints one line saying so: `inbaid` must listen on `127.0.0.1:8787`. If you start `inbaid` yourself, pass the same address as `--addr`.
 
@@ -460,7 +460,7 @@ If something is down after a reboot, check these in order:
 sudo systemctl is-enabled docker
 cd <config-dir>/stack
 docker compose ps -a
-sudo systemctl status inbaid
+sudo systemctl status inbaid.socket inbaid
 ```
 
 What to do with each result:
@@ -468,6 +468,8 @@ What to do with each result:
 - Docker must start at boot, so `docker` must be enabled.
 - If a container is stopped because someone stopped it, run `docker compose up -d`.
 - If Stalwart is stopped and nobody stopped it, an interrupted `init` may have left it in recovery mode. Run `inbai init` again with the same domain and `--public` to finish the setup. A flag you leave out keeps its stored value.
+
+`inbaid.socket` must be active: systemd holds the port with it, also while `inbaid` restarts. If it is not there or not active, run `inbai service install`.
 
 The unit does not wait for the containers to be ready. If PostgreSQL does not answer within 10 seconds of `inbaid` starting, `inbaid` exits with an error, and systemd starts it again every 5 seconds until PostgreSQL answers, so you do not need to restart it. If it keeps failing, read why with `journalctl -u inbaid -e`.
 

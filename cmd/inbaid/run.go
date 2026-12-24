@@ -41,7 +41,31 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if getenv != nil && getenv("INBAI_MAIL") == "imap" {
+	passed, err := passedListener(getenv)
+	if err == nil {
+		*addr, err = listenAddr(fs, *addr, passed)
+	}
+	if err != nil {
+		writef(stderr, "%s\n", err)
+		return 2
+	}
+	imapMode := getenv != nil && getenv("INBAI_MAIL") == "imap"
+	path, err := configPathOf(*configPath)
+	if err == nil {
+		// Before the config is read, because a restore can replace it.
+		ready, err := waitForLock(path, passed != nil, stderr)
+		if err != nil {
+			writef(stderr, "%s\n", err)
+			return 1
+		}
+		if !ready {
+			return 0
+		}
+	} else if !imapMode || passed != nil { // IMAP mode reads no config file.
+		writef(stderr, "config: %s\n", err)
+		return 1
+	}
+	if imapMode {
 		token := strings.TrimSpace(getenv("INBAI_OPERATOR_TOKEN"))
 		if token == "" {
 			writef(stderr, "INBAI_OPERATOR_TOKEN is required\n")
@@ -51,12 +75,7 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 			writef(stderr, "%s\n", err)
 			return 2
 		}
-		return serveIMAP(*addr, stdout, stderr, getenv)
-	}
-	path, err := configPathOf(*configPath)
-	if err != nil {
-		writef(stderr, "config: %s\n", err)
-		return 1
+		return serveIMAP(*addr, passed, stdout, stderr, getenv)
 	}
 	explicit := *configPath != ""
 	cfg, cfgErr := readConfig(path)
@@ -187,7 +206,7 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 	for _, line := range listenWarnings(*addr, public) {
 		writef(stderr, "%s\n", line)
 	}
-	if err := newHTTPServer(*addr, handler).ListenAndServe(); err != nil {
+	if err := listenAndServe(newHTTPServer(*addr, handler), passed); err != nil {
 		writef(stderr, "serve: %s\n", err)
 		return 1
 	}

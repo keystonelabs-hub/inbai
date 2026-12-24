@@ -302,7 +302,7 @@ With a database, the period is in PostgreSQL. Without it, the period stays in th
 
 ### Routes
 
-`api/openapi.yaml` is the contract. `inbaid serve` listens on `127.0.0.1:8787` and serves:
+`api/openapi.yaml` is the contract. `inbaid serve` listens on `127.0.0.1:8787`. As a systemd service it gets the open socket from `inbaid.socket`, so systemd holds the port, also while `inbaid` restarts. It serves:
 
 - inbox create, list, delete, and bulk generate,
 - message list, search, read, send, reply, delete, and attachment download.

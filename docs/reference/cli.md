@@ -89,7 +89,7 @@ inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-
 
 With Docker Compose, init writes a stack into &lt;config-dir&gt;/stack, starts PostgreSQL and Stalwart, bootstraps the domain, and writes config.json with mode 0600. Ports bind to loopback unless --public is given. A first run needs --domain. A rerun keeps the domain, the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. A flag you give changes it, and init prints one line that says what changes.
 
---public publishes SMTP on port 25 and adds a Caddy container on ports 80 and 443 that obtains a certificate for --api-host (default api.&lt;domain&gt;, or on a rerun the host it stored) and proxies it to inbaid on 127.0.0.1:8787. Stalwart's HTTPS stays on loopback. init writes publicUrl https://&lt;api-host&gt; and prints the A record to publish. Public mode needs a Linux host. Before it writes anything, --public checks that ports 25, 80 and 443 are free (an error), that outbound port 25 is open, and that the mail host's reverse DNS matches (warnings); --skip-preflight skips these checks. On a Linux host with systemd, init then runs inbai service install, using sudo when the user is not root, so inbaid runs as a service and starts at boot. --no-service skips that. If the service cannot be installed, init still succeeds and says why. With --json, init does not prompt: it installs the service only when it is root or sudo needs no password.
+--public publishes SMTP on port 25 and adds a Caddy container on ports 80 and 443 that obtains a certificate for --api-host (default api.&lt;domain&gt;, or on a rerun the host it stored) and proxies it to inbaid on 127.0.0.1:8787. Stalwart's HTTPS stays on loopback. init writes publicUrl https://&lt;api-host&gt; and prints the A record to publish. Public mode needs a Linux host. Before it writes anything, --public checks that ports 25, 80 and 443 are free (an error), that outbound port 25 is open, and that the mail host's reverse DNS matches (warnings); --skip-preflight skips these checks. On a Linux host with systemd, init then runs inbai service install, using sudo when the user is not root, so inbaid runs as a service and starts at boot. --no-service skips that. When the service of a local install uses this config and has no active inbaid.socket, as an older version leaves it, it gets the socket the same way. If the service cannot be installed, init still succeeds and says why. With --json, init does not prompt: it installs the service only when it is root or sudo needs no password.
 
 On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. Give --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared (a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. --local on a host that is not public changes nothing.
 
@@ -163,7 +163,7 @@ Back up, install a newer release, and run init.
 inbai upgrade [--version X.Y.Z] [--dry-run] [--yes] [--no-backup] [--config path]
 ```
 
-upgrade is for an install that inbai init made in Docker mode, on Linux or macOS. It asks before it changes anything. It downloads the newest release, or the one --version names, and checks it against checksums.txt. The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release. Then it makes a full backup as inbai backup --full does, and mail pauses for a short while during the copy. It replaces inbai and inbaid in the folder of the running program and runs the new inbai init, which keeps every stored setting. When systemd runs inbaid, it waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.
+upgrade is for an install that inbai init made in Docker mode, on Linux or macOS. It asks before it changes anything. It downloads the newest release, or the one --version names, and checks it against checksums.txt. The checksum file comes from the same release as the archive, so this detects a damaged or incomplete download. It does not detect a compromised release. Then it makes a full backup as inbai backup --full does, and mail pauses for a short while during the copy. It replaces inbai and inbaid in the folder of the running program and runs the new inbai init, which keeps every stored setting. When inbaid is a systemd service, init also lets systemd hold its port, as inbai service install does. When systemd runs inbaid, upgrade waits until inbaid answers and runs inbai doctor. Otherwise it says how to start inbaid again.
 
 It uses sudo to write to a folder this user cannot write to, and for systemctl. It does not go back to an older version and does not undo anything: when a step fails, it says what state the host is in and how to roll back. For a Homebrew install, run brew upgrade inbai and then inbai init. For an install made with --url or --no-docker, use the install script.
 
@@ -424,7 +424,7 @@ Install, enable, and start the inbaid systemd service.
 inbai service install [--config path] [--inbaid path] [--dry-run] [--json]
 ```
 
-On a Linux host with systemd, install writes the packaged unit unchanged to /etc/systemd/system/inbaid.service and a drop-in, /etc/systemd/system/inbaid.service.d/10-inbai.conf, that sets User= to the current user, INBAI_CONFIG to the config path, and ExecStart= when inbaid is not at /usr/local/bin/inbaid. It runs systemctl daemon-reload and systemctl enable --now inbaid, restarts the service when it was already running, and waits up to 30 seconds for the API's /healthz. A user name or path with whitespace, %, $, quotes, or a backslash is refused. When the user is not root, each privileged step runs through sudo and may prompt. Run it as the user that ran inbai init. It exits 1 when the service does not answer. --dry-run prints the files and commands and changes nothing.
+On a Linux host with systemd, install writes the packaged unit unchanged to /etc/systemd/system/inbaid.service and a drop-in, /etc/systemd/system/inbaid.service.d/10-inbai.conf, that sets User= to the current user, INBAI_CONFIG to the config path, and ExecStart= when inbaid is not at /usr/local/bin/inbaid. In the same way it writes inbaid.socket and inbaid.socket.d/10-inbai.conf, with the stored API address. With that socket systemd holds the port, also while inbaid restarts. It enables both units, stops inbaid, starts the socket and starts inbaid. When systemd holds the address already, it only restarts inbaid. Then it waits up to 30 seconds for the API's /healthz. When another program listens on the address, it stops and says so. When a file cannot be written, the change to the socket fails, or Ctrl-C or a closed terminal ends it, it puts the units from before back and starts inbaid again if it ran. A user name or path with whitespace, %, $, quotes, or a backslash is refused. When the user is not root, each privileged step runs through sudo and may prompt. Run it as the user that ran inbai init. It exits 1 when the service does not answer. --dry-run prints the files and commands and changes nothing.
 
 Flags:
 
@@ -455,7 +455,7 @@ Show whether the inbaid service is active and answering.
 inbai service status [--config path] [--json]
 ```
 
-status asks systemctl whether inbaid is active and enabled, and calls /healthz on the stored API URL. It exits 1 unless the service is active and answers.
+status asks systemctl whether inbaid is active and enabled and whether inbaid.socket is active and holds the address of the stored API URL, and calls /healthz there. It does not call /healthz when only the socket is active, because that would start inbaid. It exits 1 unless both are active and inbaid answers.
 
 Flags:
 
@@ -480,7 +480,7 @@ Stop, disable, and remove the inbaid systemd service.
 inbai service uninstall [--dry-run] [--json]
 ```
 
-uninstall runs systemctl disable --now inbaid, removes the unit and the drop-in that service install wrote, and reloads systemd. It does not touch config.json or the containers.
+uninstall stops and disables inbaid.socket and inbaid, removes the units and the drop-ins that service install wrote, and reloads systemd. It does not touch config.json or the containers.
 
 Flags:
 

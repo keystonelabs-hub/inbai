@@ -1,0 +1,28 @@
+# Copyright 2026 Keystone Labs ApS
+# SPDX-License-Identifier: Apache-2.0
+#
+# Holds the port of inbaid, also while inbaid is stopped or restarts. systemd
+# hands the open socket to inbaid.service. A connection that comes while inbaid
+# is stopped starts it, and waits until it answers.
+#
+# `inbai service install` installs this file unchanged as
+# /etc/systemd/system/inbaid.socket and writes a drop-in beside it that sets
+# ListenStream= to the address in apiUrl.
+#
+# By hand, set another address with `systemctl edit inbaid.socket`: an empty
+# ListenStream= line and then one with the address. An --addr in ExecStart= of
+# inbaid.service must be the same.
+
+[Unit]
+Description=The port of the inbAI server (inbaid)
+Documentation=https://github.com/keystonelabs-hub/inbai
+# A few changes of the address in a row must not end in a socket that systemd refuses to start.
+StartLimitIntervalSec=0
+
+[Socket]
+ListenStream=127.0.0.1:8787
+# Many connections in a row must not end in a socket that systemd gave up on.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

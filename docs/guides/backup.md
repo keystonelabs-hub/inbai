@@ -1,4 +1,4 @@
-Status: partial — the backup, restore and rollback steps for an install made by `inbai init` were run on a local trial install. They were not run on a public host, and the `systemctl` and `inbai service` commands in them were not run. `inbai backup --full` and `inbai restore --full` were run only in tests with stand-ins for Docker, systemd and the databases, not on a real server.
+Status: partial — the backup, restore and rollback steps for an install made by `inbai init` were run on a local trial install. `inbai backup --full` and `inbai restore --full`, also with `--with-mail` and back to `v0.1.0-beta.6`, were run on a test server with systemd, Docker, Stalwart and PostgreSQL. No step was run on a public server on the internet.
 
 # Backup
 
@@ -29,7 +29,7 @@ inbai backup --full
 
 [`inbai upgrade`](install.md#upgrade) makes this backup itself before it replaces anything.
 
-The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. If Stalwart does not start, `inbaid` stays stopped too, and the error gives the commands that start both. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
+The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. If Stalwart does not start, `inbaid` stays stopped too, and the error gives the commands that start both. The command writes the reason in `config.json.lock`, next to `config.json`, and `inbaid` waits while it is there. `inbai service install` removes it. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
 
 The folder is `~/inbai-backup-<time>-<version>`. `--dir` chooses another one, which must be new or empty. It holds:
 
@@ -70,7 +70,14 @@ Without `--with-mail`, the Stalwart database stays as it is. Add `--with-mail` w
 
 The folder and the files in it must belong to you, and no other user may be able to write to them or to a folder above them. A folder like `/tmp`, where only the owner can rename a file, is fine. The command also refuses a backup made by another version than the program you run, or a `--with-mail` backup from another install, and it refuses when it cannot tell whether the host is public. With `--with-mail`, it refuses a backup of a public install when the host is local now. Each refusal says what to do, and nothing is changed.
 
-When a step fails, the command says which step, what is stopped or replaced, and what to run next. It does not undo anything.
+When a step fails, the command says which step, what is stopped or replaced, and what to run next. It does not undo anything. The `inbaid` service stays stopped until a restore finishes or you run `inbai service install`.
+
+To go back to `v0.1.0-beta.6` or older, first give the port back. Those versions open it themselves:
+
+```sh
+sudo systemctl disable --now inbaid.socket
+<folder>/bin/inbai restore --full <folder>
+```
 
 Every hosted MCP client must sign in again; see [What a restore keeps](#what-a-restore-keeps).
 
@@ -93,9 +100,10 @@ On macOS, set `CONFIG_DIR="$HOME/Library/Application Support/inbai"` instead. `v
 
 ### 2. Stop inbaid and Stalwart
 
-Stop `inbaid` so a sweep does not write during the copy. Stop Stalwart so no mail arrives between the copies.
+Stop `inbaid` so a sweep does not write during the copy. Stop Stalwart so no mail arrives between the copies. The first line keeps the `inbaid` service from working when a connection starts it: it waits while its lock file holds a text.
 
 ```sh
+echo 'stopped by hand' > "$CONFIG_DIR/config.json.lock"
 sudo systemctl stop inbaid
 cd "$CONFIG_DIR/stack"
 docker compose stop stalwart
@@ -170,7 +178,8 @@ cp -R "$CONFIG_DIR/stack" "$BACKUP/stack"
 
 ```sh
 docker compose start stalwart
-sudo systemctl start inbaid
+sudo systemctl restart inbaid
+: > "$CONFIG_DIR/config.json.lock"
 ```
 
 Or start `inbaid serve` again in its terminal. Then copy the backup folder off the server. A copy can lose the file modes, so keep the copy where only you can read it.
@@ -276,7 +285,20 @@ Set `BACKUP` to the backup folder you took before the upgrade. On macOS, set `CO
 
 Do this when the upgrade changed only the inbAI programs. Inboxes and mail made after the backup stay.
 
-1. Stop `inbaid`: `sudo systemctl stop inbaid`, or Ctrl-C where `inbaid serve` runs.
+1. Stop `inbaid`. In a terminal, press Ctrl-C where `inbaid serve` runs. For the service, the text in the lock file keeps it from working until step 6:
+
+   ```sh
+   echo 'stopped by hand' > "$CONFIG_DIR/config.json.lock"
+   sudo systemctl stop inbaid
+   ```
+
+   If the previous version is `v0.1.0-beta.6` or older, also run these two commands. Those versions open the port themselves, and a connection can have started `inbaid` again:
+
+   ```sh
+   sudo systemctl disable --now inbaid.socket
+   sudo systemctl stop inbaid
+   ```
+
 2. Install the previous version, the one named in `"$BACKUP/version.txt"`, as in [Install](install.md#install-script).
 3. Run `inbai init` with the same domain and the same flags as the first time. On a public install, add `--no-service`.
 4. If the previous version is `0.1.0-alpha.8` or older, set the database address first. Those versions do not read `databaseUrl` from `config.json`, and their `inbai backup` and `inbai restore` stop without the variable. Use the `databaseUrl` value from `config.json`:
@@ -292,7 +314,14 @@ Do this when the upgrade changed only the inbAI programs. Inboxes and mail made 
    inbai restore --file "$BACKUP/inbai.json"
    ```
 
-6. Start `inbaid`: `sudo systemctl start inbaid`, or `inbaid serve`.
+6. Start `inbaid`. For the service, run these two commands in this order. A connection can have started the newer `inbaid`, which waits for the lock file, and the restart ends it before the lock file is empty:
+
+   ```sh
+   sudo systemctl restart inbaid
+   : > "$CONFIG_DIR/config.json.lock"
+   ```
+
+   Otherwise empty the lock file and run `inbaid serve` in its terminal.
 
 ### Restore Stalwart's database too
 

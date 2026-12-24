@@ -5,13 +5,17 @@
 # /etc/systemd/system/inbaid.service and writes a drop-in beside it that sets
 # User=, INBAI_CONFIG, BindReadOnlyPaths=, and, when inbaid is not at
 # /usr/local/bin/inbaid, ExecStart=. `inbai init --public` runs it for you.
+# It installs inbaid.socket too, which holds the port.
 #
 # By hand, install this file as /etc/systemd/system/inbaid.service and set three
 # things for your host with `systemctl edit inbaid`:
 #   User=               the account that ran `inbai init` (it owns config.json).
 #   INBAI_CONFIG        the absolute path of that user's config.json.
-#   BindReadOnlyPaths=  the same path, so inbaid can read it. Put an empty
-#                       BindReadOnlyPaths= line before it.
+#   BindReadOnlyPaths=  the same path, and a second line for the same path with
+#                       .lock at the end, so inbaid can read both files. Put an
+#                       empty BindReadOnlyPaths= line before them.
+# Make the .lock file as that user, empty and with mode 0600. inbaid waits for it
+# while inbai makes a backup or puts one back.
 # By default `inbai init` writes ~/.config/inbai/config.json on Linux.
 #
 # Do not enable this unit until `inbai init` has written config.json.
@@ -20,8 +24,10 @@
 [Unit]
 Description=inbAI server (inbaid)
 Documentation=https://github.com/keystonelabs-hub/inbai
-After=network-online.target docker.service
+After=network-online.target docker.service inbaid.socket
 Wants=network-online.target docker.service
+# systemd tries again every RestartSec= and never gives up.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -36,6 +42,7 @@ RestartSec=5
 # files at all. Any other file it needs there gets a line of its own.
 ProtectHome=tmpfs
 BindReadOnlyPaths=-/home/inbai/.config/inbai/config.json
+BindReadOnlyPaths=-/home/inbai/.config/inbai/config.json.lock
 
 # inbaid does not start or manage containers or virtual machines, so it does not
 # see the sockets of the programs that do. These paths are set when inbaid

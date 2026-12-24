@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,10 +37,42 @@ type fakeRun struct {
 	calls  []string
 	files  map[string]string // destination of an install -> content of its source
 	fail   map[string]error  // a substring of a call -> its error
+	output map[string]string // a substring of a call -> what it prints
+	exact  map[string]string // a whole call -> what it prints
 	onCall func(call string)
 }
 
-func (f *fakeRun) run(_ context.Context, _ io.Writer, name string, args ...string) error {
+const (
+	callMove   = "move"
+	callRemain = "restart"
+)
+
+// wantCalls checks the commands of an installation. The first ones only ask and need no root.
+// The rest install the four files and then move inbaid to the socket, or only restart it.
+func (f *fakeRun) wantCalls(t *testing.T, sudo, end string) {
+	t.Helper()
+	const dir = "/etc/systemd/system/inbaid"
+	want := []string{
+		"systemctl show --property=ActiveState,Listen inbaid.socket", "systemctl is-active inbaid",
+		"systemctl is-active inbaid.socket", "systemctl is-enabled inbaid.socket", "systemctl is-enabled inbaid",
+		sudo + "install -D -m 0644 <inbaid.service> " + dir + ".service",
+		sudo + "install -D -m 0644 <10-inbai.conf> " + dir + ".service.d/10-inbai.conf",
+		sudo + "install -D -m 0644 <inbaid.socket> " + dir + ".socket",
+		sudo + "install -D -m 0644 <10-inbai-socket.conf> " + dir + ".socket.d/10-inbai.conf",
+		sudo + "systemctl daemon-reload",
+		sudo + "systemctl enable inbaid.socket inbaid",
+	}
+	if end == callMove {
+		want = append(want, sudo+"systemctl stop inbaid", sudo+"systemctl restart inbaid.socket", sudo+"systemctl start inbaid")
+	} else {
+		want = append(want, sudo+"systemctl restart inbaid")
+	}
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(f.calls, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func (f *fakeRun) run(_ context.Context, out io.Writer, name string, args ...string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	argv := append([]string{name}, args...)
@@ -59,8 +92,14 @@ func (f *fakeRun) run(_ context.Context, _ io.Writer, name string, args ...strin
 		call = strings.Replace(call, src, "<"+filepath.Base(src)+">", 1)
 	}
 	f.calls = append(f.calls, call)
+	writef(out, "%s", f.exact[call])
 	if f.onCall != nil {
 		f.onCall(call)
+	}
+	for part, text := range f.output {
+		if strings.Contains(call, part) {
+			writef(out, "%s", text)
+		}
 	}
 	for part, err := range f.fail {
 		if strings.Contains(call, part) {
@@ -105,6 +144,9 @@ func fakeServiceHostValue(goos string, f *fakeRun) serviceHost {
 		readLink:       func(string) (string, error) { return "", os.ErrInvalid },
 		homeDir:        func() (string, error) { return "/home/ops", nil },
 		isFile:         func(p string) bool { return present[p] },
+		readFile:       func(string) ([]byte, error) { return nil, os.ErrNotExist },
+		portTaken:      func(string) bool { return false },
+		rootListens:    func(string) bool { return true },
 		run:            run,
 		healthTimeout:  300 * time.Millisecond,
 		healthInterval: 10 * time.Millisecond,
@@ -280,6 +322,13 @@ func TestServiceAccess(t *testing.T) {
 			return "", os.ErrInvalid
 		}
 		got := h.access(tc.config, tc.inbaid, tc.cfg)
+		// The lock file stands next to the name of the config file that inbaid gets.
+		lock := h.hiddenFile(config.LockPath(tc.config))
+		if at := slices.Index(got.Files, lock); lock != "" && at < 0 {
+			t.Errorf("%s: %v lacks %s", tc.name, got.Files, lock)
+		} else if lock != "" {
+			got.Files = slices.Delete(got.Files, at, at+1)
+		}
 		if !slices.Equal(got.Files, tc.want.Files) || got.UnixSocket != tc.want.UnixSocket {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
 		}
@@ -294,7 +343,8 @@ func TestPackagedUnitShowsItsConfig(t *testing.T) {
 		t.Fatal("the unit has no INBAI_CONFIG")
 	}
 	for _, want := range []string{
-		"ProtectHome=tmpfs", "BindReadOnlyPaths=-" + m[1],
+		"ProtectHome=tmpfs", "BindReadOnlyPaths=-" + m[1] + "\nBindReadOnlyPaths=-" + config.LockPath(m[1]),
+		"RestartSec=5", "StartLimitIntervalSec=0",
 		"InaccessiblePaths=-/run/docker.sock -/run/docker -/run/containerd -/run/podman -/run/crio",
 		"InaccessiblePaths=-/var/lib/lxd -/var/snap/lxd/common/lxd -/var/snap/lxd/common/lxd-user",
 		"InaccessiblePaths=-/run/incus -/var/lib/incus -/run/libvirt",
@@ -306,6 +356,11 @@ func TestPackagedUnitShowsItsConfig(t *testing.T) {
 	} {
 		if !strings.Contains(unit, "\n"+want+"\n") {
 			t.Errorf("the unit lacks %q", want)
+		}
+	}
+	for _, want := range []string{"ListenStream=" + inbaidUpstream, "StartLimitIntervalSec=0", "TriggerLimitIntervalSec=0", "WantedBy=sockets.target"} {
+		if !strings.Contains(string(systemd.Socket), "\n"+want+"\n") {
+			t.Errorf("the socket lacks %q", want)
 		}
 	}
 }
@@ -373,25 +428,25 @@ func TestInstallServiceAsRoot(t *testing.T) {
 	if !rep.Installed || !rep.Healthy || rep.User != "ops" || rep.Config != fakeConfigPath || rep.Inbaid != fakeInbaidPath {
 		t.Fatalf("report %+v", rep)
 	}
-	want := []string{
-		"systemctl is-active --quiet inbaid",
-		"install -D -m 0644 <inbaid.service> /etc/systemd/system/inbaid.service",
-		"install -D -m 0644 <10-inbai.conf> /etc/systemd/system/inbaid.service.d/10-inbai.conf",
-		"systemctl daemon-reload",
-		"systemctl enable --now inbaid",
-	}
-	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("commands:\n%s", strings.Join(f.calls, "\n"))
-	}
+	f.wantCalls(t, "", callMove)
 	if f.files["/etc/systemd/system/inbaid.service"] != string(systemd.Unit) {
 		t.Fatal("the installed unit is not the packaged unit, byte for byte")
 	}
-	if got := f.files["/etc/systemd/system/inbaid.service.d/10-inbai.conf"]; got != renderDropIn("ops", fakeConfigPath, fakeInbaidPath, strings.TrimPrefix(srv.URL, "http://"), serviceAccess{Files: []string{fakeConfigPath}}) {
+	if got := f.files["/etc/systemd/system/inbaid.service.d/10-inbai.conf"]; got != renderDropIn("ops", fakeConfigPath, fakeInbaidPath, strings.TrimPrefix(srv.URL, "http://"), serviceAccess{Files: []string{fakeConfigPath, fakeConfigPath + ".lock"}}) {
 		t.Fatalf("drop-in:\n%s", got)
+	}
+	if f.files["/etc/systemd/system/inbaid.socket"] != string(systemd.Socket) {
+		t.Fatal("the installed socket is not the packaged one, byte for byte")
+	}
+	if got, want := f.files["/etc/systemd/system/inbaid.socket.d/10-inbai.conf"], "[Socket]\nListenStream=\nListenStream="+strings.TrimPrefix(srv.URL, "http://")+"\n"; !strings.HasSuffix(got, want) {
+		t.Fatalf("socket drop-in:\n%s", got)
+	}
+	if info, err := os.Stat(cfg + ".lock"); err != nil || info.Size() != 0 {
+		t.Fatalf("lock file: %v %v", info, err)
 	}
 }
 
-func TestInstallServiceThroughSudoRestartsAnActiveService(t *testing.T) {
+func TestInstallServiceThroughSudoMovesAnActiveService(t *testing.T) {
 	srv := healthServer(t, 0)
 	cfg := serviceTestConfig(t, srv.URL)
 	f := &fakeRun{}
@@ -410,17 +465,7 @@ func TestInstallServiceThroughSudoRestartsAnActiveService(t *testing.T) {
 	if _, err := installService(context.Background(), serviceOptions{ConfigPath: cfg, Inbaid: "/opt/inbai/bin/inbaid"}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{
-		"systemctl is-active --quiet inbaid",
-		"sudo install -D -m 0644 <inbaid.service> /etc/systemd/system/inbaid.service",
-		"sudo install -D -m 0644 <10-inbai.conf> /etc/systemd/system/inbaid.service.d/10-inbai.conf",
-		"sudo systemctl daemon-reload",
-		"sudo systemctl enable --now inbaid",
-		"sudo systemctl restart inbaid",
-	}
-	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("commands:\n%s", strings.Join(f.calls, "\n"))
-	}
+	f.wantCalls(t, "sudo ", callMove)
 	if got := f.files["/etc/systemd/system/inbaid.service.d/10-inbai.conf"]; !strings.Contains(got, "ExecStart=\nExecStart=/opt/inbai/bin/inbaid serve --config ${INBAI_CONFIG} --addr 127.0.0.1:") {
 		t.Fatalf("drop-in:\n%s", got)
 	}
@@ -460,8 +505,9 @@ func TestInstallServiceDryRunRunsNothing(t *testing.T) {
 		"[Unit]", "ExecStart=/usr/local/bin/inbaid serve", // the packaged unit
 		"User=ops\n", "Environment=INBAI_CONFIG=" + fakeConfigPath, "BindReadOnlyPaths=-" + fakeConfigPath + "\n",
 		"sudo install -D -m 0644 <tmp>/inbaid.service /etc/systemd/system/inbaid.service",
-		"sudo systemctl enable --now inbaid",
-		"sudo systemctl restart inbaid",
+		"ListenStream=127.0.0.1:8787\n", "TriggerLimitIntervalSec=0\n", "BindReadOnlyPaths=-" + fakeConfigPath + ".lock\n",
+		"sudo systemctl enable inbaid.socket inbaid",
+		"sudo systemctl stop inbaid\n  sudo systemctl restart inbaid.socket\n  sudo systemctl start inbaid\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run output lacks %q:\n%s", want, out)
@@ -529,7 +575,7 @@ func TestInstallServiceWithoutSudoPrintsTheRootCommands(t *testing.T) {
 	if !strings.HasPrefix(serr.reason, "sudo is not installed") || strings.Contains(serr.reason, "\n") {
 		t.Fatalf("reason %q", serr.reason)
 	}
-	for _, want := range []string{"Run these as root", " /etc/systemd/system/inbaid.service\n", "systemctl daemon-reload", "systemctl enable --now inbaid", "systemctl restart inbaid"} {
+	for _, want := range []string{"Run these as root", " /etc/systemd/system/inbaid.service\n", "/etc/systemd/system/inbaid.socket\n", "systemctl daemon-reload", "systemctl enable inbaid.socket inbaid", "systemctl stop inbaid\n  systemctl restart inbaid.socket\n  systemctl start inbaid"} {
 		if !strings.Contains(serr.extra, want) {
 			t.Errorf("extra lacks %q:\n%s", want, serr.extra)
 		}
@@ -542,6 +588,9 @@ func TestInstallServiceWithoutSudoPrintsTheRootCommands(t *testing.T) {
 	dir := strings.TrimSuffix(strings.TrimPrefix(line, "Run these as root. The files are in "), ":")
 	if _, err := os.Stat(filepath.Join(dir, "inbaid.service")); err != nil {
 		t.Fatalf("staged unit: %v", err)
+	}
+	if _, err := os.Stat(cfg + ".lock"); err != nil {
+		t.Fatalf("the unit needs the lock file: %v", err)
 	}
 	_ = os.RemoveAll(dir)
 }
@@ -568,7 +617,7 @@ func TestInstallServiceStopsAtTheFirstFailedCommand(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 	for _, c := range f.calls {
-		if strings.Contains(c, "enable") {
+		if strings.Contains(c, "sudo systemctl enable") {
 			t.Fatalf("ran %q after a failure", c)
 		}
 	}
@@ -631,7 +680,7 @@ func TestServiceUninstall(t *testing.T) {
 	}
 	want := []string{
 		"sudo systemctl disable --now inbaid",
-		"sudo rm -f /etc/systemd/system/inbaid.service.d/10-inbai.conf /etc/systemd/system/inbaid.service",
+		"sudo rm -f /etc/systemd/system/inbaid.service.d/10-inbai.conf /etc/systemd/system/inbaid.service /etc/systemd/system/inbaid.socket.d/10-inbai.conf /etc/systemd/system/inbaid.socket",
 		"sudo rmdir --ignore-fail-on-non-empty /etc/systemd/system/inbaid.service.d",
 		"sudo systemctl daemon-reload",
 	}
@@ -659,12 +708,49 @@ func TestServiceStatus(t *testing.T) {
 	}
 }
 
+func TestServiceStatusShowsTheSocket(t *testing.T) {
+	for _, tc := range []struct {
+		inbaid, socket string
+		listens        bool
+		code           int
+		want           string
+	}{
+		{"active", "active", true, 0, "/healthz: ok"},
+		{"active", "inactive", false, 1, "/healthz: ok"},
+		{"inactive", "active", true, 1, "/healthz: not asked"},
+		{"activating", "active", true, 1, "/healthz: not asked"},
+		{"active", "active", false, 1, "inbaid.socket: active, but not on 127.0.0.1:"},
+	} {
+		asked := false
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+		defer srv.Close()
+		h := fakeServiceHostValue("linux", &fakeRun{output: map[string]string{
+			"is-active inbaid.socket": tc.socket + "\n", "is-enabled inbaid": "enabled\n",
+		}, exact: map[string]string{
+			"systemctl is-active inbaid": tc.inbaid + "\n", showSocket: heldBySystemd(strings.TrimPrefix(srv.URL, "http://")),
+		}})
+		h.rootListens = func(string) bool { return tc.listens }
+		useServiceHost(t, h)
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"service", "status", "--config", serviceTestConfig(t, srv.URL)}, &stdout, &stderr, noEnv)
+		out := stdout.String()
+		if code != tc.code || !strings.Contains(out, "inbaid.socket: "+tc.socket) || !strings.Contains(out, tc.want) {
+			t.Errorf("%+v: exit %d:\n%s", tc, code, out)
+		}
+		if asked == strings.Contains(out, "not asked") {
+			t.Errorf("%+v: asked inbaid %v:\n%s", tc, asked, out)
+		}
+	}
+}
+
 func TestInstallServiceListensWhereTheAPIURLSays(t *testing.T) {
 	for _, tc := range []struct {
 		apiURL   string
 		wantAddr string
 	}{
 		{"http://127.0.0.1:9100", "127.0.0.1:9100"},
+		{"http://localhost:9100", "127.0.0.1:9100"},
+		{"http://[::1]:9100", "[::1]:9100"},
 		{"http://127.0.0.1:8787", ""},
 		{"https://api.example.com", ""},
 		{"http://10.0.0.5:9100", ""},
@@ -677,11 +763,15 @@ func TestInstallServiceListensWhereTheAPIURLSays(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(p.DropIn, " --addr "); got != (tc.wantAddr != "") {
-			t.Errorf("%s: drop-in:\n%s", tc.apiURL, p.DropIn)
+		dropIn, socket := p.Files[1].text, p.Files[3].text
+		if got := strings.Contains(dropIn, " --addr "); got != (tc.wantAddr != "") {
+			t.Errorf("%s: drop-in:\n%s", tc.apiURL, dropIn)
 		}
-		if tc.wantAddr != "" && !strings.Contains(p.DropIn, " serve --config ${INBAI_CONFIG} --addr "+tc.wantAddr+"\n") {
-			t.Errorf("%s: drop-in:\n%s", tc.apiURL, p.DropIn)
+		if tc.wantAddr != "" && !strings.Contains(dropIn, " serve --config ${INBAI_CONFIG} --addr "+tc.wantAddr+"\n") {
+			t.Errorf("%s: drop-in:\n%s", tc.apiURL, dropIn)
+		}
+		if want := cmp.Or(tc.wantAddr, "127.0.0.1:8787"); !strings.HasSuffix(socket, "\nListenStream=\nListenStream="+want+"\n") {
+			t.Errorf("%s: socket drop-in:\n%s", tc.apiURL, socket)
 		}
 	}
 }

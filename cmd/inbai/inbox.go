@@ -462,7 +462,7 @@ func resolveAPIToken(base string, cfg config.File, stderr io.Writer, getenv func
 func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv func(string) string) (string, int, string) {
 	if getenv != nil {
 		if token := getenv("INBAI_OPERATOR_TOKEN"); token != "" {
-			return token, 0, ""
+			return operatorToken(ctx, base, token)
 		}
 		id := getenv("INBAI_CLIENT_ID")
 		secret := getenv("INBAI_CLIENT_SECRET")
@@ -489,9 +489,17 @@ func lookupAPIToken(ctx context.Context, base string, cfg config.File, getenv fu
 		return token, 0, ""
 	}
 	if cfg.OperatorToken != "" {
-		return cfg.OperatorToken, 0, ""
+		return operatorToken(ctx, base, cfg.OperatorToken)
 	}
 	return "", 2, "INBAI_OPERATOR_TOKEN is required, or run inbai login."
+}
+
+// operatorToken returns token when checkSocket lets it go to base.
+func operatorToken(ctx context.Context, base, token string) (string, int, string) {
+	if err := checkSocket(ctx, base); err != nil {
+		return "", 1, err.Error()
+	}
+	return token, 0, ""
 }
 
 func emit(stdout io.Writer, asJSON bool, text string, value any) {

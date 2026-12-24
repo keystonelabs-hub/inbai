@@ -6,14 +6,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"os/user"
 	"path"
 	"path/filepath"
@@ -21,6 +25,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -32,6 +37,7 @@ import (
 
 const (
 	serviceName    = "inbaid"
+	socketName     = serviceName + ".socket"
 	serviceUnitDir = "/etc/systemd/system"
 	// defaultInbaidPath is the ExecStart path the packaged unit already has.
 	defaultInbaidPath = "/usr/local/bin/inbaid"
@@ -45,6 +51,10 @@ var (
 	serviceUnitPath  = serviceUnitDir + "/" + serviceName + ".service"
 	serviceDropInDir = serviceUnitPath + ".d"
 	serviceDropIn    = serviceDropInDir + "/10-inbai.conf"
+
+	socketUnitPath  = serviceUnitDir + "/" + socketName
+	socketDropInDir = socketUnitPath + ".d"
+	socketDropIn    = socketDropInDir + "/10-inbai.conf"
 )
 
 // serviceHost is everything the service commands ask of the machine. Tests replace
@@ -65,6 +75,12 @@ type serviceHost struct {
 	readLink func(string) (string, error)
 	homeDir  func() (string, error)
 	isFile   func(string) bool
+	readFile func(string) ([]byte, error)
+	// portTaken reports whether a program listens on addr.
+	portTaken func(addr string) bool
+	// rootListens reports whether a socket that root opened listens on addr. When this user is
+	// root, systemd must have it open.
+	rootListens func(addr string) bool
 	// run runs a command with its output, and with the terminal on stdin so sudo can prompt.
 	run func(ctx context.Context, out io.Writer, name string, args ...string) error
 
@@ -99,6 +115,15 @@ func defaultServiceHost() serviceHost {
 			info, err := os.Stat(path)
 			return err == nil && info.Mode().IsRegular()
 		},
+		readFile: os.ReadFile,
+		portTaken: func(addr string) bool {
+			l, err := net.Listen("tcp", addr)
+			if err == nil {
+				_ = l.Close()
+			}
+			return errors.Is(err, syscall.EADDRINUSE)
+		},
+		rootListens: func(addr string) bool { return rootListens(os.ReadFile, "/proc/1/fd", os.Geteuid(), addr) },
 		run: func(ctx context.Context, out io.Writer, name string, args ...string) error {
 			cmd := exec.CommandContext(ctx, name, args...)
 			cmd.Stdin = os.Stdin
@@ -146,17 +171,34 @@ type serviceStep struct {
 	privileged bool
 }
 
+// serviceFile is a file an installation writes. name is its staged copy.
+type serviceFile struct{ path, name, text string }
+
 // servicePlan is what an installation writes and runs.
 type servicePlan struct {
-	User    string
-	Config  string
-	Inbaid  string
-	APIURL  string
-	Unit    []byte
-	DropIn  string
-	Root    bool
-	steps   []serviceStep
+	User   string
+	Config string
+	Inbaid string
+	APIURL string
+	// Addr is the address that systemd holds for inbaid.
+	Addr  string
+	Files []serviceFile
+	Root  bool
+	// lockFor is the config path as this command opens it, for the lock file.
+	lockFor string
+
+	steps []serviceStep
+	// move ends the installation when systemd does not hold Addr yet: the socket can only
+	// start while inbaid is stopped. restart ends it when systemd does.
+	move    []serviceStep
 	restart serviceStep
+}
+
+// serviceBefore is the install that an installation finds, so it can come back.
+type serviceBefore struct {
+	files                map[string][]byte // by path
+	active, socketActive bool
+	disabled             []string // the units that do not start at boot
 }
 
 // serviceReport is the result of an installation, as JSON and as the text init summarises.
@@ -169,12 +211,13 @@ type serviceReport struct {
 	Inbaid    string   `json:"inbaid,omitempty"`
 	Unit      string   `json:"unit,omitempty"`
 	DropIn    string   `json:"dropIn,omitempty"`
+	Socket    string   `json:"socket,omitempty"`
 	APIURL    string   `json:"apiUrl,omitempty"`
 	Commands  []string `json:"commands,omitempty"`
 	Detail    string   `json:"detail"`
 
-	// dropInText is what the drop-in holds, for the text of a dry run.
-	dropInText string
+	// files are what the installation writes, for the text of a dry run.
+	files []serviceFile
 }
 
 // checkSystemdValue refuses a value that systemd would read differently from how it is
@@ -232,6 +275,13 @@ func renderDropIn(userName, configPath, inbaid, addr string, access serviceAcces
 	return b.String()
 }
 
+// renderSocketDropIn is the drop-in that sets the address systemd holds. An empty
+// ListenStream= clears the unit's.
+func renderSocketDropIn(addr string) string {
+	return "# Written by inbai service install. Running it again replaces this file.\n" +
+		"[Socket]\nListenStream=\nListenStream=" + addr + "\n"
+}
+
 // checkHost fails when this host cannot run the service.
 func (h serviceHost) checkHost() error {
 	if h.goos != "linux" {
@@ -278,10 +328,10 @@ var serviceHiddenDirs = []string{"/home", "/root", "/run/user"}
 // databaseFileParam finds the files a PostgreSQL address names, in both forms of address.
 var databaseFileParam = regexp.MustCompile(`(?:^|[\s?&])(?:sslrootcert|sslcert|sslkey|passfile|servicefile)\s*=\s*'?([^\s&']+)`)
 
-// access works out what inbaid needs beside the packaged unit: its config, its own program,
-// and what the database address asks for.
+// access works out what inbaid needs beside the packaged unit: its config and the lock file
+// next to it, its own program, and what the database address asks for.
 func (h serviceHost) access(configPath, inbaid string, cfg config.File) serviceAccess {
-	files := []string{configPath, inbaid}
+	files := []string{configPath, config.LockPath(configPath), inbaid}
 	var access serviceAccess
 	// The database of init's own stack needs a TCP connection and nothing else.
 	if dsn := strings.TrimSpace(cfg.DatabaseURL); dsn != "" && cfg.StackDir == "" {
@@ -377,13 +427,11 @@ func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
 	if err != nil {
 		return servicePlan{}, serviceFail("config directory: %v", err)
 	}
-	apiURL := config.DefaultAPIURL
-	cfg, err := readConfig(path)
-	if err == nil && cfg.APIURL != "" {
-		apiURL = cfg.APIURL
-	}
+	lockFor := path
+	cfg, _ := readConfig(path)
+	apiURL := apiURLOrDefault(cfg.APIURL)
 	// inbaid listens where the API URL says, so the CLI and Caddy reach it.
-	listenAddr, _ := loopbackListenAddr(apiURL)
+	listenAddr := socketAddr(apiURL)
 	if path, err = h.abs(path); err != nil {
 		return servicePlan{}, serviceFail("config path: %v", err)
 	}
@@ -412,22 +460,36 @@ func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
 		User:   name,
 		Config: path,
 		Inbaid: inbaid,
-		APIURL: strings.TrimRight(apiURL, "/"),
-		Unit:   systemd.Unit,
-		DropIn: renderDropIn(name, path, inbaid, listenAddr, access),
-		Root:   h.euid() == 0,
+		APIURL: apiURL,
+		Addr:   listenAddr,
+		Files: []serviceFile{
+			{serviceUnitPath, "inbaid.service", string(systemd.Unit)},
+			{serviceDropIn, "10-inbai.conf", renderDropIn(name, path, inbaid, listenAddr, access)},
+			{socketUnitPath, "inbaid.socket", string(systemd.Socket)},
+			{socketDropIn, "10-inbai-socket.conf", renderSocketDropIn(listenAddr)},
+		},
+		Root:    h.euid() == 0,
+		lockFor: lockFor,
 	}, nil
 }
 
-// buildSteps fills in the commands. unitFile and dropInFile are the staged copies.
-func (p *servicePlan) buildSteps(unitFile, dropInFile string) {
-	p.steps = []serviceStep{
-		{args: []string{"install", "-D", "-m", "0644", unitFile, serviceUnitPath}, privileged: true},
-		{args: []string{"install", "-D", "-m", "0644", dropInFile, serviceDropIn}, privileged: true},
-		{args: []string{"systemctl", "daemon-reload"}, privileged: true},
-		{args: []string{"systemctl", "enable", "--now", serviceName}, privileged: true},
+// buildSteps fills in the commands. dir holds the staged files.
+func (p *servicePlan) buildSteps(dir string) {
+	p.steps = nil
+	for _, f := range p.Files {
+		p.steps = append(p.steps, installFileStep(dir+"/"+f.name, f.path))
 	}
-	p.restart = serviceStep{args: []string{"systemctl", "restart", serviceName}, privileged: true}
+	p.steps = append(p.steps, systemctlStep("daemon-reload"), systemctlStep("enable", socketName, serviceName))
+	p.move = []serviceStep{systemctlStep("stop", serviceName), systemctlStep("restart", socketName), systemctlStep("start", serviceName)}
+	p.restart = systemctlStep("restart", serviceName)
+}
+
+func installFileStep(src, dst string) serviceStep {
+	return serviceStep{args: []string{"install", "-D", "-m", "0644", src, dst}, privileged: true}
+}
+
+func systemctlStep(args ...string) serviceStep {
+	return serviceStep{args: append([]string{"systemctl"}, args...), privileged: true}
 }
 
 func (p servicePlan) argv(s serviceStep) []string {
@@ -450,34 +512,36 @@ func (h serviceHost) sudoPresent(p *servicePlan) error {
 	if err != nil {
 		return serviceFail("sudo is not installed, and the files could not be staged: %v", err)
 	}
-	unitFile, dropInFile, err := stageServiceFiles(dir, *p)
-	if err != nil {
+	if err := stageServiceFiles(dir, *p); err != nil {
 		return serviceFail("sudo is not installed, and the files could not be staged: %v", err)
 	}
-	p.buildSteps(unitFile, dropInFile)
+	// The unit needs the lock file, and this user can make it.
+	lock, err := config.TakeLock(p.lockFor)
+	if err != nil {
+		return serviceFail("lock file %s: %v", config.LockPath(p.lockFor), err)
+	}
+	lock.Release()
+	p.buildSteps(dir)
 	var b strings.Builder
 	b.WriteString("Run these as root. The files are in " + dir + ":\n")
-	for _, s := range p.steps {
+	for _, s := range append(p.steps, p.move...) {
 		b.WriteString("  " + strings.Join(s.args, " ") + "\n")
 	}
-	b.WriteString("  systemctl restart inbaid   # only when inbaid was already running\n")
 	return &serviceError{reason: "sudo is not installed, and this user is not root", extra: strings.TrimRight(b.String(), "\n")}
 }
 
-func stageServiceFiles(dir string, p servicePlan) (unitFile, dropInFile string, err error) {
-	unitFile = filepath.Join(dir, "inbaid.service")
-	dropInFile = filepath.Join(dir, "10-inbai.conf")
-	if err = os.WriteFile(unitFile, p.Unit, 0o644); err != nil {
-		return "", "", err
+func stageServiceFiles(dir string, p servicePlan) error {
+	for _, f := range p.Files {
+		if err := os.WriteFile(filepath.Join(dir, f.name), []byte(f.text), 0o644); err != nil {
+			return err
+		}
 	}
-	if err = os.WriteFile(dropInFile, []byte(p.DropIn), 0o644); err != nil {
-		return "", "", err
-	}
-	return unitFile, dropInFile, nil
+	return nil
 }
 
-// installService installs and starts the inbaid service, and waits for it to answer. Its
-// output goes to out. The report says whether the service is installed and answering.
+// installService installs and starts the inbaid service and its socket, and waits for inbaid
+// to answer. Its output goes to out. The report says whether the service is installed and
+// answering.
 func installService(ctx context.Context, opts serviceOptions, out io.Writer) (serviceReport, error) {
 	h := serviceEnv
 	p, err := h.plan(opts)
@@ -486,15 +550,14 @@ func installService(ctx context.Context, opts serviceOptions, out io.Writer) (se
 	}
 	rep := serviceReport{
 		DryRun: opts.DryRun, User: p.User, Config: p.Config, Inbaid: p.Inbaid,
-		Unit: serviceUnitPath, DropIn: serviceDropIn, APIURL: p.APIURL,
-		dropInText: p.DropIn,
+		Unit: serviceUnitPath, DropIn: serviceDropIn, Socket: socketUnitPath, APIURL: p.APIURL,
+		files: p.Files,
 	}
 	if opts.DryRun {
-		p.buildSteps("<tmp>/inbaid.service", "<tmp>/10-inbai.conf")
-		for _, s := range p.steps {
+		p.buildSteps("<tmp>")
+		for _, s := range append(p.steps, p.move...) {
 			rep.Commands = append(rep.Commands, strings.Join(p.argv(s), " "))
 		}
-		rep.Commands = append(rep.Commands, strings.Join(p.argv(p.restart), " ")+"   # only when inbaid is already running")
 		rep.Detail = "dry run: nothing was changed"
 		return rep, nil
 	}
@@ -508,29 +571,47 @@ func installService(ctx context.Context, opts serviceOptions, out io.Writer) (se
 			}
 		}
 	}
+	// Read before anything changes. With the socket in place inbaid only restarts, so systemd
+	// holds the port all the time.
+	holds := h.socketHolds(ctx, p.Addr)
+	wasActive := inbaidActive(ctx)
+	if !holds && !wasActive && h.portTaken(p.Addr) {
+		return serviceReport{}, serviceFail("%s. Nothing was changed", portTakenText(p.Addr))
+	}
+	// It makes the lock file, which the unit shows inbaid from the start.
+	lock, err := config.TakeLock(p.lockFor)
+	if err != nil {
+		return serviceReport{}, serviceFail("lock file %s: %v", config.LockPath(p.lockFor), err)
+	}
+	defer lock.Release()
 	dir, err := os.MkdirTemp("", "inbai-service-")
 	if err != nil {
 		return serviceReport{}, serviceFail("stage the unit files: %v", err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	unitFile, dropInFile, err := stageServiceFiles(dir, p)
-	if err != nil {
+	if err := stageServiceFiles(dir, p); err != nil {
 		return serviceReport{}, serviceFail("stage the unit files: %v", err)
 	}
-	p.buildSteps(unitFile, dropInFile)
-
-	// Read before anything changes: a running service must restart to read a new drop-in.
-	wasActive := h.run(ctx, io.Discard, "systemctl", "is-active", "--quiet", serviceName) == nil
-	steps := p.steps
-	if wasActive {
-		steps = append(append([]serviceStep(nil), steps...), p.restart)
+	p.buildSteps(dir)
+	before := serviceBefore{
+		files: map[string][]byte{}, active: wasActive, socketActive: h.unitState(ctx, "is-active", socketName) == "active",
 	}
-	for _, s := range steps {
-		argv := p.argv(s)
-		progress(out, "+ %s\n", strings.Join(argv, " "))
-		if err := h.run(ctx, out, argv[0], argv[1:]...); err != nil {
-			return serviceReport{}, serviceFail("%s failed: %v", strings.Join(argv, " "), err)
+	for _, f := range p.Files {
+		if raw, err := h.readFile(f.path); err == nil {
+			before.files[f.path] = raw
 		}
+	}
+	for _, unit := range []string{socketName, serviceName} {
+		if h.unitState(ctx, "is-enabled", unit) == "disabled" {
+			before.disabled = append(before.disabled, unit)
+		}
+	}
+	if err := h.apply(ctx, p, lock, before, holds, dir, out); err != nil {
+		return serviceReport{}, err
+	}
+	lock.Release()
+	if old, ok := before.files[socketDropIn]; ok && string(old) != p.Files[3].text {
+		progress(out, "inbaid has a new address. Restart every running inbai mcp serve, so it uses %s.\n", p.APIURL)
 	}
 	rep.Installed = true
 	progress(out, "Waiting for %s/healthz...\n", p.APIURL)
@@ -541,6 +622,231 @@ func installService(ctx context.Context, opts serviceOptions, out io.Writer) (se
 	rep.Healthy = true
 	rep.Detail = fmt.Sprintf("inbaid runs as the systemd service %s and starts at boot", serviceName)
 	return rep, nil
+}
+
+// apply runs the commands of an install, and puts the install from before back when a file
+// cannot be written, a move to the socket fails or Ctrl-C ends it.
+func (h serviceHost) apply(ctx context.Context, p servicePlan, lock *config.Lock, before serviceBefore, holds bool, dir string, out io.Writer) error {
+	steps := append(slices.Clone(p.steps), p.move...)
+	if holds {
+		steps = append(slices.Clone(p.steps), p.restart)
+	}
+	// Ctrl-C or a closed terminal ends the step that runs, and not this command before it has
+	// cleaned up.
+	signals, stop := interruptible(ctx, syscall.SIGHUP)
+	defer stop()
+	// Ctrl-C ends a tee that reads the output too. The next write then fails, and does not end
+	// this command, because it handles SIGPIPE.
+	pipe := make(chan os.Signal, 1)
+	signal.Notify(pipe, syscall.SIGPIPE)
+	defer signal.Stop(pipe)
+	for i, s := range steps {
+		err := context.Cause(signals)
+		if err == nil && i == len(steps)-1 {
+			// The user asks for a running inbaid, so nothing that a command left keeps it stopped.
+			err = lock.SetNote("")
+		}
+		if err == nil {
+			err = h.runStep(ctx, p, s, out)
+		}
+		if err == nil {
+			continue
+		}
+		if sig, ok := interruption(signals); ok {
+			err = sig
+		} else if !holds && s.args[1] == "restart" && h.portTaken(p.Addr) {
+			err = errors.New(portTakenText(p.Addr))
+		}
+		onlyFiles := s.args[0] == "install"
+		if holds && !onlyFiles {
+			return serviceFail("%v", err)
+		}
+		return serviceFail("%v. %s.", err, h.undo(ctx, p, before, onlyFiles, dir, out))
+	}
+	return nil
+}
+
+// runStep prints a step and runs it.
+func (h serviceHost) runStep(ctx context.Context, p servicePlan, s serviceStep, out io.Writer) error {
+	argv := p.argv(s)
+	progress(out, "+ %s\n", strings.Join(argv, " "))
+	if err := h.run(ctx, out, argv[0], argv[1:]...); err != nil {
+		return fmt.Errorf("%s failed: %w", strings.Join(argv, " "), err)
+	}
+	return nil
+}
+
+func portTakenText(addr string) string {
+	return fmt.Sprintf("another program listens on %s, so systemd cannot hold that address for inbaid. Stop that program, for example inbaid serve in a terminal, and run %s again", addr, serviceInstallCommand)
+}
+
+// undo puts the install from before back, and says what it did. With onlyFiles systemd has not
+// read the new files, so inbaid and its socket run on. A first install has nothing to put back.
+func (h serviceHost) undo(ctx context.Context, p servicePlan, before serviceBefore, onlyFiles bool, dir string, out io.Writer) string {
+	if _, ok := before.files[serviceUnitPath]; !ok {
+		return "The new files stay, but the install is not finished"
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartBudget)
+	defer cancel()
+	_, hadSocket := before.files[socketUnitPath]
+	// inbaid can run again by now, and systemd does not start a socket while its service runs.
+	stop := systemctlStep("stop", serviceName)
+	var steps []serviceStep
+	if !hadSocket && !onlyFiles {
+		steps = append(steps, systemctlStep("disable", "--now", socketName), stop)
+	}
+	for _, f := range p.Files {
+		raw, ok := before.files[f.path]
+		if !ok {
+			steps = append(steps, serviceStep{args: []string{"rm", "-f", f.path}, privileged: true})
+			continue
+		}
+		staged := filepath.Join(dir, f.name)
+		if err := os.WriteFile(staged, raw, 0o644); err != nil {
+			return fmt.Sprintf("The files from before could not be put back: %v. inbaid may be stopped", err)
+		}
+		steps = append(steps, installFileStep(staged, f.path))
+	}
+	steps = append(steps, systemctlStep("daemon-reload"))
+	if !onlyFiles {
+		if len(before.disabled) > 0 {
+			steps = append(steps, systemctlStep(append([]string{"disable"}, before.disabled...)...))
+		}
+		if before.socketActive {
+			steps = append(steps, stop, systemctlStep("restart", socketName))
+		} else if hadSocket {
+			steps = append(steps, systemctlStep("stop", socketName, serviceName))
+		}
+		if before.active {
+			steps = append(steps, systemctlStep("start", serviceName))
+		}
+	}
+	var failed []string
+	for _, s := range steps {
+		err := h.runStep(ctx, p, s, out)
+		if err != nil {
+			err = h.runStep(ctx, p, s, out) // A second Ctrl-C can have ended it.
+		}
+		if err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	switch {
+	case len(failed) > 0:
+		return "The units from before are not back completely, and inbaid may be stopped: " + strings.Join(failed, "; ")
+	case onlyFiles:
+		return "The files from before are back, and nothing was stopped or started"
+	case before.active:
+		return "The units from before are back, and inbaid is started with them. If it needs the same address, it answers once that is free"
+	}
+	return "The units from before are back. inbaid did not run, and it is not started"
+}
+
+// unitState returns the one word that systemctl is-active or is-enabled answers.
+func (h serviceHost) unitState(ctx context.Context, verb, unit string) string {
+	var out bytes.Buffer
+	_ = h.run(ctx, &out, "systemctl", verb, unit)
+	return strings.TrimSpace(out.String())
+}
+
+// socketHolds reports whether systemd holds addr for inbaid now.
+func (h serviceHost) socketHolds(ctx context.Context, addr string) bool {
+	var out bytes.Buffer
+	if err := h.run(ctx, &out, "systemctl", "show", "--property=ActiveState,Listen", socketName); err != nil {
+		return false
+	}
+	var active, listens bool
+	for line := range strings.Lines(out.String()) {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), "=")
+		switch {
+		case key == "ActiveState":
+			active = value == "active"
+		case strings.HasPrefix(key, "Listen"):
+			at, _, _ := strings.Cut(value, " ")
+			listens = listens || at == addr
+		}
+	}
+	// The answer names the address in the unit. After a daemon-reload with another address
+	// nothing is open there until the socket starts again.
+	return active && listens && h.rootListens(addr)
+}
+
+// rootListens looks in the kernel's list for a socket that listens on addr and that root opened.
+// An inbaid that runs as root opens its port as root too, so for root it must also be one of
+// systemdFiles, the open files of process 1. Other users cannot read those.
+func rootListens(readFile func(string) ([]byte, error), systemdFiles string, euid int, addr string) bool {
+	at, err := netip.ParseAddrPort(addr)
+	if err != nil {
+		return false
+	}
+	table, ip := "/proc/net/tcp", at.Addr().AsSlice()
+	if at.Addr().Is6() {
+		table += "6"
+	}
+	raw, err := readFile(table)
+	if err != nil {
+		return false
+	}
+	var local string
+	for ; len(ip) > 0; ip = ip[4:] { // The kernel prints each 4 bytes as one number of this machine.
+		local += fmt.Sprintf("%08X", binary.NativeEndian.Uint32(ip))
+	}
+	local += fmt.Sprintf(":%04X", at.Port())
+	for line := range strings.Lines(string(raw)) {
+		// Number, local address, remote address, state (0A listens), two queues, timer, retries,
+		// user id, timeout, inode.
+		f := strings.Fields(line)
+		if len(f) > 9 && f[1] == local && f[3] == "0A" && f[7] == "0" && (euid != 0 || hasSocketOpen(systemdFiles, f[9])) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSocketOpen reports whether a folder of open files in /proc has the socket with this inode.
+func hasSocketOpen(dir, inode string) bool {
+	files, _ := filepath.Glob(filepath.Join(dir, "*"))
+	return slices.ContainsFunc(files, func(file string) bool {
+		to, _ := os.Readlink(file)
+		return to == "socket:["+inode+"]"
+	})
+}
+
+// socketAddr is the address that systemd holds for the API URL in a config.
+func socketAddr(apiURL string) string {
+	if addr, ok := loopbackListenAddr(apiURL); ok {
+		return addr
+	}
+	return inbaidUpstream
+}
+
+// installedConfig returns the config file of the inbaid service, or nothing when there is no
+// service or this user cannot see that file.
+func (h serviceHost) installedConfig(ctx context.Context) string {
+	var env bytes.Buffer
+	if !h.isFile(serviceUnitPath) || h.run(ctx, &env, "systemctl", "show", "--property=Environment", serviceName) != nil {
+		return ""
+	}
+	for _, v := range strings.Fields(strings.TrimPrefix(env.String(), "Environment=")) {
+		if path, ok := strings.CutPrefix(v, "INBAI_CONFIG="); ok && h.isFile(path) {
+			return path
+		}
+	}
+	return ""
+}
+
+// checkSocket returns an error when this host has the inbaid service, base is a plain http
+// address of this host, and systemd does not hold it for inbaid. Commands ask before they
+// send a token or a client secret there.
+func checkSocket(ctx context.Context, base string) error {
+	h := serviceEnv
+	if u, err := url.Parse(base); err != nil || u.Scheme != "http" || plainRemoteHTTP(base) || h.checkHost() != nil || !h.isFile(serviceUnitPath) {
+		return nil
+	}
+	if addr, ok := loopbackListenAddr(base); ok && h.socketHolds(ctx, addr) {
+		return nil
+	}
+	return fmt.Errorf("the inbaid service is installed on this host, but systemd does not hold the address of %s for it (%s). Nothing was sent there. Run %s. If the service is not in use any more, run inbai service uninstall", base, socketName, serviceInstallCommand)
 }
 
 // waitHealthy polls GET <apiURL>/healthz until it answers 200 or healthTimeout passes.
@@ -650,34 +956,32 @@ func serviceInstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, st
 		emit(stdout, true, "", rep)
 	} else if rep.DryRun {
 		writef(stdout, "Dry run. Nothing is changed.\n\n")
-		writef(stdout, "Write %s (the packaged unit, unchanged):\n%s\n", serviceUnitPath, serviceUnitText())
-		writef(stdout, "Write %s:\n%s\n", serviceDropIn, rep.dropInText)
-		writef(stdout, "Run, with <tmp> the staged copies of the two files:\n")
+		for i, f := range rep.files {
+			note := ""
+			if i%2 == 0 {
+				note = " (the packaged unit, unchanged)"
+			}
+			writef(stdout, "Write %s%s:\n%s\n", f.path, note, f.text)
+		}
+		writef(stdout, "Run, with <tmp> the staged copies of the files:\n")
 		for _, c := range rep.Commands {
 			writef(stdout, "  %s\n", c)
 		}
+		writef(stdout, "When systemd holds the port already, the last three are one: systemctl restart inbaid\n")
 		writef(stdout, "Then wait up to %s for GET %s/healthz.\n", serviceEnv.healthTimeout, rep.APIURL)
 	} else if rep.Healthy {
-		writef(stdout, "Installed %s and %s.\n", serviceUnitPath, serviceDropIn)
+		writef(stdout, "Installed %s and %s.\n", serviceUnitPath, socketUnitPath)
 		writef(stdout, "The service runs as user %s with config %s.\n", rep.User, rep.Config)
 		writef(stdout, "%s answers at %s/healthz.\n", serviceName, rep.APIURL)
 		writef(stdout, "%s.\n", rep.Detail)
 	} else {
-		writef(stdout, "Installed %s and %s.\n", serviceUnitPath, serviceDropIn)
+		writef(stdout, "Installed %s and %s.\n", serviceUnitPath, socketUnitPath)
 	}
 	if rep.Installed && !rep.Healthy {
 		writef(stderr, "service install: %s\n", rep.Detail)
 		return 1
 	}
 	return 0
-}
-
-func serviceUnitText() string {
-	text := string(systemd.Unit)
-	if !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	return text
 }
 
 func serviceStatusCmd(ctx context.Context, opts serviceOptions, asJSON bool, stdout, stderr io.Writer) int {
@@ -689,27 +993,30 @@ func serviceStatusCmd(ctx context.Context, opts serviceOptions, asJSON bool, std
 	apiURL := config.DefaultAPIURL
 	if path, err := configFilePath(opts.ConfigPath); err == nil {
 		if cfg, err := readConfig(path); err == nil && cfg.APIURL != "" {
-			apiURL = strings.TrimRight(cfg.APIURL, "/")
+			apiURL = apiURLOrDefault(cfg.APIURL)
 		}
 	}
-	state := func(verb string) string {
-		var out bytes.Buffer
-		_ = h.run(ctx, &out, "systemctl", verb, serviceName)
-		return strings.TrimSpace(out.String())
+	active, enabled, socket := h.unitState(ctx, "is-active", serviceName), h.unitState(ctx, "is-enabled", serviceName), h.unitState(ctx, "is-active", socketName)
+	if addr := socketAddr(apiURL); socket == "active" && !h.socketHolds(ctx, addr) {
+		socket = "active, but not on " + addr + ". Run " + serviceInstallCommand
 	}
-	active, enabled := state("is-active"), state("is-enabled")
-	healthy := checkHealthy(ctx, &http.Client{Timeout: 2 * time.Second}, apiURL) == nil
+	// A question to a stopped inbaid with a socket would start it.
+	asleep := active != "active" && socket == "active"
+	healthy := !asleep && checkHealthy(ctx, &http.Client{Timeout: 2 * time.Second}, apiURL) == nil
 	if asJSON {
-		emit(stdout, true, "", map[string]any{"active": active, "enabled": enabled, "healthy": healthy, "apiUrl": apiURL})
+		emit(stdout, true, "", map[string]any{"active": active, "enabled": enabled, "socket": socket, "healthy": healthy, "apiUrl": apiURL})
 	} else {
 		writef(stdout, "%s service: %s, %s\n", serviceName, active, enabled)
+		writef(stdout, "%s: %s\n", socketName, socket)
 		if healthy {
 			writef(stdout, "%s/healthz: ok\n", apiURL)
+		} else if asleep {
+			writef(stdout, "%s/healthz: not asked, because that would start inbaid\n", apiURL)
 		} else {
 			writef(stdout, "%s/healthz: no answer. Read the log with: %s\n", apiURL, serviceLogCommand)
 		}
 	}
-	if active != "active" || !healthy {
+	if active != "active" || socket != "active" || !healthy {
 		return 1
 	}
 	return 0
@@ -722,12 +1029,25 @@ func serviceUninstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, 
 		return 1
 	}
 	p := servicePlan{Root: h.euid() == 0}
-	steps := []serviceStep{
-		{args: []string{"systemctl", "disable", "--now", serviceName}, privileged: true},
-		{args: []string{"rm", "-f", serviceDropIn, serviceUnitPath}, privileged: true},
-		{args: []string{"rmdir", "--ignore-fail-on-non-empty", serviceDropInDir}, privileged: true},
-		{args: []string{"systemctl", "daemon-reload"}, privileged: true},
+	units, dirs := []string{serviceName}, []string{serviceDropInDir}
+	hasService, hasSocket := h.isFile(serviceUnitPath), h.isFile(socketUnitPath)
+	if hasSocket {
+		units = []string{socketName, serviceName}
+		if !hasService {
+			units, dirs = units[:1], nil
+		}
 	}
+	if h.isFile(socketDropIn) {
+		dirs = append(dirs, socketDropInDir)
+	}
+	steps := []serviceStep{
+		systemctlStep(append([]string{"disable", "--now"}, units...)...),
+		{args: []string{"rm", "-f", serviceDropIn, serviceUnitPath, socketDropIn, socketUnitPath}, privileged: true},
+	}
+	if len(dirs) > 0 {
+		steps = append(steps, serviceStep{args: append([]string{"rmdir", "--ignore-fail-on-non-empty"}, dirs...), privileged: true})
+	}
+	steps = append(steps, systemctlStep("daemon-reload"))
 	var commands []string
 	for _, s := range steps {
 		commands = append(commands, strings.Join(p.argv(s), " "))
@@ -743,7 +1063,7 @@ func serviceUninstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, 
 		}
 		return 0
 	}
-	if !h.isFile(serviceUnitPath) {
+	if !hasService && !hasSocket {
 		if asJSON {
 			emit(stdout, true, "", map[string]any{"removed": false, "detail": "the service is not installed"})
 		} else {
@@ -761,17 +1081,15 @@ func serviceUninstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, 
 		}
 	}
 	for _, s := range steps {
-		argv := p.argv(s)
-		progress(stderr, "+ %s\n", strings.Join(argv, " "))
-		if err := h.run(ctx, stderr, argv[0], argv[1:]...); err != nil {
-			writef(stderr, "service uninstall: %s failed: %v\n", strings.Join(argv, " "), err)
+		if err := h.runStep(ctx, p, s, stderr); err != nil {
+			writef(stderr, "service uninstall: %v\n", err)
 			return 1
 		}
 	}
 	if asJSON {
 		emit(stdout, true, "", map[string]any{"removed": true, "detail": "the service is stopped, disabled, and removed"})
 	} else {
-		writef(stdout, "Stopped, disabled, and removed the %s service. config.json and the containers are untouched.\n", serviceName)
+		writef(stdout, "Stopped, disabled, and removed the %s service and its socket. config.json and the containers are untouched.\n", serviceName)
 	}
 	return 0
 }

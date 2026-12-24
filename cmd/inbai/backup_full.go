@@ -281,6 +281,11 @@ func findInbaidService(ctx context.Context, apiURL string) (inbaidService, error
 	if s.active {
 		return s, nil
 	}
+	// While systemd holds the port nothing else answers there, and the question below would
+	// start inbaid.
+	if s.installed && serviceEnv.socketHolds(ctx, socketAddr(apiURL)) {
+		return s, nil
+	}
 	apiURL = apiURLOrDefault(apiURL)
 	if checkHealthy(ctx, &http.Client{Timeout: 2 * time.Second}, apiURL) == nil {
 		return s, fmt.Errorf("inbaid answers at %s but is not an active systemd service, so this command cannot stop it. Stop inbaid serve, then run this command again", apiURL)
@@ -301,7 +306,7 @@ func apiURLOrDefault(apiURL string) string {
 	if apiURL == "" {
 		return config.DefaultAPIURL
 	}
-	return strings.TrimRight(apiURL, "/")
+	return strings.TrimRight(withoutLocalhost(apiURL), "/")
 }
 
 // inbaidActive reports whether systemd runs inbaid, or is about to start it again after a crash.
@@ -449,7 +454,7 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 	if err != nil {
 		return fullBackupResult{}, err
 	}
-	if in.service.active {
+	if in.service.installed {
 		if err := needSudo(); err != nil {
 			return fullBackupResult{}, err
 		}
@@ -467,6 +472,11 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 	if err != nil {
 		return fullBackupResult{}, err
 	}
+	lock, err := takeLock(ctx, in.configPath)
+	if err != nil {
+		return fullBackupResult{}, err
+	}
+	defer lock.Release()
 	created := fullNow()
 	dir, err := makeBackupDir(opts.Dir, created)
 	if err != nil {
@@ -478,11 +488,13 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 	var stoppedInbaid, stoppedStalwart bool
 	err = runSteps(ctx, []fullStep{
 		{"stop inbaid", func() error {
-			if !in.service.active {
+			// Also when it did not run a moment ago: a connection to the socket can have
+			// started it since.
+			if !in.service.installed {
 				return nil
 			}
 			err := runHost(ctx, opts.Progress, true, "systemctl", "stop", serviceName)
-			stoppedInbaid = err == nil || !inbaidActive(context.WithoutCancel(ctx))
+			stoppedInbaid = in.service.active && (err == nil || !inbaidActive(context.WithoutCancel(ctx)))
 			return err
 		}},
 		{"stop Stalwart", func() error {
@@ -528,7 +540,12 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 			return writeNewFile(file(manifestName), 0o600, bytes.NewReader(append(raw, '\n')))
 		}},
 	})
-	started, startErr := startAgain(ctx, in.stack, opts.Progress, stoppedStalwart, stoppedInbaid)
+	var noteErr error
+	started, startErr := startAgain(ctx, in.stack, opts.Progress, stoppedStalwart, stoppedInbaid, func(stalwartUp bool) (kept bool) {
+		kept, noteErr = in.keepStopped(lock, stalwartUp)
+		return kept
+	})
+	startErr = errors.Join(startErr, noteErr)
 	if err == nil && startErr == nil {
 		return res, nil
 	}
@@ -547,10 +564,46 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 	return fullBackupResult{}, errors.New(strings.Join(lines, "\n"))
 }
 
+// takeLock takes the lock that inbaid waits for, so a connection to the socket cannot start
+// it in the middle of the work. The lock file is next to the config path of the service, which
+// can be another name for the same file.
+func takeLock(ctx context.Context, configPath string) (*config.Lock, error) {
+	if path := serviceEnv.installedConfig(ctx); path != "" {
+		configPath = path
+	}
+	lock, err := config.TakeLock(configPath)
+	if errors.Is(err, config.ErrLocked) {
+		return nil, fmt.Errorf("%w (it holds %s). Wait until it is done", err, config.LockPath(configPath))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock file: %w", err)
+	}
+	return lock, nil
+}
+
+// stalwartNote is the note that keeps inbaid stopped after a backup that could not start
+// Stalwart again.
+const stalwartNote = "a backup could not start Stalwart again. When Stalwart runs, run: " + serviceInstallCommand
+
+// keepStopped writes the note that keeps the inbaid service stopped after this command has
+// ended, because the next connection to the socket would start it. When Stalwart runs, it
+// takes away the note of an earlier backup. kept says whether the service stays stopped.
+func (in fullInstall) keepStopped(lock *config.Lock, stalwartUp bool) (kept bool, err error) {
+	if !stalwartUp && in.service.installed {
+		return true, lock.SetNote(stalwartNote)
+	}
+	note, err := lock.Note()
+	if err == nil && stalwartUp && note == stalwartNote {
+		err = lock.SetNote("")
+	}
+	return false, err
+}
+
 // startAgain starts what a backup stopped. It runs after a failure and after Ctrl-C too, so
 // it does not stop when ctx is cancelled. inbaid needs Stalwart, so without Stalwart it stays
-// stopped.
-func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, inbaid bool) (string, error) {
+// stopped. note is called before inbaid starts, with false when Stalwart did not start, and
+// says whether the service is kept stopped.
+func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, inbaid bool, note func(bool) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartBudget)
 	defer cancel()
 	var started, failed []string
@@ -558,11 +611,13 @@ func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, i
 	if stalwart {
 		if err := stack.compose(ctx, "start", "stalwart"); err != nil {
 			failed = append(failed, fmt.Sprintf("Stalwart is stopped: %s\nIf another program uses its port, stop that program first. Then start Stalwart by hand. In %s, run: docker compose start stalwart", err, stack.dir))
-			if inbaid {
-				failed = append(failed, "inbaid is stopped too, because it needs Stalwart. When Stalwart runs, start inbaid by hand: "+startInbaid)
+			// Also when inbaid did not run before, because the next connection would start it.
+			if note(false) {
+				failed = append(failed, "inbaid is stopped too, because it needs Stalwart, and it stays stopped. When Stalwart runs, start inbaid again with: "+serviceInstallCommand)
 			}
 			inbaid = false
 		} else {
+			note(true)
 			started = append(started, "Stalwart")
 		}
 	}

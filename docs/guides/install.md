@@ -141,10 +141,18 @@ inbai service install
 
 `inbai service install` does the following:
 
-- Installs the unit file `packaging/systemd/inbaid.service` unchanged.
+- Installs the unit files `packaging/systemd/inbaid.service` and `packaging/systemd/inbaid.socket` unchanged.
 - Always writes a drop-in that sets `User=`, `INBAI_CONFIG`, and `BindReadOnlyPaths=` with the files `inbaid` may read in a home folder. It adds `ExecStart=` when `inbaid` is not at `/usr/local/bin/inbaid` or the `apiUrl` in `config.json` is an `http` loopback address with a port, other than `http://127.0.0.1:8787` (it then adds `--addr` with that address, which is also where `init --public` points Caddy).
-- Runs `systemctl daemon-reload` and `systemctl enable --now inbaid`.
+- Always writes a drop-in for the socket that sets `ListenStream=` to that address, or to `127.0.0.1:8787`.
+- Makes an empty lock file next to `config.json`, `config.json.lock`, that only you and root can open.
+- Runs `systemctl daemon-reload`, enables both units, stops `inbaid`, starts the socket, and starts `inbaid`. When systemd holds the address already, it only restarts `inbaid`.
 - Waits up to 30 seconds for `inbaid` to answer on `/healthz`.
+
+systemd holds the port, also while `inbaid` restarts. A client that connects then waits until `inbaid` answers. `sudo systemctl stop inbaid` stops `inbaid` until the next connection, which starts it again. To keep it stopped, run `sudo systemctl stop inbaid.socket inbaid`, and later `sudo systemctl start inbaid.socket inbaid`. `inbai backup --full`, `inbai restore --full`, `inbai upgrade`, and `inbai service install` hold the lock file while they work, and an `inbaid` that starts waits for them before it opens the database. Its log says so.
+
+If another program listens on the address, `inbai service install` stops and says so. If a file cannot be written, the change to the socket fails, or you press Ctrl-C or lose the SSH session, it puts the units of an install from before back as they were. When `sudo` asks for a password, it cannot do that after the SSH session closed, and `inbaid` can stay stopped. Run `inbai service install` again then.
+
+This covers the systemd service. `inbaid serve` in a terminal, Linux without systemd, macOS, and the Compose stacks open the port when `inbaid` starts.
 
 The unit runs `inbaid serve` after Docker and the network, restarts it five seconds after a failure, and restricts what the process can do. `inbaid` sees `/home`, `/root`, and `/run/user` as empty folders except for its own files, cannot open the Docker socket or any other Unix socket, and writes no files.
 
@@ -162,10 +170,12 @@ Expected: `inbaid runs as the systemd service inbaid and starts at boot.` If it 
 
 Use this on a host where you cannot run `inbai service install`, or to see what it does. Run these steps as a user who can use `sudo`.
 
-1. Download the unit:
+1. Download the units:
 
    ```sh
-   sudo curl --fail --location --proto '=https' --tlsv1.2 -o /etc/systemd/system/inbaid.service https://raw.githubusercontent.com/keystonelabs-hub/inbai/main/packaging/systemd/inbaid.service
+   for unit in inbaid.service inbaid.socket; do
+     sudo curl --fail --location --proto '=https' --tlsv1.2 -o /etc/systemd/system/$unit https://raw.githubusercontent.com/keystonelabs-hub/inbai/main/packaging/systemd/$unit
+   done
    ```
 
 2. Tell the unit which user owns the config. The unit's defaults are `User=inbai` and `/home/inbai/.config/inbai/config.json`. Open an override:
@@ -174,7 +184,7 @@ Use this on a host where you cannot run `inbai service install`, or to see what 
    sudo systemctl edit inbaid
    ```
 
-   Set the user that ran `inbai init` and the absolute path of its `config.json`, twice. For a user named `ops`:
+   Set the user that ran `inbai init` and the absolute path of its `config.json`, twice, and the path of the lock file beside it. For a user named `ops`:
 
    ```ini
    [Service]
@@ -182,22 +192,41 @@ Use this on a host where you cannot run `inbai service install`, or to see what 
    Environment=INBAI_CONFIG=/home/ops/.config/inbai/config.json
    BindReadOnlyPaths=
    BindReadOnlyPaths=/home/ops/.config/inbai/config.json
+   BindReadOnlyPaths=/home/ops/.config/inbai/config.json.lock
    ```
 
-   The unit hides `/home` and `/root` from `inbaid`. `BindReadOnlyPaths=` shows it that one file, and the empty line before it removes the unit's default path. If `/home` is a link to another folder on your server, write this path with `/home`, not with that folder. If you installed with `--prefix`, also override `ExecStart` to the path of `inbaid`, and when that path is in a home folder, add a `BindReadOnlyPaths=` line for it.
-3. Start it and enable it at boot:
+   The unit hides `/home` and `/root` from `inbaid`. `BindReadOnlyPaths=` shows it those two files, and the empty line before it removes the unit's default path. If `/home` is a link to another folder on your server, write this path with `/home`, not with that folder. If you installed with `--prefix`, also override `ExecStart` to the path of `inbaid`, and when that path is in a home folder, add a `BindReadOnlyPaths=` line for it.
+3. As that user, make the lock file. It must be there before `inbaid` starts:
+
+   ```sh
+   install -m 600 /dev/null ~/.config/inbai/config.json.lock
+   ```
+
+   If `apiUrl` in `config.json` has another port than 8787, run `sudo systemctl edit inbaid.socket` and set the address. The empty line removes the default:
+
+   ```ini
+   [Socket]
+   ListenStream=
+   ListenStream=127.0.0.1:9000
+   ```
+
+   `inbaid` listens on the socket it gets. If your `ExecStart` has `--addr`, it must be the same address, or `inbaid` does not start.
+4. Start both and enable them at boot. Stop an `inbaid` that already runs first. Run the same commands after a later change of the address, and then restart every running `inbai mcp serve`:
 
    ```sh
    sudo systemctl daemon-reload
-   sudo systemctl enable --now inbaid
+   sudo systemctl enable inbaid.socket inbaid
+   sudo systemctl stop inbaid
+   sudo systemctl restart inbaid.socket
+   sudo systemctl start inbaid
    systemctl status inbaid
    ```
 
-   Expected: `Active: active (running)`. If the unit is `failed`, read its output with `journalctl -u inbaid -e`. The usual causes are a wrong `User=` or `INBAI_CONFIG` (the message names the config file that was not found and says to run `inbai init`, also when the file exists but `BindReadOnlyPaths=` does not name it, or says the config is missing a service API key and to run `inbai init`), or the PostgreSQL and Stalwart containers not running.
+   Expected: `Active: active (running)`. If it is not, read its output with `journalctl -u inbaid -e`. systemd tries again every five seconds. The usual causes are a wrong `User=` or `INBAI_CONFIG` (the message names the config file that was not found and says to run `inbai init`, also when the file exists but `BindReadOnlyPaths=` does not name it, or says the config is missing a service API key and to run `inbai init`), or the PostgreSQL and Stalwart containers not running.
 
-An override you made with `systemctl edit` is `override.conf`. It is read after the `10-inbai.conf` that `inbai service install` writes, so it wins. Remove it with `sudo systemctl revert inbaid` if you switch to `inbai service install`.
+An override you made with `systemctl edit` is `override.conf`. It is read after the `10-inbai.conf` that `inbai service install` writes, so it wins. Remove it with `sudo systemctl revert inbaid` if you switch to `inbai service install`. An override that has an empty `BindReadOnlyPaths=` line also removes the line for the lock file, so it must name both files.
 
-Keep your own changes in such an override and not in `inbaid.service` itself: `inbai service install`, and every later `inbai init --public`, replaces that file with the packaged unit.
+Keep your own changes in such an override and not in `inbaid.service` itself: `inbai service install`, and every later `inbai init --public`, replaces that file and `inbaid.socket` with the packaged units.
 
 `inbaid` does not call Docker. It reads `config.json` and connects to Stalwart and PostgreSQL on `127.0.0.1`. systemd starts it after the Docker service, but Docker does not wait for the containers to be ready.
 
@@ -262,6 +291,7 @@ If `inbaid` runs as a systemd service, whether `inbai service install` or [By ha
    Environment=INBAI_CONFIG=/home/ops/.config/inbai/config.json
    BindReadOnlyPaths=
    BindReadOnlyPaths=/home/ops/.config/inbai/config.json
+   BindReadOnlyPaths=/home/ops/.config/inbai/config.json.lock
    Environment=INBAI_QUOTA_INBOX_DAILY=unlimited
    Environment=INBAI_RATE_RECIPIENT_PER_MINUTE=300
    ```
@@ -334,7 +364,7 @@ Read the **Upgrade:** lines in the [changelog](../../CHANGELOG.md) for every ver
 inbai upgrade
 ```
 
-It shows a plan and asks first. Then it downloads the newest release and checks it, makes a [full backup](backup.md#back-up-an-install-made-by-inbai-init), replaces `inbai` and `inbaid`, and runs `inbai init`, which keeps every stored setting. Mail pauses for a short while during the backup. When systemd runs `inbaid`, it waits until `inbaid` answers and runs `inbai doctor`. Otherwise it says how to start `inbaid` again. The `init` step ends with a shorter `Do next` than a first install, as in [Run init again](cli.md#run-init-again).
+It shows a plan and asks first. Then it downloads the newest release and checks it, makes a [full backup](backup.md#back-up-an-install-made-by-inbai-init), replaces `inbai` and `inbaid`, and runs `inbai init`, which keeps every stored setting. When `inbaid` is a systemd service without an active `inbaid.socket`, `init` adds the socket. Mail pauses for a short while during the backup. When systemd runs `inbaid`, it waits until `inbaid` answers and runs `inbai doctor`. Otherwise it says how to start `inbaid` again. The `init` step ends with a shorter `Do next` than a first install, as in [Run init again](cli.md#run-init-again).
 
 - `--dry-run` prints the plan and changes nothing.
 - `--version X.Y.Z` installs that release. It does not go back to an older one.
@@ -356,7 +386,7 @@ You can also use these steps in your own scripts.
 1. Back up first. See [Backup](backup.md). `inbai backup --full` needs the Docker stack, and `v0.1.0-beta.3` and older do not have it.
 2. Install the newer programs the same way you installed the old ones. The [install script](#install-script) replaces both in place. With Homebrew, run `brew upgrade inbai`.
 3. Run `inbai init`, as the user that ran it the first time. It needs no flags, and a public host stays public. If you set up inbAI with `--url` or `--no-docker`, give that flag and `INBAI_RECOVERY_PASSWORD` again. `init` keeps your domain, accounts, passwords, operator token, and retention period, and it adds any Stalwart permission or setting that the new version needs. A flag you leave out keeps its stored value. A flag you give changes it, and `init` prints one line that says what changes.
-4. Restart `inbaid`, unless `init` did it. On a public host, `init` restarts a running `inbaid` service and prints `+ sudo systemctl restart inbaid`. On any other install, restart it yourself: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.
+4. Restart `inbaid`, unless `init` did it. On a public host, `init` restarts the `inbaid` service and prints `+ sudo systemctl restart inbaid`. When the service uses this config and has no active `inbaid.socket`, as after an older version, `init` adds the socket on any install and prints `+ sudo systemctl start inbaid`. Otherwise, restart it yourself: `sudo systemctl restart inbaid`, or stop `inbaid serve` and start it again.
 
 Upgrading Stalwart and the other containers is in [Run inbAI on a public host](public-host.md#upgrade-stalwart).
 

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -449,10 +450,23 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		mail    mailRecords
 		mailOK  bool
 	)
+	// A closed terminal ends the service step in order, and then init.
+	hangup := make(chan os.Signal, 1)
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(hangup, syscall.SIGHUP)
+		defer signal.Stop(hangup)
+	}
 	if installing {
 		report := installInitService(*noService, *asJSON, path, stderr)
 		service = &report
 		mail, mailOK = readInitMailRecords(cfg)
+	} else if !*noService && serviceWithoutSocket(path, cfg.APIURL) {
+		report := installInitService(false, *asJSON, path, stderr)
+		writef(stderr, "The inbaid service: %s\n", report.detail)
+	}
+	if len(hangup) > 0 {
+		writef(stderr, "init: stopped by SIGHUP. Run it again to finish.\n")
+		return interruptedError{syscall.SIGHUP}.exitCode()
 	}
 	_, release := interruptible(context.Background())
 	defer release()
@@ -585,6 +599,24 @@ type initService struct {
 	// healthy is true when inbaid answered after the install.
 	healthy bool
 	detail  string
+}
+
+// serviceWithoutSocket reports whether the inbaid service of this host runs with the config
+// at configPath and systemd does not hold its address: a service from a version without the
+// socket, or one that was rolled back to it. Then init moves it, in any mode, because inbai
+// upgrade runs init.
+func serviceWithoutSocket(configPath, apiURL string) bool {
+	h, ctx := serviceEnv, context.Background()
+	if h.checkHost() != nil {
+		return false
+	}
+	// A path can have two names, so compare the files.
+	service, err := os.Stat(h.installedConfig(ctx))
+	if err != nil {
+		return false
+	}
+	this, err := os.Stat(configPath)
+	return err == nil && os.SameFile(service, this) && !h.socketHolds(ctx, socketAddr(apiURL))
 }
 
 // installInitService installs the inbaid service for a public init. It never fails init: it

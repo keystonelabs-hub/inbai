@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/keystonelabs-hub/inbai/internal/config"
 	"github.com/keystonelabs-hub/inbai/internal/version"
 )
 
@@ -59,6 +60,8 @@ type fullRestore struct {
 	// public says the stack publishes its ports, so init runs with --public.
 	public bool
 	stderr io.Writer
+	// lock keeps an inbaid that starts away from the databases.
+	lock *config.Lock
 
 	// state
 	inbaidState   string
@@ -88,6 +91,11 @@ func restoreFullCmd(opts fullRestoreOptions, stdout, stderr io.Writer, getenv fu
 	// Only from here on, so Ctrl-C at the question stops the command at once.
 	ctx, stop := interruptible(context.Background())
 	defer stop()
+	if r.lock, err = takeLock(ctx, r.configPath); err != nil {
+		writef(stderr, "restore: %s\nNothing was changed.\n", err)
+		return 1
+	}
+	defer r.lock.Release()
 	if err := runSteps(ctx, r.steps(ctx)); err != nil {
 		writef(stderr, "restore: %s\n%s", err, r.report(restoreCommand(r.dir, opts.WithMail, opts.ConfigPath)))
 		if sig, ok := interruption(ctx); ok {
@@ -289,15 +297,19 @@ func (r *fullRestore) steps(ctx context.Context) []fullStep {
 	file := func(name string) string { return filepath.Join(r.dir, name) }
 	steps := []fullStep{
 		{"stop inbaid", func() error {
-			if !r.service.active {
+			// Also when it did not run a moment ago: a connection to the socket can have
+			// started it since.
+			if !r.service.installed {
 				return nil
 			}
 			r.inbaidState = "inbaid may be stopped."
 			if err := runHost(ctx, r.stderr, true, "systemctl", "stop", serviceName); err != nil {
 				return err
 			}
-			r.inbaidState = "inbaid is stopped."
-			return nil
+			// The lock ends with this command. After a restore that did not finish, this note
+			// keeps the next connection from starting inbaid on databases that are half replaced.
+			r.inbaidState = "inbaid is stopped, and stays stopped until a restore finishes or you run " + serviceInstallCommand + "."
+			return r.lock.SetNote("a restore did not finish. Run it again: " + restoreCommand(r.dir, r.withMail, r.configPath))
 		}},
 		{"put the programs back", func() error {
 			r.programsState = "The programs in " + r.manifest.ProgramDir + " may be partly replaced."
@@ -326,9 +338,15 @@ func (r *fullRestore) steps(ctx context.Context) []fullStep {
 			if !r.service.installed {
 				return nil
 			}
-			if err := runHost(ctx, r.stderr, true, "systemctl", "start", serviceName); err != nil {
+			if err := r.lock.SetNote(""); err != nil {
 				return err
 			}
+			r.inbaidState = "inbaid may be stopped."
+			// Not start: a connection can have started the inbaid from before, which waits.
+			if err := runHost(ctx, r.stderr, true, "systemctl", "restart", serviceName); err != nil {
+				return err
+			}
+			r.lock.Release()
 			r.inbaidState = "inbaid was started."
 			apiURL := apiURLOrDefault(r.cfg.APIURL)
 			if err := serviceEnv.waitHealthy(ctx, apiURL); err != nil {
