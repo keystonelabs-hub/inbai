@@ -3,13 +3,15 @@
 #
 # Runs `inbaid serve`. `inbai service install` installs this file unchanged as
 # /etc/systemd/system/inbaid.service and writes a drop-in beside it that sets
-# User=, INBAI_CONFIG, and, when inbaid is not at /usr/local/bin/inbaid,
-# ExecStart=. `inbai init --public` runs it for you.
+# User=, INBAI_CONFIG, BindReadOnlyPaths=, and, when inbaid is not at
+# /usr/local/bin/inbaid, ExecStart=. `inbai init --public` runs it for you.
 #
-# By hand, install this file as /etc/systemd/system/inbaid.service and set two
+# By hand, install this file as /etc/systemd/system/inbaid.service and set three
 # things for your host with `systemctl edit inbaid`:
-#   User=            the account that ran `inbai init` (it owns config.json).
-#   INBAI_CONFIG     the absolute path of that user's config.json.
+#   User=               the account that ran `inbai init` (it owns config.json).
+#   INBAI_CONFIG        the absolute path of that user's config.json.
+#   BindReadOnlyPaths=  the same path, so inbaid can read it. Put an empty
+#                       BindReadOnlyPaths= line before it.
 # By default `inbai init` writes ~/.config/inbai/config.json on Linux.
 #
 # Do not enable this unit until `inbai init` has written config.json.
@@ -29,24 +31,46 @@ ExecStart=/usr/local/bin/inbaid serve --config ${INBAI_CONFIG}
 Restart=on-failure
 RestartSec=5
 
-# Hardening. The config file is read from under /home, so ProtectHome is
-# read-only, not tmpfs or true.
+# inbaid sees /home, /root and /run/user as empty folders, except for the files
+# named in BindReadOnlyPaths=. It reads its config from there and writes no
+# files at all. Any other file it needs there gets a line of its own.
+ProtectHome=tmpfs
+BindReadOnlyPaths=-/home/inbai/.config/inbai/config.json
+
+# inbaid does not start or manage containers or virtual machines, so it does not
+# see the sockets of the programs that do. These paths are set when inbaid
+# starts. It speaks TCP only. A PostgreSQL that listens on a Unix socket needs
+# RestrictAddressFamilies=AF_UNIX in a drop-in, which adds to the list below.
+# Then restart inbaid after a restart of Docker, or better, use TCP.
+InaccessiblePaths=-/run/docker.sock -/run/docker -/run/containerd -/run/podman -/run/crio
+InaccessiblePaths=-/var/lib/lxd -/var/snap/lxd/common/lxd -/var/snap/lxd/common/lxd-user
+InaccessiblePaths=-/run/incus -/var/lib/incus -/run/libvirt
+InaccessiblePaths=-/run/cri-dockerd.sock -/run/buildkit -/run/k3s -/var/snap/multipass/common
+RestrictAddressFamilies=AF_INET AF_INET6
+
+# Hardening.
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
-ProtectHome=read-only
 ProtectControlGroups=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectKernelLogs=true
 ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
 RestrictSUIDSGID=true
 RestrictRealtime=true
 RestrictNamespaces=true
 LockPersonality=true
+MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+# inbaid does not use the calls for asynchronous I/O.
+SystemCallFilter=~@aio
+SystemCallErrorNumber=EPERM
+UMask=0077
 CapabilityBoundingSet=
 AmbientCapabilities=
 

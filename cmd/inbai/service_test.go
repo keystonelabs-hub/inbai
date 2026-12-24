@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,6 +101,9 @@ func fakeServiceHostValue(goos string, f *fakeRun) serviceHost {
 			}
 			return p, nil
 		},
+		realPath:       func(p string) (string, error) { return p, nil },
+		readLink:       func(string) (string, error) { return "", os.ErrInvalid },
+		homeDir:        func() (string, error) { return "/home/ops", nil },
 		isFile:         func(p string) bool { return present[p] },
 		run:            run,
 		healthTimeout:  300 * time.Millisecond,
@@ -136,16 +141,172 @@ func healthServer(t *testing.T, failFirst int32) *httptest.Server {
 }
 
 func TestRenderDropIn(t *testing.T) {
-	const header = "# Written by inbai service install. Running it again replaces this file.\n"
-	got := renderDropIn("ops", fakeConfigPath, fakeInbaidPath)
-	want := header + "[Service]\nUser=ops\nEnvironment=INBAI_CONFIG=" + fakeConfigPath + "\n"
-	if got != want {
-		t.Fatalf("default drop-in:\n%s", got)
+	const (
+		head = "# Written by inbai service install. Running it again replaces this file.\n[Service]\nUser=ops\nEnvironment=INBAI_CONFIG=" + fakeConfigPath + "\n"
+		bind = "BindReadOnlyPaths=\nBindReadOnlyPaths=-" + fakeConfigPath + "\n"
+	)
+	config := serviceAccess{Files: []string{fakeConfigPath}}
+	for _, tc := range []struct {
+		name, inbaid, addr string
+		access             serviceAccess
+		want               string
+	}{
+		{"default", fakeInbaidPath, "", config, head + bind},
+		{"default address", fakeInbaidPath, "127.0.0.1:8787", config, head + bind},
+		{"other program", "/opt/inbai/bin/inbaid", "", config, head + bind + "ExecStart=\nExecStart=/opt/inbai/bin/inbaid serve --config ${INBAI_CONFIG}\n"},
+		{"other address", fakeInbaidPath, "127.0.0.1:9000", config, head + bind + "ExecStart=\nExecStart=" + fakeInbaidPath + " serve --config ${INBAI_CONFIG} --addr 127.0.0.1:9000\n"},
+		{"nothing to show", fakeInbaidPath, "", serviceAccess{}, head + "BindReadOnlyPaths=\n"},
+		{
+			"several files and a socket", fakeInbaidPath, "",
+			serviceAccess{Files: []string{fakeConfigPath, "/home/ops/a:b/root.crt"}, UnixSocket: true},
+			head + bind + "BindReadOnlyPaths=-/home/ops/a\\:b/root.crt\nRestrictAddressFamilies=AF_UNIX\n",
+		},
+	} {
+		if got := renderDropIn("ops", fakeConfigPath, tc.inbaid, tc.addr, tc.access); got != tc.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
+		}
 	}
-	got = renderDropIn("ops", fakeConfigPath, "/opt/inbai/bin/inbaid")
-	want += "ExecStart=\nExecStart=/opt/inbai/bin/inbaid serve --config ${INBAI_CONFIG}\n"
-	if got != want {
-		t.Fatalf("prefixed drop-in:\n%s", got)
+}
+
+// The unit empties the home folders for inbaid, so the drop-in names each file
+// inbaid reads there.
+func TestServiceAccess(t *testing.T) {
+	const home = "/home/ops"
+	for _, tc := range []struct {
+		name, config, inbaid string
+		cfg                  config.File
+		// links maps a path to what it is a link to. files are there.
+		links map[string]string
+		files []string
+		want  serviceAccess
+	}{
+		{name: "config in the home folder", config: fakeConfigPath, inbaid: fakeInbaidPath, want: serviceAccess{Files: []string{fakeConfigPath}}},
+		{name: "config of root", config: "/root/.config/inbai/config.json", inbaid: fakeInbaidPath, want: serviceAccess{Files: []string{"/root/.config/inbai/config.json"}}},
+		{name: "config elsewhere", config: "/etc/inbai/config.json", inbaid: fakeInbaidPath},
+		{name: "a name that only starts like a home folder", config: "/homes/ops/config.json", inbaid: fakeInbaidPath},
+		{
+			name: "program in the home folder", config: fakeConfigPath, inbaid: "/home/ops/.local/bin/inbaid",
+			want: serviceAccess{Files: []string{fakeConfigPath, "/home/ops/.local/bin/inbaid"}},
+		},
+		{
+			name: "config elsewhere is a link into the home folder", config: "/etc/inbai/config.json", inbaid: fakeInbaidPath,
+			links: map[string]string{"/etc/inbai/config.json": "/home/ops/config.json"},
+			want:  serviceAccess{Files: []string{"/home/ops/config.json"}},
+		},
+		{
+			name: "home folders on another disk", config: "/data/home/ops/config.json", inbaid: fakeInbaidPath,
+			links: map[string]string{"/home": "/data/home"},
+			want:  serviceAccess{Files: []string{"/home/ops/config.json"}},
+		},
+		{
+			name: "the same host with the short path", config: "/home/ops/config.json", inbaid: "/data/home/ops/bin/inbaid",
+			links: map[string]string{"/home": "/data/home"},
+			want:  serviceAccess{Files: []string{"/home/ops/config.json", "/home/ops/bin/inbaid"}},
+		},
+		{
+			name: "home folders behind a relative link", config: "/var/home/ops/config.json", inbaid: fakeInbaidPath,
+			links: map[string]string{"/home": "var/home"},
+			want:  serviceAccess{Files: []string{"/home/ops/config.json"}},
+		},
+		{
+			name: "the folder of root on another disk", config: "/data/root/config.json", inbaid: fakeInbaidPath,
+			links: map[string]string{"/root": "/data/root"},
+			want:  serviceAccess{Files: []string{"/root/config.json"}},
+		},
+		{
+			name: "the runtime folder by its older name", config: "/var/run/user/1000/config.json", inbaid: fakeInbaidPath,
+			links: map[string]string{"/var/run": "/run"},
+			want:  serviceAccess{Files: []string{"/run/user/1000/config.json"}},
+		},
+		{
+			name: "links that lead to a link in the home folder", config: "/etc/inbai/config.json", inbaid: "/opt/inbaid",
+			links: map[string]string{
+				"/etc/inbai/config.json": "/home/ops/link.json", "/home/ops/link.json": "/home/ops/.config/inbai/config.json",
+				"/opt/inbaid": "/home/ops/cur/inbaid", "/home/ops/cur": "v1",
+			},
+			want: serviceAccess{Files: []string{"/home/ops/link.json", "/home/ops/cur/inbaid"}},
+		},
+		{
+			name: "a folder that links into the home folder by a relative path", config: "/etc/inbai/config.json", inbaid: fakeInbaidPath,
+			links: map[string]string{"/etc/inbai": "../srv/inbai", "/srv/inbai": "../home/ops/inbai"},
+			want:  serviceAccess{Files: []string{"/home/ops/inbai/config.json"}},
+		},
+		{
+			name: "links that go in a circle", config: "/etc/a", inbaid: fakeInbaidPath,
+			links: map[string]string{"/etc/a": "b", "/etc/b": "a"},
+		},
+		{
+			name: "the stack's database", config: fakeConfigPath, inbaid: fakeInbaidPath,
+			cfg:   config.File{DatabaseURL: "postgres://stalwart:x@127.0.0.1:5433/inbai?sslmode=disable", StackDir: home + "/.config/inbai/stack"},
+			files: []string{home + "/.pgpass"},
+			want:  serviceAccess{Files: []string{fakeConfigPath}},
+		},
+		{
+			name: "another database with a certificate", config: fakeConfigPath, inbaid: fakeInbaidPath,
+			cfg:   config.File{DatabaseURL: "postgres://inbai@db.example.com/inbai?sslmode=require&passfile=%2Fhome%2Fops%2Fdb%2Fpass"},
+			files: []string{home + "/.pgpass"},
+			want:  serviceAccess{Files: []string{fakeConfigPath, "/home/ops/db/pass", home + "/.pgpass"}},
+		},
+		{
+			name: "another database in the other form", config: fakeConfigPath, inbaid: fakeInbaidPath,
+			cfg:  config.File{DatabaseURL: "host=db.example.com user=inbai passfile='/home/ops/db/pass' sslmode=require"},
+			want: serviceAccess{Files: []string{fakeConfigPath, "/home/ops/db/pass"}},
+		},
+		{
+			name: "a database on a Unix socket", config: fakeConfigPath, inbaid: fakeInbaidPath,
+			cfg:  config.File{DatabaseURL: "host=/run/postgresql user=inbai dbname=inbai"},
+			want: serviceAccess{Files: []string{fakeConfigPath}, UnixSocket: true},
+		},
+		{
+			name: "a database on a Unix socket as an address", config: fakeConfigPath, inbaid: fakeInbaidPath,
+			cfg:  config.File{DatabaseURL: "postgres:///inbai?host=/run/postgresql&user=inbai"},
+			want: serviceAccess{Files: []string{fakeConfigPath}, UnixSocket: true},
+		},
+	} {
+		h := fakeServiceHostValue("linux", nil)
+		h.isFile = func(p string) bool { return slices.Contains(tc.files, p) }
+		h.realPath = func(p string) (string, error) {
+			for range tc.links {
+				if target := tc.links[p]; target != "" {
+					p = "/" + strings.TrimPrefix(target, "/")
+				}
+			}
+			return p, nil
+		}
+		h.readLink = func(p string) (string, error) {
+			if target := tc.links[p]; target != "" {
+				return target, nil
+			}
+			return "", os.ErrInvalid
+		}
+		got := h.access(tc.config, tc.inbaid, tc.cfg)
+		if !slices.Equal(got.Files, tc.want.Files) || got.UnixSocket != tc.want.UnixSocket {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The unit's own defaults fit together: the config it names is the file it shows.
+func TestPackagedUnitShowsItsConfig(t *testing.T) {
+	unit := string(systemd.Unit)
+	m := regexp.MustCompile(`(?m)^Environment=INBAI_CONFIG=(.+)$`).FindStringSubmatch(unit)
+	if m == nil {
+		t.Fatal("the unit has no INBAI_CONFIG")
+	}
+	for _, want := range []string{
+		"ProtectHome=tmpfs", "BindReadOnlyPaths=-" + m[1],
+		"InaccessiblePaths=-/run/docker.sock -/run/docker -/run/containerd -/run/podman -/run/crio",
+		"InaccessiblePaths=-/var/lib/lxd -/var/snap/lxd/common/lxd -/var/snap/lxd/common/lxd-user",
+		"InaccessiblePaths=-/run/incus -/var/lib/incus -/run/libvirt",
+		"InaccessiblePaths=-/run/cri-dockerd.sock -/run/buildkit -/run/k3s -/var/snap/multipass/common",
+		"RestrictAddressFamilies=AF_INET AF_INET6",
+		"ProtectProc=invisible", "SystemCallErrorNumber=EPERM", "UMask=0077",
+		// In this order: the second line takes calls out of the first.
+		"SystemCallFilter=@system-service\n# inbaid does not use the calls for asynchronous I/O.\nSystemCallFilter=~@aio",
+	} {
+		if !strings.Contains(unit, "\n"+want+"\n") {
+			t.Errorf("the unit lacks %q", want)
+		}
 	}
 }
 
@@ -225,7 +386,7 @@ func TestInstallServiceAsRoot(t *testing.T) {
 	if f.files["/etc/systemd/system/inbaid.service"] != string(systemd.Unit) {
 		t.Fatal("the installed unit is not the packaged unit, byte for byte")
 	}
-	if got := f.files["/etc/systemd/system/inbaid.service.d/10-inbai.conf"]; got != renderDropInAddr("ops", fakeConfigPath, fakeInbaidPath, strings.TrimPrefix(srv.URL, "http://")) {
+	if got := f.files["/etc/systemd/system/inbaid.service.d/10-inbai.conf"]; got != renderDropIn("ops", fakeConfigPath, fakeInbaidPath, strings.TrimPrefix(srv.URL, "http://"), serviceAccess{Files: []string{fakeConfigPath}}) {
 		t.Fatalf("drop-in:\n%s", got)
 	}
 }
@@ -297,7 +458,7 @@ func TestInstallServiceDryRunRunsNothing(t *testing.T) {
 	out := stdout.String()
 	for _, want := range []string{
 		"[Unit]", "ExecStart=/usr/local/bin/inbaid serve", // the packaged unit
-		"User=ops\n", "Environment=INBAI_CONFIG=" + fakeConfigPath,
+		"User=ops\n", "Environment=INBAI_CONFIG=" + fakeConfigPath, "BindReadOnlyPaths=-" + fakeConfigPath + "\n",
 		"sudo install -D -m 0644 <tmp>/inbaid.service /etc/systemd/system/inbaid.service",
 		"sudo systemctl enable --now inbaid",
 		"sudo systemctl restart inbaid",
@@ -495,17 +656,6 @@ func TestServiceStatus(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), srv.URL+"/healthz: ok") {
 		t.Fatalf("stdout %q", stdout.String())
-	}
-}
-
-func TestRenderDropInAddr(t *testing.T) {
-	const head = "# Written by inbai service install. Running it again replaces this file.\n[Service]\nUser=ops\nEnvironment=INBAI_CONFIG=" + fakeConfigPath + "\n"
-	if got := renderDropInAddr("ops", fakeConfigPath, fakeInbaidPath, "127.0.0.1:8787"); got != renderDropIn("ops", fakeConfigPath, fakeInbaidPath) {
-		t.Fatalf("the default address changed the drop-in:\n%s", got)
-	}
-	got := renderDropInAddr("ops", fakeConfigPath, fakeInbaidPath, "127.0.0.1:9000")
-	if want := head + "ExecStart=\nExecStart=" + fakeInbaidPath + " serve --config ${INBAI_CONFIG} --addr 127.0.0.1:9000\n"; got != want {
-		t.Fatalf("drop-in:\n%s", got)
 	}
 }
 

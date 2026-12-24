@@ -30,4 +30,19 @@ while [ ! -f "$config" ]; do
 	sleep 2
 done
 
-exec /usr/local/bin/inbaid serve --config "$config" --addr 0.0.0.0:8787
+# Compose can start the container as another user (user:). Then that user must
+# be able to read the config, and there is nothing to change to.
+if [ "$(id -u)" -ne 0 ]; then
+	exec /usr/local/bin/inbaid serve --config "$config" --addr 0.0.0.0:8787
+fi
+
+# Give the inbaid user its own copy of the config, because the file on the host
+# is readable only for its owner. Every start copies it again. compose.yaml
+# keeps /run/inbaid in memory.
+mkdir -p /run/inbaid
+chmod 0711 /run/inbaid
+rm -f /run/inbaid/config.json
+install -m 0400 -o inbaid -g inbaid "$config" /run/inbaid/config.json
+
+exec setpriv --reuid=inbaid --regid=inbaid --clear-groups --inh-caps=-all --no-new-privs \
+	/usr/local/bin/inbaid serve --config /run/inbaid/config.json --addr 0.0.0.0:8787

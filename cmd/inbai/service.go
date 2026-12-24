@@ -11,15 +11,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
 	"github.com/keystonelabs-hub/inbai/packaging/systemd"
@@ -54,7 +59,12 @@ type serviceHost struct {
 	executable func() (string, error)
 	lookPath   func(string) (string, error)
 	abs        func(string) (string, error)
-	isFile     func(string) bool
+	// realPath follows every symbolic link in a path.
+	realPath func(string) (string, error)
+	// readLink returns what a symbolic link names, and an error for anything else.
+	readLink func(string) (string, error)
+	homeDir  func() (string, error)
+	isFile   func(string) bool
 	// run runs a command with its output, and with the terminal on stdin so sudo can prompt.
 	run func(ctx context.Context, out io.Writer, name string, args ...string) error
 
@@ -82,6 +92,9 @@ func defaultServiceHost() serviceHost {
 		executable: os.Executable,
 		lookPath:   exec.LookPath,
 		abs:        filepath.Abs,
+		realPath:   filepath.EvalSymlinks,
+		readLink:   os.Readlink,
+		homeDir:    os.UserHomeDir,
 		isFile: func(path string) bool {
 			info, err := os.Stat(path)
 			return err == nil && info.Mode().IsRegular()
@@ -159,6 +172,9 @@ type serviceReport struct {
 	APIURL    string   `json:"apiUrl,omitempty"`
 	Commands  []string `json:"commands,omitempty"`
 	Detail    string   `json:"detail"`
+
+	// dropInText is what the drop-in holds, for the text of a dry run.
+	dropInText string
 }
 
 // checkSystemdValue refuses a value that systemd would read differently from how it is
@@ -175,14 +191,17 @@ func checkSystemdValue(what, value string) error {
 	return nil
 }
 
-// renderDropIn is the drop-in that sets what the packaged unit leaves to the host.
-func renderDropIn(userName, configPath, inbaid string) string {
-	return renderDropInAddr(userName, configPath, inbaid, "")
+// serviceAccess is what inbaid needs on this host that the packaged unit does not allow.
+type serviceAccess struct {
+	// Files are the files to show inbaid in the folders the unit empties.
+	Files []string
+	// UnixSocket is true when PostgreSQL listens on a Unix socket.
+	UnixSocket bool
 }
 
-// renderDropInAddr is renderDropIn with the address inbaid listens on. An addr
-// that is empty or inbaid's default adds no --addr.
-func renderDropInAddr(userName, configPath, inbaid, addr string) string {
+// renderDropIn is the drop-in that sets what the packaged unit leaves to the host. An
+// addr that is empty or inbaid's default adds no --addr.
+func renderDropIn(userName, configPath, inbaid, addr string, access serviceAccess) string {
 	if addr == inbaidUpstream {
 		addr = ""
 	}
@@ -191,6 +210,16 @@ func renderDropInAddr(userName, configPath, inbaid, addr string) string {
 	b.WriteString("[Service]\n")
 	fmt.Fprintf(&b, "User=%s\n", userName)
 	fmt.Fprintf(&b, "Environment=INBAI_CONFIG=%s\n", configPath)
+	// An empty BindReadOnlyPaths= clears the unit's. A colon separates the source
+	// from the target there, so one in a path gets a backslash. The dash lets
+	// inbaid start, and say what is missing, when a file is not there.
+	b.WriteString("BindReadOnlyPaths=\n")
+	for _, file := range access.Files {
+		fmt.Fprintf(&b, "BindReadOnlyPaths=-%s\n", strings.ReplaceAll(file, ":", `\:`))
+	}
+	if access.UnixSocket {
+		b.WriteString("RestrictAddressFamilies=AF_UNIX\n")
+	}
 	if inbaid != defaultInbaidPath || addr != "" {
 		// An empty ExecStart= clears the unit's, then the next line sets ours.
 		b.WriteString("ExecStart=\n")
@@ -242,6 +271,102 @@ func (h serviceHost) findInbaid(flagValue string) (string, error) {
 	return "", serviceFail("inbaid was not found next to inbai or on PATH. Install it, or pass --inbaid with its path")
 }
 
+// serviceHiddenDirs are the folders the packaged unit shows empty to inbaid, by
+// ProtectHome=tmpfs.
+var serviceHiddenDirs = []string{"/home", "/root", "/run/user"}
+
+// databaseFileParam finds the files a PostgreSQL address names, in both forms of address.
+var databaseFileParam = regexp.MustCompile(`(?:^|[\s?&])(?:sslrootcert|sslcert|sslkey|passfile|servicefile)\s*=\s*'?([^\s&']+)`)
+
+// access works out what inbaid needs beside the packaged unit: its config, its own program,
+// and what the database address asks for.
+func (h serviceHost) access(configPath, inbaid string, cfg config.File) serviceAccess {
+	files := []string{configPath, inbaid}
+	var access serviceAccess
+	// The database of init's own stack needs a TCP connection and nothing else.
+	if dsn := strings.TrimSpace(cfg.DatabaseURL); dsn != "" && cfg.StackDir == "" {
+		access.UnixSocket = usesUnixSocket(dsn)
+		for _, m := range databaseFileParam.FindAllStringSubmatch(dsn, -1) {
+			name := m[1]
+			if unescaped, err := url.PathUnescape(name); err == nil && strings.Contains(dsn, "://") {
+				name = unescaped
+			}
+			files = append(files, name)
+		}
+		// The driver reads these by itself when they exist.
+		if home, err := h.homeDir(); err == nil {
+			for _, name := range []string{".pgpass", ".pg_service.conf", ".postgresql/root.crt", ".postgresql/postgresql.crt", ".postgresql/postgresql.key"} {
+				if file := path.Join(home, name); h.isFile(file) {
+					files = append(files, file)
+				}
+			}
+		}
+	}
+	for _, file := range files {
+		if file = h.hiddenFile(file); file != "" && !slices.Contains(access.Files, file) {
+			access.Files = append(access.Files, file)
+		}
+	}
+	return access
+}
+
+// hiddenFile returns the path to show inbaid so that it can open file, or "" when the unit
+// does not hide it. It follows the links on the way to file, one at a time, and stops at the
+// first step in a hidden folder. systemd follows the rest when it shows that path, so a link
+// such as a "current" folder can move to a new version without a new drop-in.
+//
+// The path starts with the folder as the unit names it. When /home is a link to /data/home,
+// systemd empties /home after it has shown a path that starts with /data/home.
+func (h serviceHost) hiddenFile(file string) string {
+	if !path.IsAbs(file) {
+		return ""
+	}
+	split := func(name string) []string { return strings.Split(strings.Trim(path.Clean(name), "/"), "/") }
+	at, rest := "/", split(file)
+	// The limit ends a loop of links. Linux itself follows at most 40.
+	for links := 0; len(rest) > 0 && links <= 40; {
+		if rest[0] == ".." {
+			at, rest = path.Dir(at), rest[1:]
+			continue
+		}
+		next := path.Join(at, rest[0])
+		rest = rest[1:]
+		for _, dir := range serviceHiddenDirs {
+			target, err := h.realPath(dir)
+			if len(rest) > 0 && (next == dir || err == nil && next == target) {
+				return path.Join(dir, path.Join(rest...))
+			}
+		}
+		target, err := h.readLink(next)
+		if err != nil {
+			at = next
+			continue
+		}
+		links++
+		if path.IsAbs(target) {
+			at = "/"
+		}
+		rest = append(split(target), rest...)
+	}
+	return ""
+}
+
+// usesUnixSocket reports whether a PostgreSQL address leads to a Unix socket. An address
+// the driver cannot read counts as one, so the unit does not stand in its way.
+func usesUnixSocket(dsn string) bool {
+	cfg, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		return true
+	}
+	hosts := []string{cfg.Host}
+	for _, f := range cfg.Fallbacks {
+		hosts = append(hosts, f.Host)
+	}
+	return slices.ContainsFunc(hosts, func(host string) bool {
+		return strings.HasPrefix(host, "/") || strings.HasPrefix(host, "@")
+	})
+}
+
 // plan works out what to write and run. It reads the host and the config path and changes
 // nothing.
 func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
@@ -253,7 +378,8 @@ func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
 		return servicePlan{}, serviceFail("config directory: %v", err)
 	}
 	apiURL := config.DefaultAPIURL
-	if cfg, err := readConfig(path); err == nil && cfg.APIURL != "" {
+	cfg, err := readConfig(path)
+	if err == nil && cfg.APIURL != "" {
 		apiURL = cfg.APIURL
 	}
 	// inbaid listens where the API URL says, so the CLI and Caddy reach it.
@@ -272,7 +398,12 @@ func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
 	if err != nil {
 		return servicePlan{}, serviceFail("cannot tell the current user: %v", err)
 	}
-	for _, v := range []struct{ what, value string }{{"user name", name}, {"config path", path}, {"inbaid path", inbaid}} {
+	access := h.access(path, inbaid, cfg)
+	values := []struct{ what, value string }{{"user name", name}, {"config path", path}, {"inbaid path", inbaid}}
+	for _, file := range access.Files {
+		values = append(values, struct{ what, value string }{"path", file})
+	}
+	for _, v := range values {
 		if err := checkSystemdValue(v.what, v.value); err != nil {
 			return servicePlan{}, &serviceError{reason: err.Error()}
 		}
@@ -283,7 +414,7 @@ func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
 		Inbaid: inbaid,
 		APIURL: strings.TrimRight(apiURL, "/"),
 		Unit:   systemd.Unit,
-		DropIn: renderDropInAddr(name, path, inbaid, listenAddr),
+		DropIn: renderDropIn(name, path, inbaid, listenAddr, access),
 		Root:   h.euid() == 0,
 	}, nil
 }
@@ -356,6 +487,7 @@ func installService(ctx context.Context, opts serviceOptions, out io.Writer) (se
 	rep := serviceReport{
 		DryRun: opts.DryRun, User: p.User, Config: p.Config, Inbaid: p.Inbaid,
 		Unit: serviceUnitPath, DropIn: serviceDropIn, APIURL: p.APIURL,
+		dropInText: p.DropIn,
 	}
 	if opts.DryRun {
 		p.buildSteps("<tmp>/inbaid.service", "<tmp>/10-inbai.conf")
@@ -519,7 +651,7 @@ func serviceInstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, st
 	} else if rep.DryRun {
 		writef(stdout, "Dry run. Nothing is changed.\n\n")
 		writef(stdout, "Write %s (the packaged unit, unchanged):\n%s\n", serviceUnitPath, serviceUnitText())
-		writef(stdout, "Write %s:\n%s\n", serviceDropIn, renderDropIn(rep.User, rep.Config, rep.Inbaid))
+		writef(stdout, "Write %s:\n%s\n", serviceDropIn, rep.dropInText)
 		writef(stdout, "Run, with <tmp> the staged copies of the two files:\n")
 		for _, c := range rep.Commands {
 			writef(stdout, "  %s\n", c)

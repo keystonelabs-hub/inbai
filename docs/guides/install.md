@@ -142,11 +142,17 @@ inbai service install
 `inbai service install` does the following:
 
 - Installs the unit file `packaging/systemd/inbaid.service` unchanged.
-- Always writes a drop-in that sets `User=` and `INBAI_CONFIG`. It adds `ExecStart=` when `inbaid` is not at `/usr/local/bin/inbaid` or the `apiUrl` in `config.json` is an `http` loopback address with a port, other than `http://127.0.0.1:8787` (it then adds `--addr` with that address, which is also where `init --public` points Caddy).
+- Always writes a drop-in that sets `User=`, `INBAI_CONFIG`, and `BindReadOnlyPaths=` with the files `inbaid` may read in a home folder. It adds `ExecStart=` when `inbaid` is not at `/usr/local/bin/inbaid` or the `apiUrl` in `config.json` is an `http` loopback address with a port, other than `http://127.0.0.1:8787` (it then adds `--addr` with that address, which is also where `init --public` points Caddy).
 - Runs `systemctl daemon-reload` and `systemctl enable --now inbaid`.
 - Waits up to 30 seconds for `inbaid` to answer on `/healthz`.
 
-The unit runs `inbaid serve` after Docker and the network, restarts it five seconds after a failure, and restricts what the process can do.
+The unit runs `inbaid serve` after Docker and the network, restarts it five seconds after a failure, and restricts what the process can do. `inbaid` sees `/home`, `/root`, and `/run/user` as empty folders except for its own files, cannot open the Docker socket or any other Unix socket, and writes no files.
+
+`inbai service install` finds the files `inbaid` needs from `config.json`: the config itself, and for a PostgreSQL of your own the password or certificate files that its address uses. It also allows Unix sockets when that PostgreSQL listens on one. What you set in an override of your own, it does not see. If you name a file in a home folder there, such as `INBAI_IMAP_ACCOUNTS`, add a line for it: `BindReadOnlyPaths=/home/ops/accounts.json`. If you set `INBAI_DATABASE_URL` to a Unix socket there, add `RestrictAddressFamilies=AF_UNIX`.
+
+If your PostgreSQL can listen on TCP, such as `127.0.0.1`, use that rather than a Unix socket. The unit sets which paths `inbaid` can see when `inbaid` starts. With a Unix socket, run `sudo systemctl restart inbaid` after each restart of Docker, so that they are set again.
+
+For the same reason, `inbaid` keeps seeing the old version of a file that `BindReadOnlyPaths=` names when you replace it. Many editors replace the file when they save. Restart `inbaid` after you change one.
 
 Add `--dry-run` to see the files and commands without changing anything. The options are in [the CLI guide](cli.md#service).
 
@@ -168,15 +174,17 @@ Use this on a host where you cannot run `inbai service install`, or to see what 
    sudo systemctl edit inbaid
    ```
 
-   Set the user that ran `inbai init` and the absolute path of its `config.json`. For a user named `ops`:
+   Set the user that ran `inbai init` and the absolute path of its `config.json`, twice. For a user named `ops`:
 
    ```ini
    [Service]
    User=ops
    Environment=INBAI_CONFIG=/home/ops/.config/inbai/config.json
+   BindReadOnlyPaths=
+   BindReadOnlyPaths=/home/ops/.config/inbai/config.json
    ```
 
-   The unit sets `ProtectHome=read-only`, so `inbaid` can read the config under `/home` and cannot write there. If you installed with `--prefix`, also override `ExecStart` to the path of `inbaid`.
+   The unit hides `/home` and `/root` from `inbaid`. `BindReadOnlyPaths=` shows it that one file, and the empty line before it removes the unit's default path. If `/home` is a link to another folder on your server, write this path with `/home`, not with that folder. If you installed with `--prefix`, also override `ExecStart` to the path of `inbaid`, and when that path is in a home folder, add a `BindReadOnlyPaths=` line for it.
 3. Start it and enable it at boot:
 
    ```sh
@@ -185,7 +193,7 @@ Use this on a host where you cannot run `inbai service install`, or to see what 
    systemctl status inbaid
    ```
 
-   Expected: `Active: active (running)`. If the unit is `failed`, read its output with `journalctl -u inbaid -e`. The usual causes are a wrong `User=` or `INBAI_CONFIG` (the message names the config file that was not found and says to run `inbai init`, or says the config is missing a service API key and to run `inbai init`), or the PostgreSQL and Stalwart containers not running.
+   Expected: `Active: active (running)`. If the unit is `failed`, read its output with `journalctl -u inbaid -e`. The usual causes are a wrong `User=` or `INBAI_CONFIG` (the message names the config file that was not found and says to run `inbai init`, also when the file exists but `BindReadOnlyPaths=` does not name it, or says the config is missing a service API key and to run `inbai init`), or the PostgreSQL and Stalwart containers not running.
 
 An override you made with `systemctl edit` is `override.conf`. It is read after the `10-inbai.conf` that `inbai service install` writes, so it wins. Remove it with `sudo systemctl revert inbaid` if you switch to `inbai service install`.
 
@@ -238,7 +246,7 @@ If `inbaid` runs as a systemd service, whether `inbai service install` or [By ha
    sudo systemctl edit inbaid
    ```
 
-2. Add the variables you want under `[Service]`. If the override already has lines, such as `User=` and `INBAI_CONFIG` from [By hand](#by-hand), keep them and add only the `Environment=` lines for the limits. This example removes the daily inbox limit and raises the per-minute one. It is the whole override when `inbai service install` set up the service:
+2. Add the variables you want under `[Service]`. If the override already has lines, such as `User=`, `INBAI_CONFIG`, and `BindReadOnlyPaths=` from [By hand](#by-hand), keep them and add only the `Environment=` lines for the limits. This example removes the daily inbox limit and raises the per-minute one. It is the whole override when `inbai service install` set up the service:
 
    ```ini
    [Service]
@@ -252,6 +260,8 @@ If `inbaid` runs as a systemd service, whether `inbai service install` or [By ha
    [Service]
    User=ops
    Environment=INBAI_CONFIG=/home/ops/.config/inbai/config.json
+   BindReadOnlyPaths=
+   BindReadOnlyPaths=/home/ops/.config/inbai/config.json
    Environment=INBAI_QUOTA_INBOX_DAILY=unlimited
    Environment=INBAI_RATE_RECIPIENT_PER_MINUTE=300
    ```

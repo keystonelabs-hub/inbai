@@ -69,6 +69,10 @@ services:
       - "127.0.0.1:8787:8787"
     volumes:
       - ${INBAI_CONFIG_DIR:?set INBAI_CONFIG_DIR to the directory that contains config.json}:/config:ro
+    # The entrypoint starts as root, copies config.json here, and runs inbaid as
+    # a user without root rights. In memory, so the copy is never on a disk.
+    tmpfs:
+      - /run/inbaid:mode=0711
   # Only with the public profile: docker compose --profile public up -d.
   # Caddy obtains a certificate for API_HOST (see ./Caddyfile) and proxies the
   # allowed routes to inbaid over the Compose network, so inbaid needs no extra
