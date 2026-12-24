@@ -74,7 +74,7 @@ func clientCredentials(t *testing.T, base string, now func() time.Time) apiClien
 		}
 		return ""
 	}
-	token, src, err := mcpCredential(context.Background(), base, config.File{}, getenv)
+	token, src, err := mcpCredential(context.Background(), base, "", config.File{}, getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestStaticTokenGetsOneAttemptOn401(t *testing.T) {
 			}
 			return ""
 		}
-		token, src, err := mcpCredential(context.Background(), srv.URL, config.File{}, getenv)
+		token, src, err := mcpCredential(context.Background(), srv.URL, "", config.File{}, getenv)
 		if err != nil || src != nil {
 			t.Fatalf("%s: src %v err %v", key, src, err)
 		}
