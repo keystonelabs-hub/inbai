@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -33,14 +34,16 @@ func (p protocol) other() protocol {
 // the password may have changed, and one login finds that out for all.
 const goodLoginFor = time.Minute
 
-// loginWaitLimit is the longest a call waits for the logins of other calls. A mail server
-// may hold a refusal back for some seconds, and this is longer than that. One that takes
-// longer does not answer at all, so the calls then log in side by side. Tests lower it.
+// loginWaitLimit is the longest a call waits for a login to the other server, which may
+// not answer at all. Tests lower it.
 var loginWaitLimit = 20 * time.Second
 
-// goodKey is an account and what it logged in for. A server may take the password for
+// leftLoginLimit is how long a login goes on after its caller left. Tests lower it.
+var leftLoginLimit = 30 * time.Second
+
+// loginKey is an account and what it logged in for. A server may take the password for
 // reading and refuse it for sending, so a good login for one says nothing of the other.
-type goodKey struct {
+type loginKey struct {
 	account string
 	proto   protocol
 }
@@ -52,88 +55,171 @@ type goodLogin struct {
 	checkAgain bool
 }
 
-// loginTry is a login that goes alone. err is set before done is closed, and is for the
-// calls that waited for it.
+// loginTry is one login. When it is in Backend.trying, other calls wait for it.
 type loginTry struct {
-	proto protocol
-	done  chan struct{}
-	err   error
+	done chan struct{}
+	err  error // for the calls that waited, set before done is closed
+	over bool  // guarded by Backend.mu
 }
 
-// errNoResult is what waiting calls get when a login ended in a panic.
-var errNoResult = errors.New("imap: the login did not finish")
-
-// logIn runs try, which connects, logs in, and notes the result with noteLogin. It must
-// not do more, because other calls of the account may wait for it.
+// logIn connects, runs check, which sends the password and reads the answer, and notes the
+// result. When it returns nil, the caller must close what connect opened. Otherwise logIn
+// closes it.
 //
-// Right after a good login every call runs try at once. Otherwise the first call goes
+// Right after a good login every call logs in at once. Otherwise the first call goes
 // alone, and the calls that come meanwhile wait: when it was good they go on side by side,
 // and when it was refused they get that error and do not try the same password again. When
 // it failed in another way, for example because the server is silent, the calls for the
 // same protocol get its error, so they do not wait for that one after the other.
-func (b *Backend) logIn(ctx context.Context, proto protocol, account string, login Login, try func() error) error {
-	alone, err := b.waitForLogin(ctx, proto, account, login)
+//
+// When ctx ends, logIn returns at once. A password that was sent by then still gets its
+// answer, because the mail server counts a refused one all the same.
+func (b *Backend) logIn(ctx context.Context, proto protocol, account string, login Login, connect func() (*boundConn, io.Closer, error), check func() error) error {
+	try, err := b.waitForLogin(ctx, proto, account, login)
 	if err != nil {
 		return err
 	}
-	if alone == nil {
-		return try()
-	}
-	err = errNoResult
-	defer func() {
-		// The time limit or the cancel of this call is not an answer for another one.
-		if !ended(ctx, err) {
-			alone.err = err
+	key := loginKey{account, proto}
+	answer, end := context.WithCancel(context.WithoutCancel(ctx))
+	var conn *boundConn
+	var opened io.Closer
+	attempt := func() (err error) {
+		// No other guard is on this goroutine.
+		defer func() {
+			if cause := recover(); cause != nil {
+				err = fmt.Errorf("imap: internal error while logging in to account %q: %v", account, cause)
+			}
+		}()
+		under, closer, err := connect()
+		if err != nil {
+			return err
 		}
-		b.mu.Lock()
-		delete(b.trying, account)
-		b.mu.Unlock()
-		close(alone.done)
+		conn, opened = under, closer
+		// Another login may have been refused while this one connected.
+		if err := b.refusedBefore(proto, account, login); err != nil {
+			return err
+		}
+		if err := conn.rebind(answer); err != nil {
+			return err
+		}
+		err = check()
+		b.noteLogin(proto, account, login, err)
+		return err
+	}
+	done, left := make(chan error), make(chan struct{})
+	go func() {
+		err := attempt()
+		b.endTry(ctx, key, try, err)
+		if err != nil && opened != nil {
+			_ = opened.Close()
+		}
+		select {
+		case done <- err:
+		case <-left:
+			if err == nil {
+				_ = opened.Close()
+			}
+			end()
+		}
 	}()
-	err = try()
-	return err
+	select {
+	case err := <-done:
+		if err == nil {
+			err = conn.rebind(ctx)
+		}
+		end()
+		return err
+	case <-ctx.Done():
+		if b.mayFinish(key, try) {
+			time.AfterFunc(leftLoginLimit, end)
+		} else {
+			end()
+		}
+		close(left)
+		return fmt.Errorf("imap: stopped waiting to log in to account %q: %w", account, ctx.Err())
+	}
 }
 
-// waitForLogin returns when the call may log in. The loginTry is not nil when the call goes
-// alone. An error means that it must not log in.
+// waitForLogin returns when the call may log in. An error means that it must not.
+//
+// It waits for a login to the same server until that one ends, because a second login
+// there would not get its answer sooner. A login to the other server holds it up for
+// loginWaitLimit at most, so that a server that hangs does not stop the one that works.
 func (b *Backend) waitForLogin(ctx context.Context, proto protocol, account string, login Login) (*loginTry, error) {
+	key := loginKey{account, proto}
+	try := &loginTry{done: make(chan struct{})}
 	var limit <-chan time.Time
+	waited := false
 	for {
 		b.mu.Lock()
 		if err := b.remembered(proto, account, login); err != nil {
 			b.mu.Unlock()
 			return nil, err
 		}
-		good := b.good[goodKey{account, proto}]
+		good := b.good[key]
 		if good.login == login && !good.checkAgain && time.Since(good.at) < goodLoginFor {
 			b.mu.Unlock()
-			return nil, nil
+			return try, nil
 		}
-		other := b.trying[account]
-		if other == nil {
-			alone := &loginTry{proto: proto, done: make(chan struct{})}
-			if b.trying == nil {
-				b.trying = map[string]*loginTry{}
-			}
-			b.trying[account] = alone
+		same := b.trying[key]
+		first := same
+		if first == nil && !waited {
+			first = b.trying[loginKey{account, proto.other()}]
+		}
+		if first == nil {
+			b.hold(key, try)
 			b.mu.Unlock()
-			return alone, nil
+			return try, nil
 		}
 		b.mu.Unlock()
 		if limit == nil {
 			limit = time.After(loginWaitLimit)
 		}
 		select {
-		case <-other.done:
-			if other.proto == proto && other.err != nil && !errors.Is(other.err, mailbackend.ErrLoginRefused) {
-				return nil, other.err
+		case <-first.done:
+			if first == same && first.err != nil && !errors.Is(first.err, mailbackend.ErrLoginRefused) {
+				return nil, first.err
 			}
 		case <-ctx.Done():
 			return nil, fmt.Errorf("imap: stopped waiting to log in to account %q: %w", account, ctx.Err())
 		case <-limit:
-			return nil, nil
+			waited = true
 		}
 	}
+}
+
+// hold makes other calls wait for try. The caller holds mu.
+func (b *Backend) hold(key loginKey, try *loginTry) {
+	if b.trying == nil {
+		b.trying = map[loginKey]*loginTry{}
+	}
+	b.trying[key] = try
+}
+
+// mayFinish reports whether try goes on after its caller left. Of the logins that go side
+// by side, one of an account does. That is enough to learn that the password is refused.
+func (b *Backend) mayFinish(key loginKey, try *loginTry) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !try.over && b.trying[key] == nil && b.trying[loginKey{key.account, key.proto.other()}] == nil {
+		b.hold(key, try)
+	}
+	return b.trying[key] == try
+}
+
+// endTry lets the calls that waited for try go on.
+func (b *Backend) endTry(ctx context.Context, key loginKey, try *loginTry, err error) {
+	// The time limit or the cancel of one call is not an answer for another one.
+	if !ended(ctx, err) {
+		try.err = err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	try.over = true
+	if b.trying[key] == try {
+		delete(b.trying, key)
+	}
+	close(try.done)
 }
 
 // ended reports whether err came because ctx ended. Package net can see the deadline a

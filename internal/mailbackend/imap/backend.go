@@ -73,9 +73,9 @@ type Backend struct {
 	authservID string
 
 	mu      sync.Mutex
-	refused map[string]refusal    // by account
-	good    map[goodKey]goodLogin // the last good login
-	trying  map[string]*loginTry  // the login that goes alone, by account
+	refused map[string]refusal     // by account
+	good    map[loginKey]goodLogin // the last good login
+	trying  map[loginKey]*loginTry // the login that other calls wait for
 }
 
 // refusedWait is how long a refused login is answered from memory. Many mail servers ban
@@ -145,8 +145,8 @@ func (b *Backend) noteLogin(proto protocol, account string, login Login, err err
 	switch {
 	case errors.Is(err, mailbackend.ErrLoginRefused):
 		last := refusal{login: login, proto: proto, both: true, until: time.Now().Add(refusedWait), err: err}
-		delete(b.good, goodKey{account, proto})
-		other := goodKey{account, proto.other()}
+		delete(b.good, loginKey{account, proto})
+		other := loginKey{account, proto.other()}
 		if good, ok := b.good[other]; ok && good.login == login && time.Since(good.at) < refusedWait {
 			last.both = false
 			// The next login of the other one goes alone, in case the password was changed.
@@ -163,9 +163,9 @@ func (b *Backend) noteLogin(proto protocol, account string, login Login, err err
 			delete(b.refused, account)
 		}
 		if b.good == nil {
-			b.good = map[goodKey]goodLogin{}
+			b.good = map[loginKey]goodLogin{}
 		}
-		b.good[goodKey{account, proto}] = goodLogin{login: login, at: time.Now()}
+		b.good[loginKey{account, proto}] = goodLogin{login: login, at: time.Now()}
 	}
 }
 
@@ -275,29 +275,20 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	}
 	var client *smtp.Client
 	var conn *boundConn
-	defer func() {
-		if client != nil {
-			_ = client.Close()
+	var host string
+	err = b.logIn(ctx, sending, msg.AccountID, login, func() (_ *boundConn, _ io.Closer, err error) {
+		client, conn, host, err = b.openSMTP(ctx)
+		return conn, client, err
+	}, func() error {
+		if err := client.Auth(b.smtpAuth(login, host)); err != nil {
+			return authError(msg.AccountID, login, err)
 		}
-	}()
-	err = b.logIn(ctx, sending, msg.AccountID, login, func() (err error) {
-		var host string
-		if client, conn, host, err = b.openSMTP(ctx); err != nil {
-			return err
-		}
-		// Another login may have been refused while this one connected.
-		if err := b.refusedBefore(sending, msg.AccountID, login); err != nil {
-			return err
-		}
-		if err = client.Auth(b.smtpAuth(login, host)); err != nil {
-			err = authError(msg.AccountID, login, err)
-		}
-		b.noteLogin(sending, msg.AccountID, login, err)
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
 	}
+	defer func() { _ = client.Close() }()
 	from := msg.From
 	if from == "" {
 		from = login.User
@@ -622,28 +613,21 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 	}
 	var conn net.Conn
 	var s *session
-	defer func() {
-		if conn != nil {
-			_ = conn.Close()
-		}
-	}()
-	err = b.logIn(ctx, reading, account, login, func() (err error) {
+	err = b.logIn(ctx, reading, account, login, func() (_ *boundConn, _ io.Closer, err error) {
 		if conn, s, err = b.openIMAP(ctx); err != nil {
-			return err
+			return nil, nil, err
 		}
-		// Another login may have been refused while this one connected.
-		if err := b.refusedBefore(reading, account, login); err != nil {
-			return err
+		return boundUnder(conn), conn, nil
+	}, func() error {
+		if _, err := s.command("LOGIN", user, password); err != nil {
+			return loginError(account, login, err)
 		}
-		if _, err = s.command("LOGIN", user, password); err != nil {
-			err = loginError(account, login, err)
-		}
-		b.noteLogin(reading, account, login, err)
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
 	}
+	defer func() { _ = conn.Close() }()
 	defer func() { _, _ = s.command("LOGOUT") }()
 	return fn(s)
 }
@@ -659,11 +643,11 @@ func loginError(account string, login Login, err error) error {
 	case errors.As(err, &closed):
 		return fmt.Errorf("imap: server closed the connection during LOGIN for account %q (check that this mailbox user may log in over IMAP)", account)
 	case errors.As(err, &status) && status.no && !status.temporary():
-		return fmt.Errorf("imap: LOGIN for account %q: %w: %s", account, mailbackend.ErrLoginRefused, login.hide(status.text))
+		return fmt.Errorf("imap: LOGIN for account %q: %w: %s", account, mailbackend.ErrLoginRefused, login.safe("NO", status.text))
 	case errors.As(err, &status) && status.no:
-		return fmt.Errorf("imap: server cannot check the LOGIN for account %q now: %s", account, login.hide(status.text))
+		return fmt.Errorf("imap: server cannot check the LOGIN for account %q now: %s", account, login.safe("NO", status.text))
 	case errors.As(err, &status):
-		return fmt.Errorf("imap: server rejected the LOGIN command for account %q: %s", account, login.hide(status.text))
+		return fmt.Errorf("imap: server rejected the LOGIN command for account %q: %s", account, login.safe("BAD", status.text))
 	}
 	return fmt.Errorf("imap: LOGIN for account %q: %w", account, err)
 }
@@ -682,27 +666,40 @@ func authError(account string, login Login, err error) error {
 	case connectionEnded(err):
 		return fmt.Errorf("smtp: server closed the connection during AUTH for account %q: %w", account, err)
 	case errors.As(err, &reply) && (reply.Code == 535 || reply.Code == 534 || reply.Code == 525):
-		return fmt.Errorf("smtp: AUTH for account %q: %w: %d %s", account, mailbackend.ErrLoginRefused, reply.Code, login.hide(reply.Msg))
+		return fmt.Errorf("smtp: AUTH for account %q: %w: %s", account, mailbackend.ErrLoginRefused, login.safe(strconv.Itoa(reply.Code), fmt.Sprintf("%d %s", reply.Code, reply.Msg)))
 	case errors.As(err, &reply):
-		return fmt.Errorf("smtp: server did not check the AUTH for account %q: %d %s", account, reply.Code, login.hide(reply.Msg))
+		return fmt.Errorf("smtp: server did not check the AUTH for account %q: %s", account, login.safe(strconv.Itoa(reply.Code), fmt.Sprintf("%d %s", reply.Code, reply.Msg)))
 	case errors.As(err, &malformed):
-		return fmt.Errorf("smtp: AUTH for account %q: %s", account, login.hide(malformed.Error()))
+		return fmt.Errorf("smtp: AUTH for account %q: %s", account, login.safe("the reply has no code", malformed.Error()))
 	}
 	return fmt.Errorf("smtp: AUTH for account %q: %w", account, err)
 }
 
-// hide returns text of the server without the password, which a server may repeat as it
-// got it: plain, in quotes, or in base64.
-func (l Login) hide(text string) string {
-	if l.Password != "" {
-		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(l.Password)
-		plain := base64.StdEncoding.EncodeToString([]byte("\x00" + l.User + "\x00" + l.Password))
-		alone := base64.StdEncoding.EncodeToString([]byte(l.Password))
-		for _, secret := range []string{plain, alone, quoted, l.Password} {
-			text = strings.ReplaceAll(text, secret, "***")
+// safe returns the server's reply, or only its code when the reply repeats a part of the
+// password. A server may repeat it as it got it, which is in quotes or in base64, in another
+// case, or cut off.
+func (l Login) safe(code, reply string) string {
+	if l.Password == "" {
+		return strings.TrimSpace(reply)
+	}
+	// The two kinds of base64 differ in two characters.
+	fold := func(text string) string {
+		return strings.NewReplacer("-", "+", "_", "/").Replace(strings.ToLower(text))
+	}
+	folded := fold(reply)
+	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(l.Password)
+	alone := base64.RawStdEncoding.EncodeToString([]byte(l.Password))
+	sent := base64.RawStdEncoding.EncodeToString([]byte("\x00" + l.User + "\x00" + l.Password))
+	for _, secret := range []string{l.Password, quoted, alone, sent} {
+		secret = fold(secret)
+		size := min(len(secret), 8)
+		for at := range len(secret) - size + 1 {
+			if strings.Contains(folded, secret[at:at+size]) {
+				return code + " (the rest of the reply repeats a part of the login)"
+			}
 		}
 	}
-	return strings.TrimSpace(text)
+	return strings.TrimSpace(reply)
 }
 
 // fieldValue returns the value of the first field called name, or "".

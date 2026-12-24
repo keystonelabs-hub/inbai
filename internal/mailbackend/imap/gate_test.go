@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
+	"net/textproto"
 	"slices"
 	"strings"
 	"sync"
@@ -96,6 +98,13 @@ func setLoginWaitLimit(t *testing.T, limit time.Duration) {
 	old := loginWaitLimit
 	loginWaitLimit = limit
 	t.Cleanup(func() { loginWaitLimit = old })
+}
+
+func setLeftLoginLimit(t *testing.T, limit time.Duration) {
+	t.Helper()
+	old := leftLoginLimit
+	leftLoginLimit = limit
+	t.Cleanup(func() { leftLoginLimit = old })
 }
 
 func TestARefusedLoginForSendingIsRemembered(t *testing.T) {
@@ -219,13 +228,55 @@ func TestALoginErrorDoesNotHaveThePassword(t *testing.T) {
 			backend.accounts["alice"] = login
 			for range 2 {
 				err := call(context.Background(), backend, "alice")
-				checkLoginError(t, err, "***")
+				checkLoginError(t, err, "repeats a part of the login")
 				for _, secret := range []string{encoded, base64.StdEncoding.EncodeToString([]byte(login.Password))} {
 					if strings.Contains(err.Error(), secret) {
 						t.Errorf("%s: %v", codes, err)
 					}
 				}
 			}
+		}
+	}
+}
+
+func TestTheReplyIsLoggedOnlyWithoutAPartOfThePassword(t *testing.T) {
+	long := Login{User: "alice@example.com", Password: "Blue?>~Horse??Lamp42"}
+	short := Login{User: "alice@example.com", Password: "Lamp42"}
+	sent := []byte("\x00" + long.User + "\x00" + long.Password)
+	for _, tc := range []struct {
+		name, text string
+		login      Login
+		hidden     bool
+	}{
+		{"plain", long.Password, long, true},
+		{"upper case", strings.ToUpper(long.Password), long, true},
+		{"the start", long.Password[:8], long, true},
+		{"the end", long.Password[12:], long, true},
+		{"base64", base64.StdEncoding.EncodeToString(sent), long, true},
+		{"base64 without padding", base64.RawStdEncoding.EncodeToString(sent), long, true},
+		{"base64 for a URL", base64.RawURLEncoding.EncodeToString([]byte(long.Password)), long, true},
+		{"the end of base64", base64.RawURLEncoding.EncodeToString(sent)[40:], long, true},
+		{"base64 in upper case", strings.ToUpper(base64.StdEncoding.EncodeToString(sent)), long, true},
+		{"short password", "lamp42", short, true},
+		{"short password in base64", base64.RawStdEncoding.EncodeToString([]byte(short.Password)), short, true},
+		{"seven characters of a long one", long.Password[:7], long, false},
+		{"a part of a short one", "Lamp4", short, false},
+		{"no password", "text", Login{User: "alice@example.com"}, false},
+	} {
+		for _, err := range []error{
+			loginError("alice", tc.login, &statusError{text: "a001 NO got <" + tc.text + ">", no: true}),
+			loginError("alice", tc.login, &statusError{text: "a001 BAD got <" + tc.text + ">"}),
+			authError("alice", tc.login, &textproto.Error{Code: 535, Msg: "5.7.8 got <" + tc.text + ">"}),
+			authError("alice", tc.login, &textproto.Error{Code: 454, Msg: "4.7.0 got <" + tc.text + ">"}),
+			authError("alice", tc.login, textproto.ProtocolError("short response: got <"+tc.text+">")),
+		} {
+			if strings.Contains(err.Error(), "got <") == tc.hidden {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		}
+		got := authError("alice", tc.login, &textproto.Error{Code: 535, Msg: tc.text}).Error()
+		if !strings.Contains(got, ": 535 ") {
+			t.Errorf("%s: no code in %s", tc.name, got)
 		}
 	}
 }
@@ -643,29 +694,320 @@ func TestASlowLoginDoesNotHoldUpAnotherAccount(t *testing.T) {
 	}
 }
 
-// The next call goes alone in its place.
+// The other calls get the answer of the server. When it gives none in time, the next call
+// goes alone.
 func TestACancelledLoginIsNotTheAnswerForAnotherCall(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	backend, counts, first, _ := stuckLogin(t, ctx, "NO no")
-	time.AfterFunc(50*time.Millisecond, cancel)
-	for _, err := range together(8, func(int) error { return readAs(context.Background(), backend, "alice") }) {
-		if !errors.Is(err, mailbackend.ErrLoginRefused) || errors.Is(err, context.Canceled) {
-			t.Errorf("err %v", err)
+	for name, want := range map[string]int32{"answered": 1, "not answered": 2} {
+		t.Run(name, func(t *testing.T) {
+			if want == 2 {
+				setLeftLoginLimit(t, 50*time.Millisecond)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			backend, counts, first, finish := stuckLogin(t, ctx, "NO no")
+			time.AfterFunc(50*time.Millisecond, func() {
+				cancel()
+				if want == 1 {
+					time.Sleep(50 * time.Millisecond)
+					finish()
+				}
+			})
+			for _, err := range together(8, func(int) error { return readAs(context.Background(), backend, "alice") }) {
+				if !errors.Is(err, mailbackend.ErrLoginRefused) || errors.Is(err, context.Canceled) {
+					t.Errorf("err %v", err)
+				}
+			}
+			if err := <-first; !errors.Is(err, context.Canceled) {
+				t.Fatalf("first err %v", err)
+			}
+			if counts.total() != want {
+				t.Fatalf("%d logins, want %d", counts.total(), want)
+			}
+		})
+	}
+}
+
+// eachKind runs test for reads and for sends.
+func eachKind(t *testing.T, test func(t *testing.T, call func(context.Context, *Backend, string) error)) {
+	t.Run("reads", func(t *testing.T) { test(t, readAs) })
+	t.Run("sends", func(t *testing.T) { test(t, sendAs) })
+}
+
+// settled waits until no login of the backend is under way.
+func settled(t *testing.T, backend *Backend) {
+	t.Helper()
+	for start := time.Now(); time.Since(start) < soon; time.Sleep(time.Millisecond) {
+		backend.mu.Lock()
+		n := len(backend.trying)
+		backend.mu.Unlock()
+		if n == 0 {
+			return
 		}
 	}
-	if err := <-first; !errors.Is(err, context.Canceled) {
-		t.Fatalf("first err %v", err)
+	t.Fatal("a login is still under way")
+}
+
+func TestARefusalIsRememberedWhenTheCallerDoesNotWaitForIt(t *testing.T) {
+	eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+		slow := func(reply string) func(string) string {
+			return func(string) string {
+				time.Sleep(200 * time.Millisecond)
+				return reply
+			}
+		}
+		// For a minute after a good login, calls do not wait for each other.
+		for _, before := range []bool{false, true} {
+			backend, counts := twoServers(t, slow("NO no"), slow("535 no"))
+			if before {
+				for _, proto := range []protocol{reading, sending} {
+					backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+			start := time.Now()
+			if err := call(ctx, backend, "alice"); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, mailbackend.ErrUnsure) {
+				t.Errorf("err %v", err)
+			}
+			cancel()
+			if took := time.Since(start); took > soon {
+				t.Errorf("took %s", took)
+			}
+			settled(t, backend)
+			for range 20 {
+				ctx, cancel := context.WithTimeout(context.Background(), soon)
+				if err := call(ctx, backend, "alice"); !errors.Is(err, mailbackend.ErrLoginRefused) {
+					t.Errorf("err %v", err)
+				}
+				cancel()
+			}
+			if counts.total() != 1 {
+				t.Errorf("good before %t: %d logins, want 1", before, counts.total())
+			}
+		}
+	})
+}
+
+// Calls that go side by side and leave keep one login of the account, not one for each call.
+func TestOnlyOneLoginGoesOnAfterItsCallerLeft(t *testing.T) {
+	const calls = 8
+	// So a connection that nobody closes stays open, and the test sees it.
+	setLeftLoginLimit(t, 10*time.Minute)
+	eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+		answer := make(chan struct{})
+		var arrived sync.WaitGroup
+		arrived.Add(calls)
+		hold := func(reply string) func(string) string {
+			return func(string) string {
+				arrived.Done()
+				<-answer
+				return reply
+			}
+		}
+		backend, _ := twoServers(t, hold("OK"), hold("235 ok"))
+		finish := sync.OnceFunc(func() { close(answer) })
+		defer finish()
+		var open, dialed atomic.Int32
+		backend.dial = countOpen(&open, &dialed)
+		for _, proto := range []protocol{reading, sending} {
+			backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			arrived.Wait()
+			cancel()
+		}()
+		for _, err := range together(calls, func(int) error { return call(ctx, backend, "alice") }) {
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err %v", err)
+			}
+		}
+		waitFor(t, &open, 1)
+		// It is good, so it is closed, and the account can be used.
+		finish()
+		waitFor(t, &open, 0)
+		settled(t, backend)
+		if dialed.Load() != calls {
+			t.Errorf("%d connections, want %d", dialed.Load(), calls)
+		}
+	})
+}
+
+// openConn counts itself out when it is closed.
+type openConn struct {
+	net.Conn
+	closed func()
+}
+
+func (c openConn) Close() error {
+	c.closed()
+	return c.Conn.Close()
+}
+
+// countOpen counts in open the connections that are not closed, and in dialed all of them.
+func countOpen(open, dialed *atomic.Int32) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		open.Add(1)
+		dialed.Add(1)
+		return openConn{Conn: conn, closed: sync.OnceFunc(func() { open.Add(-1) })}, nil
 	}
-	if counts.total() != 2 {
-		t.Fatalf("%d logins, want 2", counts.total())
+}
+
+func waitFor(t *testing.T, n *atomic.Int32, want int32) {
+	t.Helper()
+	for start := time.Now(); n.Load() != want; time.Sleep(time.Millisecond) {
+		if time.Since(start) > soon {
+			t.Fatalf("%d, want %d", n.Load(), want)
+		}
 	}
+}
+
+func TestAMessageIsNotSentWhenTheCallerLeftDuringTheLogin(t *testing.T) {
+	// So a connection that nobody closes stays open, and the test sees it.
+	setLeftLoginLimit(t, 10*time.Minute)
+	reached, answer := make(chan struct{}), make(chan struct{})
+	var seen record
+	backend := &Backend{accounts: ada, smtp: fakeSMTPTLS(t, nil, fakeOptions{onAuth: func(string) string {
+		close(reached)
+		<-answer
+		return "235 ok"
+	}}, &seen)}
+	var open, dialed atomic.Int32
+	backend.dial = countOpen(&open, &dialed)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-reached
+		cancel()
+	}()
+	if err := backend.Deliver(ctx, outbound()); !errors.Is(err, context.Canceled) || errors.Is(err, mailbackend.ErrUnsure) {
+		t.Fatalf("err %v", err)
+	}
+	close(answer)
+	settled(t, backend)
+	waitFor(t, &open, 0)
+	if strings.Contains(seen.String(), "MAIL") || backend.good[loginKey{"ada", sending}].at.IsZero() {
+		t.Fatalf("the server got %s, good logins %v", seen.String(), backend.good)
+	}
+}
+
+// The refusal takes longer than the wait for the login to the other server.
+func TestCallsDoNotLogInTogetherWhenTheFirstLoginIsSlow(t *testing.T) {
+	setLoginWaitLimit(t, 50*time.Millisecond)
+	for _, tc := range []struct{ login, auth string }{{"NO no", "535 no"}, {"OK", "235 ok"}} {
+		var now, most atomic.Int32
+		slow := func(reply string) func(string) string {
+			return func(string) string {
+				if n := now.Add(1); n > most.Load() {
+					most.Store(n)
+				}
+				time.Sleep(300 * time.Millisecond)
+				now.Add(-1)
+				return reply
+			}
+		}
+		eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+			backend, counts := twoServers(t, slow(tc.login), slow(tc.auth))
+			errs := together(20, func(int) error { return call(context.Background(), backend, "alice") })
+			for _, err := range errs {
+				if tc.login == "OK" && err != nil || tc.login != "OK" && !errors.Is(err, mailbackend.ErrLoginRefused) {
+					t.Errorf("err %v", err)
+				}
+			}
+			if tc.login != "OK" && counts.total() != 1 {
+				t.Errorf("%d refused logins, want 1", counts.total())
+			}
+		})
+		if tc.login == "OK" {
+			continue
+		}
+		// Reads and sends together: one login to each server.
+		backend, counts := twoServers(t, slow(tc.login), slow(tc.auth))
+		together(20, func(i int) error {
+			if i%2 == 0 {
+				return sendAs(context.Background(), backend, "alice")
+			}
+			return readAs(context.Background(), backend, "alice")
+		})
+		if counts.imap.Load() > 1 || counts.smtp.Load() > 1 {
+			t.Errorf("%d IMAP and %d SMTP logins, want at most 1 of each", counts.imap.Load(), counts.smtp.Load())
+		}
+	}
+}
+
+// Two logins go side by side, and the one that began first gets a good answer last.
+func TestAnEarlierGoodLoginDoesNotEndARefusalOfTheSameKind(t *testing.T) {
+	eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+		reached, answer := make(chan struct{}), make(chan struct{})
+		var logins atomic.Int32
+		reply := func(good, refused string) func(string) string {
+			return func(string) string {
+				if logins.Add(1) > 1 {
+					return refused
+				}
+				close(reached)
+				<-answer
+				return good
+			}
+		}
+		backend, counts := twoServers(t, reply("OK", "NO no"), reply("235 ok", "535 no"))
+		for _, proto := range []protocol{reading, sending} {
+			backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
+		}
+		ctx := context.Background()
+		first := make(chan error, 1)
+		go func() { first <- call(ctx, backend, "alice") }()
+		<-reached
+		if err := call(ctx, backend, "alice"); !errors.Is(err, mailbackend.ErrLoginRefused) {
+			t.Errorf("second err %v", err)
+		}
+		close(answer)
+		if err := <-first; err != nil {
+			t.Errorf("first err %v", err)
+		}
+		if err := call(ctx, backend, "alice"); !errors.Is(err, mailbackend.ErrLoginRefused) || counts.total() != 2 {
+			t.Errorf("err %v after %d logins, want 2", err, counts.total())
+		}
+	})
+}
+
+func TestACallThatConnectsDuringARefusalDoesNotTryThePassword(t *testing.T) {
+	eachKind(t, func(t *testing.T, call func(context.Context, *Backend, string) error) {
+		backend, counts := twoServers(t, always("NO no"), always("535 no"))
+		for _, proto := range []protocol{reading, sending} {
+			backend.noteLogin(proto, "alice", backend.accounts["alice"], nil)
+		}
+		connecting, goOn := make(chan struct{}), make(chan struct{})
+		var dials, open, dialed atomic.Int32
+		dial := countOpen(&open, &dialed)
+		backend.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if dials.Add(1) == 1 {
+				close(connecting)
+				<-goOn
+			}
+			return dial(ctx, network, addr)
+		}
+		slow := make(chan error, 1)
+		go func() { slow <- call(context.Background(), backend, "alice") }()
+		<-connecting
+		_ = call(context.Background(), backend, "alice")
+		close(goOn)
+		if err := <-slow; !errors.Is(err, mailbackend.ErrLoginRefused) || counts.total() != 1 {
+			t.Errorf("err %v after %d logins, want 1", err, counts.total())
+		}
+		waitFor(t, &open, 0)
+	})
 }
 
 // The calls that wait do not go one after the other, for the full limit each.
 func TestAServerThatDoesNotAnswerHoldsTheCallsOnce(t *testing.T) {
 	const calls = 8
-	hang := func(net.Conn) {}
+	hang := func(conn net.Conn) { _, _ = io.Copy(io.Discard, conn) }
 	run := func(t *testing.T, most time.Duration) {
 		backend := &Backend{imap: listen(t, hang), accounts: map[string]Login{"alice": {User: "alice@example.com", Password: "x"}}}
 		start := time.Now()
