@@ -494,6 +494,8 @@ Anything Stalwart served on port 443, such as an MTA-STS policy, is no longer re
 
 The stack pins the image `stalwartlabs/stalwart:v1.3.2`, the exact version this release of inbAI is tested with. Stalwart is upgraded together with inbAI: `inbai upgrade`, or the `inbai init` of a newer version, writes the new pin to the stack, pulls the image, and recreates the Stalwart container.
 
+PostgreSQL (`postgres:16.16-alpine`) and Caddy (`caddy:2.11.9`) are pinned and upgraded in the same way. The databases and the certificate are in Docker volumes, so they stay. A server gets a newer PostgreSQL or Caddy only with a newer inbAI, so keep inbAI up to date.
+
 Do not edit `<config-dir>/stack/compose.yaml` to change the tag. Every `inbai init` rewrites that file from the copy inside the `inbai` program.
 
 ## Switch back to a local trial

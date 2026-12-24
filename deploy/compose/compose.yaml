@@ -2,7 +2,7 @@ name: inbai
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: stalwart
@@ -74,7 +74,7 @@ services:
   # allowed routes to inbaid over the Compose network, so inbaid needs no extra
   # published port and this setup needs no host networking.
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9
     restart: unless-stopped
     profiles: ["public"]
     environment:

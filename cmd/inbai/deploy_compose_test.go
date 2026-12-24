@@ -61,7 +61,6 @@ func TestDeployComposeCaddyService(t *testing.T) {
 	compose := readDeployCompose(t, "compose.yaml")
 	svc := deployService(t, compose, "caddy")
 	for _, want := range []string{
-		"    image: caddy:2\n",
 		"    restart: unless-stopped\n",
 		`    profiles: ["public"]` + "\n",
 		"      API_HOST: ${API_HOST:-}\n",
@@ -158,27 +157,40 @@ func TestComposeCapsTheCaddyAndStalwartLogs(t *testing.T) {
 	}
 }
 
-var exactStalwartImage = regexp.MustCompile(`^stalwartlabs/stalwart:v\d+\.\d+\.\d+$`)
-
-// Both stacks run the same Stalwart, at an exact version. A moving tag such as
-// v1 lets two installs of one release run different servers.
-func TestComposeStacksPinTheSameStalwartVersion(t *testing.T) {
-	image := regexp.MustCompile(`(?m)^    image: (\S+)$`)
-	var got []string
-	for name, svc := range map[string]string{
-		"cmd/inbai/stack/compose.yaml": deployService(t, string(stackCompose), "stalwart"),
-		"deploy/compose/compose.yaml":  deployService(t, readDeployCompose(t, "compose.yaml"), "stalwart"),
-	} {
-		m := image.FindStringSubmatch(svc)
-		if m == nil {
-			t.Fatalf("%s: the stalwart service has no image", name)
-		}
-		if !exactStalwartImage.MatchString(m[1]) {
-			t.Errorf("%s: image %q is not stalwartlabs/stalwart at an exact vX.Y.Z tag", name, m[1])
-		}
-		got = append(got, m[1])
+// Both stacks run the same images, at an exact version. A moving tag such as
+// caddy:2 is fetched once and never again, and lets two installs of one release
+// run different servers. CI tests against the same PostgreSQL.
+func TestComposeStacksPinTheSameImages(t *testing.T) {
+	ci, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got[0] != got[1] {
-		t.Errorf("the stacks name different Stalwart images: %q and %q", got[0], got[1])
+	image := regexp.MustCompile(`(?m)^ +image: (\S+)\r?$`)
+	for service, exact := range map[string]*regexp.Regexp{
+		"stalwart": regexp.MustCompile(`^stalwartlabs/stalwart:v\d+\.\d+\.\d+$`),
+		"postgres": regexp.MustCompile(`^postgres:16\.\d+-alpine$`),
+		"caddy":    regexp.MustCompile(`^caddy:2\.\d+\.\d+$`),
+	} {
+		files := map[string]string{
+			"cmd/inbai/stack/compose.yaml": deployService(t, string(stackCompose), service),
+			"deploy/compose/compose.yaml":  deployService(t, readDeployCompose(t, "compose.yaml"), service),
+		}
+		if service == "postgres" {
+			files[".github/workflows/ci.yml"] = string(ci)
+		}
+		got := map[string]string{}
+		for name, text := range files {
+			m := image.FindStringSubmatch(text)
+			if m == nil {
+				t.Fatalf("%s: the %s service has no image", name, service)
+			}
+			if !exact.MatchString(m[1]) {
+				t.Errorf("%s: %s image %q is not at an exact version", name, service, m[1])
+			}
+			got[m[1]] = name
+		}
+		if len(got) != 1 {
+			t.Errorf("%s has different images: %v", service, got)
+		}
 	}
 }

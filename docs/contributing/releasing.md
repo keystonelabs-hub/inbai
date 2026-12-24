@@ -14,7 +14,10 @@ Releases follow semantic versioning:
 
 Do these steps in order. From step 2 on, use the same commit for every step.
 
-1. Check for a newer Stalwart version. When there is one, change the tag in `cmd/inbai/stack/compose.yaml` and `deploy/compose/compose.yaml` in a pull request of its own, and merge it. The test in step 3 then runs on that version.
+1. Check for newer versions of the three images in `cmd/inbai/stack/compose.yaml` and `deploy/compose/compose.yaml`: Stalwart, PostgreSQL, and Caddy. When there is one, change the tag in both files in a pull request of its own, and merge it. The test in step 3 then runs on those versions.
+   - PostgreSQL: take the newest `16.N-alpine` tag from the [official image](https://hub.docker.com/_/postgres), and change it in `.github/workflows/ci.yml` too. Stay on 16. A new major version cannot read the data of the old one.
+   - Caddy: take the newest `2.N.N` tag from the [official image](https://hub.docker.com/_/caddy).
+   - An existing server gets a new PostgreSQL or Caddy only through an inbAI release that names it. So when a new version of one of them fixes something that matters to a server, make a release for it.
 2. The release pull request is merged, and CI on `main` is green.
 3. Run the real-Stalwart test on the commit you will tag. Use a machine with Docker where ports 25, 8443, 8080 and 8787 are free:
 

@@ -4,7 +4,7 @@
 # an interrupted init left in recovery mode stays stopped after a reboot.
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: stalwart
@@ -58,7 +58,7 @@ services:
   # networking lets Caddy reach that loopback address without publishing 8787,
   # and binds ports 80 and 443 on the host. It needs a Linux host.
   caddy:
-    image: caddy:2
+    image: caddy:2.11.9
     restart: unless-stopped
     profiles: ["public"]
     network_mode: host

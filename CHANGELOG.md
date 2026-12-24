@@ -9,6 +9,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 ### Changed
 
 - When `inbai init` runs again on the same install, as it does in `inbai upgrade`, `Do next` no longer lists the steps of a first install. A public host is told to run `inbai doctor`, and a local install to start `inbaid` again. On a public host, a changed mail host or API host name still gives the full list, and so does the first `--public`.
+- The Compose stacks name exact versions of PostgreSQL (`postgres:16.16-alpine`) and Caddy (`caddy:2.11.9`), as they do for Stalwart. An existing install moves to them with `inbai upgrade`, or with the `inbai init` after the install script, and keeps its data. Before, a server kept the PostgreSQL and Caddy of the day it was installed. A hand-run stack in `deploy/compose` needs the new `compose.yaml`. See [Upgrade Stalwart](docs/guides/public-host.md#upgrade-stalwart).
 
 ### Fixed
 

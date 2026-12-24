@@ -209,7 +209,6 @@ func TestValidHostName(t *testing.T) {
 func TestStackComposeCaddyService(t *testing.T) {
 	svc := string(regexp.MustCompile(`(?s)\n  caddy:\n.*?(\n\S|\z)`).Find(stackCompose))
 	for _, want := range []string{
-		"    image: caddy:2\n",
 		`    profiles: ["public"]` + "\n",
 		"    network_mode: host\n",
 		"      - ./Caddyfile:/etc/caddy/Caddyfile:ro\n",
