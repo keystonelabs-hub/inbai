@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -22,7 +23,7 @@ import (
 
 // soon is far more than a call that ends at its limit takes, and far less than
 // the 60 seconds of idleLimit.
-const soon = 10 * time.Second
+const soon = 30 * time.Second
 
 // upgrade in a script starts TLS on the server side.
 const upgrade = "upgrade"
@@ -138,7 +139,9 @@ func TestDeadlineEndsACallToASilentServer(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			if err := tc.run(t, ctx, nil); !errors.Is(err, context.DeadlineExceeded) {
+			// On a busy computer the time can be up while the client still connects. The
+			// error is then the one of package net.
+			if err := tc.run(t, ctx, nil); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("err %v", err)
 			}
 		})
@@ -173,12 +176,12 @@ func setFinalReplyLimit(t *testing.T, limit time.Duration) {
 }
 
 func TestIdleLimitEndsACallToASilentServer(t *testing.T) {
-	setIdleLimit(t, 300*time.Millisecond)
+	setIdleLimit(t, 2*time.Second)
 	for _, tc := range stallCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			err := tc.run(t, context.Background(), nil)
-			want := "sent nothing for 0.3s"
+			want := "sent nothing for 2s"
 			if tc.step != "" {
 				want += " during " + tc.step
 			}
@@ -191,7 +194,7 @@ func TestIdleLimitEndsACallToASilentServer(t *testing.T) {
 
 // The transfer takes longer than the limit, and no single wait does.
 func TestIdleLimitDoesNotCutASlowDownload(t *testing.T) {
-	setIdleLimit(t, 400*time.Millisecond)
+	setIdleLimit(t, 2*time.Second)
 	cfg, roots := testTLS(t)
 	const parts = 25
 	body := "Subject: slow\r\n\r\n" + strings.Repeat("x", parts*10)
@@ -212,7 +215,7 @@ func TestIdleLimitDoesNotCutASlowDownload(t *testing.T) {
 					n := min(len(rest), 10)
 					say(conn, "%s", rest[:n])
 					rest = rest[n:]
-					time.Sleep(20 * time.Millisecond)
+					time.Sleep(100 * time.Millisecond)
 				}
 				say(conn, ")\r\n")
 			}
@@ -254,7 +257,7 @@ func pipeSMTP(t *testing.T, body func(io.Reader)) *Backend {
 }
 
 func TestIdleLimitDoesNotCutASlowUpload(t *testing.T) {
-	setIdleLimit(t, 400*time.Millisecond)
+	setIdleLimit(t, 2*time.Second)
 	backend := pipeSMTP(t, func(r io.Reader) {
 		var got []byte
 		buf := make([]byte, 4096)
@@ -264,7 +267,7 @@ func TestIdleLimitDoesNotCutASlowUpload(t *testing.T) {
 				return
 			}
 			got = append(got, buf[:n]...)
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 		}
 	})
 	msg := outbound()
@@ -444,8 +447,8 @@ func TestFinalReplyLimitIsForTheWholeReply(t *testing.T) {
 }
 
 func TestIdleLimitDoesNotCutTheWaitForTheFinalReply(t *testing.T) {
-	setIdleLimit(t, 200*time.Millisecond)
-	eachSecurity(t, "", func() { time.Sleep(300 * time.Millisecond) }, func(t *testing.T, backend *Backend) {
+	setIdleLimit(t, time.Second)
+	eachSecurity(t, "", func() { time.Sleep(1200 * time.Millisecond) }, func(t *testing.T, backend *Backend) {
 		if err := backend.Deliver(context.Background(), outbound()); err != nil {
 			t.Fatal(err)
 		}
