@@ -688,6 +688,40 @@ func TestLargeMessagesTakeBoundedTime(t *testing.T) {
 	}
 }
 
+// A page takes no more than a page of its size may, in each place that reads it: for
+// characters that are unclear, for styles that test an attribute, and for its text.
+func TestMessageTextStopsAtTheParserLimit(t *testing.T) {
+	page := "<p>" + slicesText("<b id=%d>", 400)
+	page += strings.Repeat("<p>x", (mailbackend.MaxTextBytes-1000-len(page))/4)
+	small := "<p>" + slicesText("<b id=%d>", 100) + strings.Repeat("<p>x", 40)
+	html, plain := "Content-Type: text/html; charset=utf-8\n\n", "Content-Type: text/plain\n\nMARKER-1\n"
+	var parts []string
+	for range 500 {
+		parts = append(parts, html+"<img alt=\xff>"+small)
+	}
+	for name, raw := range map[string]string{
+		"text":              html + page,
+		"unclear character": html + "<img alt=\xff>" + page,
+		"in another part":   multi("mixed", "b", html+"<img alt=\xff><p>x", html+page),
+		"many parts":        multi("mixed", "b", parts...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			text, truncated, removed := messageText([]byte(raw), maxMessageBytes)
+			if took := time.Since(start); took > slow {
+				t.Errorf("took %v", took)
+			}
+			if text != "" || truncated || !removed {
+				t.Errorf("text %s truncated %v removed %v, want none, false, true", short(text), truncated, removed)
+			}
+		})
+	}
+	text, _, removed := messageText([]byte(multi("mixed", "b", plain, html+page)), maxMessageBytes)
+	if strings.TrimSpace(text) != "MARKER-1" || !removed {
+		t.Errorf("next to plain text: text %s removed %v", short(text), removed)
+	}
+}
+
 func checkResult(t *testing.T, raw []byte, limit int) {
 	t.Helper()
 	text, truncated, _ := messageText(raw, limit)

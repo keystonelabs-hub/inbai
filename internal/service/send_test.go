@@ -111,6 +111,35 @@ func TestReplyGoesToTheOriginalSender(t *testing.T) {
 	}
 }
 
+func TestReplyAddsRePrefixOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		original, given, want string
+	}{
+		{original: "hello", want: "Re: hello"},
+		{original: "Re: hello", want: "Re: hello"},
+		{original: "RE: hello", want: "RE: hello"},
+		{original: "re: hello", want: "re: hello"},
+		{original: "Re:hello", want: "Re:hello"},
+		{original: " Re: hello", want: " Re: hello"},
+		{original: "Regarding x", want: "Re: Regarding x"},
+		{original: "Re x", want: "Re: Re x"},
+		{original: "", want: "Re: "},
+		{original: "Re: hello", given: "other", want: "other"},
+		{original: "hello", given: "Re: Re: kept", want: "Re: Re: kept"},
+	} {
+		mail := &fakeMail{messages: []mailbackend.Message{{ID: "m", Subject: tc.original, From: "ada@sender.test"}}}
+		svc := New(mail)
+		svc.Allow("rex", "inbox-a", PermReply)
+		if err := svc.Reply(ctx, Caller{Agent: "rex"}, "inbox-a", "m", mailbackend.Outbound{Subject: tc.given}, ""); err != nil {
+			t.Fatalf("original %q: %v", tc.original, err)
+		}
+		if mail.last.Subject != tc.want {
+			t.Errorf("original %q, given %q: sent %q, want %q", tc.original, tc.given, mail.last.Subject, tc.want)
+		}
+	}
+}
+
 func TestReplyPrefersReplyTo(t *testing.T) {
 	ctx := context.Background()
 	mail := &fakeMail{messages: []mailbackend.Message{{

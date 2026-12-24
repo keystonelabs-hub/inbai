@@ -112,7 +112,7 @@ This installs both programs.
 
 ### Build from source
 
-You need Go 1.27.4 or newer, and `make` on macOS or Linux.
+You need Go 1.27.5 or newer, and `make` on macOS or Linux.
 
 ```sh
 make build

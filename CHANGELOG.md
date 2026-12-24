@@ -8,8 +8,24 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Fixed
 
+- IMAP mode: a request that is cancelled or runs out of time now ends its connection to the IMAP or SMTP server. It kept waiting for as long as the server held the connection open. A mail server that is silent for 60 seconds ends the call with an error in the server log. After a whole message is sent, `inbaid` waits up to 10 minutes for the SMTP server's reply, also when the request is cancelled, so that a sent message is not reported as failed. See [IMAP and SMTP](examples/imap/README.md#transport-security).
+- IMAP mode: a message read now has `subject`, `messageId`, `inReplyTo`, `references`, and the right `receivedAt`. Before, a reply had the subject `Re: ` and no `In-Reply-To` or `References`, so mail apps did not show it in its thread. `hiddenTextRemoved` on a message read now covers `subject` too. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
+- IMAP mode: a sent `subject` that is not ASCII, or is too long for one line, is now encoded as mail standards require. A `subject` that was already encoded by the caller is now sent as literal text, so give `subject` as plain text. At most 50 ids are sent in `References`: the first and the last 49.
+- A reply with no subject of its own no longer adds a second `Re:` when the original subject already starts with `Re:`, in any letter case. One effect on retries: if such a reply to a `Re:` message finished before the upgrade, and you repeat it afterwards with the same idempotency key and still no subject, it is refused as a reused key instead of answered as already sent.
 - IMAP mode with `INBAI_DATABASE_URL`: the event feed, webhooks, and `wait_for_message` now report new mail for every account in the account file. Before, they never reported anything. Mail that arrives before the first successful check of an account, normally within 30 seconds after the first start, gives no event. An account removed from the file is no longer checked after the next start.
 - IMAP mode: when the mail server refuses an account's login, for example because of a wrong password, `inbaid` waits before it checks that account for new mail again: 5 minutes, then twice as long each time, up to 6 hours. The hourly deletion of old mail, if you turned it on, tries a refused login once an hour, not five times. Before, a wrong password could make the mail server ban `inbaid`, which cut off every account. After you correct the password, restart `inbaid`.
+
+## v0.1.0-beta.6 (2026-12-24)
+
+Beta release. Changes since `v0.1.0-beta.5`. No upgrade steps.
+
+### Fixed
+
+- inbAI limits the memory and the work it uses to read the HTML of a message, in lists, searches, and single reads. Over the limit, `text` and `preview` have nothing from the HTML, and `hiddenTextRemoved` is set. See [Hidden text](docs/agents/untrusted-mail.md#hidden-text).
+
+### Changed
+
+- inbAI is built with Go 1.27.5. Building from source needs that version or later.
 
 ## v0.1.0-beta.5 (2026-12-24)
 

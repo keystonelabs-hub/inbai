@@ -53,7 +53,7 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 | A message read | 1 MiB | `text` has nothing from the HTML. `textTruncated` and `hiddenTextRemoved` are true. |
 | A list or search entry | 256 KiB | `preview` has nothing from the HTML. `hiddenTextRemoved` is true. Read the message. |
 
-HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs too much work to read, is left out the same way, with `hiddenTextRemoved` set to true.
+HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. The list, the search, and the other messages are not affected.
 
 ### What this does not cover
 
@@ -78,9 +78,9 @@ So the rule above stays as it is: every message is untrusted, with or without th
 
 ### IMAP mode
 
-IMAP mode, which is experimental, does the same for `text` on a message read and for `subject` in list and search results. There inbAI splits and decodes the message itself, where Stalwart does it otherwise. These points differ.
+IMAP mode, which is experimental, does the same for `subject`, and for `text` on a message read. There inbAI splits and decodes the message itself, where Stalwart does it otherwise. These points differ.
 
-- **No preview.** `preview` is always empty, and `hiddenTextRemoved` on a list or search entry covers only `subject`. A message read has no `subject`.
+- **No preview.** `preview` is always empty, and `hiddenTextRemoved` on a list or search entry covers only `subject`. On a message read it covers `subject` and `text`.
 - **No attachments.** Attachments are not listed, so their names are not covered. Their content is never part of `text`.
 - **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text.
 - **Broken messages.** Mail apps read a malformed message in different ways. When inbAI cannot tell what a person sees, it leaves text out and sets `hiddenTextRemoved`. See the table below. It never returns the source of the message instead.
