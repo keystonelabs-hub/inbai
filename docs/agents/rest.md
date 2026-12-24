@@ -36,7 +36,7 @@ curl -s -X POST \
 
 The response is JSON with `access_token`, `token_type` (`bearer`), and `expires_in` (`600` seconds). Pass `access_token` in `Authorization: Bearer <token>` on `/v1/*` and `/mcp` calls, and request a fresh token before it expires.
 
-If the credential is unknown or the agent has been suspended, `POST /oauth/token` answers `401` with `{"error":"invalid_client"}`.
+If the credential is unknown or the agent has been suspended, `POST /oauth/token` answers `401` with `{"error":"invalid_client"}`. If the server cannot check the credential, for example because its database is down, the answer is `503` with `"error":"temporarily_unavailable"`. The credential is not refused then: retry later with the same one.
 
 When an operator resumes the agent with `POST /v1/agents/{name}/resume`, the same credential is accepted again. So is an access token issued before the suspension that has not expired. A webhook the suspension disabled stays disabled.
 

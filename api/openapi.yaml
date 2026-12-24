@@ -120,11 +120,14 @@ paths:
               schema:
                 $ref: "#/components/schemas/OAuthError"
         "401":
-          description: Invalid client
+          description: >-
+            invalid_client. The client id and secret are unknown, or the agent is suspended.
         "413":
           description: The form is larger than 8 KiB
         "503":
-          description: The sign-in state could not be read; retry
+          description: >-
+            temporarily_unavailable. The client credential or the sign-in state could not be read. It is
+            not refused; retry with the same one.
           content:
             application/json:
               schema:
@@ -612,7 +615,7 @@ paths:
                   pattern: '^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$'
       responses:
         "201":
-          description: Created
+          description: Created. The response has Cache-Control no-store.
         "400":
           $ref: "#/components/responses/Problem"
           description: >-
@@ -2037,7 +2040,7 @@ paths:
                   type: string
       responses:
         "201":
-          description: Created
+          description: Created. The response has Cache-Control no-store.
           content:
             application/json:
               schema:

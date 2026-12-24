@@ -42,6 +42,9 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - `inbai backup --full` and `inbai upgrade` no longer start `inbaid` when Stalwart does not start after the copy. Both stay stopped, and the error says how to start them. See [Back up an install made by inbai init](docs/guides/backup.md#back-up-an-install-made-by-inbai-init).
 - `inbaid` and `inbai` sign in to the PostgreSQL container that `inbai init` made only with the method that container uses (`scram-sha-256`). `inbai init`, which `inbai upgrade` runs, adds this to the stored `databaseUrl`. The address of a database of your own, in `INBAI_DATABASE_URL` or in an install made with `--url`, is not changed.
 - A bounce with a long text in another language is now put on the suppression list. The reason is cut between two letters, and characters the database cannot store are left out. When one event of a call from the mail server cannot be stored, the others still are. See [Suppression](docs/agents/events.md#suppression).
+- `POST /oauth/token` answers `503` with `temporarily_unavailable` when it cannot check a client id and secret, for example because the database is down, and the request log has the cause. It answered `401` with `invalid_client`, as for a wrong secret. `401` now means that the credential is refused.
+- The answers of `POST /v1/agents` and `POST /v1/webhooks`, which show a secret once, now have `Cache-Control: no-store`, like every other answer with a secret.
+- When `POST /v1/agents` makes a credential but cannot write its audit row, the request log now has the error.
 
 ## v0.1.0-beta.6 (2026-12-24)
 

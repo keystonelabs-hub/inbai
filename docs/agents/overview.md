@@ -172,7 +172,7 @@ A message is always sent as the inbox. Without `from` it uses the inbox's own ad
 | `403` | A grant is missing, or `from` is an address the inbox cannot send as. Operator-only routes answer `403` to every agent. |
 | `429` on a create | You own as many inboxes as your limit. Delete one first. |
 | `429` with `Retry-After: 60` | 10 refused tokens, keys, or connect codes came from your address in a minute. Until the minute has passed, every call to `/v1` or `/mcp` from that address is `429`, with a valid token too. Wait that long, then retry. |
-| `503` on a token or key | The server cannot read the key or whether you are suspended. It is not accepted. Retry with the same token or key later. |
+| `503` on a token or key | The server cannot read the key or whether you are suspended. It is not accepted. Retry with the same token or key later. `POST /oauth/token` answers `503` with `"error":"temporarily_unavailable"` when it cannot check your client id and secret. Retry with the same ones. |
 
 ### Suspension
 
