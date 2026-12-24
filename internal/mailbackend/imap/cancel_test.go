@@ -405,13 +405,42 @@ func TestFinalReplyLimitEndsTheWaitForASilentServer(t *testing.T) {
 	eachSecurity(t, "", func() { <-done }, func(t *testing.T, backend *Backend) {
 		start := time.Now()
 		err := backend.Deliver(context.Background(), outbound())
-		if err == nil || !strings.Contains(err.Error(), "sent nothing for 0.1s") {
+		if err == nil || !strings.Contains(err.Error(), "gave no full reply for 0.1s") {
 			t.Fatalf("err %v", err)
 		}
 		if took := time.Since(start); took > soon {
 			t.Fatalf("took %s", took)
 		}
 	})
+}
+
+// A server that keeps sending lines of an unfinished reply does not extend the limit.
+func TestFinalReplyLimitIsForTheWholeReply(t *testing.T) {
+	setFinalReplyLimit(t, 200*time.Millisecond)
+	for _, mode := range []Security{SecurityTLS, SecurityNone} {
+		t.Run(string(mode), func(t *testing.T) {
+			cfg, roots := testTLS(t)
+			var lines atomic.Int32
+			opts := fakeOptions{implicit: mode == SecurityTLS, drip: func() bool {
+				lines.Add(1)
+				time.Sleep(20 * time.Millisecond)
+				return true
+			}}
+			var seen record
+			backend := &Backend{smtp: fakeSMTPTLS(t, cfg, opts, &seen), smtpSecurity: mode, tlsBase: &tls.Config{RootCAs: roots}, accounts: ada}
+			start := time.Now()
+			err := backend.Deliver(context.Background(), outbound())
+			if err == nil || !strings.Contains(err.Error(), "gave no full reply for 0.2s") {
+				t.Fatalf("err %v", err)
+			}
+			if took := time.Since(start); took > soon {
+				t.Fatalf("took %s", took)
+			}
+			if lines.Load() < 2 {
+				t.Fatalf("the server sent %d lines, so the test shows nothing", lines.Load())
+			}
+		})
+	}
 }
 
 func TestIdleLimitDoesNotCutTheWaitForTheFinalReply(t *testing.T) {

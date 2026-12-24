@@ -100,10 +100,12 @@ var idleLimit = 60 * time.Second
 
 // finalReplyLimit takes the place of idleLimit for the reply to a whole message
 // (RFC 5321 section 4.5.3.2.6). A server may scan the message before it answers,
-// and giving up on a message it then accepts leads to a second copy.
+// and giving up on a message it then accepts leads to a second copy. It is for the
+// whole reply: a read does not start it again, because the context no longer ends
+// the wait.
 var finalReplyLimit = 10 * time.Minute
 
-// silentError is a connection that idleLimit ended.
+// silentError is a connection that idleLimit or finalReplyLimit ended.
 type silentError struct {
 	addr  string
 	what  string
@@ -123,15 +125,15 @@ type boundConn struct {
 	ctx     context.Context
 	stop    func() bool
 	addr    string
-	silence time.Duration // how long a read may wait
-	writeBy time.Time     // set by crypto/tls, for the alert it sends on Close
-	failed  error         // what ended the connection, returned by every later call
+	replyBy time.Time // when the final reply must be read, set by commit
+	writeBy time.Time // set by crypto/tls, for the alert it sends on Close
+	failed  error     // what ended the connection, returned by every later call
 }
 
 // bind ties conn to ctx until the returned connection is closed.
 func bind(ctx context.Context, conn net.Conn, addr string) *boundConn {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	return &boundConn{Conn: conn, ctx: ctx, stop: stop, addr: addr, silence: idleLimit}
+	return &boundConn{Conn: conn, ctx: ctx, stop: stop, addr: addr}
 }
 
 // commit is called before the end of a message is sent. An error means that the
@@ -143,7 +145,7 @@ func (c *boundConn) commit() error {
 		return c.explain("", 0, c.ctx.Err())
 	}
 	c.ctx = context.WithoutCancel(c.ctx)
-	c.silence = finalReplyLimit
+	c.replyBy = time.Now().Add(finalReplyLimit)
 	return nil
 }
 
@@ -151,9 +153,13 @@ func (c *boundConn) Read(p []byte) (int, error) {
 	if c.failed != nil {
 		return 0, c.failed
 	}
-	_ = c.SetReadDeadline(time.Now().Add(c.silence))
+	by, what, limit := time.Now().Add(idleLimit), "sent nothing", idleLimit
+	if !c.replyBy.IsZero() {
+		by, what, limit = c.replyBy, "gave no full reply", finalReplyLimit
+	}
+	_ = c.SetReadDeadline(by)
 	n, err := c.Conn.Read(p)
-	return n, c.explain("sent nothing", c.silence, err)
+	return n, c.explain(what, limit, err)
 }
 
 func (c *boundConn) Write(p []byte) (int, error) {
