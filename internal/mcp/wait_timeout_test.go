@@ -19,12 +19,14 @@ func TestWaitTimeout(t *testing.T) {
 		{"zero becomes the default 5", map[string]any{"timeoutSeconds": float64(0)}, 5 * time.Second},
 		{"missing becomes the default 5", map[string]any{}, 5 * time.Second},
 		{"negative becomes the default 5", map[string]any{"timeoutSeconds": float64(-3)}, 5 * time.Second},
+		{"null becomes the default 5", map[string]any{"timeoutSeconds": nil}, 5 * time.Second},
+		{"a fraction stays as given", map[string]any{"timeoutSeconds": 0.5}, 500 * time.Millisecond},
 		{"in range stays as given", map[string]any{"timeoutSeconds": float64(10)}, 10 * time.Second},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := waitTimeout(tc.args); got != tc.want {
-				t.Fatalf("waitTimeout(%v) = %v, want %v", tc.args, got, tc.want)
+			if got, err := waitTimeout(tc.args); err != nil || got != tc.want {
+				t.Fatalf("waitTimeout(%v) = %v, %v, want %v", tc.args, got, err, tc.want)
 			}
 		})
 	}

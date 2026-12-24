@@ -330,7 +330,11 @@ func callTool(ctx context.Context, box Box, params json.RawMessage) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		messages, next, err := box.Wait(ctx, inbox, after, waitTimeout(call.Arguments))
+		timeout, err := waitTimeout(call.Arguments)
+		if err != nil {
+			return nil, err
+		}
+		messages, next, err := box.Wait(ctx, inbox, after, timeout)
 		if err != nil {
 			return nil, err
 		}
@@ -623,6 +627,8 @@ func errorResult(err error) map[string]any {
 	return out
 }
 
+// optStrArg reads an optional string. It is empty when the argument is left out or null, and
+// an error when it is anything else than a string.
 func optStrArg(args map[string]any, name string) (string, error) {
 	value, ok := args[name]
 	if !ok || value == nil {
@@ -635,12 +641,13 @@ func optStrArg(args map[string]any, name string) (string, error) {
 	return text, nil
 }
 
+// strArg is optStrArg for a required argument: left out, null, or empty is an error too.
 func strArg(args map[string]any, name string) (string, error) {
-	if args == nil {
-		return "", fmt.Errorf("missing %s", name)
+	value, err := optStrArg(args, name)
+	if err != nil {
+		return "", err
 	}
-	value, ok := args[name].(string)
-	if !ok || value == "" {
+	if value == "" {
 		return "", fmt.Errorf("missing %s", name)
 	}
 	return value, nil
@@ -665,16 +672,28 @@ func outbound(args map[string]any, send bool) (mailbackend.Outbound, string, err
 	if err != nil {
 		return mailbackend.Outbound{}, "", err
 	}
-	from, _ := strArg(args, "from")
-	to, _ := strArg(args, "to")
+	from, err := optStrArg(args, "from")
+	if err != nil {
+		return mailbackend.Outbound{}, "", err
+	}
+	to, err := optStrArg(args, "to")
+	if err != nil {
+		return mailbackend.Outbound{}, "", err
+	}
 	if send && to == "" {
 		return mailbackend.Outbound{}, "", fmt.Errorf("missing to")
 	}
-	subject, _ := strArg(args, "subject")
+	subject, err := optStrArg(args, "subject")
+	if err != nil {
+		return mailbackend.Outbound{}, "", err
+	}
 	if send && subject == "" {
 		return mailbackend.Outbound{}, "", fmt.Errorf("missing subject")
 	}
-	text, _ := strArg(args, "text")
+	text, err := optStrArg(args, "text")
+	if err != nil {
+		return mailbackend.Outbound{}, "", err
+	}
 	return mailbackend.Outbound{From: from, To: to, Subject: subject, Body: text}, inbox, nil
 }
 
@@ -692,15 +711,23 @@ func cursorArg(args map[string]any, name string) (*int64, error) {
 	return &id, nil
 }
 
-func waitTimeout(args map[string]any) time.Duration {
-	seconds, _ := args["timeoutSeconds"].(float64)
+// waitTimeout reads the optional timeoutSeconds. Left out, null, zero, or negative is the default.
+func waitTimeout(args map[string]any) (time.Duration, error) {
+	var seconds float64
+	if raw := args["timeoutSeconds"]; raw != nil {
+		value, ok := raw.(float64)
+		if !ok {
+			return 0, fmt.Errorf("timeoutSeconds must be a number")
+		}
+		seconds = value
+	}
 	if seconds <= 0 {
 		seconds = 5
 	}
 	if seconds > 25 {
 		seconds = 25
 	}
-	return time.Duration(seconds * float64(time.Second))
+	return time.Duration(seconds * float64(time.Second)), nil
 }
 
 type rpcError struct {

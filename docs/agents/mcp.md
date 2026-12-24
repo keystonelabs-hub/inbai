@@ -148,6 +148,8 @@ A missing grant returns a tool error and does not read, change, or submit anythi
 
 A tool takes only the arguments its `inputSchema` lists. Any other argument returns the tool error `unknown argument "<name>"`, and the tool does nothing.
 
+An argument with a value of the wrong type returns a tool error that names it, such as `to must be a string`, and the tool does nothing. That holds for optional arguments too. An argument that is `null` counts as left out.
+
 A tool error has the same text as the REST problem `detail`:
 
 - A refused send names the mail server's reason.
