@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- IMAP mode with `INBAI_DATABASE_URL`: the event feed, webhooks, and `wait_for_message` now report new mail for every account in the account file. Before, they never reported anything. Events start within 30 seconds after `inbaid` starts, and mail that arrives in the first 30 seconds after the very first start gives no event. An account removed from the file is no longer checked after the next start.
+
 ## v0.1.0-beta.5 (2026-12-24)
 
 Beta release. Changes since `v0.1.0-beta.4`. No upgrade steps.

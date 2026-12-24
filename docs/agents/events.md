@@ -7,7 +7,7 @@ Agents can wait for mail without a public inbound port. The durable record is a 
 `inbaid serve` opens the database named by `INBAI_DATABASE_URL`, or by `databaseUrl` in the config file when that variable is unset. The server creates the tables.
 
 - Docker-mode `inbai init` writes `databaseUrl`, and the repository Compose file sets the variable.
-- IMAP mode reads only the variable.
+- IMAP mode reads only the variable. Events need `INBAI_DATABASE_URL` there, and they start within 30 seconds after `inbaid` starts. Mail that arrives in the first 30 seconds after the very first start gives no event.
 
 > [!NOTE]
 > Without a database, the events, webhooks, suppressions, and ingest routes answer 503, and `wait_for_message` fails.
