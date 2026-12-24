@@ -130,6 +130,7 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		seen = map[*html.Node]*matched{}
 	}
 	pages := make([]*page, len(docs))
+	styles := new([maxDepth + 1]*computed)
 	for v := range views {
 		root := rootStyle
 		root.win, root.wide, root.wideBy = &views[v].win, views[v].win.w, rates{}
@@ -144,7 +145,7 @@ func Parts(srcs []string) (texts []string, removed bool) {
 		root.scheme = scheme
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m, floated: i > 0, pulled: i > 0}
+			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m, floated: i > 0, pulled: i > 0, styles: styles}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -200,6 +201,10 @@ type walker struct {
 	moved   bool                // the box being read has them in an order that is not known here
 	floated bool                // there can be a float beside what is being read
 	pulled  bool                // a margin below 0 may have pulled what is being read up
+
+	// The style of the element being read, and of each one around it, by depth. The place
+	// is used again for the next element, because a style is large.
+	styles *[maxDepth + 1]*computed
 }
 
 // link is an a element with an address that can be shown.
@@ -555,10 +560,16 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	item := parent.kids == kidsRow
 	doubt := w.doubt
 	w.doubt = false
-	c, alts, hide := w.style(n, parent, alts)
+	c := w.styles[depth]
+	if c == nil {
+		c = new(computed)
+		w.styles[depth] = c
+	}
+	var hide bool
+	*c, alts, hide = w.style(n, parent, alts)
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
-			w.room(n, &c, item, open, depth)
+			w.room(n, c, item, open, depth)
 		}
 		if c.own[pDisplay] != "none" { // what is in it is not looked at
 			w.floated, w.pulled = true, true
@@ -578,7 +589,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 			w.moved = w.moved || alts[i].moved()
 		}
 	}
-	w.inside(n, &c, alts, item, open, depth)
+	w.inside(n, c, alts, item, open, depth)
 }
 
 // room lays out an element that is left out: it still takes up room, with all that is in it.
