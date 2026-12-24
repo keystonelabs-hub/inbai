@@ -643,6 +643,29 @@ func TestSenderAddressesIsTheLoginAddress(t *testing.T) {
 	}
 }
 
+func TestListReadsTheStartOfALongSubject(t *testing.T) {
+	backend := loginServer(t, func(tag, cmd string) string {
+		switch {
+		case strings.HasPrefix(cmd, "UID SEARCH"):
+			return "* SEARCH 8\r\n" + tag + " OK\r\n"
+		case strings.HasPrefix(cmd, "UID FETCH"):
+			_, rest, _ := strings.Cut(cmd, "]<0.")
+			limit, err := strconv.Atoi(strings.TrimSuffix(rest, ">)"))
+			if err != nil {
+				return tag + " BAD no limit\r\n"
+			}
+			header := "Subject: Hello\r\n" + strings.Repeat(" \r\n", maxListSubject/3) + " there\r\n\r\n"
+			header = header[:min(len(header), limit)]
+			return fmt.Sprintf("* 1 FETCH (UID 8 BODY[HEADER.FIELDS (SUBJECT)]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
+		}
+		return tag + " OK\r\n"
+	})
+	messages, _, err := backend.List(context.Background(), "alice", mailbackend.Page{})
+	if err != nil || len(messages) != 1 || messages[0].Subject != "Hello" || !messages[0].HiddenTextRemoved {
+		t.Fatalf("messages %+v err %v", messages, err)
+	}
+}
+
 func TestListIsNewestFirstAndPagesPastNewArrivals(t *testing.T) {
 	var mu sync.Mutex
 	uids := "3 1 5 2 4" // the server's order does not matter

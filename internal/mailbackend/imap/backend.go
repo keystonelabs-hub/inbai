@@ -300,6 +300,12 @@ var messageFetch = fmt.Sprintf("(UID BODY.PEEK[]<0.%d>)", maxMessageBytes+1)
 // headerFetch asks for the header in the same way, up to one byte past maxHeaderBytes.
 var headerFetch = fmt.Sprintf("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER]<0.%d>)", maxHeaderBytes+1)
 
+// maxListSubject is how much of the Subject fields of a message is read for a list or a
+// search. The fields of a whole page are one answer, and must fit in maxAnswer.
+const maxListSubject = 64 << 10
+
+var subjectFetch = fmt.Sprintf("(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT)]<0.%d>)", maxListSubject+1)
+
 // capText returns body, cut to at most mailbackend.MaxTextBytes, and whether it
 // was cut. The cut moves back past UTF-8 continuation bytes, at most three, so
 // it does not split a rune.
@@ -409,7 +415,7 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, pag
 			messages = []mailbackend.Message{}
 			return nil
 		}
-		items, err = s.command("UID", "FETCH", strings.Join(kept, ","), "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (SUBJECT)])")
+		items, err = s.command("UID", "FETCH", strings.Join(kept, ","), subjectFetch)
 		if err != nil {
 			return err
 		}
@@ -422,9 +428,10 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, pag
 			if len(item.literals) > 0 {
 				header = item.literals[0]
 			}
-			subject, removed := subjectOf(header, false)
+			whole := len(header) <= maxListSubject
+			subject, removed := subjectOf(header[:min(len(header), maxListSubject)], false)
 			messages = append(messages, mailbackend.Message{
-				ID: id, Subject: subject, HiddenTextRemoved: removed, ReceivedAt: internalDate(item.text),
+				ID: id, Subject: subject, HiddenTextRemoved: removed || !whole, ReceivedAt: internalDate(item.text),
 			})
 		}
 		return nil
@@ -469,7 +476,14 @@ func newestFirst(uids []int, page mailbackend.Page) ([]string, string, error) {
 	return ids, next, nil
 }
 
-func (b *Backend) with(ctx context.Context, account string, fn func(*session) error) error {
+// with runs fn on a connection that is logged in to account. A panic in it ends the
+// call, not inbaid: the background jobs have no other guard.
+func (b *Backend) with(ctx context.Context, account string, fn func(*session) error) (err error) {
+	defer func() {
+		if cause := recover(); cause != nil {
+			err = fmt.Errorf("imap: internal error while reading account %q: %v", account, cause)
+		}
+	}()
 	login, err := b.login(account)
 	if err != nil {
 		return err

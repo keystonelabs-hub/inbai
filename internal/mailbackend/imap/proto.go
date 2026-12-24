@@ -33,10 +33,24 @@ type item struct {
 // stops a server from making the client allocate gigabytes.
 const maxLiteral = 64 << 20
 
+const (
+	// maxLine is the longest line of a server's answer, without its literal. The
+	// longest one is the answer to a search. This holds the UIDs of more than a
+	// million messages.
+	maxLine = 16 << 20
+	// maxAnswer is the most a server may send in answer to one command. The largest
+	// literal fits in it, with other lines.
+	maxAnswer = maxLiteral + maxLine
+	// itemCost counts against maxAnswer for each line, for the memory it takes
+	// next to its text.
+	itemCost = 100
+)
+
 type session struct {
 	r      *bufio.Reader
 	w      io.Writer
 	seq    int
+	left   int // of maxAnswer
 	broken error
 }
 
@@ -102,6 +116,7 @@ func connectionEnded(err error) bool {
 }
 
 func (s *session) greet() error {
+	s.left = maxAnswer
 	item, err := s.readItem()
 	if err != nil {
 		return err
@@ -117,6 +132,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 		return nil, s.broken
 	}
 	s.seq++
+	s.left = maxAnswer
 	tag := fmt.Sprintf("a%03d", s.seq)
 	if _, err := fmt.Fprintf(s.w, "%s %s\r\n", tag, strings.Join(parts, " ")); err != nil {
 		return nil, silentDuring(parts, err)
@@ -143,8 +159,36 @@ func (s *session) command(parts ...string) ([]item, error) {
 	}
 }
 
+// spend counts n bytes of the answer. An error ends the connection.
+func (s *session) spend(n int) error {
+	if s.left -= n; s.left < 0 {
+		return fmt.Errorf("imap: server sent more than the %d byte limit in one answer", maxAnswer)
+	}
+	return nil
+}
+
+func (s *session) readLine() (string, error) {
+	var line []byte
+	for {
+		part, err := s.r.ReadSlice('\n')
+		if len(line)+len(part) > maxLine {
+			return "", fmt.Errorf("imap: server sent a line of more than the %d byte limit", maxLine)
+		}
+		if err := s.spend(len(part)); err != nil {
+			return "", err
+		}
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return string(line), err
+		}
+	}
+}
+
 func (s *session) readItem() (item, error) {
-	line, err := s.r.ReadString('\n')
+	if err := s.spend(itemCost); err != nil {
+		return item{}, err
+	}
+	line, err := s.readLine()
 	if err != nil {
 		return item{}, err
 	}
@@ -156,11 +200,14 @@ func (s *session) readItem() (item, error) {
 	if n > maxLiteral {
 		return item{}, fmt.Errorf("imap: server sent a %d byte literal, more than the %d byte limit", n, maxLiteral)
 	}
+	if err := s.spend(n); err != nil {
+		return item{}, err
+	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(s.r, buf); err != nil {
 		return item{}, err
 	}
-	rest, err := s.r.ReadString('\n')
+	rest, err := s.readLine()
 	if err != nil {
 		return item{}, err
 	}
@@ -198,19 +245,33 @@ func noLineBreaks(what, value string) error {
 	return nil
 }
 
+// isAnswer reports whether line is an untagged one with name as field number at,
+// such as "* 1 FETCH".
+func isAnswer(line string, at int, name string) bool {
+	i := 0
+	for field := range strings.FieldsSeq(line) {
+		if i == at {
+			return strings.EqualFold(field, name)
+		}
+		if i == 0 && field != "*" {
+			return false
+		}
+		i++
+	}
+	return false
+}
+
 func searchUIDs(items []item) []int {
 	for _, item := range items {
-		if !strings.Contains(item.text, " SEARCH") {
+		if !isAnswer(item.text, 1, "SEARCH") {
 			continue
 		}
-		fields := strings.Fields(item.text)
 		var uids []int
-		for _, field := range fields[2:] {
-			uid, err := strconv.Atoi(field)
-			if err != nil {
-				continue
+		for field := range strings.FieldsSeq(item.text) {
+			// The first two fields are no numbers.
+			if uid, err := strconv.Atoi(field); err == nil && uid > 0 {
+				uids = append(uids, uid)
 			}
-			uids = append(uids, uid)
 		}
 		return uids
 	}
@@ -219,7 +280,7 @@ func searchUIDs(items []item) []int {
 
 func statusOf(items []item) (int, int, error) {
 	for _, item := range items {
-		if !strings.Contains(item.text, "STATUS") {
+		if !isAnswer(item.text, 1, "STATUS") {
 			continue
 		}
 		validity := numberAfter(item.text, "UIDVALIDITY")
@@ -232,11 +293,16 @@ func statusOf(items []item) (int, int, error) {
 	return 0, 0, fmt.Errorf("imap: status response is missing")
 }
 
+// numberAfter returns the number after key, or 0 when there is no whole number
+// above 0.
 func numberAfter(text, key string) int {
 	fields := strings.Fields(strings.NewReplacer("(", " ", ")", " ").Replace(text))
 	for i, field := range fields {
 		if strings.EqualFold(field, key) && i+1 < len(fields) {
-			n, _ := strconv.Atoi(fields[i+1])
+			n, err := strconv.Atoi(fields[i+1])
+			if err != nil || n < 0 {
+				return 0
+			}
 			return n
 		}
 	}
@@ -246,7 +312,7 @@ func numberAfter(text, key string) int {
 func fetched(items []item) map[int]item {
 	out := map[int]item{}
 	for _, item := range items {
-		if !strings.Contains(item.text, "FETCH") {
+		if !isAnswer(item.text, 2, "FETCH") {
 			continue
 		}
 		uid := numberAfter(item.text, "UID")
@@ -443,15 +509,21 @@ func capIDs(ids []string) []string {
 	return append(ids[:1:1], ids[len(ids)-maxIDs+1:]...)
 }
 
+// afterFold returns what follows the first key in text, in any letter case, or "".
+// Changing the case of text first could move the place it is at.
+func afterFold(text, key string) string {
+	for i := range len(text) - len(key) + 1 {
+		if strings.EqualFold(text[i:i+len(key)], key) {
+			return text[i+len(key):]
+		}
+	}
+	return ""
+}
+
 // internalDate reads the quoted date-time after INTERNALDATE. The RFC 3501
 // date-time allows a space-padded day, so the value is trimmed before parsing.
 func internalDate(text string) time.Time {
-	upper := strings.ToUpper(text)
-	at := strings.Index(upper, "INTERNALDATE")
-	if at < 0 {
-		return time.Time{}
-	}
-	rest := strings.TrimLeft(text[at+len("INTERNALDATE"):], " ")
+	rest := strings.TrimLeft(afterFold(text, "INTERNALDATE"), " ")
 	if !strings.HasPrefix(rest, `"`) {
 		return time.Time{}
 	}
@@ -468,11 +540,7 @@ func internalDate(text string) time.Time {
 
 // flagsOf returns the flags in the FLAGS (...) list of a FETCH response.
 func flagsOf(text string) []string {
-	at := strings.Index(strings.ToUpper(text), "FLAGS (")
-	if at < 0 {
-		return nil
-	}
-	list, _, ok := strings.Cut(text[at+len("FLAGS ("):], ")")
+	list, _, ok := strings.Cut(afterFold(text, "FLAGS ("), ")")
 	if !ok {
 		return nil
 	}
