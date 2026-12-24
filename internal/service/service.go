@@ -107,7 +107,9 @@ type Service struct {
 	idem map[string]idemEntry
 	jobs map[string]*Job
 	// deletes counts, per agent name, the deletes DeleteAgent ran without a database.
-	deletes   map[string]uint64
+	deletes map[string]uint64
+	// waiting counts, per agent name, the open calls that wait for an event. See Events.
+	waiting   map[string]int
 	keep      map[string]int
 	allow     map[string][]string
 	feed      *events.Feed
@@ -135,6 +137,7 @@ func New(mail mailbackend.Backend) *Service {
 		now:                time.Now,
 		sent:               map[string]int{},
 		idem:               map[string]idemEntry{},
+		waiting:            map[string]int{},
 	}
 }
 

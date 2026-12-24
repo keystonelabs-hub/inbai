@@ -1921,6 +1921,11 @@ paths:
     get:
       operationId: listEvents
       summary: Long-poll mail changes after a consumer cursor.
+      description: >-
+        An agent may have 10 open calls that wait for an event, over all inboxes and together with
+        wait_for_message. The next one is 429. A call that finds events at once, or has timeout 0,
+        does not count. The operator has no such limit. The read grant is checked again right before
+        events are returned.
       parameters:
         - name: inbox
           in: query

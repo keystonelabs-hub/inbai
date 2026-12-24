@@ -27,7 +27,11 @@ The response is `{"events":[{"id":1,"inbox":"ACCOUNT_ID","messageId":"...","kind
 
 Pass the response's `after` as `after` on the next call. Delivery is at least once and ordered per inbox, so the same `id` can be seen again after a timeout. Handle it once, then move the cursor forward.
 
-A caller needs a `read` grant on that inbox. Another inbox is forbidden and the log is not read.
+A caller needs a `read` grant on that inbox. Another inbox is forbidden and the log is not read. The grant is checked again right before events are returned, so an agent that lost it or was suspended while it waited gets an error and no events.
+
+One agent may have 10 open calls that wait, over all inboxes and together with `wait_for_message`. The next one is `429` until one of them ends. A call that finds events at once, or has `timeout=0`, does not count. The operator is not limited. Each `inbaid` process counts on its own.
+
+A waiting call looks at the feed twice a second, so it answers within about half a second after a change is recorded.
 
 ### Retention
 

@@ -320,6 +320,7 @@ These are product defaults and can be overridden. A send limit also takes `unlim
 | Send quota per workspace | 20000 per day | `INBAI_QUOTA_WORKSPACE_DAILY` |
 | Rate limit per recipient domain | 60 messages per minute | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
 | Disk storage quota per new inbox on Stalwart | 100 MiB | `INBAI_STORAGE_QUOTA_BYTES` |
+| Open calls of one agent that wait for an event, per `inbaid` process | 10 | none |
 
 ### Errors and paging
 

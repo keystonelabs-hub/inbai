@@ -37,6 +37,23 @@ func (errWebhookLimit) Error() string {
 
 func (errWebhookLimit) Is(target error) bool { return target == ErrQuota }
 
+// MaxWaitingCalls is how many open calls one agent may have that wait for an event, over all
+// inboxes, GET /v1/events and wait_for_message together.
+const MaxWaitingCalls = 10
+
+// eventPoll is how often a waiting call asks the feed again. New events reach it this much
+// later at most.
+const eventPoll = 500 * time.Millisecond
+
+// errWaitLimit maps to ErrQuota, which transports answer with 429.
+type errWaitLimit struct{}
+
+func (errWaitLimit) Error() string {
+	return fmt.Sprintf("this agent already has %d open waiting calls, the most it may have; wait for one to end, then call again", MaxWaitingCalls)
+}
+
+func (errWaitLimit) Is(target error) bool { return target == ErrQuota }
+
 // Suspensions reports whether an agent has been suspended. auth.Directory implements it.
 // An error means the state could not be read; the caller must not treat it as not suspended.
 type Suspensions interface {
@@ -58,7 +75,8 @@ func (s *Service) SetFeed(feed *events.Feed) {
 	}
 }
 
-// MayDeliver is the check the feed runs before each webhook. A subscription an operator
+// MayDeliver is the check the feed runs before each webhook, and the one Events runs before it
+// returns events. A subscription an operator
 // created is always delivered. One an agent created is delivered only while that agent is
 // not suspended and still holds read on the inbox. A refusal disables the subscription for
 // good: a later grant does not turn it back on, and the agent creates a new one.
@@ -209,7 +227,12 @@ func (s *Service) Suppressions(ctx context.Context, caller Caller) ([]store.Supp
 }
 
 // Events returns the feed for one inbox after a consumer cursor.
-// An agent needs a read grant. The log is not read when the grant is missing.
+// An agent needs a read grant. The log is not read when the grant is missing. The grant is read
+// again right before events are returned, and so is the suspension: a caller that lost access
+// while it waited gets ErrForbidden and no events.
+// An agent may have MaxWaitingCalls that wait at the same time; the next is ErrQuota. The count
+// is kept by this process. An operator is not capped, as with webhooks: it already may do
+// everything on this server.
 func (s *Service) Events(ctx context.Context, caller Caller, inbox string, after int64, timeout time.Duration) ([]store.Record, error) {
 	if err := s.permit(ctx, caller, inbox, PermRead); err != nil {
 		return nil, err
@@ -224,19 +247,57 @@ func (s *Service) Events(ctx context.Context, caller Caller, inbox string, after
 		timeout = 25 * time.Second
 	}
 	deadline := s.now().Add(timeout)
-	for {
+	for waiting := false; ; {
 		records, err := s.feed.Since(ctx, inbox, after, 50)
-		if err != nil || len(records) > 0 || !s.now().Before(deadline) {
-			if records == nil {
-				records = []store.Record{}
-			}
-			return records, err
+		if err != nil {
+			return nil, err
 		}
+		if len(records) > 0 {
+			ok, _, err := s.MayDeliver(ctx, caller.Agent, caller.Operator, inbox)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, ErrForbidden
+			}
+			return records, nil
+		}
+		left := deadline.Sub(s.now())
+		if left <= 0 {
+			return []store.Record{}, nil
+		}
+		if !waiting && !caller.Operator {
+			if !s.startWaiting(caller.Agent) {
+				return nil, errWaitLimit{}
+			}
+			defer s.stopWaiting(caller.Agent)
+		}
+		waiting = true
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(20 * time.Millisecond):
+		case <-time.After(min(left, eventPoll)):
 		}
+	}
+}
+
+// startWaiting counts one more waiting call of the agent. It reports false, and counts
+// nothing, when the agent already has MaxWaitingCalls.
+func (s *Service) startWaiting(agent string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting[agent] >= MaxWaitingCalls {
+		return false
+	}
+	s.waiting[agent]++
+	return true
+}
+
+func (s *Service) stopWaiting(agent string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting[agent]--; s.waiting[agent] <= 0 {
+		delete(s.waiting, agent)
 	}
 }
 

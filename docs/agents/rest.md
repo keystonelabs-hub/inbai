@@ -302,6 +302,7 @@ A JSON body may hold only the fields its route documents.
 | `429` | A send is over a daily send limit. `Retry-After` is the seconds to the next 00:00 UTC. | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC`, or the same for `this sender domain` or `this server` |
 | `429` | A send is over the per-minute limit for its recipient domain. `Retry-After` is the seconds to the next UTC minute. | `send limit reached: 60 sends a minute to <domain>; try again in a minute` |
 | `429` | A send limit is `0`. There is no `Retry-After`. | `sending is turned off on this server` |
+| `429` | The agent already has 10 open calls that wait on [`GET /v1/events`](events.md#feed) or `wait_for_message`. There is no `Retry-After`. | `this agent already has 10 open waiting calls, the most it may have; wait for one to end, then call again` |
 | `502` | The mail server refuses a send or a delete. | `mail server refused the request:` followed by the server's reason, such as `overQuota` or `forbiddenFrom` |
 | `502` | Any other failure. | `internal error, see the server log for request id <id>` |
 | `503` | The mail server had too many calls at the same moment. It changed nothing, so a send was not sent or counted. Send the call again after `Retry-After: 2` seconds. | `the mail server is busy, try again` |
