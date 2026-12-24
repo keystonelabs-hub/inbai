@@ -61,6 +61,20 @@ type statusError struct {
 
 func (e *statusError) Error() string { return "imap: " + e.text }
 
+// temporary reports whether the reply has an RFC 5530 code for a problem that can
+// pass without a change to the account. The code follows the tag and the status.
+func (e *statusError) temporary() bool {
+	fields := strings.Fields(e.text)
+	if len(fields) < 3 {
+		return false
+	}
+	switch strings.ToUpper(fields[2]) {
+	case "[UNAVAILABLE]", "[INUSE]", "[LIMIT]", "[SERVERBUG]":
+		return true
+	}
+	return false
+}
+
 // stepName names a command for an error message, for example "SELECT" or
 // "UID FETCH".
 func stepName(parts []string) string {

@@ -190,7 +190,7 @@ func TestSweepWaitsLongerAfterEachRefusedLogin(t *testing.T) {
 			now = now.Add(time.Second)
 		}
 	}
-	wantWaits(time.Minute, 2*time.Minute, 4*time.Minute, 8*time.Minute, 16*time.Minute, 32*time.Minute, time.Hour, time.Hour)
+	wantWaits(5*time.Minute, 10*time.Minute, 20*time.Minute, 40*time.Minute, 80*time.Minute, 160*time.Minute, 320*time.Minute, 6*time.Hour, 6*time.Hour)
 
 	// A lost connection does not tell whether the login works. It starts no wait and
 	// does not shorten the next one.
@@ -201,7 +201,7 @@ func TestSweepWaitsLongerAfterEachRefusedLogin(t *testing.T) {
 		}
 	}
 	watch.fail["bad"] = refused
-	wantWaits(time.Hour)
+	wantWaits(6 * time.Hour)
 
 	// A login that works ends the count.
 	delete(watch.fail, "bad")
@@ -215,7 +215,7 @@ func TestSweepWaitsLongerAfterEachRefusedLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	watch.fail["bad"] = refused
-	wantWaits(time.Minute, 2*time.Minute)
+	wantWaits(5*time.Minute, 10*time.Minute)
 
 	// The wait is in memory: a restart tries at once.
 	if !sweep() || sweep() {

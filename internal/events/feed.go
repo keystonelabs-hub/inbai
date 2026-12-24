@@ -43,11 +43,12 @@ const DefaultWebhookWorkers = 16
 const webhookPoll = time.Second
 
 // The sweep waits after the mail server refused an inbox's login, because a server may ban
-// this host after many refused logins, and that would cut off every inbox. The wait doubles
-// with each refusal in a row.
+// this host after many refused logins, and that would cut off every inbox. A common rule is
+// a ban at 5 in 10 minutes, or at 100 in a day. The wait doubles with each refusal in a row,
+// so one inbox gives 2 in the first 10 minutes and 10 in the first day.
 const (
-	firstLoginWait = time.Minute
-	maxLoginWait   = time.Hour
+	firstLoginWait = 5 * time.Minute
+	maxLoginWait   = 6 * time.Hour
 )
 
 // Feed turns JMAP changes into an ordered log and signed webhook deliveries.
