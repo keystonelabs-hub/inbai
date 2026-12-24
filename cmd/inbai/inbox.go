@@ -306,7 +306,7 @@ func messageAttachment(args []string, stdout, stderr io.Writer, getenv func(stri
 		writef(stderr, "message attachment: %s\n", err)
 		return 1
 	}
-	if err := os.WriteFile(*output, data, 0o600); err != nil {
+	if err := savePrivateFile(*output, data); err != nil {
 		writef(stderr, "message attachment: %s\n", err)
 		return 1
 	}

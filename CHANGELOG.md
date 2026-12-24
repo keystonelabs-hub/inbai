@@ -46,6 +46,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - The answers of `POST /v1/agents` and `POST /v1/webhooks`, which show a secret once, now have `Cache-Control: no-store`, like every other answer with a secret.
 - When `POST /v1/agents` makes a credential but cannot write its audit row, the request log now has the error.
 - Stalwart mode: an inbox with many very long subjects can be listed and searched, and its old mail is deleted. A subject over 64 KiB is empty in lists and searches, with `hiddenTextRemoved` set.
+- `inbai backup --file` and `inbai message attachment --output` now always write a file with mode `0600`. A file that was already there kept its old mode. When the write fails, the old file stays as it was. In a folder you may not write to, and for a file mounted by itself in a container, the old file is set to `0600` and written to. When `root` replaces a file, the file keeps its owner only in a folder of `root` that no one else can write to. See [Backup and restore](docs/guides/cli.md#backup-and-restore).
 
 ## v0.1.0-beta.6 (2026-12-24)
 

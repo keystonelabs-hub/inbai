@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
@@ -678,26 +680,58 @@ func writeConfig(path string, cfg config.File) error {
 	return writeStoredConfig(path, storedConfig{File: cfg, OperatorPassword: stored.OperatorPassword})
 }
 
-// syncConfigFile flushes the new config file before the rename. Tests replace it.
-var syncConfigFile = (*os.File).Sync
-
-// writeStoredConfig writes a temporary file next to path and renames it over
-// path, so a crash leaves either the old file or the new one. It does not lock:
-// two commands that write at once each succeed, and the last rename wins.
-func writeStoredConfig(path string, cfg storedConfig) (err error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+// writeStoredConfig replaces the config file. See replacePrivateFile.
+func writeStoredConfig(path string, cfg storedConfig) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
+	return replacePrivateFile(path, "."+filepath.Base(path)+".*.tmp", nil, append(raw, '\n'))
+}
+
+// syncNewFile flushes a new file before the rename, renameFile puts it in
+// place, openOldFile opens the file that is there, and setFileMode changes its
+// mode. Tests replace them.
+var (
+	syncNewFile = (*os.File).Sync
+	renameFile  = os.Rename
+	openOldFile = os.OpenFile
+	setFileMode = (*os.File).Chmod
+)
+
+// notReplacedError wraps an error that says no new file can take the place of
+// the old one, which is as it was. The text is that of the error.
+type notReplacedError struct{ error }
+
+func (e notReplacedError) Unwrap() error { return e.error }
+
+// notReplaced wraps err when its cause is the folder or the path, not the data:
+// no permission, a read-only folder, or a file that is mounted by itself.
+func notReplaced(err error) error {
+	for _, cause := range []error{os.ErrPermission, syscall.EROFS, syscall.EBUSY, syscall.EXDEV} {
+		if errors.Is(err, cause) {
+			return notReplacedError{err}
+		}
+	}
+	return err
+}
+
+// replacePrivateFile writes a temporary file next to path and renames it over
+// path, so a crash leaves either the old file or the new one. The new file has
+// mode 0600, whatever the mode of the old one. It does not lock: two commands
+// that write at once each succeed, and the last rename wins.
+//
+// tmpName is the pattern for the name of the temporary file. When old is set,
+// the new file can keep its owner. See keepOwner.
+func replacePrivateFile(path, tmpName string, old os.FileInfo, raw []byte) (err error) {
+	dir := filepath.Dir(path)
 	// CreateTemp opens the file with mode 0600.
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	tmp, err := os.CreateTemp(dir, tmpName)
 	if err != nil {
-		return err
+		return notReplaced(err)
 	}
 	tmpPath := tmp.Name()
 	defer func() {
@@ -709,19 +743,155 @@ func writeStoredConfig(path string, cfg storedConfig) (err error) {
 	if _, err := tmp.Write(raw); err != nil {
 		return err
 	}
-	if err := syncConfigFile(tmp); err != nil {
+	if old != nil {
+		if err := keepOwner(tmp, filepath.Base(path), old); err != nil {
+			return notReplaced(err)
+		}
+	}
+	if err := syncNewFile(tmp); err != nil {
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 	// os.Rename replaces an existing file on Windows as well.
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
+	if err := renameFile(tmpPath, path); err != nil {
+		return notReplaced(err)
 	}
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}
 	return nil
+}
+
+// savedFileTmp is the name of the temporary file of savePrivateFile. The name
+// of the file itself can be too long to add to.
+const savedFileTmp = ".inbai-*.tmp"
+
+// savePrivateFile writes data to the file a user named, as replacePrivateFile
+// does. A failed write leaves the old file as it was. When no new file can take
+// its place, the old one is written to. See overwritePrivateFile.
+//
+// A link stays a link, and the file it points to is replaced. A file the user
+// may not write to is refused. What is not a file on disk, such as a pipe,
+// a terminal or /dev/stdout, is written to as it is.
+func savePrivateFile(path string, data []byte) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(path); err == nil {
+			// A link to a file that does not exist yet. There is nothing to
+			// keep, and writing through the link makes the file.
+			return writeThroughLink(path, data)
+		}
+		return replacePrivateFile(path, savedFileTmp, nil, data)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || openFilePath(path) {
+		return os.WriteFile(path, data, 0o600)
+	}
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil && runtime.GOOS != "windows" {
+		return err
+	}
+	// Windows cannot name the target of every drive that is mounted in a folder.
+	if err != nil || openFilePath(target) {
+		return os.WriteFile(path, data, 0o600)
+	}
+	// A rename needs no right to write to the old file, so ask for it here.
+	old, err := openSameFile(target, info)
+	if err != nil {
+		return err
+	}
+	if err := old.Close(); err != nil {
+		return err
+	}
+	err = replacePrivateFile(target, savedFileTmp, info, data)
+	var kept notReplacedError
+	if errors.As(err, &kept) {
+		// The folder can be another one than before when its owner is not root.
+		if done, err := replaceAsRoot(target, info, data); done || err != nil {
+			return err
+		}
+		return overwritePrivateFile(target, info, data, kept)
+	}
+	return err
+}
+
+// writeThroughLink writes data to the file that a link at path points to. The file must be
+// new: one that another user put there in the meantime is not written to.
+func writeThroughLink(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|onlyNoWait, 0o600)
+	if err != nil {
+		return err
+	}
+	now, err := f.Stat()
+	if err == nil {
+		uid, ok := statOwner(now)
+		if !now.Mode().IsRegular() || now.Size() != 0 || ok && (uid != os.Geteuid() || now.Mode().Perm()&0o077 != 0) {
+			err = fmt.Errorf("%s was not written to: another file took its place in the meantime. Run the command again", path)
+		}
+	}
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	return errors.Join(err, f.Close())
+}
+
+// openSameFile opens the file at path for writing when it is still old, a file
+// on disk. It does not follow a link and does not wait for a pipe.
+func openSameFile(path string, old os.FileInfo) (*os.File, error) {
+	changed := fmt.Errorf("%s was not written to: another file took its place in the meantime. Run the command again", path)
+	f, err := openOldFile(path, os.O_WRONLY|onlyThisFile, 0)
+	if err != nil {
+		if now, statErr := os.Lstat(path); statErr == nil && !os.SameFile(now, old) {
+			return nil, changed
+		}
+		return nil, err
+	}
+	now, err := f.Stat()
+	if err == nil && (!now.Mode().IsRegular() || !os.SameFile(now, old)) {
+		err = changed
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// overwritePrivateFile writes data into the file at path, after it has set the
+// mode to 0600. It is for a file in a folder the user may not write to, and for
+// a file that is mounted by itself, where why says that no new file can take
+// its place. A file whose mode cannot be set is left as it is, and so is one
+// that is not old any more.
+func overwritePrivateFile(path string, old os.FileInfo, data []byte, why error) error {
+	f, err := openSameFile(path, old)
+	if err != nil {
+		return err
+	}
+	if err := setFileMode(f, 0o600); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("%s was not changed: it cannot be replaced (%w), and its mode cannot be set to 0600, so others might read it (%w). Choose another file", path, why, err)
+	}
+	err = f.Truncate(0)
+	if err == nil {
+		_, err = f.Write(data)
+	}
+	return errors.Join(err, f.Close())
+}
+
+// openFilePath reports whether path names a file that is already open, such as
+// /dev/stdout. Behind it can be a file on disk, when the shell sent the output
+// there, but no file can be put next to it.
+func openFilePath(path string) bool {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	path = filepath.ToSlash(path)
+	return path == "/dev/stdout" || path == "/dev/stderr" ||
+		strings.HasPrefix(path, "/dev/fd/") || strings.HasPrefix(path, "/proc/")
 }

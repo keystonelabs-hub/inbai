@@ -626,6 +626,7 @@ var commands = []cli.Command{
 		Summary: "Write the inbAI database to a file",
 		Usage:   []string{"inbai backup --file path [--config path] [--json]", backupFullUsage},
 		Description: "The file has no message bodies. Back up the Stalwart database and volume as well. " +
+			"It gets mode 0600. A backup that fails leaves the old file as it was, unless no new file can be put in its place. " +
 			"The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. " +
 			"The address is never printed.\n\n" +
 			"--full backs up an install that inbai init made in Docker mode, for example before an upgrade. " +

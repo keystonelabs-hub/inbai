@@ -338,7 +338,7 @@ The inbAI database holds:
 - the mail domain list
 - the signing key
 
-`inbai backup --file` writes those tables to one file. The file does not contain message bodies. Rows the hourly prune deleted are not in the file. The file records when each event was logged and the last event id, so a restore keeps both.
+`inbai backup --file` writes those tables to one file. The file does not contain message bodies. Rows the hourly prune deleted are not in the file. The file records when each event was logged and the last event id, so a restore keeps both. It has mode `0600`, also when it replaces a file that others could read. How an old file is replaced is in [Backup and restore](cli.md#backup-and-restore).
 
 Stalwart holds messages and attachments in its own database. inbAI does not read Stalwart's tables.
 

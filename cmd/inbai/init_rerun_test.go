@@ -756,9 +756,9 @@ func TestWriteConfigLeavesTheOldFileWhenTheWriteFails(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	orig := syncConfigFile
-	t.Cleanup(func() { syncConfigFile = orig })
-	syncConfigFile = func(*os.File) error { return errors.New("disk full") }
+	orig := syncNewFile
+	t.Cleanup(func() { syncNewFile = orig })
+	syncNewFile = func(*os.File) error { return errors.New("disk full") }
 	if err := writeConfig(path, config.File{Domain: "new.example.com"}); err == nil {
 		t.Fatal("write succeeded")
 	}
@@ -777,7 +777,7 @@ func TestWriteConfigLeavesTheOldFileWhenTheWriteFails(t *testing.T) {
 		t.Fatalf("left files behind: %v", entries)
 	}
 
-	syncConfigFile = orig
+	syncNewFile = orig
 	if err := writeConfig(path, config.File{Domain: "new.example.com"}); err != nil {
 		t.Fatal(err)
 	}

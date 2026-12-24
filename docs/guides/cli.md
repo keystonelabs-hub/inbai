@@ -516,7 +516,7 @@ The message commands look the address up in the `inboxes` map of the config file
 | `--query` | Searches message text. |
 | `--limit` and `--cursor` | Page the result. |
 | `inbai message get` | Prints one message and each attachment as `blobId` and name. |
-| `inbai message attachment --output note.txt alice@example.com <message-id> <blob-id>` | Writes that file. |
+| `inbai message attachment --output note.txt alice@example.com <message-id> <blob-id>` | Writes that file, with mode `0600`. A file that is there is replaced. |
 | `inbai message reply` | Answers a message. |
 | `inbai message delete` | Removes a message. |
 | `--json` | Prints the API document. `message send` and `message reply` print `{"status":"submitted"}`, and `message delete` prints `{"deleted":"<id>"}`. |
@@ -682,6 +682,14 @@ The order is in [MCP](../agents/mcp.md#connect-over-stdio).
 - `--json` prints the file path and the event and suppression counts.
 
 The file has no message bodies.
+
+The backup file always gets mode `0600`, also when it replaces a file that others could read. A backup that fails leaves the old file as it was. When the path is a link, the file it points to is replaced. A pipe and `/dev/stdout` work too. When `root` runs the command, the file keeps its owner only when its folder belongs to `root` and no one else can write to the folder. In any other folder, such as `/tmp` or the home of a user, the file belongs to `root`. Two things are not covered by this: a file mounted by itself in a container is written to and keeps its owner, and a pipe gives the backup to whoever reads from it. So as `root`, choose a folder that only `root` can write to. A hard link is split: the other name keeps the old content.
+
+When no new file can be put in place of the old one, `inbai` sets the old file to `0600` and writes into it. That is so in a folder you may not write to, and for a file that is mounted by itself in a container. A backup that fails while it writes then leaves the file cut. When the mode cannot be set, because the file belongs to someone else, the command fails and the file is not changed. It also stops when another file takes the place of the old one in the meantime.
+
+Write the file to a folder that only you can write to. When `inbai` writes into the old file, a program that already had that file open can read the new content. On macOS, access rules (ACLs) that were set on the old file then stay too.
+
+`inbai message attachment --output` writes its file the same way.
 
 `inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder.
 

@@ -1605,7 +1605,7 @@ inbai backup --file path [--config path] [--json]
 inbai backup --full [--dir dir] [--config path] [--json]
 ```
 
-The file has no message bodies. Back up the Stalwart database and volume as well. The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. The address is never printed.
+The file has no message bodies. Back up the Stalwart database and volume as well. It gets mode 0600. A backup that fails leaves the old file as it was, unless no new file can be put in its place. The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. The address is never printed.
 
 --full backs up an install that inbai init made in Docker mode, for example before an upgrade. It stops inbaid and Stalwart, copies both databases, config.json, the stack folder and the programs to a new folder, and starts them again. Mail waits in the meantime. A folder without backup.json is incomplete. --full uses databaseUrl in the config file and ignores INBAI_DATABASE_URL.
 
