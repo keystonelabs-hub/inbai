@@ -84,6 +84,7 @@ Each replica posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once, 16 unless set
 
 - A worker holds no database connection while it waits on a receiver.
 - A claim marks the webhook busy in the database until the POST finishes or 30 seconds pass, so one webhook never has two POSTs in flight, even from two replicas.
+- The webhooks of one agent use at most a quarter of `INBAI_WEBHOOK_WORKERS` at once (at least 1, and 4 with the default), counted over all replicas together. The operator's own webhooks count as those of one agent. Set the same number on every replica, and raise it when one agent has many webhooks with many events.
 - Each worker can hold one open connection to a receiver.
 
 ### Prune

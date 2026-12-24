@@ -219,7 +219,7 @@ MCP results mark message bodies and attachments as external content.
 
 `GET /v1/events` long-polls an ordered, at-least-once feed for one inbox. `POST /v1/webhooks` registers a consumer. Deliveries are signed with `X-Inbai-Signature`.
 
-Each process posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once (default 16). A claim marks the webhook busy in PostgreSQL, so each webhook has at most one POST in flight across all replicas and a slow receiver delays only itself.
+Each process posts up to `INBAI_WEBHOOK_WORKERS` webhooks at once (default 16). A claim marks the webhook busy in PostgreSQL, so each webhook has at most one POST in flight across all replicas. The webhooks of one agent get at most a quarter of the workers at once, also across all replicas, so an agent whose receivers do not answer leaves the rest to the others. Among the webhooks that may go, the delivery that has been due longest goes first.
 
 A failed delivery is retried after 30 seconds, 2 and 10 minutes, and 1, 6 and 24 hours, at a time stored with the delivery.
 

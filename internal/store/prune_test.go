@@ -47,7 +47,7 @@ func checkPruneEvents(t *testing.T, log, restore prunableLog) {
 	}
 	claim := func() Delivery {
 		t.Helper()
-		delivery, ok, err := log.Claim(ctx, now.Add(time.Second))
+		delivery, ok, err := log.Claim(ctx, now.Add(time.Second), 0)
 		if err != nil || !ok {
 			t.Fatalf("claim ok %v err %v", ok, err)
 		}
@@ -93,7 +93,7 @@ func checkPruneEvents(t *testing.T, log, restore prunableLog) {
 	if head, err := log.Head(ctx, "inbox-a"); err != nil || head != pending.Event.ID {
 		t.Fatalf("head %d err %v", head, err)
 	}
-	if again, ok, err := log.Claim(ctx, now.Add(2*time.Hour)); err != nil || !ok || again.ID != pending.ID || again.Event.MessageID != "e4" {
+	if again, ok, err := log.Claim(ctx, now.Add(2*time.Hour), 0); err != nil || !ok || again.ID != pending.ID || again.Event.MessageID != "e4" {
 		t.Fatalf("pending delivery after pruning %+v ok %v err %v", again, ok, err)
 	}
 	if err := log.Ack(ctx, pending.ID, now.Add(2*time.Hour)); err != nil {
@@ -305,7 +305,7 @@ func TestOldTablesGainEventTimeAndSendingColumns(t *testing.T) {
 	}
 	defer upgraded.Close()
 	now := time.Now()
-	claimed, ok, err := upgraded.Claim(ctx, now.Add(time.Second))
+	claimed, ok, err := upgraded.Claim(ctx, now.Add(time.Second), 0)
 	if err != nil || !ok || claimed.Event.MessageID != "old" {
 		t.Fatalf("claim after upgrade %+v ok %v err %v", claimed, ok, err)
 	}

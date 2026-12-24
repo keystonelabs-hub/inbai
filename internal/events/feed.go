@@ -39,6 +39,10 @@ const maxAttempts = len(retrySchedule) + 1
 // takes the whole 10 second timeout ties up one worker and nothing else.
 const DefaultWebhookWorkers = 16
 
+// agentShare divides the workers: the webhooks of one agent get at most this part of them
+// at once, so an agent whose receivers do not answer leaves the rest to the others.
+const agentShare = 4
+
 // webhookPoll is how often an idle delivery loop asks for due deliveries.
 const webhookPoll = time.Second
 
@@ -359,7 +363,7 @@ func (f *Feed) Unsubscribe(ctx context.Context, id string) error {
 // When a gate is set, it is asked first. A refused delivery is not sent: it fails with
 // the gate's reason and its subscription is disabled, so it gets no further deliveries.
 func (f *Feed) DeliverOnce(ctx context.Context, client *http.Client) (bool, error) {
-	delivery, ok, err := f.log.Claim(ctx, f.now())
+	delivery, ok, err := f.log.Claim(ctx, f.now(), f.perAgent())
 	if err != nil || !ok {
 		return false, err
 	}
@@ -432,8 +436,8 @@ func (f *Feed) Run(ctx context.Context, watch mailbackend.Watcher, client *http.
 
 // RunWebhooks claims and posts due webhook deliveries until the context ends, then waits
 // for the posts in flight. Up to the worker count are posted at once. The store hands out
-// at most one delivery per subscription at a time, across every process sharing it, so a
-// slow receiver holds one worker and delays only its own deliveries.
+// at most one delivery per subscription and perAgent deliveries per agent at a time, across
+// every process sharing it, so slow receivers of one agent leave workers for the others.
 func (f *Feed) RunWebhooks(ctx context.Context, client *http.Client) {
 	slots := make(chan struct{}, max(f.workers, 1))
 	// done wakes the loop when a post finishes, because that subscription's next delivery
@@ -447,7 +451,7 @@ func (f *Feed) RunWebhooks(ctx context.Context, client *http.Client) {
 			return
 		case slots <- struct{}{}:
 		}
-		delivery, ok, err := f.log.Claim(ctx, f.now())
+		delivery, ok, err := f.log.Claim(ctx, f.now(), f.perAgent())
 		if err != nil || !ok {
 			<-slots
 			if !f.idle(ctx, done) {
@@ -477,6 +481,12 @@ func (f *Feed) idle(ctx context.Context, done <-chan struct{}) bool {
 	case <-timer.C:
 	}
 	return true
+}
+
+// perAgent is how many webhooks of one agent are posted at once, by every process sharing
+// the store together.
+func (f *Feed) perAgent() int {
+	return max(f.workers/agentShare, 1)
 }
 
 // Counters returns events appended and webhooks posted.

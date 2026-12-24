@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -350,8 +351,11 @@ var addedColumns = []string{
 	`ALTER TABLE webhook_subscription ADD COLUMN IF NOT EXISTS sending_delivery bigint`,
 	`ALTER TABLE webhook_subscription ADD COLUMN IF NOT EXISTS sending_until timestamptz`,
 	`CREATE INDEX IF NOT EXISTS webhook_delivery_event ON webhook_delivery (event_id)`,
-	`CREATE INDEX IF NOT EXISTS webhook_delivery_pending ON webhook_delivery (subscription_id, id)
+	// For Claim. next_at is in the index so that a delivery that waits for a retry is passed over
+	// without reading its row. webhook_delivery_pending was the same index without it.
+	`CREATE INDEX IF NOT EXISTS webhook_delivery_next ON webhook_delivery (subscription_id, id, next_at)
     WHERE done_at IS NULL AND failed_at IS NULL`,
+	`DROP INDEX IF EXISTS webhook_delivery_pending`,
 }
 
 func ensureColumns(ctx context.Context, pool *pgxpool.Pool) error {
@@ -661,8 +665,35 @@ WHERE subscription_id = $1 AND done_at IS NULL AND failed_at IS NULL`, id, reaso
 	return tx.Commit(ctx)
 }
 
-// Claim leases the oldest due delivery whose subscription has none in flight, and marks
-// the subscription busy until the delivery finishes or the lease ends.
+// claimIdle is how long the transaction of a claim may wait for its process.
+var claimIdle = 5 * time.Second
+
+// claimSettings holds for one claim. Claim says why. jit is off because the price put on
+// sorting would start it, and it takes longer than the claim.
+const claimSettings = `SELECT set_config('idle_in_transaction_session_timeout', $1, true),
+    set_config('plan_cache_mode', 'force_custom_plan', true),
+    set_config('enable_sort', 'off', true), set_config('jit', 'off', true)`
+
+// Claim leases the delivery that has been due longest whose subscription has none in
+// flight, and marks the subscription busy until the delivery finishes or the lease ends.
+//
+// With a limit, an agent that has that many subscriptions busy is passed over. Two claims
+// that count at the same time could both see room for one more, so claims with a limit
+// take turns on a transaction lock. The statement after the lock sees every claim
+// committed before it, so the limit holds across all processes on one database. The
+// operator's own webhooks count together, as those of one agent do. A process that stops
+// between its statements would keep the lock, so the server ends its transaction after
+// claimIdle. That claim returns an error.
+//
+// first reads one entry of webhook_delivery_next for each free subscription, plus those that
+// wait for a retry in front of it, so the cost grows with the subscriptions and not with the
+// deliveries that are due. PostgreSQL must use that index also when its statistics are old or
+// missing. So the order of first names both columns of the index, the subscription is given as
+// a range because an equality would drop its column from the order, and enable_sort is off, so
+// that no other index with a sort looks cheaper. In updated, coalesce leaves only the primary
+// key. A plan is made for each claim, because one made while the tables were small would stay
+// in use after they grew. The condition with the subquery ends a claim at once when nothing
+// is due.
 //
 // Only the subscription row is locked, with SKIP LOCKED, and only a subscription's oldest
 // due delivery is a candidate, so a claim never skips ahead within one subscription.
@@ -680,24 +711,40 @@ WHERE subscription_id = $1 AND done_at IS NULL AND failed_at IS NULL`, id, reaso
 // claims nothing and leaves the subscription as it was; the next claim reads afresh.
 // No earlier delivery can have become due in between: a finished one stays finished, and
 // one waiting for a retry keeps a later next_at.
-func (p *Postgres) Claim(ctx context.Context, now time.Time) (Delivery, bool, error) {
+func (p *Postgres) Claim(ctx context.Context, now time.Time, perAgent int) (Delivery, bool, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return Delivery{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	prepare := claimSettings
+	if perAgent > 0 {
+		prepare += `, pg_advisory_xact_lock(hashtext('webhook'), hashtext('claim'))`
+	}
+	if _, err := tx.Exec(ctx, prepare, strconv.FormatInt(claimIdle.Milliseconds(), 10)); err != nil {
+		return Delivery{}, false, err
+	}
 	var delivery Delivery
 	err = tx.QueryRow(ctx, `
-WITH claimed AS (
-    SELECT delivery.id, delivery.subscription_id FROM webhook_delivery AS delivery
-    JOIN webhook_subscription AS subscription ON subscription.id = delivery.subscription_id
-    WHERE delivery.done_at IS NULL AND delivery.failed_at IS NULL AND delivery.next_at <= $1
+WITH at_limit AS MATERIALIZED (
+    SELECT agent, operator FROM webhook_subscription
+    WHERE $3 > 0 AND sending_until > $1
+    GROUP BY agent, operator HAVING count(*) >= $3
+), claimed AS (
+    SELECT first.id, subscription.id AS subscription_id FROM webhook_subscription AS subscription
+    CROSS JOIN LATERAL (
+        SELECT delivery.id, delivery.next_at FROM webhook_delivery AS delivery
+        WHERE delivery.subscription_id >= subscription.id AND delivery.subscription_id <= subscription.id
+          AND delivery.done_at IS NULL AND delivery.failed_at IS NULL AND delivery.next_at <= $1
+        ORDER BY delivery.subscription_id, delivery.id
+        LIMIT 1) AS first
+    WHERE (SELECT next_at FROM webhook_delivery WHERE done_at IS NULL AND failed_at IS NULL
+           ORDER BY next_at LIMIT 1) <= $1
       AND (subscription.sending_until IS NULL OR subscription.sending_until <= $1)
       AND NOT EXISTS (
-          SELECT 1 FROM webhook_delivery AS earlier
-          WHERE earlier.subscription_id = delivery.subscription_id AND earlier.id < delivery.id
-            AND earlier.done_at IS NULL AND earlier.failed_at IS NULL AND earlier.next_at <= $1)
-    ORDER BY delivery.id
+          SELECT 1 FROM at_limit
+          WHERE at_limit.agent = subscription.agent AND at_limit.operator = subscription.operator)
+    ORDER BY first.next_at, first.id
     FOR UPDATE OF subscription SKIP LOCKED
     LIMIT 1
 ), updated AS (
@@ -705,7 +752,7 @@ WITH claimed AS (
     SET attempt = delivery.attempt + 1, next_at = $2
     FROM claimed
     WHERE delivery.id = claimed.id
-      AND delivery.done_at IS NULL AND delivery.failed_at IS NULL AND delivery.next_at <= $1
+      AND coalesce(delivery.done_at, delivery.failed_at) IS NULL AND delivery.next_at <= $1
     RETURNING delivery.id, delivery.attempt, delivery.subscription_id, delivery.event_id
 ), busy AS (
     UPDATE webhook_subscription AS subscription
@@ -718,7 +765,7 @@ SELECT updated.id, updated.attempt, subscription.id, subscription.agent, subscri
        event.id, event.inbox, event.message_id, event.kind
 FROM updated
 JOIN webhook_subscription AS subscription ON subscription.id = updated.subscription_id
-JOIN mail_event AS event ON event.id = updated.event_id`, now, now.Add(claimLease)).Scan(
+JOIN mail_event AS event ON event.id = updated.event_id`, now, now.Add(claimLease), perAgent).Scan(
 		&delivery.ID, &delivery.Attempt, &delivery.SubscriptionID, &delivery.Agent, &delivery.Operator,
 		&delivery.URL, &delivery.Secret,
 		&delivery.Event.ID, &delivery.Event.Inbox, &delivery.Event.MessageID, &delivery.Event.Kind,

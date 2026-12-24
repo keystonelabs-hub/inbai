@@ -89,25 +89,25 @@ func checkSubscriptionLifecycle(t *testing.T, log subscriptionLog) {
 		t.Fatalf("unsubscribed ok %v err %v", ok, err)
 	}
 	// Only the operator's delivery is left to claim.
-	delivery, ok, err := log.Claim(ctx, now)
+	delivery, ok, err := log.Claim(ctx, now, 0)
 	if err != nil || !ok || delivery.SubscriptionID != "o1" || !delivery.Operator || delivery.Agent != "operator" {
 		t.Fatalf("claim %+v ok %v err %v", delivery, ok, err)
 	}
 	if err := log.Ack(ctx, delivery.ID, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := log.Claim(ctx, now); err != nil || ok {
+	if _, ok, err := log.Claim(ctx, now, 0); err != nil || ok {
 		t.Fatalf("a disabled or deleted subscription was claimed ok %v err %v", ok, err)
 	}
 	if err := log.Put(ctx, "inbox-a", "", "s2", []Record{{MessageID: "m2", Kind: "created"}}); err != nil {
 		t.Fatal(err)
 	}
 	later := time.Now().Add(time.Second)
-	delivery, ok, err = log.Claim(ctx, later)
+	delivery, ok, err = log.Claim(ctx, later, 0)
 	if err != nil || !ok || delivery.SubscriptionID != "o1" {
 		t.Fatalf("second claim %+v ok %v err %v", delivery, ok, err)
 	}
-	if _, ok, err := log.Claim(ctx, later); err != nil || ok {
+	if _, ok, err := log.Claim(ctx, later, 0); err != nil || ok {
 		t.Fatalf("a disabled subscription was queued a delivery ok %v err %v", ok, err)
 	}
 	snap, err := log.Export(ctx)
@@ -219,7 +219,7 @@ func checkRestoredOwners(t *testing.T, log Log) {
 			t.Fatalf("%s restored %+v ok %v err %v", id, sub, ok, err)
 		}
 	}
-	delivery, ok, err := log.Claim(ctx, time.Now().Add(time.Minute))
+	delivery, ok, err := log.Claim(ctx, time.Now().Add(time.Minute), 0)
 	if err != nil || !ok || delivery.SubscriptionID == "a1" {
 		t.Fatalf("claim after restore %+v ok %v err %v", delivery, ok, err)
 	}

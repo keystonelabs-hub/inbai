@@ -20,6 +20,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - `tools/load` has no `-token` flag any more. It reads the operator token only from `INBAI_OPERATOR_TOKEN`.
 - An agent may have 5 bulk creates waiting or running. One more is answered with `429`. An operator has no such limit. See [Generate inboxes in bulk](docs/agents/rest.md#generate-inboxes-in-bulk).
 - With a database, an idempotency key is now kept for 7 days after its first use, and the result of a bulk job for 30 days after the job was started. Before, both were kept for ever. Audit rows are still never deleted. See [Prune](docs/guides/scaling.md#prune).
+- The webhooks of one agent now use at most a quarter of `INBAI_WEBHOOK_WORKERS` at once, 4 with the default, and the delivery that has been due longest goes first. An agent whose receivers do not answer no longer holds up the webhooks of other agents. Choosing the next delivery is fast also when many are waiting. If one agent has many busy webhooks, raise the setting. See [Webhook workers](docs/guides/scaling.md#webhook-workers).
 
 ### Fixed
 

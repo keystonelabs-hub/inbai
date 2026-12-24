@@ -69,7 +69,10 @@ type Log interface {
 	Unsubscribe(context.Context, string) error
 	// Disable stops a subscription. Its pending deliveries fail with the reason and it gets no new ones.
 	Disable(context.Context, string, string, time.Time) error
-	Claim(context.Context, time.Time) (Delivery, bool, error)
+	// Claim leases the delivery that has been due longest, of those a worker may post now.
+	// A webhook has one delivery in flight at a time and gets the oldest due one first. A
+	// limit above zero caps the deliveries in flight for the webhooks of one agent.
+	Claim(context.Context, time.Time, int) (Delivery, bool, error)
 	Ack(context.Context, int64, time.Time) error
 	Retry(context.Context, int64, time.Time) error
 	Fail(context.Context, int64, time.Time) error

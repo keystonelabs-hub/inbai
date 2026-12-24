@@ -270,36 +270,60 @@ func (m *Memory) Disable(_ context.Context, id, reason string, now time.Time) er
 	return nil
 }
 
-// Claim leases the oldest due delivery whose subscription has none in flight.
-func (m *Memory) Claim(_ context.Context, now time.Time) (Delivery, bool, error) {
+// Claim leases the delivery that has been due longest whose subscription has none in
+// flight and whose agent is under the limit.
+func (m *Memory) Claim(_ context.Context, now time.Time, perAgent int) (Delivery, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.init()
-	for i := range m.deliveries {
-		item := &m.deliveries[i]
-		if item.done || item.failed || item.next.After(now) {
-			continue
-		}
-		if busy, ok := m.sending[item.subID]; ok && busy.until.After(now) {
-			continue
-		}
-		item.attempt++
-		item.next = now.Add(claimLease)
-		m.sending[item.subID] = memSending{delivery: item.id, until: item.next}
-		sub := m.subs[item.subID]
-		var event Record
-		for _, record := range m.events {
-			if record.ID == item.eventID {
-				event = record.Record
-				break
-			}
-		}
-		return Delivery{
-			ID: item.id, Attempt: item.attempt, SubscriptionID: sub.ID, Agent: sub.Agent, Operator: sub.Operator,
-			URL: sub.URL, Secret: sub.Secret, Event: event,
-		}, true, nil
+	type owner struct {
+		agent    string
+		operator bool
 	}
-	return Delivery{}, false, nil
+	inFlight := map[owner]int{}
+	for id, busy := range m.sending {
+		if sub, ok := m.subs[id]; ok && busy.until.After(now) {
+			inFlight[owner{sub.Agent, sub.Operator}]++
+		}
+	}
+	// The deliveries are in id order, so the first due one of a subscription is its oldest.
+	seen := map[string]bool{}
+	var item *memDelivery
+	for i := range m.deliveries {
+		due := &m.deliveries[i]
+		if due.done || due.failed || due.next.After(now) || seen[due.subID] {
+			continue
+		}
+		seen[due.subID] = true
+		if m.sending[due.subID].until.After(now) {
+			continue
+		}
+		sub := m.subs[due.subID]
+		if perAgent > 0 && inFlight[owner{sub.Agent, sub.Operator}] >= perAgent {
+			continue
+		}
+		if item == nil || due.next.Before(item.next) {
+			item = due
+		}
+	}
+	if item == nil {
+		return Delivery{}, false, nil
+	}
+	item.attempt++
+	item.next = now.Add(claimLease)
+	m.sending[item.subID] = memSending{delivery: item.id, until: item.next}
+	sub := m.subs[item.subID]
+	var event Record
+	for _, record := range m.events {
+		if record.ID == item.eventID {
+			event = record.Record
+			break
+		}
+	}
+	return Delivery{
+		ID: item.id, Attempt: item.attempt, SubscriptionID: sub.ID, Agent: sub.Agent, Operator: sub.Operator,
+		URL: sub.URL, Secret: sub.Secret, Event: event,
+	}, true, nil
 }
 
 // Ack records that the receiver took the delivery, even when it had failed meanwhile.

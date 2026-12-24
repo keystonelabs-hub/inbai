@@ -27,7 +27,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err := original.Put(ctx, "inbox-a", "", "s2", []Record{{MessageID: "m2", Kind: "created"}}); err != nil {
 		t.Fatal(err)
 	}
-	delivery, ok, err := original.Claim(ctx, time.Now())
+	delivery, ok, err := original.Claim(ctx, time.Now(), 0)
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	if err != nil || len(records) != 2 {
 		t.Fatalf("events %+v err %v", records, err)
 	}
-	if _, ok, err = restored.Claim(ctx, time.Now().Add(time.Minute)); err != nil || ok {
+	if _, ok, err = restored.Claim(ctx, time.Now().Add(time.Minute), 0); err != nil || ok {
 		t.Fatalf("acked delivery was claimed again ok %v err %v", ok, err)
 	}
 	if _, err := Decode([]byte(`{"version":2}`)); err == nil {

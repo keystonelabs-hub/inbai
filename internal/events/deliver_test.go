@@ -6,6 +6,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -99,6 +100,100 @@ func TestSlowReceiverDoesNotDelayAnotherSubscription(t *testing.T) {
 	for _, item := range snap.Deliveries {
 		if item.EventID > 1 && item.EventID < 4 && item.Attempt != 0 {
 			t.Fatalf("a later delivery to the busy webhook was claimed: %+v", item)
+		}
+	}
+}
+
+func TestUnansweredWebhooksOfOneAgentLeaveWorkersForOthers(t *testing.T) {
+	ctx := context.Background()
+	var waiting, most atomic.Int32
+	silent := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		count := waiting.Add(1)
+		for seen := most.Load(); count > seen && !most.CompareAndSwap(seen, count); seen = most.Load() {
+		}
+		<-r.Context().Done()
+	}))
+	defer silent.Close()
+	got := make(chan string, 1)
+	quick := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		got <- string(raw)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer quick.Close()
+	log := &store.Memory{}
+	feed := New(log)
+	// Ada has more webhooks than there are workers, and her events are older than Bob's.
+	for i := range DefaultWebhookWorkers + 4 {
+		inbox := fmt.Sprintf("inbox-%d", i)
+		if _, _, err := feed.Subscribe(ctx, store.Subscription{Agent: "ada", Inbox: inbox, URL: silent.URL}, 0); err != nil {
+			t.Fatal(err)
+		}
+		putEvents(t, log, inbox, fmt.Sprintf("a%d", i))
+	}
+	if _, _, err := feed.Subscribe(ctx, store.Subscription{Agent: "bob", Inbox: "inbox-b", URL: quick.URL}, 0); err != nil {
+		t.Fatal(err)
+	}
+	putEvents(t, log, "inbox-b", "b1")
+	stop := runWebhooks(feed, silent.Client())
+	defer stop()
+	select {
+	case body := <-got:
+		if !strings.Contains(body, `"messageId":"b1"`) {
+			t.Fatalf("Bob's receiver got %s", body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the webhooks of one agent held back another agent's delivery")
+	}
+	if count := most.Load(); count > DefaultWebhookWorkers/4 {
+		t.Fatalf("one agent had %d posts in flight", count)
+	}
+}
+
+// flakyLog fails the first claims, as when the database ended the connection.
+type flakyLog struct {
+	store.Log
+	left atomic.Int32
+}
+
+func (f *flakyLog) Claim(ctx context.Context, now time.Time, perAgent int) (store.Delivery, bool, error) {
+	if f.left.Add(-1) >= 0 {
+		return store.Delivery{}, false, errors.New("connection ended")
+	}
+	return f.Log.Claim(ctx, now, perAgent)
+}
+
+func TestWebhooksGoOnAfterAFailedClaim(t *testing.T) {
+	got := make(chan struct{}, 1)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		got <- struct{}{}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	log := &flakyLog{Log: &store.Memory{}}
+	log.left.Store(3)
+	feed := New(log)
+	feed.poll = time.Millisecond
+	if _, _, err := feed.Subscribe(context.Background(), store.Subscription{Agent: "ada", Inbox: "inbox", URL: receiver.URL}, 0); err != nil {
+		t.Fatal(err)
+	}
+	putEvents(t, log, "inbox", "m1")
+	stop := runWebhooks(feed, receiver.Client())
+	defer stop()
+	select {
+	case <-got:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no webhook was posted after a failed claim")
+	}
+}
+
+func TestAnAgentGetsAtLeastOneWorker(t *testing.T) {
+	feed := New(&store.Memory{})
+	for workers, want := range map[int]int{1: 1, 3: 1, 4: 1, 8: 2, 16: 4, 256: 64} {
+		feed.SetWorkers(workers)
+		if got := feed.perAgent(); got != want {
+			t.Errorf("%d workers: one agent gets %d, want %d", workers, got, want)
 		}
 	}
 }

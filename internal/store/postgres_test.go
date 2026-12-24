@@ -56,11 +56,11 @@ func TestPostgresKeepsEventsAfterReconnect(t *testing.T) {
 	if err != nil || !ok || inbox != "inbox-a" {
 		t.Fatalf("inbox %s ok %v err %v", inbox, ok, err)
 	}
-	delivery, ok, err := second.Claim(ctx, time.Now())
+	delivery, ok, err := second.Claim(ctx, time.Now(), 0)
 	if err != nil || !ok || delivery.Event.MessageID != "m" || delivery.Secret != "s" {
 		t.Fatalf("delivery %+v ok %v err %v", delivery, ok, err)
 	}
-	if _, ok, err = second.Claim(ctx, time.Now()); err != nil || ok {
+	if _, ok, err = second.Claim(ctx, time.Now(), 0); err != nil || ok {
 		t.Fatalf("second claim ok %v err %v", ok, err)
 	}
 	if err := second.Suppress(ctx, "Bad@example.com", "delivery.dsn-perm-fail: 550 user unknown"); err != nil {
@@ -194,7 +194,7 @@ func TestPostgresPutDueTimeUsesTheStoreClock(t *testing.T) {
 	if !next.Equal(at) {
 		t.Fatalf("next_at %s, want %s", next.UTC().Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	delivery, ok, err := db.Claim(ctx, at)
+	delivery, ok, err := db.Claim(ctx, at, 0)
 	if err != nil || !ok || delivery.Event.MessageID != "m" {
 		t.Fatalf("claim at the due time: %+v ok %v err %v", delivery, ok, err)
 	}

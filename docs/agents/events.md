@@ -96,7 +96,9 @@ A redirect is not followed and counts as a failed delivery. Each delivery times 
 
 ### Order and retries
 
-Each webhook gets one POST at a time, across every `inbaid` replica, and new events go out in `id` order. A receiver that is slow or does not answer delays only its own webhook. `inbaid` posts to other webhooks at the same time, up to `INBAI_WEBHOOK_WORKERS` at once per process (default 16, at most 256).
+Each webhook gets one POST at a time, across every `inbaid` replica, and new events go out in `id` order. `inbaid` posts to other webhooks at the same time, up to `INBAI_WEBHOOK_WORKERS` at once per process (default 16, at most 256).
+
+The webhooks of one agent get at most a quarter of those at once, 4 with the default. If you have that many receivers that are slow or do not answer, your other webhooks wait for them, but the webhooks of other agents go on. Delete a webhook whose receiver is gone.
 
 A network error, a timeout, or a non-2xx response is retried 30 seconds, 2 minutes, 10 minutes, 1 hour, 6 hours, and 24 hours after the attempt before. The last of seven attempts is about 31 hours after the first.
 
