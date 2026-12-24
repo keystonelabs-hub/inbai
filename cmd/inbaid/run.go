@@ -197,10 +197,10 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 // newHTTPServer is the listener for both mail modes.
 //
 // ReadTimeout bounds reading a whole request, body included, so a client cannot
-// hold a connection by sending slowly. Go also cancels the request context when
-// it passes while the handler runs, so it must exceed the longest handler: a
-// 25 second long poll on GET /v1/events or an MCP wait. Two minutes also lets
-// a 16 MiB JSON upload arrive at about 1 Mbit/s.
+// hold a connection by sending slowly. It does not cancel the context of a
+// request whose handler is already running. Two minutes lets a 16 MiB JSON
+// upload arrive at about 1 Mbit/s, and is well over the longest wait, 25 seconds
+// on GET /v1/events or an MCP wait.
 //
 // WriteTimeout runs from the end of the request headers to the end of the
 // response. It is longer than ReadTimeout so a 25 MB attachment download to a

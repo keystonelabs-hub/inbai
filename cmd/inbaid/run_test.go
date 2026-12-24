@@ -121,13 +121,13 @@ func TestHTTPServerBoundsSlowAndIdleConnections(t *testing.T) {
 		t.Fatalf("server %+v", server)
 	}
 	// The longest legitimate handler is a 25 second long poll or MCP wait.
-	// Go cancels the request context when ReadTimeout passes mid-handler.
+	// ReadTimeout does not cancel a running handler. The wide margin is a precaution.
 	longest := 25 * time.Second
 	if server.ReadHeaderTimeout <= 0 || server.ReadHeaderTimeout > server.ReadTimeout {
 		t.Fatalf("read header timeout %s, read timeout %s", server.ReadHeaderTimeout, server.ReadTimeout)
 	}
 	if server.ReadTimeout < 2*longest {
-		t.Fatalf("read timeout %s would cut a long poll", server.ReadTimeout)
+		t.Fatalf("read timeout %s is not well over a long poll", server.ReadTimeout)
 	}
 	if server.WriteTimeout < server.ReadTimeout {
 		t.Fatalf("write timeout %s is shorter than the read timeout %s", server.WriteTimeout, server.ReadTimeout)

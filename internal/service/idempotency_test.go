@@ -408,6 +408,37 @@ func TestStaleReservationIsTakenOver(t *testing.T) {
 	})
 }
 
+// A send in IMAP mode can wait 10 minutes for the SMTP server's reply after its upload,
+// so a repeat 12 minutes after the reservation must not take the key over.
+func TestSlowSendKeepsItsKey(t *testing.T) {
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		ctx := context.Background()
+		mail := newGateMail()
+		mail.gated = true
+		svc := open(mail)
+		start := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+		now := start
+		svc.now = func() time.Time { return now }
+		first := make(chan error, 1)
+		go func() { first <- svc.Deliver(ctx, operator, outbound("hi"), "k") }()
+		<-mail.entered
+		mail.mu.Lock()
+		mail.gated = false // a repeat that takes the key over delivers at once
+		mail.mu.Unlock()
+		now = start.Add(12 * time.Minute)
+		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); !errors.Is(err, ErrInProgress) {
+			t.Errorf("repeat after 12 minutes err = %v, want ErrInProgress", err)
+		}
+		close(mail.release)
+		if err := <-first; err != nil {
+			t.Fatalf("first send err = %v", err)
+		}
+		if got := mail.count(); got != 1 {
+			t.Fatalf("deliveries = %d, want 1", got)
+		}
+	})
+}
+
 // CreateInboxes waits on release when gated, fails while failNext is set, and otherwise answers as fakeMail.
 func (g *gateMail) CreateInboxes(ctx context.Context, specs []mailbackend.InboxSpec) ([]string, error) {
 	g.mu.Lock()

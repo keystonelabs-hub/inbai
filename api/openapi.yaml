@@ -2085,7 +2085,7 @@ components:
         sending again. On createInbox, generateInboxes, sendMessage, and replyMessage the key is held
         while the request runs and bound to its body. There a repeat while the first request runs is 409, the same key with
         a different body is 422, a failed request gives the key back, and a key held by a server that
-        stopped is taken over after 10 minutes. A key that holds a control character is 400.
+        stopped is taken over after 15 minutes. A key that holds a control character is 400.
       schema:
         type: string
     PageLimit:

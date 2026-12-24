@@ -232,7 +232,7 @@ The key is held from the moment the request starts.
 | A repeat while the first request is still running | `409` with `a request with this Idempotency-Key is still in progress; retry later`. |
 | The same key from the same caller, for the same inbox or `localPart`, with a different request | `422` with `this Idempotency-Key was used for a different request`. Nothing is created or sent. |
 | The first request failed | The key is given back, so a retry with that key runs again. |
-| A server stopped mid-request and left the key running | A retry takes the key over after 10 minutes. |
+| A server stopped mid-request and left the key running | A retry takes the key over after 15 minutes. |
 | A key stored by an older server, before keys were bound to a request | The key still answers any repeat with its first result. |
 
 ## Send limits

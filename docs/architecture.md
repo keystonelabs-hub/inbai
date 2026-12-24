@@ -307,7 +307,7 @@ Create, bulk generate, send, and reply accept an `Idempotency-Key`. A completed 
 
 The key is held while the request runs and bound to the request, so a concurrent repeat is `409` and the same key with a different request is `422`.
 
-A failed request releases the key, and a key left by a server that stopped is taken over after 10 minutes.
+A failed request releases the key, and a key left by a server that stopped is taken over after 15 minutes.
 
 ### Quotas
 

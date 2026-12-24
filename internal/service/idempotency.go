@@ -32,10 +32,12 @@ const (
 )
 
 // idempotencyTakeover is how old an in-progress key must be before another request may take it over.
-// A request whose process stopped mid-send never finishes its key. The listener gives a response
-// five minutes (WriteTimeout), so no live request holds a key that long. Twice that leaves room
-// for a slow backend call still running after the response deadline.
-const idempotencyTakeover = 10 * time.Minute
+// A request whose process stopped mid-send never finishes its key. The listener's WriteTimeout ends
+// the response, not the handler. In IMAP mode a send waits up to 10 minutes for the SMTP server's
+// final reply (finalReplyLimit in internal/mailbackend/imap), after the time it took to send the
+// message. 15 minutes leaves room for the usual upload before that. A live request can still
+// outlast it: the upload has a 60 second limit per write and no total limit.
+const idempotencyTakeover = 15 * time.Minute
 
 // idemEntry is one key held in memory when no database is configured.
 type idemEntry struct {
