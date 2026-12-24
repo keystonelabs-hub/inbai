@@ -12,6 +12,10 @@ In the advisory or the private channel, include what is affected, how to reprodu
 
 A report about the mail design is welcome if it describes a concrete flaw.
 
+## Known limits
+
+inbaid trusts the client address it gets from programs on the same server. The limit on failed credentials and the address in the log do not protect against other users of that server.
+
 ## Supported versions
 
 Only the newest release gets security fixes. Upgrade to get a fix. What else beta promises is in [What beta promises](docs/contributing/releasing.md#what-beta-promises).
