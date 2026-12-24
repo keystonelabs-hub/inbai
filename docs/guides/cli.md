@@ -512,14 +512,16 @@ The message commands look the address up in the `inboxes` map of the config file
 | Command or flag | What it does |
 | --- | --- |
 | `--attach` | Adds one file. |
-| `inbai message list` | Prints the subject and preview. |
+| `inbai message list` | Prints the subject and preview, one line for each message. A subject or a preview with a tab, a line break or another character that does not print is printed in quotes, with that character as an escape such as `\t`. The line `next <cursor>` is the cursor for the next page. A subject that starts with the word `next` is in quotes. |
 | `--query` | Searches message text. |
 | `--limit` and `--cursor` | Page the result. |
-| `inbai message get` | Prints one message and each attachment as `blobId` and name. |
+| `inbai message get` | Prints one message and each attachment as `blobId` and name. An attachment without a `blobId` has `-` in its place. A subject or a name with a character that does not print is printed as in `message list`. |
 | `inbai message attachment --output note.txt alice@example.com <message-id> <blob-id>` | Writes that file, with mode `0600`. A file that is there is replaced. |
 | `inbai message reply` | Answers a message. |
 | `inbai message delete` | Removes a message. |
 | `--json` | Prints the API document. `message send` and `message reply` print `{"status":"submitted"}`, and `message delete` prints `{"deleted":"<id>"}`. |
+
+Use `--json` in a script. The text of a message is printed as it is, so a line of it can look like any other line of the output, such as an attachment line.
 
 ## agent
 

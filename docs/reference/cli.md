@@ -818,7 +818,7 @@ List or search an inbox's messages.
 inbai message list [--query text] <address|local-part>
 ```
 
-Each line is a subject and a preview. A line that starts with next is the cursor for the next page.
+Each line is a subject and a preview. A subject or a preview with a tab, a line break or another character that does not print is printed in quotes, with that character as an escape such as \t. A line that starts with next and a space is the cursor for the next page, and a subject that starts with the word next is in quotes. Scripts should use --json.
 
 Flags:
 
@@ -852,7 +852,7 @@ Print one message and its attachments.
 inbai message get <address|local-part> <message-id>
 ```
 
-Each attachment line is a blob id and a file name. Pass the blob id to message attachment.
+Each attachment line is a blob id and a file name. Pass the blob id to message attachment. An attachment without a blob id has - in its place. A subject or a file name with a tab, a line break or another character that does not print is printed in quotes, with that character as an escape such as \t. The text is printed as it is, so a line of it can look like any other line. Scripts should use --json.
 
 Flags:
 
