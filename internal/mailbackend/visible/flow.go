@@ -115,6 +115,8 @@ type flow struct {
 	piece  tall    // where the piece of text being shown stands
 	first  float64 // where the first line of the box being read ends, or -infinite
 	drawn  bool    // a margin below 0 has moved something up in the box being read
+	moves  bool    // the box cuts off what sticks out and moves with the first margin in it
+	cells  bool    // the last thing on the line is a cell of a table
 	under  bool    // the box just read ends above text in it, and cuts off what is below it
 }
 
@@ -185,6 +187,15 @@ func (f *flow) unsure(win *window, x, y, slack float64, xBy, yBy, slackBy rates)
 			(x-f.cutBy.held.x > f.cutBy.held.w || xBy != f.cutBy.held.by))
 }
 
+// move takes the lower edge of a box up with the first margin in it, when that margin goes
+// through the top of the box.
+func (f *flow) move(by float64) {
+	if f.moves && by < 0 {
+		f.cut.bottom += by
+	}
+	f.moves = false
+}
+
 // firstLine notes where the first line ends, when it is h high.
 func (f *flow) firstLine(h float64) {
 	if h > 0 && math.IsInf(f.first, -1) {
@@ -195,7 +206,7 @@ func (f *flow) firstLine(h float64) {
 // newline ends the current line, if there is something on it.
 func (f *flow) newline() {
 	f.firstLine(f.line)
-	f.y = max(f.y+f.line, f.low)
+	f.y, f.cells = max(f.y+f.line, f.low), false
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc = f.yBy.plus(f.lineBy), rates{}, false, nil
 	f.more, f.part = 0, 0
@@ -232,8 +243,11 @@ func (f *flow) addMargin(m float64, by rates) {
 }
 
 func (f *flow) settle() {
-	f.drawn = f.drawn || f.pull < 0
-	f.y, f.yBy = f.y+f.margin+f.pull, f.yBy.plus(f.marginBy)
+	by := f.margin + f.pull
+	if f.y, f.yBy = f.y+by, f.yBy.plus(f.marginBy); f.pull < 0 {
+		f.drawn, f.low = true, min(f.low, f.y) // nothing stands above the margin on this line
+	}
+	f.move(by)
 	f.margin, f.pull, f.marginBy = 0, 0, rates{}
 	if f.open {
 		f.open, f.top, f.topBy = false, f.y, f.yBy
@@ -271,6 +285,9 @@ func (c *computed) scale() float64 {
 // put places something w wide and h high on the current line and returns its corner. by
 // and src are for grow.
 func (f *flow) put(w, h float64, wraps bool, by rates, src *byte) (x, y float64) {
+	if f.cells { // cells without a table around them have a line of their own
+		f.newline()
+	}
 	first := f.line == 0 // nothing on the line yet, so it cannot wrap here
 	most := w
 	if src != nil {
@@ -672,41 +689,57 @@ func (c *computed) offsetBy() rates {
 	return rates{}.minus(c.sized(pBottom))
 }
 
-const edgeLine = "line"
+const (
+	edgeLine = "line"
+	edgeMay  = "may" // whether there is a border is not known
+)
 
 var lineStyles = words("solid dashed dotted double groove ridge inset outset")
 
-// edgeDecl is edgeLine for a declaration that draws a border above a box, "none" for one
-// that may take it away, and empty for any other. Only the plain form is read: anything
-// else counts as no border.
-func edgeDecl(name, val string) string {
+// edgeDecl is what a declaration says about the border above a box and the one below it:
+// edgeLine when it draws one, "none" when it may take it away, and empty when it is about
+// something else. Only the plain form is read. Anything else counts as no border above and
+// as edgeMay below.
+func edgeDecl(name, val string) (above, below string) {
 	switch name {
-	case "border", "border-top":
-	case "border-width", "border-style", "border-top-width", "border-top-style", "border-image", "all",
-		"border-block", "border-block-start", "border-block-width", "border-block-style",
-		"border-block-start-width", "border-block-start-style":
-		return "none"
+	case "border", "border-top", "border-bottom":
+	case "border-top-width", "border-top-style", "border-block-start", "border-block-start-width", "border-block-start-style":
+		return "none", ""
+	case "border-width", "border-style", "border-image", "all", "border-block", "border-block-width", "border-block-style",
+		"border-bottom-width", "border-bottom-style", "border-block-end", "border-block-end-width", "border-block-end-style":
 	default:
-		return ""
+		return "", ""
 	}
-	var width, style bool
+	above, below = "none", edgeMay
+	var width, style, other bool
 	for _, w := range splitTop(asciiLower(cssTrim(val)), cssSpace) {
 		l, ok := evalLength(w, lenCtx{16, 100, 16, nil})
 		switch {
+		case w == "none", ok && l.v == 0 && !strings.Contains(w, "("):
+			below = "none"
 		case ok && !width && l.v >= 1 && strings.HasSuffix(w, "px"):
 			width = true
 		case !style && lineStyles[w]:
 			style = true
 		default:
-			if _, kind := parseColour(w); kind != colourValue {
-				return "none"
-			}
+			_, kind := parseColour(w)
+			other = other || kind != colourValue
 		}
 	}
-	if width && style {
-		return edgeLine
+	short := name == "border" || name == "border-top" || name == "border-bottom"
+	switch {
+	case !short && (width || style || other):
+		below = edgeMay // one value of several can be the one below
+	case short && width && style && !other && below != "none":
+		above, below = edgeLine, edgeLine
 	}
-	return "none"
+	if name == "border-top" {
+		return above, ""
+	}
+	if strings.HasPrefix(name, "border-bottom") || strings.HasPrefix(name, "border-block-end") {
+		return "", below
+	}
+	return above, below
 }
 
 // keepsMargins is true for a box that no margin inside it goes through.
@@ -956,7 +989,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	above, clips := c.margin(pMarginTop, tag), c.clipH < infinite || c.clipW < infinite
 	aboveBy := c.marginBy(pMarginTop, tag)
 	p.holds = c.holdsFloats(tag, p.side)
-	wide := c.wide
+	wide, moves := c.wide, false
 	switch {
 	case c.outOfFlow():
 		f.newline()
@@ -980,6 +1013,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	case p.side:
+		if f.cells && !item && !c.floats() && layoutOf(tag, c.own[pDisplay]) != layoutCell {
+			f.newline()
+		}
 		if f.line == 0 {
 			f.settle()
 		}
@@ -998,7 +1034,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		p.before.open, p.before.top, p.before.topBy = f.open, f.top, f.topBy
 		p.before.xBy, p.before.yBy = f.xBy, f.yBy
 		p.before.lineBy, p.before.lined, p.before.lineSrc = f.lineBy, f.lined, f.lineSrc
-		p.before.taken = f.taken
+		p.before.taken, p.before.moves, p.before.cut.bottom = f.taken, f.moves, f.cut.bottom
 		if c.floats() && !item {
 			w, most := c.need()
 			f.drop(c, w, most)
@@ -1019,7 +1055,8 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 		}
 		f.addMargin(above, aboveBy)
-		p.open = !p.stack && !clips && c.pad(pPadTop) <= 0 && c.own[pEdge] != edgeLine && !c.keepsMargins()
+		p.open = !p.stack && c.pad(pPadTop) <= 0 && c.own[pEdge] != edgeLine && !c.keepsMargins() && tag != "table"
+		moves, p.open = p.open && c.clipH < infinite, p.open && !clips
 		if len(f.floats) > 0 && !p.stack {
 			if side := c.clears(); side != "" {
 				f.settle()
@@ -1094,10 +1131,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
 	f.line, f.low, f.left, f.far, f.width, f.leftBy = 0, f.y, f.x, f.x, wide, f.xBy
 	f.taken, f.loose, f.more, f.part, f.deep, f.deepBy = beside{}, false, 0, 0, -infinite, rates{}
-	if layoutOf(tag, c.own[pDisplay]) == layoutCell {
+	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
 		f.first = -infinite
 	}
-	f.lead, f.trail = 0, 0
+	f.lead, f.trail, f.cells, f.moves = 0, 0, false, moves || (p.open && f.moves)
 	f.drawn, f.slim = false, max(0, wide-c.wide+c.slim)
 	if p.holds {
 		f.floats = nil
@@ -1158,7 +1195,11 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	if p.holds {
 		f.clear("both")
 	}
-	if c.pad(pPadBottom) > 0 || p.side || p.stack || (!f.open && c.minH == c.maxH) || c.keepsMargins() || c.clipH < infinite || c.clipW < infinite {
+	if c.own[pEdgeLow] == edgeMay && f.margin+f.pull != 0 && !p.side {
+		// With a border the margin stays apart from the one after the box.
+		f.yBy = f.yBy.plus(rates{2: {f.pull, f.margin}})
+	}
+	if c.pad(pPadBottom) > 0 || c.own[pEdgeLow] == edgeLine || p.side || p.stack || (!f.open && c.minH == c.maxH) || c.keepsMargins() || c.clipH < infinite || c.clipW < infinite {
 		f.settle()
 	}
 	if f.open && (c.minH > 0 || c.heightBy != rates{}) {
@@ -1263,6 +1304,9 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		if f.open && !open {
 			f.open, f.top, f.topBy = false, p.y, p.yBy
 		}
+		if !open {
+			f.move(p.y - f.y)
+		}
 		f.x, f.y, f.line, f.low, f.margin, f.pull = f.left, end, 0, end, owed, pull
 		f.xBy, f.yBy, f.marginBy = f.leftBy, endBy, owedBy
 		f.lineBy, f.lined, f.lineSrc = rates{}, false, nil
@@ -1277,7 +1321,12 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	case layoutOf(tag, c.own[pDisplay]) == layoutBox:
 		f.line = max(f.line, end+below-f.y)
 		f.grow(endBy.plus(belowBy).since(f.yBy), nil)
+		if in.first < 0 && !item && !math.IsInf(in.first, -1) {
+			// The letters around it stand as high as the ones in it that stick out above it.
+			f.lineBy[2].hi += c.lineHeight()/4 - in.first
+		}
 	default:
+		f.cells = !item && !c.floats()
 		f.low = max(f.low, end+below)
 		f.grow(endBy.plus(belowBy).since(f.yBy), nil)
 	}
@@ -1524,6 +1573,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	}
 	w, wBy = w*c.scale(), wBy.times(c.scale(), c.scale())
 	x, y := f.put(w, h, true, hBy, nil)
+	if !at.boxed && min(c.pad(pMarginTop), c.pad(pMarginBottom)) < 0 {
+		f.lineBy[2].hi += max(0, c.lineHeight()-f.line) // the line can still be as high as one of text
+	}
 	if v, state := c.px(pWidth, c.room); w == 0 && state == lenKnown && !hidden {
 		f.part += v
 	}

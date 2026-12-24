@@ -74,7 +74,8 @@ const (
 	pIntrinsic   // the height of a box that counts as empty
 	pOldBox      // set to oldBox by the display value that line-clamp needs
 	pOrient
-	pEdge // set to edgeLine by a border above the box: see edgeDecl
+	pEdge    // set to edgeLine by a border above the box: see edgeDecl
+	pEdgeLow // the same for the border below it
 	pVAlign
 	// The properties from here on are inherited.
 	pVisibility
@@ -306,8 +307,12 @@ func appendDecl(out []decl, chunk string) []decl {
 		if v := oddDecl(name, chunk[colon+1:]); v != "" {
 			out = append(out, decl{p: pOdd, v: v})
 		}
-		if v := edgeDecl(name, chunk[colon+1:]); v != "" {
-			out = append(out, decl{p: pEdge, v: v})
+		above, below := edgeDecl(name, chunk[colon+1:])
+		if above != "" {
+			out = append(out, decl{p: pEdge, v: above})
+		}
+		if below != "" {
+			out = append(out, decl{p: pEdgeLow, v: below})
 		}
 		return out
 	}

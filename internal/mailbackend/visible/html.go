@@ -812,6 +812,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	shadow := hasShadow(n)
 	// A details element that is not open shows its first summary and nothing else.
 	closed, summary := n.Data == "details" && !open, false
+	if w.flow.on && n.Data == "details" && !hasSummary(n) { // a browser writes a line of its own there
+		w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
+	}
 	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
 		if shadow {
 			w.drop(ch)
@@ -879,6 +882,16 @@ func (w *walker) whole(c *computed, alts []computed) (end func()) {
 		}
 		w.moved, w.ordered, w.flow.under = moved, ordered, false
 	}
+}
+
+// hasSummary is true when n has a line of its own for what a reader opens it with.
+func hasSummary(n *html.Node) bool {
+	for c := range n.ChildNodes() {
+		if c.Type == html.ElementNode && c.Data == "summary" {
+			return true
+		}
+	}
+	return false
 }
 
 // hasShadow is true when a template in n can take the place of everything else in n.

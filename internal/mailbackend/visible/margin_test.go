@@ -24,19 +24,42 @@ func TestHTMLKeepsTextBelowABoxWithAMargin(t *testing.T) {
 	})
 }
 
+func TestHTMLKeepsTextInABoxThatMovesWithTheMarginInIt(t *testing.T) {
+	checkBoxes(t, true, []boxCase{
+		{"a paragraph", `<div style="overflow:clip;height:100px"><p>MARKER</p></div>`},
+		{"after a table", `<div style="overflow:hidden;height:100px"><p>some words</p><table><tr><td></td></tr></table><p style="margin:0">MARKER</p></div>`},
+		{"after a summary", `<div style="overflow:hidden;height:40px"><details><summary>some words</summary><p>more</p></details><p style="margin:0">MARKER</p></div>`},
+		{"after an element with a line of its own", `<div style="overflow:hidden;height:40px"><details><p>more</p></details><p style="margin:0">MARKER</p></div>`},
+	})
+}
+
+func TestHTMLKeepsTextAfterABorder(t *testing.T) {
+	checkBoxes(t, true, []boxCase{
+		{"below a paragraph", `<div style="overflow:hidden;height:80px"><div style="border-bottom:1px solid #ccc"><p style="margin:0 0 10px">some words</p></div><p style="margin:10px 0 0">MARKER</p></div>`},
+		{"in more parts", `<div style="overflow:hidden;height:80px"><div style="border-width:0 0 1px;border-style:solid"><p style="margin:0 0 10px">some words</p></div><p style="margin:10px 0 0">MARKER</p></div>`},
+		{"after a button", `<div style="overflow:hidden;height:80px"><p style="margin:0">some words</p><a style="display:inline-block;padding:8px;border:1px solid">more</a><p style="margin:0">MARKER</p></div>`},
+		{"after cells without a table", `<div style="overflow:hidden;height:60px"><span style="display:table-cell">some</span><span style="display:table-cell">words</span> MARKER</div>`},
+	})
+}
+
 func TestEdgeDecl(t *testing.T) {
-	for _, c := range []struct{ name, val, want string }{
-		{"border", "1px solid #ccc", edgeLine},
-		{"border-top", "solid 2px red", edgeLine},
-		{"border", "0", "none"},
-		{"border-top", "none", "none"},
-		{"border", "0.5px solid #ccc", "none"},
-		{"border-top-width", "0", "none"},
-		{"border-bottom", "1px solid #ccc", ""},
-		{"color", "red", ""},
+	for _, c := range []struct{ name, val, above, below string }{
+		{"border", "1px solid #ccc", edgeLine, edgeLine},
+		{"border-top", "solid 2px red", edgeLine, ""},
+		{"border-bottom", "1px solid #ccc", "", edgeLine},
+		{"border", "0", "none", "none"},
+		{"border-top", "none", "none", ""},
+		{"border-bottom", "none", "", "none"},
+		{"border", "0.5px solid #ccc", "none", edgeMay},
+		{"border-top-width", "0", "none", ""},
+		{"border-width", "0 0 1px", "none", edgeMay},
+		{"border-width", "0", "none", "none"},
+		{"border-bottom", "1px solid var(--line)", "", edgeMay},
+		{"border-left", "1px solid red", "", ""},
+		{"color", "red", "", ""},
 	} {
-		if got := edgeDecl(c.name, c.val); got != c.want {
-			t.Errorf("edgeDecl(%q, %q) = %q, want %q", c.name, c.val, got, c.want)
+		if above, below := edgeDecl(c.name, c.val); above != c.above || below != c.below {
+			t.Errorf("edgeDecl(%q, %q) = %q, %q, want %q, %q", c.name, c.val, above, below, c.above, c.below)
 		}
 	}
 }
