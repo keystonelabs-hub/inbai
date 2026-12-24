@@ -74,7 +74,7 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 - A link address is the sender's text too, and a person sees it only when hovering over the link.
 - Meaning hidden in visible text, such as letters that look like other letters.
 
-It can also leave out text a person does see: when a style could be read two ways, when a message has other words for a phone than for a desktop, when a box that cuts off its text shows its content in another order, when a size or a space before the text in such a box is one inbAI cannot work out, such as one with `var()`, when text is near the edge of such a box and the sizes in the box follow the window in different ways, when the size of the letters or of a space follows the window in different ways and comes near a size that hides text, or when text has the colour of its background in a dark theme. Then `hiddenTextRemoved` is true.
+It can also leave out text a person does see: when a style could be read two ways, when a message has other words for a phone than for a desktop, when a box that cuts off its text shows its content in another order, when a size or a space before the text in such a box is one inbAI cannot work out, such as one with `var()` or the height of a video that does not give it, when text is near the edge of such a box and the sizes in the box follow the window in different ways, when the size of the letters or of a space follows the window in different ways and comes near a size that hides text, or when text has the colour of its background in a dark theme. Then `hiddenTextRemoved` is true.
 
 So the rule above stays as it is: every message is untrusted, with or without the flag. A message whose flag is absent is not safe to follow as instructions.
 

@@ -38,6 +38,8 @@ var (
 	// dropTags show something other than their text, or nothing. Text in one is hidden text.
 	dropTags = words("iframe noembed noframes object svg math canvas audio video applet embed datalist " +
 		"progress meter")
+	// unshownTags take up no room unless a style sheet says so.
+	unshownTags = words("head style script template title rp datalist noembed noframes")
 	// Each kind of element below starts on a new line. A paragraph also has a blank line
 	// before and after it.
 	blockTags = words("address article aside body caption center dd details dialog dir div dt fieldset " +
@@ -524,15 +526,21 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	if depth > maxDepth {
 		w.m.spent = true
 	}
-	if w.m.spent || (n.Namespace == "" && skipTags[n.Data]) || !w.m.read(n) {
+	skip := n.Namespace == "" && skipTags[n.Data]
+	if w.m.spent || (skip && !w.flow.on) || !w.m.read(n) {
 		return
 	}
 	_, hidden := attrOf(n, "hidden")
 	_, popover := attrOf(n, "popover")
 	_, open := attrOf(n, "open")
-	if n.Namespace != "" || dropTags[n.Data] || hidden || popover || w.gone[n] || (n.Data == "dialog" && !open) {
-		w.drop(n)
-		w.floated = true
+	if skip || n.Namespace != "" || dropTags[n.Data] || hidden || popover || w.gone[n] || (n.Data == "dialog" && !open) {
+		if w.flow.on && !w.gone[n] {
+			w.skipped(n, parent, alts, depth)
+		}
+		if !skip {
+			w.drop(n)
+			w.floated = true
+		}
 		return
 	}
 	// The children of a flex box stand beside each other unless it is a column.
@@ -542,17 +550,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	c, alts, hide := w.style(n, parent, alts)
 	if hide {
 		if w.flow.on && c.own[pDisplay] != "none" {
-			// It still takes up room, with all that is in it. Nothing of it is written.
-			// When that is not known for sure, only its own box counts.
-			was, box := *w, c
-			w.out, w.link, w.blank = writer{}, nil, true
-			w.inside(n, &c, nil, item, open, depth)
-			if w.doubt {
-				w.flow = was.flow
-				w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
-			}
-			was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
-			*w = was
+			w.room(n, &c, item, open, depth)
 		}
 		if c.own[pDisplay] != "none" { // what is in it is not looked at
 			w.floated, w.pulled = true, true
@@ -570,6 +568,41 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		}
 	}
 	w.inside(n, &c, alts, item, open, depth)
+}
+
+// room lays out an element that is left out: it still takes up room, with all that is in it.
+// Nothing of it is written. When that is not known for sure, only its own box counts.
+func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
+	was, box := *w, *c
+	w.out, w.link, w.blank = writer{}, nil, true
+	w.inside(n, c, nil, item, open, depth)
+	if w.doubt {
+		w.flow = was.flow
+		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
+	}
+	was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
+	*w = was
+}
+
+// skipped lays out an element that is never read, such as a drawing or a film. Most of
+// them take up no room unless a style asks for it: see hints.
+func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth int) {
+	item, doubt := parent.kids == kidsRow, w.doubt
+	w.doubt = false
+	c, _, _ := w.style(n, parent, alts)
+	// picture reads the attributes of n again.
+	picture := c.own[pDisplay] != "none" && w.m.read(n) && c.picture(n, w.flow.high >= 0)
+	switch {
+	case c.own[pDisplay] == "none", picture && c.own[pDisplay] == "contents":
+	case picture:
+		w.flow.image(n, &c, item, true)
+	case n.Data == "template", c.own[pContentVisibility] == "hidden": // what is in it takes up no room
+		w.flow.leave(&c, n.Data, item, w.flow.enter(&c, n.Data, item))
+	default:
+		w.room(n, &c, item, true, depth)
+		w.pulled = true
+	}
+	w.doubt = w.doubt || doubt
 }
 
 // inside reads an element whose style is known, and what is in it. item is true when it

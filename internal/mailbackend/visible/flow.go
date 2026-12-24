@@ -1117,6 +1117,73 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool) bool {
 	return seen
 }
 
+// picture is true when element n, which is never read, is laid out as an image: a drawing, a
+// film, a page of its own. It then sets the height the element has without one of its own.
+// high is true when the box around it has a height that a percentage is a part of.
+func (c *computed) picture(n *html.Node, high bool) bool {
+	has := func(attr string) bool {
+		_, ok := attrOf(n, attr)
+		return ok
+	}
+	set, part := c.own[pHeight], strings.Contains(c.own[pHeight], "%")
+	_, known := c.size(pHeight)
+	if v, ok := attrOf(n, "height"); ok && !known && (set == "" || n.Data == "canvas") {
+		d, valid := dimension(v)
+		part = strings.HasSuffix(d, "%")
+		known = valid && !part
+	}
+	usual := "150px"
+	switch n.Data {
+	case "svg":
+		if v, _ := attrOf(n, "height"); set == "" && strings.Trim(v, "0123456789.px \t\n\f\r") != "" {
+			known, usual = false, "" // in another unit
+		}
+		if has("viewBox") || (set != "" && has("height")) {
+			usual = ""
+		}
+	case "canvas":
+		if c.own[pWidth] != "" || c.own[pMaxWidth] != "" || c.own[pMinWidth] != "" {
+			known, usual = known && set != "", ""
+		}
+	case "video":
+		if has("src") || has("poster") || n.FirstChild != nil {
+			usual = ""
+		}
+	case "object":
+		// What is in it is shown when the object itself cannot be.
+		if n.FirstChild != nil {
+			known, usual = false, ""
+		}
+	case "embed":
+		if !has("src") && !has("type") {
+			c.own[pDisplay] = "none"
+		}
+		usual = ""
+	case "audio":
+		if !has("controls") {
+			c.own[pDisplay] = "none"
+		}
+		known, usual = known && set != "", "54px"
+	case "math":
+		if usual = ""; n.FirstChild == nil {
+			usual = "1em"
+		}
+	case "progress", "meter":
+		known, usual = known && set != "", "1em"
+	case "iframe":
+	default:
+		return n.Namespace != ""
+	}
+	switch {
+	case known:
+	case usual == "" || (part && high):
+		c.own[pHeight] = opaqueValue // it depends on what is in it
+	default:
+		c.own[pHeight], c.own[pBoxSizing] = usual, ""
+	}
+	return true
+}
+
 // imageHeight is how high an image is without its padding when it asks for h, and how fast
 // that moves with the window. hidden is as for image.
 func (f *flow) imageHeight(c *computed, h float64, by rates, hidden bool) (float64, rates) {

@@ -267,6 +267,15 @@ func hints(n *html.Node, p *props) {
 			}
 		}
 	}
+	if v, ok := attrOf(n, "hidden"); ok && strings.EqualFold(v, "until-found") {
+		set(pContentVisibility, "hidden")
+	} else if ok || n.Namespace == "" && unshownTags[n.Data] {
+		set(pDisplay, "none")
+	}
+	if _, ok := attrOf(n, "popover"); ok {
+		set(pDisplay, "none")
+		set(pPosition, "fixed")
+	}
 	if v, ok := attrOf(n, "dir"); ok {
 		switch strings.ToLower(v) {
 		case "ltr":
@@ -292,6 +301,11 @@ func hints(n *html.Node, p *props) {
 		}
 	}
 	switch n.Data {
+	case "dialog":
+		if _, open := attrOf(n, "open"); !open {
+			set(pDisplay, "none")
+			set(pPosition, "absolute")
+		}
 	case "center":
 		set(pTextAlign, "center")
 	case "font":
