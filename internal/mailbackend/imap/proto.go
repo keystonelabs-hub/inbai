@@ -66,6 +66,15 @@ func stepName(parts []string) string {
 	return parts[0]
 }
 
+// silentDuring adds the command's name to a silentError.
+func silentDuring(parts []string, err error) error {
+	var silent *silentError
+	if errors.As(err, &silent) {
+		return fmt.Errorf("%w during %s", err, stepName(parts))
+	}
+	return err
+}
+
 func connectionEnded(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, net.ErrClosed)
@@ -89,7 +98,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 	s.seq++
 	tag := fmt.Sprintf("a%03d", s.seq)
 	if _, err := fmt.Fprintf(s.w, "%s %s\r\n", tag, strings.Join(parts, " ")); err != nil {
-		return nil, err
+		return nil, silentDuring(parts, err)
 	}
 	var untagged []item
 	for {
@@ -98,6 +107,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 			if connectionEnded(err) {
 				err = &closedError{step: stepName(parts), cause: err}
 			}
+			err = silentDuring(parts, err)
 			s.broken = err
 			return nil, err
 		}

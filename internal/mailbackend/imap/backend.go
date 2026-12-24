@@ -151,7 +151,9 @@ func (b *Backend) Download(context.Context, string, string) ([]byte, error) {
 	return nil, errors.New("imap: this backend has no blob download")
 }
 
-// Deliver submits one message over SMTP using the account password.
+// Deliver submits one message over SMTP using the account password. When ctx ends
+// before the end of the message is sent, the message is not sent. After that
+// Deliver waits for the server's reply, also when ctx ends.
 func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	for _, file := range msg.Attachments {
 		if err := noLineBreaks("attachment type", file.Type); err != nil {
@@ -162,7 +164,7 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	if err != nil {
 		return err
 	}
-	client, host, err := b.openSMTP(ctx)
+	client, conn, host, err := b.openSMTP(ctx)
 	if err != nil {
 		return err
 	}
@@ -188,6 +190,10 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 		_ = writer.Close()
 		return err
 	}
+	if err := conn.commit(); err != nil {
+		return err
+	}
+	// Close sends the rest of the message and the final dot, and reads the reply.
 	return refused("DATA", writer.Close())
 }
 

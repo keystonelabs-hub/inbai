@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- IMAP mode: a request that is cancelled or runs out of time now ends its connection to the IMAP or SMTP server. It kept waiting for as long as the server held the connection open. A mail server that is silent for 60 seconds ends the call with an error in the server log. After a whole message is sent, `inbaid` waits up to 10 minutes for the SMTP server's reply, also when the request is cancelled, so that a sent message is not reported as failed. See [IMAP and SMTP](examples/imap/README.md#transport-security).
+
 ## v0.1.0-beta.6 (2026-12-24)
 
 Beta release. Changes since `v0.1.0-beta.5`. No upgrade steps.
