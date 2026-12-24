@@ -898,7 +898,7 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	msg.To = to
 	msg.AccountID = accountID
 	if msg.Subject == "" {
-		msg.Subject = "Re: " + original.Subject
+		msg.Subject = replySubject(original.Subject)
 	}
 	msg.InReplyTo = original.MessageID
 	msg.References = append(append([]string{}, original.References...), original.MessageID...)
@@ -907,6 +907,16 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 		return err
 	}
 	return s.submitOnce(ctx, kindReply, key, sendHash("reply", messageID, msg), msg)
+}
+
+// replySubject returns the subject of a reply that names none. It adds "Re: " unless original,
+// after leading white space, already starts with "re:" in any letter case.
+func replySubject(original string) string {
+	rest := strings.TrimLeftFunc(original, unicode.IsSpace)
+	if len(rest) >= 3 && strings.EqualFold(rest[:3], "re:") {
+		return original
+	}
+	return "Re: " + original
 }
 
 // sender returns the address a message from the account is sent as.

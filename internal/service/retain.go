@@ -57,6 +57,9 @@ func (s *Service) RetentionDays(caller Caller, inbox string) (int, bool, error) 
 
 // Sweep deletes mail older than the retention period. fallback is the server period when none is stored.
 // Zero keeps mail. A message with no received time is kept. An inbox deleted during the sweep is skipped.
+// A failure on one inbox does not stop the others. Sweep returns every failure, each naming its
+// inbox, with the number of messages it deleted. It stops early when ctx ends and
+// when it cannot read the inbox list or the store.
 // Only an operator may run it.
 func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, error) {
 	if !caller.Operator {
@@ -77,15 +80,16 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 	}
 	var after string
 	deleted := 0
+	var errs []error
 	for {
 		accounts, next, err := s.mail.ListInboxes(ctx, mailbackend.Page{After: after, Limit: mailbackend.MaxLimit})
 		if err != nil {
-			return deleted, err
+			return deleted, errors.Join(append(errs, err)...)
 		}
 		for _, account := range accounts {
 			days, ok, err := s.policy(ctx, retentionScope(account.ID))
 			if err != nil {
-				return deleted, err
+				return deleted, errors.Join(append(errs, err)...)
 			}
 			if !ok {
 				days = serverDays
@@ -99,17 +103,21 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 				continue
 			}
 			if err != nil {
-				return deleted, err
+				errs = append(errs, fmt.Errorf("inbox %s: %w", account.ID, err))
+				if ctx.Err() != nil {
+					return deleted, errors.Join(errs...)
+				}
+				continue
 			}
 			deleted += n
 			if n > 0 {
 				if err := s.record(ctx, caller, "retention", fmt.Sprintf("%s %d", account.ID, n)); err != nil {
-					return deleted, err
+					return deleted, errors.Join(append(errs, err)...)
 				}
 			}
 		}
 		if next == "" || next == after {
-			return deleted, nil
+			return deleted, errors.Join(errs...)
 		}
 		after = next
 	}

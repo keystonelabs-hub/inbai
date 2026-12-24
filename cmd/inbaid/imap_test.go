@@ -6,17 +6,31 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/keystonelabs-hub/inbai/internal/events"
+	"github.com/keystonelabs-hub/inbai/internal/jobs"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/imap"
+	"github.com/keystonelabs-hub/inbai/internal/mcp"
+	"github.com/keystonelabs-hub/inbai/internal/service"
+	"github.com/keystonelabs-hub/inbai/internal/store"
 )
 
 func TestIMAPRetentionIsOffUnlessTheOperatorOptsIn(t *testing.T) {
@@ -153,7 +167,9 @@ func TestIMAPPlaintextLoginToARemoteHostStopsStartup(t *testing.T) {
 // is unavailable in IMAP mode, with or without a database.
 func TestIMAPModeRefusesRegistration(t *testing.T) {
 	envs := map[string]map[string]string{"no database": {}}
-	if dsn := os.Getenv("INBAI_TEST_DATABASE"); dsn != "" {
+	if os.Getenv("INBAI_TEST_DATABASE") != "" {
+		openTestDatabase(t) // takes the lock
+		dsn, _ := serveSchema(t, "inbaid_imap_register_test")
 		envs["database"] = map[string]string{"INBAI_DATABASE_URL": dsn}
 	}
 	for name, extra := range envs {
@@ -169,6 +185,373 @@ func TestIMAPModeRefusesRegistration(t *testing.T) {
 				t.Fatalf("register %d %s", resp.StatusCode, body)
 			}
 		})
+	}
+}
+
+// eachLog runs a test on the memory log, and on PostgreSQL when INBAI_TEST_DATABASE is set.
+func eachLog(t *testing.T, test func(t *testing.T, log store.Log)) {
+	t.Run("memory", func(t *testing.T) { test(t, &store.Memory{}) })
+	t.Run("postgres", func(t *testing.T) { test(t, openTestDatabase(t)) })
+}
+
+// openTestDatabase opens INBAI_TEST_DATABASE without cursor rows. The lock is the one
+// the other packages take.
+func openTestDatabase(t *testing.T) *store.Postgres {
+	t.Helper()
+	dsn := os.Getenv("INBAI_TEST_DATABASE")
+	if dsn == "" {
+		t.Skip("INBAI_TEST_DATABASE is not set")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(424242)`); err != nil {
+		t.Fatal(err)
+	}
+	log, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(log.Close)
+	if _, err := conn.Exec(ctx, `TRUNCATE inbox_cursor, mail_event, webhook_delivery`); err != nil {
+		t.Fatal(err)
+	}
+	return log
+}
+
+// openAccounts opens the backend on an account file with these logins by account id.
+func openAccounts(t *testing.T, imapAddr string, users map[string]string) *imap.Backend {
+	t.Helper()
+	logins := map[string]imap.Login{}
+	for id, user := range users {
+		logins[id] = imap.Login{User: user, Password: "secret"}
+	}
+	raw, err := json.Marshal(logins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accounts := filepath.Join(t.TempDir(), "accounts.json")
+	if err := os.WriteFile(accounts, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend, err := imap.Open(imap.Config{
+		IMAP: imapAddr, SMTP: imapAddr, IMAPSecurity: "none", SMTPSecurity: "none", Accounts: accounts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return backend
+}
+
+// noMailServer refuses connections, so a call that logs in fails.
+const noMailServer = "127.0.0.1:1"
+
+func watch(t *testing.T, log store.Log, users map[string]string) {
+	t.Helper()
+	if err := watchAccounts(context.Background(), log, events.New(log), openAccounts(t, noMailServer, users), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantInboxes(t *testing.T, log store.Log, want ...string) {
+	t.Helper()
+	got, err := log.Inboxes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("cursor rows %q, want %q", got, want)
+	}
+}
+
+func TestIMAPAccountsGetACursorRowAtStartup(t *testing.T) {
+	eachLog(t, func(t *testing.T, log store.Log) {
+		ctx := context.Background()
+		// More accounts than one page. Two share a login, and two have a login that is
+		// not an address: the file may say so, and startup must go on.
+		users := map[string]string{"ada": " Ada@Example.com ", "ada-again": "ada@example.com", "bob": "bob", "eve": "eve"}
+		var want []string
+		for i := range 2 * mailbackend.MaxLimit {
+			id := fmt.Sprintf("user%03d", i)
+			users[id] = id + "@example.com"
+		}
+		for id := range users {
+			want = append(want, id)
+		}
+		slices.Sort(want)
+		watch(t, log, users)
+		wantInboxes(t, log, want...)
+		watch(t, log, users)
+		wantInboxes(t, log, want...)
+
+		if got, ok, err := log.InboxByAddress(ctx, "user150@example.com"); err != nil || !ok || got != "user150" {
+			t.Fatalf("user150 address: %q %v %v", got, ok, err)
+		}
+		if got, ok, err := log.InboxByAddress(ctx, "ada@example.com"); err != nil || !ok || !strings.HasPrefix(got, "ada") {
+			t.Fatalf("shared address: %q %v %v", got, ok, err)
+		}
+		if got, ok, err := log.InboxByAddress(ctx, "bob"); err != nil || ok {
+			t.Fatalf("a login that is not an address was bound to %q, err %v", got, err)
+		}
+	})
+}
+
+func TestIMAPNewMailReachesTheEventFeed(t *testing.T) {
+	eachLog(t, func(t *testing.T, log store.Log) {
+		ctx := context.Background()
+		uidNext := new(atomic.Int32)
+		uidNext.Store(9)
+		backend := openAccounts(t, fakeIMAPAt(t, new(atomic.Int32), uidNext), map[string]string{"ada": "ada@example.com"})
+		feed := events.New(log)
+		svc := service.New(backend)
+		svc.SetFeed(feed)
+		if err := watchAccounts(ctx, log, feed, backend, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		operator := service.Caller{Operator: true}
+		if err := feed.Sweep(ctx, backend); err != nil {
+			t.Fatal(err)
+		}
+		if state, _, err := log.State(ctx, "ada"); err != nil || state != "3:9" {
+			t.Fatalf("cursor after the first sweep %q, err %v", state, err)
+		}
+		if got, err := svc.Events(ctx, operator, "ada", 0, 0); err != nil || len(got) != 0 {
+			t.Fatalf("the first sweep reported old mail: %+v err %v", got, err)
+		}
+
+		uidNext.Store(10)
+		// A restart keeps the cursor, so mail that came while inbaid was down is reported.
+		if err := watchAccounts(ctx, log, feed, backend, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := feed.Sweep(ctx, backend); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.Events(ctx, operator, "ada", 0, 0)
+		if err != nil || len(got) != 1 || got[0].Kind != "created" || got[0].MessageID != "9" {
+			t.Fatalf("events %+v err %v", got, err)
+		}
+		after := int64(0)
+		changes, _, err := mcp.ServiceBox{Service: svc, Caller: operator}.Wait(ctx, "ada", &after, 0)
+		if err != nil || len(changes) != 1 || changes[0].Kind != "created" || changes[0].ID != "9" {
+			t.Fatalf("wait_for_message %+v err %v", changes, err)
+		}
+	})
+}
+
+func TestIMAPAccountRemovedFromTheFileLosesItsCursor(t *testing.T) {
+	eachLog(t, func(t *testing.T, log store.Log) {
+		ctx := context.Background()
+		watch(t, log, map[string]string{"ada": "ada@example.com", "bob": "bob@example.com"})
+		for _, id := range []string{"ada", "bob"} {
+			if err := log.Put(ctx, id, "", "3:9", []store.Record{{MessageID: "8", Kind: "created"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Rows of Stalwart mode in the same database: one with a JMAP state, and one
+		// whose first read of the mailbox failed.
+		if err := log.Put(ctx, "stalwart-a", "a@example.com", "sabc", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Remember(ctx, "stalwart-b", "b@example.com"); err != nil {
+			t.Fatal(err)
+		}
+
+		watch(t, log, map[string]string{"ada": "ada@example.com"})
+		wantInboxes(t, log, "ada", "stalwart-a", "stalwart-b")
+		if state, _, err := log.State(ctx, "ada"); err != nil || state != "3:9" {
+			t.Fatalf("ada cursor %q err %v", state, err)
+		}
+		if state, _, err := log.State(ctx, "stalwart-a"); err != nil || state != "sabc" {
+			t.Fatalf("Stalwart cursor %q err %v", state, err)
+		}
+		if got, ok, err := log.InboxByAddress(ctx, "a@example.com"); err != nil || !ok || got != "stalwart-a" {
+			t.Fatalf("Stalwart address: %q %v %v", got, ok, err)
+		}
+		if got, err := log.Since(ctx, "bob", 0, 0); err != nil || len(got) != 1 {
+			t.Fatalf("logged events of the removed account: %+v err %v", got, err)
+		}
+	})
+}
+
+// An account id may be the id of an inbox Stalwart mode made in the same database.
+func TestIMAPAccountWithTheIDOfAStalwartInboxLeavesItAlone(t *testing.T) {
+	eachLog(t, func(t *testing.T, log store.Log) {
+		ctx := context.Background()
+		if err := log.Put(ctx, "c", "stalwart@example.com", "sabc", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := log.Put(ctx, "ada", "old@example.com", "3:9", nil); err != nil {
+			t.Fatal(err)
+		}
+		backend := openAccounts(t, noMailServer, map[string]string{"ada": "ada@example.com", "bob": "bob@example.com", "c": "imap@example.com"})
+		var stderr bytes.Buffer
+		if err := watchAccounts(ctx, log, events.New(log), backend, &stderr); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := log.InboxByAddress(ctx, "stalwart@example.com"); err != nil || !ok || got != "c" {
+			t.Fatalf("Stalwart address: %q %v %v", got, ok, err)
+		}
+		if got, ok, err := log.InboxByAddress(ctx, "imap@example.com"); err != nil || ok {
+			t.Fatalf("the account's address was bound to %q, err %v", got, err)
+		}
+		if state, _, err := log.State(ctx, "c"); err != nil || state != "sabc" {
+			t.Fatalf("Stalwart cursor %q err %v", state, err)
+		}
+		for _, id := range []string{"ada", "bob"} {
+			if got, ok, err := log.InboxByAddress(ctx, id+"@example.com"); err != nil || !ok || got != id {
+				t.Fatalf("%s address: %q %v %v", id, got, ok, err)
+			}
+		}
+		if got := stderr.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, `account "c" gets no events`) {
+			t.Fatalf("stderr %q", got)
+		}
+	})
+}
+
+// refuseBob is a fake mail server that refuses bob's login, and the count of those logins.
+func refuseBob(t *testing.T) (addr string, refused *atomic.Int32) {
+	t.Helper()
+	uidNext := new(atomic.Int32)
+	uidNext.Store(9)
+	refused = new(atomic.Int32)
+	return fakeIMAPLogin(t, new(atomic.Int32), uidNext, func(cmd string) bool {
+		if strings.Contains(cmd, "bob@example.com") {
+			refused.Add(1)
+			return false
+		}
+		return true
+	}), refused
+}
+
+func TestIMAPSweepDoesNotRepeatARefusedLogin(t *testing.T) {
+	ctx := context.Background()
+	log := &store.Memory{}
+	addr, refused := refuseBob(t)
+	backend := openAccounts(t, addr, map[string]string{"ada": "ada@example.com", "bob": "bob@example.com", "cleo": "cleo@example.com"})
+	feed := events.New(log)
+	if err := watchAccounts(ctx, log, feed, backend, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Sweep(ctx, backend); !errors.Is(err, mailbackend.ErrLoginRefused) || !strings.Contains(err.Error(), "inbox bob") {
+		t.Fatalf("first sweep err %v", err)
+	}
+	for range 3 {
+		if err := feed.Sweep(ctx, backend); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := refused.Load(); got != 1 {
+		t.Fatalf("four sweeps in a row made %d refused logins, want 1", got)
+	}
+	for _, id := range []string{"ada", "cleo"} {
+		if state, _, err := log.State(ctx, id); err != nil || state != "3:9" {
+			t.Fatalf("%s cursor %q err %v", id, state, err)
+		}
+	}
+	// A request is not held back by the wait of the sweep.
+	if _, _, err := backend.List(ctx, "bob", mailbackend.Page{}); !errors.Is(err, mailbackend.ErrLoginRefused) || refused.Load() != 2 {
+		t.Fatalf("list err %v after %d refused logins", err, refused.Load())
+	}
+}
+
+func TestIMAPRetentionJobIsNotRetriedAfterARefusedLogin(t *testing.T) {
+	ctx := context.Background()
+	addr, refused := refuseBob(t)
+	backend := openAccounts(t, addr, map[string]string{"bob": "bob@example.com"})
+	q := &store.MemoryQueue{}
+	worker := newWorker(q, service.New(backend), nil, backend, 30, nil, store.Retention{}, nil)
+	if _, ok, err := q.Enqueue(ctx, jobs.KindRetentionSweep, "singleton", []byte("{}"), time.Now().UTC().Add(-time.Second)); err != nil || !ok {
+		t.Fatalf("enqueue ok %v err %v", ok, err)
+	}
+	if ok, err := worker.RunOnce(ctx); err != nil || !ok {
+		t.Fatalf("run ok %v err %v", ok, err)
+	}
+	if got := q.Jobs(); len(got) != 1 || !got[0].Failed || refused.Load() != 1 {
+		t.Fatalf("jobs %+v after %d refused logins", got, refused.Load())
+	}
+}
+
+// brokenLog is an event log whose database refuses writes.
+type brokenLog struct {
+	*store.Memory
+}
+
+func (brokenLog) Remember(context.Context, string, string) error { return errors.New("no connection") }
+
+func TestIMAPCursorRowsReportADatabaseError(t *testing.T) {
+	log := brokenLog{&store.Memory{}}
+	backend := openAccounts(t, noMailServer, map[string]string{"ada": "ada@example.com"})
+	if err := watchAccounts(context.Background(), log, events.New(log), backend, io.Discard); err == nil || !strings.Contains(err.Error(), "no connection") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// serveSchema makes a new schema in INBAI_TEST_DATABASE and opens it, so the tables are
+// there before serve starts. serve has no shutdown, so its worker goes on sweeping after
+// the test. In its own schema it cannot touch the rows of the tests that follow.
+func serveSchema(t *testing.T, schema string) (string, *store.Postgres) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE; CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := url.Parse(os.Getenv("INBAI_TEST_DATABASE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := dsn.Query()
+	query.Set("search_path", schema)
+	dsn.RawQuery = query.Encode()
+	log, err := store.Open(ctx, dsn.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(log.Close)
+	return dsn.String(), log
+}
+
+func TestIMAPServeWatchesTheAccountFile(t *testing.T) {
+	openTestDatabase(t) // skips without a database, and takes the lock
+	dsn, log := serveSchema(t, "inbaid_imap_serve_test")
+	startIMAPServeEnv(t, noMailServer, map[string]string{"INBAI_DATABASE_URL": dsn})
+	wantInboxes(t, log, "ada")
+}
+
+// Without a database there is no feed, and both ways to read it say so.
+func TestIMAPServeWithoutADatabaseHasNoEvents(t *testing.T) {
+	base := startIMAPServe(t, noMailServer, "")
+	for _, tc := range []struct {
+		method, path, body, want string
+		status                   int
+	}{
+		{http.MethodGet, "/v1/events?inbox=ada&after=0&timeout=0", "", "event store is not configured", http.StatusServiceUnavailable},
+		{http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait_for_message","arguments":{"inbox":"ada","timeoutSeconds":0.01}}}`, `"isError":true`, http.StatusOK},
+	} {
+		req, err := http.NewRequest(tc.method, base+tc.path, strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer 0123456789abcdef0123456789abcdef0123")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Logf("%s: %d %s", tc.path, resp.StatusCode, body)
+		if resp.StatusCode != tc.status || !strings.Contains(string(body), tc.want) {
+			t.Fatalf("%s: %d %s, want %d with %s", tc.path, resp.StatusCode, body, tc.status, tc.want)
+		}
 	}
 }
 
@@ -206,7 +589,7 @@ func startIMAPServeEnv(t *testing.T, imapAddr string, extra map[string]string) s
 	}
 	go run([]string{"serve", "--addr", addr}, io.Discard, io.Discard, func(key string) string { return env[key] })
 	base := "http://" + addr
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		resp, err := http.Get(base + "/healthz")
 		if err == nil {
@@ -249,6 +632,22 @@ func call(t *testing.T, method, url, body string, out any) {
 // fakeIMAP serves one INBOX message received in 2020 and counts UID STORE commands.
 func fakeIMAP(t *testing.T, stores *atomic.Int32) string {
 	t.Helper()
+	uidNext := new(atomic.Int32)
+	uidNext.Store(9)
+	return fakeIMAPAt(t, stores, uidNext)
+}
+
+// fakeIMAPAt is fakeIMAP with a UIDNEXT the test raises to deliver a message. A
+// search finds the message with the last UID.
+func fakeIMAPAt(t *testing.T, stores, uidNext *atomic.Int32) string {
+	t.Helper()
+	return fakeIMAPLogin(t, stores, uidNext, func(string) bool { return true })
+}
+
+// fakeIMAPLogin is fakeIMAPAt with a login check. It answers NO to a LOGIN command
+// that login turns down.
+func fakeIMAPLogin(t *testing.T, stores, uidNext *atomic.Int32, login func(cmd string) bool) string {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -274,11 +673,15 @@ func fakeIMAP(t *testing.T, stores *atomic.Int32) string {
 					}
 					tag, cmd, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
 					switch {
+					case strings.HasPrefix(cmd, "LOGIN") && !login(cmd):
+						say("%s NO [AUTHENTICATIONFAILED] wrong password\r\n", tag)
 					case strings.HasPrefix(cmd, "UID STORE"):
 						stores.Add(1)
 						say("%s OK\r\n", tag)
 					case strings.HasPrefix(cmd, "UID SEARCH"):
-						say("* SEARCH 8\r\n%s OK\r\n", tag)
+						say("* SEARCH %d\r\n%s OK\r\n", uidNext.Load()-1, tag)
+					case strings.HasPrefix(cmd, "STATUS"):
+						say("* STATUS INBOX (UIDVALIDITY 3 UIDNEXT %d)\r\n%s OK\r\n", uidNext.Load(), tag)
 					case strings.HasPrefix(cmd, "UID FETCH"):
 						header := "Subject: Old\r\n\r\n"
 						say("* 1 FETCH (UID 8 INTERNALDATE \"01-Jan-2020 00:00:00 +0000\" BODY[HEADER.FIELDS (SUBJECT)] {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)

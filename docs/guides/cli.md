@@ -644,7 +644,7 @@ A secret is not written in the log. An actor or target with a control character 
 | `inbai retention --inbox <id> --days 7` | Sets one inbox and leaves the server period alone. |
 | `inbai retention run` | Deletes mail older than the period now. |
 
-`inbaid` also deletes mail older than the period about once an hour. A message with no received time is kept.
+`inbaid` also deletes mail older than the period about once an hour. A message with no received time is kept. When one inbox fails, the others are still done, and the server log names the inbox. `inbai retention run` then ends with an error, also when it deleted mail in other inboxes.
 
 `--json` prints the API response. The commands use the operator token.
 

@@ -13,6 +13,12 @@ import (
 // uidvalidity. Asking again from the same cursor fails the same way.
 var ErrChangesLost = errors.New("mail server cannot report changes since the stored state")
 
+// ErrLoginRefused means the mail server answered a login with a refusal, such as
+// for a wrong password. A lost connection, a timeout, a cancelled call, or an answer
+// that the server cannot check logins now is not one. A mail server may ban an address after many refused logins, so background
+// work must not repeat one quickly.
+var ErrLoginRefused = errors.New("mail server refused the login")
+
 // Delta is a JMAP change since a stored state cursor.
 type Delta struct {
 	State     string

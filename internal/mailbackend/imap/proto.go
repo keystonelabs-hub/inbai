@@ -52,10 +52,30 @@ func (e *closedError) Error() string {
 
 func (e *closedError) Unwrap() error { return e.cause }
 
-// statusError is a tagged NO or BAD reply. text is the server's own line.
-type statusError struct{ text string }
+// statusError is a tagged NO or BAD reply. text is the server's own line, and no
+// is false for BAD.
+type statusError struct {
+	text string
+	no   bool
+}
 
 func (e *statusError) Error() string { return "imap: " + e.text }
+
+// temporary reports whether the reply has an RFC 5530 code for a problem that can
+// pass without a change to the account. The code follows the tag and the status.
+// LIMIT is not one of them: some servers send it for too many logins, and then
+// inbaid must wait longer, not try again soon.
+func (e *statusError) temporary() bool {
+	fields := strings.Fields(e.text)
+	if len(fields) < 3 {
+		return false
+	}
+	switch strings.ToUpper(fields[2]) {
+	case "[UNAVAILABLE]", "[INUSE]", "[SERVERBUG]":
+		return true
+	}
+	return false
+}
 
 // stepName names a command for an error message, for example "SELECT" or
 // "UID FETCH".
@@ -64,6 +84,15 @@ func stepName(parts []string) string {
 		return "UID " + parts[1]
 	}
 	return parts[0]
+}
+
+// silentDuring adds the command's name to a silentError.
+func silentDuring(parts []string, err error) error {
+	var silent *silentError
+	if errors.As(err, &silent) {
+		return fmt.Errorf("%w during %s", err, stepName(parts))
+	}
+	return err
 }
 
 func connectionEnded(err error) bool {
@@ -89,7 +118,7 @@ func (s *session) command(parts ...string) ([]item, error) {
 	s.seq++
 	tag := fmt.Sprintf("a%03d", s.seq)
 	if _, err := fmt.Fprintf(s.w, "%s %s\r\n", tag, strings.Join(parts, " ")); err != nil {
-		return nil, err
+		return nil, silentDuring(parts, err)
 	}
 	var untagged []item
 	for {
@@ -98,13 +127,14 @@ func (s *session) command(parts ...string) ([]item, error) {
 			if connectionEnded(err) {
 				err = &closedError{step: stepName(parts), cause: err}
 			}
+			err = silentDuring(parts, err)
 			s.broken = err
 			return nil, err
 		}
 		if strings.HasPrefix(got.text, tag+" ") {
 			status, _, _ := strings.Cut(strings.TrimPrefix(got.text, tag+" "), " ")
 			if !strings.EqualFold(status, "OK") {
-				return nil, &statusError{text: got.text}
+				return nil, &statusError{text: got.text, no: strings.EqualFold(status, "NO")}
 			}
 			return untagged, nil
 		}
@@ -277,6 +307,65 @@ func subjectOf(header []byte) (subject string, removed bool) {
 var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)
 
 var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\u2028", " ", "\u2029", " ")
+
+const (
+	// maxIDBytes keeps a field name and one id within a line of maxLineBytes.
+	maxIDBytes = 900
+	// maxIDs is how many ids of a long thread are kept.
+	maxIDs = 50
+)
+
+// messageIDs returns the ids in the first field called name that has any,
+// without their angle brackets. Comments and malformed ids are skipped.
+func messageIDs(fields []mailbackend.HeaderField, name string) []string {
+	for _, field := range fields {
+		if !strings.EqualFold(field.Name, name) {
+			continue
+		}
+		var ids []string
+		depth := 0 // of nested comments
+		for i := 0; i < len(field.Value); i++ {
+			switch c := field.Value[i]; {
+			case c == '(':
+				depth++
+			case depth > 0 && c == '\\':
+				i++
+			case depth > 0 && c == ')':
+				depth--
+			case depth == 0 && c == '<':
+				id, _, closed := strings.Cut(field.Value[i+1:], ">")
+				if closed && isMessageID(id) {
+					ids = append(ids, id)
+				}
+				i += len(id) + 1
+			}
+		}
+		if len(ids) > 0 {
+			return capIDs(ids)
+		}
+	}
+	return nil
+}
+
+// isMessageID reports whether id, without its angle brackets, is safe to write
+// between them: printable ASCII with no space and no angle bracket.
+func isMessageID(id string) bool {
+	for i := range len(id) {
+		if c := id[i]; c <= ' ' || c > '~' || c == '<' || c == '>' {
+			return false
+		}
+	}
+	return id != "" && len(id) <= maxIDBytes
+}
+
+// capIDs keeps the first id, which names the thread, and the last ones, which
+// are the closest to the message.
+func capIDs(ids []string) []string {
+	if len(ids) <= maxIDs {
+		return ids
+	}
+	return append(ids[:1:1], ids[len(ids)-maxIDs+1:]...)
+}
 
 // internalDate reads the quoted date-time after INTERNALDATE. The RFC 3501
 // date-time allows a space-padded day, so the value is trimmed before parsing.

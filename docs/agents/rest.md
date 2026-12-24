@@ -200,7 +200,7 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 - `to` may be omitted or set to that address.
 - A different `to` also needs `send` on the inbox, or the call is `403`.
 - A message with neither header is `400`.
-- An empty `subject` becomes `Re:` and the original subject.
+- An empty `subject` becomes the original subject, with `Re: ` added unless it already starts with `Re:` in any letter case.
 
 ## Webhooks
 
@@ -256,7 +256,7 @@ With a database, the counters are in PostgreSQL and stay there after `inbaid` re
 
 `GET /v1/retention` and `PUT /v1/retention`, operator only, read and set how many days mail is kept. Zero keeps it.
 
-`POST /v1/retention/run` deletes mail older than that period. A message with no received time is kept.
+`POST /v1/retention/run` deletes mail older than that period. A message with no received time is kept. When one inbox fails, the others are still done, and the answer is the error.
 
 ## Audit log
 

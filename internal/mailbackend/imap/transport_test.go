@@ -53,13 +53,15 @@ func (r *record) String() string {
 }
 
 type fakeOptions struct {
-	implicit bool   // TLS from the first byte
-	starttls bool   // offer STARTTLS in plaintext
-	rcpt     string // reply to RCPT, default 250
-	mail     string // reply to MAIL, default 250
-	done     string // reply after the DATA body, default 250
-	auth     string // reply to AUTH, default 235
-	hangUp   bool   // close the connection after the DATA body, with no reply
+	implicit bool        // TLS from the first byte
+	starttls bool        // offer STARTTLS in plaintext
+	rcpt     string      // reply to RCPT, default 250
+	mail     string      // reply to MAIL, default 250
+	done     string      // reply after the DATA body, default 250
+	auth     string      // reply to AUTH, default 235
+	arrived  func()      // called after the DATA body, before the reply
+	drip     func() bool // sends one more line of an unfinished final reply while true
+	hangUp   bool        // close the connection after the DATA body, with no reply
 }
 
 // fakeIMAPTLS is an IMAP server that answers CAPABILITY, STARTTLS, LOGIN,
@@ -189,6 +191,15 @@ func fakeSMTPTLS(t *testing.T, cfg *tls.Config, opts fakeOptions, seen *record) 
 					}
 					if part == ".\r\n" {
 						break
+					}
+				}
+				if opts.arrived != nil {
+					opts.arrived()
+				}
+				for opts.drip != nil && opts.drip() {
+					say(write, "250-still scanning\r\n")
+					if write.Flush() != nil {
+						return
 					}
 				}
 				if opts.hangUp {
