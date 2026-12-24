@@ -78,3 +78,23 @@ func grantedToken(t *testing.T, base, name, perm string) string {
 	}
 	return token
 }
+
+func TestSendToMoreThanAPlainAddressIsABadRequest(t *testing.T) {
+	mail := &fakeMail{}
+	srv := httptest.NewServer((&Server{Service: service.New(mail), Token: "operator-token", Domain: "example.com"}).Handler())
+	defer srv.Close()
+	for _, to := range []string{"Bob <bob@example.com>", "bob@example.com, ann@example.com", "bob"} {
+		res := call(t, srv.URL, http.MethodPost, "/v1/inboxes/alice-id/messages", "operator-token", strings.Replace(sendJSON, "bob@example.com", to, 1), "")
+		if body := readBody(t, res); res.StatusCode != http.StatusBadRequest || !strings.Contains(body, "one plain address") {
+			t.Errorf("send to %q: %d %s", to, res.StatusCode, body)
+		}
+		tool := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"inbox":"alice-id","to":"` + to + `","subject":"hi"}}}`
+		res = call(t, srv.URL, http.MethodPost, "/mcp", "operator-token", tool, "")
+		if body := readBody(t, res); !strings.Contains(body, `"isError":true`) || !strings.Contains(body, "one plain address") {
+			t.Errorf("send_message to %q: %s", to, body)
+		}
+	}
+	if mail.sent != 0 {
+		t.Fatalf("sent %d messages, want none", mail.sent)
+	}
+}

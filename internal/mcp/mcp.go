@@ -750,7 +750,7 @@ func toolDefs() []map[string]any {
 			"blobId": map[string]any{"type": "string", "description": "The attachment's blobId. get_message returns it in attachments."},
 		})),
 		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox. When the error says that the message may have gone out, do not call again at once: check whether it arrived first.", []string{"inbox", "to", "subject"}, map[string]any{
-			"inbox": inbox, "from": from, "to": map[string]any{"type": "string"},
+			"inbox": inbox, "from": from, "to": map[string]any{"type": "string", "description": "One plain address such as bob@example.com, without a name or angle brackets."},
 			"subject": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
 		}),
 		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. When the error says that the message may have gone out, do not call again at once: check whether it arrived first.", []string{"inbox", "messageId"}, map[string]any{

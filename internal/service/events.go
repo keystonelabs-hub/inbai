@@ -168,9 +168,9 @@ func (s *Service) Observe(ctx context.Context, notices []Notice) (int, int, erro
 				reason = reason[:240]
 			}
 			for _, address := range notice.To {
-				address = strings.ToLower(strings.TrimSpace(address))
-				if address == "" || !strings.Contains(address, "@") {
-					continue
+				address, err := plainAddress(address)
+				if err != nil {
+					continue // no send can go to it either
 				}
 				_, already, err := s.feed.Suppressed(ctx, address)
 				if err != nil {

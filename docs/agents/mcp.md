@@ -131,7 +131,7 @@ With a client id and secret, the command renews the access token itself. An agen
 | `search_messages` | `inbox`, `query` | Searches message text in the Inbox folder, newest first, one page at a time. `cursor` is optional. |
 | `get_message` | `inbox`, `messageId` | Reads one message. Each entry in its `attachments` has `name`, `type`, `size`, and `blobId`. |
 | `get_attachment` | `inbox`, `messageId`, `blobId` | Returns one attachment of up to 1 MiB. `blobId` comes from `get_message`. Needs `read`. Same as `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}`. See [Attachments](#attachments). |
-| `send_message` | `inbox`, `to`, `subject` | Submits plain text. `text` and `from` are optional. Needs `send`. |
+| `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `text` and `from` are optional. Needs `send`. |
 | `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `from`, `subject`, and `text` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Needs `reply`. |
 | `delete_message` | `inbox`, `messageId` | Deletes one message. |
 | `wait_for_message` | `inbox` | Returns changes from the event feed after the cursor `after`, waiting up to `timeoutSeconds` for one. See [Wait for new mail](#wait-for-new-mail). |

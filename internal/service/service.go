@@ -558,6 +558,7 @@ func (s *Service) createPlain(ctx context.Context, caller Caller, spec mailbacke
 
 // Deliver submits a message as the account. An operator may always send.
 // An agent needs a send grant for that account.
+// The recipient is one plain address. See plainAddress.
 // The sender is the account's own address or another address the mail server lets it send as.
 // See sender. That rule applies to an operator too.
 // idemKey is the Idempotency-Key. A repeat of a completed key does not send again and does not consume quota.
@@ -566,6 +567,11 @@ func (s *Service) Deliver(ctx context.Context, caller Caller, msg mailbackend.Ou
 	if err := s.permit(ctx, caller, msg.AccountID, PermSend); err != nil {
 		return err
 	}
+	to, err := plainAddress(msg.To)
+	if err != nil {
+		return err
+	}
+	msg.To = to
 	from, err := s.sender(ctx, msg.AccountID, msg.From)
 	if err != nil {
 		return err
@@ -619,7 +625,7 @@ func (s *Service) submitOnce(ctx context.Context, kind, key, hash string, msg ma
 // sendingPayload. When that cannot be stored, or another request took the key over, nothing is sent.
 func (s *Service) submit(ctx context.Context, hold claim, msg mailbackend.Outbound) error {
 	if s.feed != nil {
-		reason, suppressed, err := s.feed.Suppressed(ctx, msg.To)
+		reason, suppressed, err := s.suppressed(ctx, msg.To)
 		if err != nil {
 			return err
 		}
@@ -909,7 +915,7 @@ func (s *Service) Attachment(ctx context.Context, caller Caller, accountID, mess
 
 // Reply submits a message that references an existing one.
 // An agent needs a reply grant. The send quota still applies.
-// The reply goes to the original sender. See replyRecipient. The sender follows the same rule as Deliver.
+// The reply goes to the original sender. See replyRecipient. That too must be one plain address. The sender follows the same rule as Deliver.
 // idemKey is the Idempotency-Key, as for Deliver. Replies have their own keys: a key used for a send does not answer a reply.
 func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID string, msg mailbackend.Outbound, idemKey string) error {
 	if err := s.permit(ctx, caller, accountID, PermReply); err != nil {
@@ -921,6 +927,9 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	}
 	to, err := s.replyRecipient(ctx, caller, accountID, original, msg.To)
 	if err != nil {
+		return err
+	}
+	if to, err = plainAddress(to); err != nil {
 		return err
 	}
 	from, err := s.sender(ctx, accountID, msg.From)

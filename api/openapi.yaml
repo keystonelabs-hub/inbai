@@ -2398,6 +2398,10 @@ components:
           description: Optional. The inbox's own address when omitted. Otherwise an address the mail server lets this inbox send as.
         to:
           type: string
+          description: >-
+            One plain address, such as bob@example.com. A name, angle brackets, white space inside
+            the address, an invisible character before the @, or a second address is 400. An IP address as the domain needs
+            square brackets.
         subject:
           type: string
         text:
@@ -2414,7 +2418,7 @@ components:
           description: Optional. The same rule as from on SendMessage.
         to:
           type: string
-          description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox.
+          description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox, and follows the same rule as to on SendMessage.
         subject:
           type: string
           description: 'Optional. When omitted, the original subject, with "Re: " added unless it already starts with "Re:".'

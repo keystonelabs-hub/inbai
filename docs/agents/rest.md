@@ -191,7 +191,7 @@ A message has `"hiddenTextRemoved":true` when text the HTML hides, text shown on
 
 ## Send and reply
 
-`POST /v1/inboxes/{id}/messages` submits `to`, `subject`, `text`, optional `from`, and optional base64 `attachments`. Without `from` the message is sent as the inbox's own address.
+`POST /v1/inboxes/{id}/messages` submits `to`, `subject`, `text`, optional `from`, and optional base64 `attachments`. Without `from` the message is sent as the inbox's own address. `to` is one plain address such as `bob@example.com`: a name, angle brackets, white space inside the address, an invisible character before the `@`, or a second address is `400`. An IP address as the domain needs square brackets, as in `bob@[192.0.2.1]` or `bob@[IPv6:2001:db8::1]`. An international domain is sent in its ASCII form (`xn--`), and the suppression list and the limits count every spelling of a domain as one.
 
 Any other `from` must be an address the mail server lets that inbox send as, compared without case, or the call is `403`. That applies to the operator too.
 
