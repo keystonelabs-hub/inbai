@@ -875,9 +875,10 @@ func (p *Postgres) Suppressions(ctx context.Context) ([]Suppression, error) {
 	return out, rows.Err()
 }
 
-// Export copies the inbAI tables in one transaction. Message bodies are not included.
+// Export copies the inbAI tables as they are at one moment, also while inbaid writes to
+// them. Message bodies are not included.
 func (p *Postgres) Export(ctx context.Context) (Snapshot, error) {
-	tx, err := p.pool.Begin(ctx)
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return Snapshot{}, err
 	}

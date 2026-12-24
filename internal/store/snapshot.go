@@ -209,7 +209,7 @@ type Snapshot struct {
 	EventSequence int64 `json:"eventSequence,omitempty"`
 }
 
-// Export copies the log. Postgres reads it in one transaction.
+// Export copies the log as it is at one moment.
 func (m *Memory) Export(context.Context) (Snapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

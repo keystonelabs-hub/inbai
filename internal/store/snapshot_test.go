@@ -318,3 +318,60 @@ func TestPostgresRestoresAnOldJobWithoutAnAgent(t *testing.T) {
 		t.Fatalf("old job %+v found %v err %v", job, found, err)
 	}
 }
+
+// TestPostgresBackupIsTakenAtOneMoment writes an event and its delivery while a backup has
+// read the events and waits for the deliveries. The backup has both or neither.
+func TestPostgresBackupIsTakenAtOneMoment(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	if err := db.Subscribe(ctx, Subscription{ID: "a", Agent: "ada", Inbox: "inbox-a", URL: "https://agent.example/a", Secret: "s"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback(ctx) }()
+	if _, err := writer.Exec(ctx, `LOCK TABLE webhook_delivery IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		snap Snapshot
+		err  error
+	}
+	exported := make(chan result, 1)
+	go func() {
+		snap, err := db.Export(ctx)
+		exported <- result{snap, err}
+	}()
+	for waited := 0; ; waited++ {
+		var waiting int
+		if err := db.pool.QueryRow(ctx, `
+SELECT count(*) FROM pg_stat_activity
+WHERE wait_event_type = 'Lock' AND query LIKE '%FROM webhook_delivery ORDER BY id%' AND pid <> pg_backend_pid()`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if waited == 500 {
+			t.Fatal("the backup never waited for the deliveries")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := writer.Exec(ctx, `
+WITH event AS (INSERT INTO mail_event (inbox, message_id, kind) VALUES ('inbox-a', 'm1', 'created') RETURNING id)
+INSERT INTO webhook_delivery (subscription_id, event_id, next_at) SELECT 'a', id, now() FROM event`); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-exported
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	if len(got.snap.Subscriptions) != 1 || len(got.snap.Events) != 0 || len(got.snap.Deliveries) != 0 {
+		t.Fatalf("subscriptions %d, events %d, deliveries %d, want 1, 0 and 0", len(got.snap.Subscriptions), len(got.snap.Events), len(got.snap.Deliveries))
+	}
+}
