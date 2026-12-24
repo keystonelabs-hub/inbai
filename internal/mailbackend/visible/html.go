@@ -23,6 +23,10 @@ const (
 	maxAlts = 4
 	// altCost is the work one more style of an element is counted as.
 	altCost = 16
+	// baseCSS and cssPerByte limit the style text that is read. Only a style in another
+	// one, which mail does not have, makes it more than the page.
+	baseCSS    = 10_000
+	cssPerByte = 4
 	// seenCost is the work an element is counted as in each view after the first.
 	seenCost = 10
 )
@@ -65,21 +69,25 @@ func HTML(src string) (text string, removed bool) {
 // of another part is read as rules that may or may not apply: it can hide text in this
 // part and never show it.
 //
-// All parts share one budget of work. When one part cannot be read in full, what its
-// style does to the others is not known either: every text is empty and removed is true.
+// All parts share one budget of work, from the parser on. When one part cannot be read in
+// full, what its style does to the others is not known either: every text is empty and
+// removed is true.
 func Parts(srcs []string) (texts []string, removed bool) {
 	texts = make([]string, len(srcs))
-	docs := make([]*html.Node, len(srcs))
-	blocks := make([][]styleBlock, len(srcs))
+	valid, css := make([]string, len(srcs)), baseCSS
 	for i, src := range srcs {
-		doc, err := html.ParseWithOptions(
-			strings.NewReader(strings.ToValidUTF8(src, "\uFFFD")),
-			html.ParseOptionEnableScripting(false), // a mail app runs no script, so it shows noscript
-		)
-		if err != nil {
+		valid[i] = strings.ToValidUTF8(src, "\uFFFD")
+		css += cssPerByte * len(src)
+	}
+	docs, err := Parse(valid...)
+	if err != nil {
+		return texts, true
+	}
+	blocks := make([][]styleBlock, len(srcs))
+	for i, doc := range docs {
+		if blocks[i] = styleBlocks(doc, &css); css < 0 {
 			return texts, true
 		}
-		docs[i], blocks[i] = doc, styleBlocks(doc)
 	}
 	// One sheet holds the rules of every part, in the order of the parts, which is their
 	// order on one page. Each rule knows its part.
@@ -214,8 +222,9 @@ func mayAsk(s string) bool {
 // styleBlock is the text of one style element and its media query list.
 type styleBlock struct{ css, media string }
 
-// styleBlocks reads every style element in a part, wherever it is.
-func styleBlocks(doc *html.Node) []styleBlock {
+// styleBlocks reads every style element in a part, wherever it is. A style in another one
+// is read as part of both, so it stops when it has read more than left bytes.
+func styleBlocks(doc *html.Node, left *int) []styleBlock {
 	var out []styleBlock
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode || n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg") {
@@ -230,6 +239,10 @@ func styleBlocks(doc *html.Node) []styleBlock {
 		media, _ := attrOf(n, "media")
 		var css strings.Builder
 		for c := range n.Descendants() {
+			*left -= len(c.Data) + 1
+			if *left < 0 {
+				return nil
+			}
 			if c.Type == html.TextNode {
 				css.WriteString(c.Data)
 			}
