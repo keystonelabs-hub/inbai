@@ -292,7 +292,7 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 			if in = ok && strings.EqualFold(strings.TrimRight(name, " \t"), "subject"); in {
 				fields = append(fields, []string{strings.TrimSpace(value)})
 			} else {
-				other = other || !full || (!ok && !mbox) || likeField(name, "subject")
+				other = other || !full || (!ok && !mbox) || mailbackend.LikeField(name, "subject")
 			}
 		}
 		if bareCR {
@@ -300,7 +300,7 @@ func subjectOf(header []byte, full bool) (subject string, removed bool) {
 			other = other || in || slices.ContainsFunc(strings.Split(after, "\r"), func(part string) bool {
 				// The colon can be on the next line.
 				name, _, _ := strings.Cut(part, ":")
-				return part != "" && part[0] != ' ' && part[0] != '\t' && likeField(name, "subject")
+				return part != "" && part[0] != ' ' && part[0] != '\t' && mailbackend.LikeField(name, "subject")
 			})
 		}
 		mbox = false
@@ -360,23 +360,12 @@ func oneFrom(header []byte) bool {
 			}
 			// The colon can be on the next line.
 			name, _, _ := bytes.Cut(part, []byte(":"))
-			if likeField(string(name), "from") {
+			if mailbackend.LikeField(string(name), "from") {
 				count++
 			}
 		}
 	}
 	return count == 1
-}
-
-// likeField reports whether name is the field name want once every character that is not
-// printable ASCII is left out, as some mail apps do.
-func likeField(name, want string) bool {
-	return strings.EqualFold(strings.Map(func(c rune) rune {
-		if c <= ' ' || c > '~' {
-			return -1
-		}
-		return c
-	}, name), want)
 }
 
 var latin1Word = regexp.MustCompile(`(?i)=\?iso-8859-1(\*[^?]*)?\?`)

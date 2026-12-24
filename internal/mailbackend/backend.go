@@ -154,8 +154,8 @@ type Message struct {
 	// so it marshals as {}. It is nil in list and search results, so the key is absent.
 	Authentication *Authentication `json:"authentication,omitempty"`
 	SenderAllowed  *bool           `json:"senderAllowed,omitempty"`
-	// FromUnclear is set when the message does not have exactly one From field. From is then
-	// the first one, and the sender allowlist does not match it.
+	// FromUnclear is set when the message does not have exactly one From field, or when From is
+	// only one of several addresses in it. The sender allowlist does not match it then.
 	FromUnclear bool `json:"-"`
 }
 

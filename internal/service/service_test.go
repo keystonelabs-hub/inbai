@@ -125,14 +125,33 @@ func TestAllowlistNeedsOneAddressInFrom(t *testing.T) {
 		{from: "Bob <Bob@Example.com>", want: true},
 		{from: `"Doe, Bob" <bob@example.com>`, want: true},
 		{from: "bob@example.com (Bob)", want: true},
+		{from: " bob@example.com ", want: true},
+		{from: "\"Sales: Bob\" <bob@example.com>", want: true},
 		{from: "=?windows-1252?q?Bj=F8rn?= <bob@example.com>", want: true},
 		{from: "Bob [Sales] <bob@example.com>", want: true},
+		{from: "bob@example.com <bob@example.com>", want: true},
+		{from: "Bob@Example.com <bob@example.com>", want: true},
+		{from: "'bob@example.com' <bob@example.com>", want: true},
+		{from: "bob@example.com via Sales <bob@example.com>", want: true},
+		{from: "\"Bj\xf8rn\" <bob@example.com>", want: true},
+		{from: "\"D\xf8e, Bob\" <bob@example.com>", want: true},
 		{from: "Bob <bob@example.com>", unclear: true},
 		{from: "Bob <bob@example.com>, Eve <eve@other.test>"},
 		{from: "Eve <eve@other.test>, Bob <bob@example.com>"},
 		{from: "=?windows-1252?q?Bj=F8rn?= <eve@other.test>, bob@example.com"},
 		{from: "Bob <bob@example.com>, Bob <bob@example.com>"},
 		{from: "eve@other.test [Sales] <bob@example.com>"},
+		{from: "eve@other.test <bob@example.com>"},
+		{from: "'eve@other.test' <bob@example.com>"},
+		{from: "bob@example.com eve@other.test <bob@example.com>"},
+		{from: "bob@example.com.other.test <bob@example.com>"},
+		{from: "bob@example.com, bob@example.com <bob@example.com>"},
+		{from: "\"eve@other.test \xf8\" <bob@example.com>"},
+		{from: "\"Bj\xf8rn\" \"Bob\" <bob@example.com>"},
+		{from: "bob@example.com <Bob>"},
+		{from: "b\xe5b@example.com <b\xf8b@example.com>"},
+		{from: "sales:bob@example.com"},
+		{from: "Bob <sales:bob@example.com>"},
 		{from: "example.com"},
 		{from: ""},
 	} {
@@ -153,6 +172,78 @@ func TestAllowlistNeedsOneAddressInFrom(t *testing.T) {
 	for caller, inbox := range map[string]string{"ada": "inbox-b", "bea": "inbox-a"} {
 		if _, err := svc.Get(ctx, Caller{Agent: caller}, inbox, "m"); !errors.Is(err, ErrForbidden) || mail.got {
 			t.Errorf("%s reads %s: err %v, backend asked %v", caller, inbox, err, mail.got)
+		}
+	}
+}
+
+func TestAllowlistTakesOrdinaryAddresses(t *testing.T) {
+	ctx := context.Background()
+	mail := &fakeMail{}
+	svc := New(mail)
+	svc.Allow("ada", "inbox-a", PermRead)
+	svc.Allow("ada", "inbox-a", PermReply)
+	svc.Allow("ada", "inbox-b", PermManage)
+	if err := svc.SetAllowlist(ctx, Caller{Operator: true}, "inbox-a", []string{"example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{
+		"bob@example.com", "bob+news@example.com", "bob.b.jones@example.com", "sales/bob@example.com",
+		"bounce+a=b@example.com", "what?=bob@example.com", "bl\u00e5b\u00e6r@example.com", "o'neil_b-c@example.com",
+	} {
+		for _, from := range []string{addr, "Bob <" + addr + ">"} {
+			mail.messages = []mailbackend.Message{{ID: "m", From: from}}
+			got, err := svc.Get(ctx, Caller{Agent: "ada"}, "inbox-a", "m")
+			if err != nil || got.SenderAllowed == nil || !*got.SenderAllowed {
+				t.Errorf("%q: allowed %+v err %v", from, got.SenderAllowed, err)
+			}
+			if err := svc.Reply(ctx, Caller{Agent: "ada"}, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil || mail.last.To != addr {
+				t.Errorf("%q: reply to %q err %v", from, mail.last.To, err)
+			}
+		}
+	}
+	mail.got = false
+	for caller, inbox := range map[string]string{"ada": "inbox-b", "bea": "inbox-a"} {
+		if _, err := svc.Get(ctx, Caller{Agent: caller}, inbox, "m"); !errors.Is(err, ErrForbidden) || mail.got {
+			t.Errorf("%s reads %s: err %v, backend asked %v", caller, inbox, err, mail.got)
+		}
+	}
+}
+
+// Only A to Z have another case in an address.
+func TestAllowlistKeepsOtherLettersAsTheyAre(t *testing.T) {
+	ctx := context.Background()
+	mail := &fakeMail{}
+	svc := New(mail)
+	svc.Allow("ada", "inbox-a", PermRead)
+	svc.Allow("ada", "inbox-b", PermManage)
+	for _, tc := range []struct {
+		entry, stored, from string
+		want                bool
+	}{
+		{"Example.COM", "example.com", "bob@EXAMPLE.com", true},
+		{"Bob@Example.com", "bob@example.com", "BOB@example.com", true},
+		{"bl\u00e5b\u00e6r.example", "bl\u00e5b\u00e6r.example", "bob@BL\u00e5B\u00e6R.example", true},
+		{"\u00d8l.example", "\u00d8l.example", "bob@\u00f8l.example", false},
+	} {
+		if err := svc.SetAllowlist(ctx, Caller{Agent: "ada"}, "inbox-a", []string{tc.entry}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("%q: a read grant sets the list: %v", tc.entry, err)
+		}
+		if err := svc.SetAllowlist(ctx, Caller{Operator: true}, "inbox-a", []string{tc.entry}); err != nil {
+			t.Fatal(err)
+		}
+		if list, _, err := svc.Allowlist(ctx, Caller{Agent: "ada"}, "inbox-a"); err != nil || len(list) != 1 || list[0] != tc.stored {
+			t.Errorf("%q: stored %q err %v", tc.entry, list, err)
+		}
+		mail.messages = []mailbackend.Message{{ID: "m", From: tc.from}}
+		got, err := svc.Get(ctx, Caller{Agent: "ada"}, "inbox-a", "m")
+		if err != nil || got.SenderAllowed == nil || *got.SenderAllowed != tc.want {
+			t.Errorf("%q, from %q: allowed %+v err %v", tc.entry, tc.from, got.SenderAllowed, err)
+		}
+		mail.got = false
+		for caller, inbox := range map[string]string{"ada": "inbox-b", "bea": "inbox-a"} {
+			if _, err := svc.Get(ctx, Caller{Agent: caller}, inbox, "m"); !errors.Is(err, ErrForbidden) || mail.got {
+				t.Errorf("%s reads %s: err %v, backend asked %v", caller, inbox, err, mail.got)
+			}
 		}
 	}
 }

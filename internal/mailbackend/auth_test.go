@@ -135,3 +135,11 @@ func TestAuthenticationOfSkipsAMalformedHeader(t *testing.T) {
 		t.Fatalf("%+v", below)
 	}
 }
+
+func TestLikeField(t *testing.T) {
+	for name, want := range map[string]bool{"From": true, "FROM": true, "from ": true, "Subject": false, "Resent-From": false, "": false} {
+		if got := LikeField(name, "From"); got != want {
+			t.Errorf("LikeField(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

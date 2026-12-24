@@ -142,7 +142,7 @@ func normalizeSenders(raw []string) ([]string, error) {
 }
 
 func normalizeSender(raw string) (string, error) {
-	sender := strings.ToLower(strings.TrimSpace(raw))
+	sender := lowerASCII(strings.TrimSpace(raw))
 	if sender == "" || strings.ContainsAny(sender, " \t<>/,\\") {
 		return "", fmt.Errorf("%w: %q is not an address or a domain", ErrInvalid, raw)
 	}
@@ -173,10 +173,10 @@ func domainName(value string) bool {
 
 func senderMatches(from string, senders []string) bool {
 	addr := senderAddress(from)
-	if !strings.Contains(addr, "@") {
+	_, domain, ok := strings.Cut(addr, "@")
+	if !ok || domain == "" || !plainLocal(addr[:strings.LastIndexByte(addr, '@')]) {
 		return false
 	}
-	domain := domainOf(addr)
 	for _, item := range senders {
 		if item == addr || item == domain {
 			return true
@@ -185,19 +185,83 @@ func senderMatches(from string, senders []string) bool {
 	return false
 }
 
+// lowerASCII lowers the letters A to Z. Only they have another case in an address.
+func lowerASCII(s string) string {
+	out := []byte(s)
+	for i, c := range out {
+		if 'A' <= c && c <= 'Z' {
+			out[i] = c + 'a' - 'A'
+		}
+	}
+	return string(out)
+}
+
 // senderAddress returns the one address in a From value, in lower case, or "" when there is
 // not exactly one. It is the address a reply without a Reply-To goes to.
 func senderAddress(from string) string {
+	if !hasBracket(from) {
+		from = strings.TrimSpace(from)
+		if !plainLocal(from[:max(strings.LastIndexByte(from, '@'), 0)]) {
+			return ""
+		}
+	}
 	if list, err := mail.ParseAddressList(from); err == nil {
 		if len(list) != 1 {
 			return ""
 		}
-		return strings.ToLower(list[0].Address)
+		return lowerASCII(list[0].Address)
 	}
 	// Package mail refuses some values that hold one address all the same, such as a name in
-	// a charset it does not know. Take the address only when nothing else can be one.
-	if strings.Count(from, "@") != 1 || strings.Count(from, "<") > 1 || strings.ContainsAny(from, ",;()\"\\\r\n\x00") {
+	// a charset it does not know, or the address itself as the name. Take the address only
+	// when nothing else can be one.
+	const special = ",;()\"\\\r\n\x00"
+	name, rest := "", from
+	if at := strings.IndexByte(from, '<'); at >= 0 {
+		name, rest = strings.TrimSpace(from[:at]), from[at:]
+	}
+	inName := special
+	if len(name) > 1 && name[0] == '"' && name[len(name)-1] == '"' {
+		name, inName = name[1:len(name)-1], "\"\\\r\n\x00"
+	}
+	if strings.ContainsAny(name, inName) || strings.ContainsAny(rest, special) ||
+		strings.Count(rest, "@") != 1 || strings.Count(rest, "<") > 1 {
 		return ""
 	}
-	return strings.ToLower(firstAddress(from))
+	addr := lowerASCII(firstAddress(from))
+	for _, word := range strings.Fields(name) {
+		if strings.Contains(word, "@") && lowerASCII(strings.Trim(word, "'")) != addr {
+			return ""
+		}
+	}
+	return addr
+}
+
+// hasBracket reports whether a From value has its address in angle brackets. A bracket in a
+// quoted text or in a comment does not count.
+func hasBracket(from string) bool {
+	quoted, depth := false, 0
+	for i := 0; i < len(from); i++ {
+		switch c := from[i]; {
+		case c == '\\':
+			i++
+		case c == '"' && depth == 0:
+			quoted = !quoted
+		case quoted:
+		case c == '(':
+			depth++
+		case c == ')':
+			depth = max(depth-1, 0)
+		case c == '<' && depth == 0:
+			return true
+		}
+	}
+	return false
+}
+
+// plainLocal reports whether the text before the @ of an address can only be read as a part
+// of that address.
+func plainLocal(local string) bool {
+	return !strings.Contains(local, "=?") && !strings.ContainsFunc(local, func(r rune) bool {
+		return r == ':' || unicode.IsControl(r) || unicode.IsSpace(r) && r != ' '
+	})
 }

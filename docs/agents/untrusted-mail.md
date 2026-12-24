@@ -192,7 +192,7 @@ inbai inbox allowlist set ACCOUNT_ID ada@example.com example.com
 
 `PUT /v1/inboxes/{id}/allowlist` with `{"senders":["ada@example.com","example.com"]}` does the same thing.
 
-- Each entry is one address or one domain.
+- Each entry is one address or one domain. Only A to Z have another case in an address: write any other letter as the sender does.
 - The list holds at most 100 entries.
 - An empty `senders` array removes the list.
 - `GET /v1/inboxes/{id}/allowlist` returns `set: false` when there is no list.
@@ -201,11 +201,13 @@ The list does not reject mail. When a list is stored, a message read includes `s
 
 | Case | `senderAllowed` |
 | --- | --- |
-| `from` holds exactly one address, and that address or its domain is on the list | true |
-| `from` holds more than one address | false |
-| In IMAP mode, the message does not have exactly one From field | false |
+| The message has one From field with exactly one address, and that address or its domain is on the list | true |
+| The From field of the message holds more than one address | false |
+| The message has more than one From field | false |
 | Otherwise | false |
 | The inbox has no list | absent |
+
+`senderAllowed` is about From only. A reply goes to the Reply-To address when the message has one, and `senderAllowed` says nothing about that address.
 
 A read grant can see the list and the signal. A read grant cannot change the list.
 

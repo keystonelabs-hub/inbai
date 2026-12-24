@@ -26,6 +26,17 @@ type HeaderField struct {
 	Value string
 }
 
+// LikeField reports whether name is the field name want once every character that is not
+// printable ASCII is left out, as some mail apps do.
+func LikeField(name, want string) bool {
+	return strings.EqualFold(strings.Map(func(c rune) rune {
+		if c <= ' ' || c > '~' {
+			return -1
+		}
+		return c
+	}, name), want)
+}
+
 // AuthenticationOf reads SPF, DKIM, and DMARC from the Authentication-Results
 // field that our own mail server wrote when it received the message.
 //

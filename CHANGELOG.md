@@ -23,6 +23,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - IMAP mode: when the header of an HTML part names no charset, inbAI now looks for one in the XML declaration and in each whole meta tag. Text and links outside those tags no longer count. A page that names an unknown charset, UTF-16, or two charsets that read its text in different ways gives no text, with `hiddenTextRemoved` set.
 - IMAP mode: `hiddenTextRemoved` is now set in more cases where a mail app may show another subject than `subject`. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 - IMAP mode: a From or Reply-To field on more than one line is now read whole. Before, `from` could lack the address, and a reply was refused.
+- `senderAllowed` is now true only when the message has one From field with one address, in Stalwart mode and in IMAP mode. Only A to Z have another case in an address: write any other letter in the list as the sender does. See [Sender allowlist](docs/agents/untrusted-mail.md#sender-allowlist).
 
 ## v0.1.0-beta.6 (2026-12-24)
 

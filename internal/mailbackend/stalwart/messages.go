@@ -83,6 +83,7 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 			} `json:"attachments"`
 			From    json.RawMessage `json:"from"`
 			ReplyTo json.RawMessage `json:"replyTo"`
+			Headers json.RawMessage `json:"headers"`
 		} `json:"list"`
 	}
 	if err := json.Unmarshal(raw, &got); err != nil {
@@ -107,6 +108,7 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 		ReceivedAt:    item.ReceivedAt,
 		From:          fromEmail(item.From),
 		ReplyTo:       fromEmail(item.ReplyTo),
+		FromUnclear:   !oneFrom(item.From, headerFields(item.Headers)),
 	}
 	for _, file := range item.Attachments {
 		name, gone := visible.Clean(file.Name)
@@ -475,6 +477,22 @@ func fromEmail(raw json.RawMessage) string {
 		return many[0].Email
 	}
 	return ""
+}
+
+// oneFrom reports whether a message has one From field with one address. from is the
+// from property, and fields are all fields of the header.
+func oneFrom(from json.RawMessage, fields []mailbackend.HeaderField) bool {
+	var many []json.RawMessage
+	if json.Unmarshal(from, &many) != nil || len(many) != 1 {
+		return false
+	}
+	count := 0
+	for _, field := range fields {
+		if mailbackend.LikeField(field.Name, "From") {
+			count++
+		}
+	}
+	return count <= 1
 }
 
 func junkKeyword(raw json.RawMessage) bool {
