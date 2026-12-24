@@ -59,6 +59,7 @@ type fakeOptions struct {
 	mail     string // reply to MAIL, default 250
 	done     string // reply after the DATA body, default 250
 	auth     string // reply to AUTH, default 235
+	arrived  func() // called after the DATA body, before the reply
 }
 
 // fakeIMAPTLS is an IMAP server that answers CAPABILITY, STARTTLS, LOGIN,
@@ -189,6 +190,9 @@ func fakeSMTPTLS(t *testing.T, cfg *tls.Config, opts fakeOptions, seen *record) 
 					if part == ".\r\n" {
 						break
 					}
+				}
+				if opts.arrived != nil {
+					opts.arrived()
 				}
 				say(write, "%s", reply(opts.done, "250 queued"))
 			case "QUIT":

@@ -12,7 +12,9 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
@@ -91,8 +93,115 @@ func (b *Backend) tlsConfig(host string) *tls.Config {
 	return cfg
 }
 
+// idleLimit is how long a mail server may send nothing, or take no data, before
+// the call ends. Each read and write starts it again, so a slow transfer that
+// moves is not cut. Tests lower it.
+var idleLimit = 60 * time.Second
+
+// finalReplyLimit takes the place of idleLimit for the reply to a whole message
+// (RFC 5321 section 4.5.3.2.6). A server may scan the message before it answers,
+// and giving up on a message it then accepts leads to a second copy.
+var finalReplyLimit = 10 * time.Minute
+
+// silentError is a connection that idleLimit ended.
+type silentError struct {
+	addr  string
+	what  string
+	limit time.Duration
+}
+
+func (e *silentError) Error() string {
+	return fmt.Sprintf("imap: the mail server %s %s for %gs", e.addr, e.what, e.limit.Seconds())
+}
+
+// boundConn is a TCP connection that ends with the context of its call, or when
+// the server is silent for idleLimit. It sits under TLS, so it covers the
+// handshake too, and net/smtp still sees a *tls.Conn. Only Close, which stops
+// watching the context, may run at the same time as another method.
+type boundConn struct {
+	net.Conn
+	ctx     context.Context
+	stop    func() bool
+	addr    string
+	silence time.Duration // how long a read may wait
+	writeBy time.Time     // set by crypto/tls, for the alert it sends on Close
+	failed  error         // what ended the connection, returned by every later call
+}
+
+// bind ties conn to ctx until the returned connection is closed.
+func bind(ctx context.Context, conn net.Conn, addr string) *boundConn {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	return &boundConn{Conn: conn, ctx: ctx, stop: stop, addr: addr, silence: idleLimit}
+}
+
+// commit is called before the end of a message is sent. An error means that the
+// context ended first, and then nothing more is sent. After a nil return the
+// context no longer ends the connection, because the server may accept the
+// message from here on and only its reply tells.
+func (c *boundConn) commit() error {
+	if !c.stop() || c.ctx.Err() != nil {
+		return c.explain("", 0, c.ctx.Err())
+	}
+	c.ctx = context.WithoutCancel(c.ctx)
+	c.silence = finalReplyLimit
+	return nil
+}
+
+func (c *boundConn) Read(p []byte) (int, error) {
+	if c.failed != nil {
+		return 0, c.failed
+	}
+	_ = c.SetReadDeadline(time.Now().Add(c.silence))
+	n, err := c.Conn.Read(p)
+	return n, c.explain("sent nothing", c.silence, err)
+}
+
+func (c *boundConn) Write(p []byte) (int, error) {
+	if c.failed != nil {
+		return 0, c.failed
+	}
+	by := time.Now().Add(idleLimit)
+	if !c.writeBy.IsZero() && c.writeBy.Before(by) {
+		by = c.writeBy
+	}
+	_ = c.Conn.SetWriteDeadline(by)
+	n, err := c.Conn.Write(p)
+	return n, c.explain("took no data", idleLimit, err)
+}
+
+// SetWriteDeadline keeps t, so that Write does not extend it. crypto/tls allows
+// its closing alert 5 seconds.
+func (c *boundConn) SetWriteDeadline(t time.Time) error {
+	c.writeBy = t
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *boundConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
+}
+
+// explain returns the context's error or a silentError in place of the error
+// that closing the connection or a deadline gave. Other errors, such as the
+// server closing the connection, are returned as they are.
+func (c *boundConn) explain(what string, limit time.Duration, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case c.ctx.Err() != nil:
+		c.failed = fmt.Errorf("imap: stopped waiting for the mail server %s: %w", c.addr, c.ctx.Err())
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		c.failed = &silentError{addr: c.addr, what: what, limit: limit}
+	default:
+		return err
+	}
+	_ = c.Conn.Close()
+	return c.failed
+}
+
 // dialMode opens a TCP connection to addr and, for SecurityTLS, completes the
-// TLS handshake before returning.
+// TLS handshake before returning. The connection ends when ctx does. Closing it
+// stops that.
 func (b *Backend) dialMode(ctx context.Context, addr string, mode Security) (net.Conn, string, error) {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -103,9 +212,13 @@ func (b *Backend) dialMode(ctx context.Context, addr string, mode Security) (net
 		var dialer net.Dialer
 		dial = dialer.DialContext
 	}
-	conn, err := dial(ctx, "tcp", addr)
-	if err != nil || mode != SecurityTLS {
-		return conn, host, err
+	raw, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		return nil, "", err
+	}
+	conn := bind(ctx, raw, addr)
+	if mode != SecurityTLS {
+		return conn, host, nil
 	}
 	secure := tls.Client(conn, b.tlsConfig(host))
 	if err := secure.HandshakeContext(ctx); err != nil {
@@ -189,32 +302,37 @@ func (s *session) capabilities() (map[string]bool, error) {
 }
 
 // openSMTP connects, says EHLO, runs STARTTLS when the mode asks for it, and
-// returns a client ready to authenticate.
-func (b *Backend) openSMTP(ctx context.Context) (*smtp.Client, string, error) {
+// returns a client ready to authenticate, with the connection under its TLS.
+func (b *Backend) openSMTP(ctx context.Context) (*smtp.Client, *boundConn, string, error) {
 	conn, host, err := b.dialMode(ctx, b.smtp, b.smtpSecurity)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
+	under := conn
+	if secure, ok := conn.(*tls.Conn); ok {
+		under = secure.NetConn()
+	}
+	bound := under.(*boundConn) // dialMode binds every connection
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if err := client.Hello("inbai"); err != nil {
 		_ = client.Close()
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if b.smtpSecurity == SecurityStartTLS {
 		if ok, _ := client.Extension("STARTTLS"); !ok {
 			_ = client.Close()
-			return nil, "", fmt.Errorf("imap: smtp %s does not offer STARTTLS; the password was not sent", b.smtp)
+			return nil, nil, "", fmt.Errorf("imap: smtp %s does not offer STARTTLS; the password was not sent", b.smtp)
 		}
 		if err := client.StartTLS(b.tlsConfig(host)); err != nil {
 			_ = client.Close()
-			return nil, "", err
+			return nil, nil, "", err
 		}
 	}
-	return client, host, nil
+	return client, bound, host, nil
 }
 
 // smtpAuth is AUTH PLAIN. Over TLS it is net/smtp PlainAuth. With
