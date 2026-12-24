@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +151,106 @@ func TestSweepGoesOnAfterABusyInbox(t *testing.T) {
 	n, err := svc.Sweep(context.Background(), Caller{Operator: true}, 30)
 	if !errors.Is(err, mailbackend.ErrBusy) || !strings.Contains(err.Error(), "inbox busy-id: ") || n != 1 || len(mail.removed) != 1 {
 		t.Fatalf("deleted %d removed %v err %v", n, mail.removed, err)
+	}
+}
+
+// stopMail deletes a number of messages and then answers each delete with err.
+// It ends the run's context first when stop is set.
+type stopMail struct {
+	*fakeMail
+	deletes int
+	err     error
+	stop    context.CancelFunc
+}
+
+func (m *stopMail) Delete(ctx context.Context, account, id string) error {
+	if len(m.removed) == m.deletes {
+		if m.stop != nil {
+			m.stop()
+		}
+		return m.err
+	}
+	return m.fakeMail.Delete(ctx, account, id)
+}
+
+// threeOld is an inbox with three messages that are older than 30 days.
+func threeOld(now time.Time) *fakeMail {
+	old := now.AddDate(0, 0, -31)
+	return &fakeMail{messages: []mailbackend.Message{{ID: "a", ReceivedAt: old}, {ID: "b", ReceivedAt: old}, {ID: "c", ReceivedAt: old}}}
+}
+
+// sweepRows returns the targets of the audit rows about deleted old mail.
+func sweepRows(t *testing.T, svc *Service) []string {
+	t.Helper()
+	var targets []string
+	for after := int64(0); ; {
+		rows, next, err := svc.Audit(context.Background(), Caller{Operator: true}, after, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Action == "retention" {
+				targets = append(targets, row.Target)
+			}
+		}
+		if next == 0 {
+			return targets
+		}
+		after = next
+	}
+}
+
+func TestSweepCountsWhatItDeletedBeforeAnInboxFailed(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	broken := errors.New("broken")
+	for _, c := range []struct {
+		name    string
+		deletes int
+		err     error
+		want    error
+		rows    []string
+	}{
+		{"third delete fails", 2, broken, broken, []string{"alice-id 2"}},
+		{"first delete fails", 0, broken, broken, nil},
+		{"inbox deleted halfway", 2, mailbackend.ErrNoInbox, nil, []string{"alice-id 2"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mail := &stopMail{fakeMail: threeOld(now), deletes: c.deletes, err: c.err}
+			svc := New(mail)
+			svc.now = func() time.Time { return now }
+			if n, err := svc.Sweep(context.Background(), Caller{Agent: "ada"}, 30); !errors.Is(err, ErrForbidden) || n != 0 || len(mail.removed) != 0 {
+				t.Fatalf("agent sweep deleted %d removed %v err %v", n, mail.removed, err)
+			}
+			n, err := svc.Sweep(context.Background(), Caller{Operator: true}, 30)
+			if !errors.Is(err, c.want) || n != c.deletes || len(mail.removed) != c.deletes {
+				t.Fatalf("deleted %d removed %v err %v", n, mail.removed, err)
+			}
+			if rows := sweepRows(t, svc); !slices.Equal(rows, c.rows) {
+				t.Fatalf("audit rows %v, want %v", rows, c.rows)
+			}
+		})
+	}
+}
+
+func TestSweepRecordsWhatItDeletedBeforeItWasStopped(t *testing.T) {
+	db := openOwnDB(t)
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mail := &stopMail{fakeMail: threeOld(now), deletes: 2, err: context.Canceled, stop: cancel}
+	id, err := newID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail.accounts = []mailbackend.Account{{ID: id, Local: "alice"}}
+	svc := New(mail)
+	svc.SetDB(db)
+	svc.now = func() time.Time { return now }
+	n, err := svc.Sweep(ctx, Caller{Operator: true}, 30)
+	if !errors.Is(err, context.Canceled) || n != 2 {
+		t.Fatalf("deleted %d err %v", n, err)
+	}
+	if want := id + " 2"; !slices.Contains(sweepRows(t, svc), want) {
+		t.Fatalf("no audit row %q", want)
 	}
 }

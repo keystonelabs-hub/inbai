@@ -58,8 +58,9 @@ func (s *Service) RetentionDays(caller Caller, inbox string) (int, bool, error) 
 // Sweep deletes mail older than the retention period. fallback is the server period when none is stored.
 // Zero keeps mail. A message with no received time is kept. An inbox deleted during the sweep is skipped.
 // A failure on one inbox does not stop the others. Sweep returns every failure, each naming its
-// inbox, with the number of messages it deleted. It stops early when ctx ends and
-// when it cannot read the inbox list or the store.
+// inbox, with the number of messages it deleted. The number and the audit rows cover an inbox
+// that failed halfway too. It stops early when ctx ends and when it cannot read the inbox list
+// or the store.
 // Only an operator may run it.
 func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, error) {
 	if !caller.Operator {
@@ -100,20 +101,20 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 			n, err := s.expire(ctx, account.ID, s.now().UTC().AddDate(0, 0, -days))
 			if errors.Is(err, mailbackend.ErrNoInbox) {
 				// The inbox was deleted after the list was read. Nothing is left to sweep there.
-				continue
+				err = nil
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("inbox %s: %w", account.ID, err))
-				if ctx.Err() != nil {
-					return deleted, errors.Join(errs...)
-				}
-				continue
 			}
 			deleted += n
 			if n > 0 {
-				if err := s.record(ctx, caller, "retention", fmt.Sprintf("%s %d", account.ID, n)); err != nil {
+				// The messages are gone, so the row is written also when ctx has ended.
+				if err := s.record(context.WithoutCancel(ctx), caller, "retention", fmt.Sprintf("%s %d", account.ID, n)); err != nil {
 					return deleted, errors.Join(append(errs, err)...)
 				}
+			}
+			if err != nil && ctx.Err() != nil {
+				return deleted, errors.Join(errs...)
 			}
 		}
 		if next == "" || next == after {
@@ -123,6 +124,7 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 	}
 }
 
+// expire deletes the messages received before cutoff. It returns how many it deleted, also with an error.
 func (s *Service) expire(ctx context.Context, accountID string, cutoff time.Time) (int, error) {
 	var after string
 	var doomed []string
@@ -141,9 +143,9 @@ func (s *Service) expire(ctx context.Context, accountID string, cutoff time.Time
 		}
 		after = next
 	}
-	for _, id := range doomed {
+	for i, id := range doomed {
 		if err := s.mail.Delete(ctx, accountID, id); err != nil {
-			return 0, err
+			return i, err
 		}
 	}
 	return len(doomed), nil
