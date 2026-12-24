@@ -78,9 +78,9 @@ So the rule above stays as it is: every message is untrusted, with or without th
 
 ### IMAP mode
 
-IMAP mode, which is experimental, does the same for `text` on a message read and for `subject` in list and search results. There inbAI splits and decodes the message itself, where Stalwart does it otherwise. These points differ.
+IMAP mode, which is experimental, does the same for `subject`, and for `text` on a message read. There inbAI splits and decodes the message itself, where Stalwart does it otherwise. These points differ.
 
-- **No preview.** `preview` is always empty, and `hiddenTextRemoved` on a list or search entry covers only `subject`. A message read has no `subject`.
+- **No preview.** `preview` is always empty, and `hiddenTextRemoved` on a list or search entry covers only `subject`. On a message read it covers `subject` and `text`.
 - **No attachments.** Attachments are not listed, so their names are not covered. Their content is never part of `text`.
 - **Size.** inbAI reads the first 25 MiB of a message. Of a longer one, `text` has nothing from the HTML, because the missing end could change what is shown. Plain text that was read stays. `textTruncated` is true, and so is `hiddenTextRemoved`, unless the message is only plain text.
 - **Broken messages.** Mail apps read a malformed message in different ways. When inbAI cannot tell what a person sees, it leaves text out and sets `hiddenTextRemoved`. See the table below. It never returns the source of the message instead.
