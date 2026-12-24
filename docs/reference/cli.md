@@ -402,6 +402,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_RELAY_PASSWORD` | SMTP relay password |  |
 | `INBAI_OPERATOR_PASSWORD` | operator password (default the one init stored) |  |
 | `INBAI_RECOVERY_PASSWORD` | used when neither of the above is set |  |
@@ -528,7 +529,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -domain string
     	domain to create the inbox in (default is the config domain)
   -json
@@ -616,7 +617,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -count int
     	number of addresses to create
   -domain string
@@ -802,7 +803,7 @@ Flags:
   -body string
     	plain text body
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -from string
     	sender address
   -json
@@ -833,7 +834,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -cursor string
     	opaque cursor from the previous page
   -json
@@ -867,7 +868,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
 ```
@@ -895,7 +896,7 @@ Flags:
   -body string
     	plain text body
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
   -to string
@@ -922,7 +923,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
 ```
@@ -1528,7 +1529,7 @@ Flags:
   -client-id string
     	OAuth client id (uses INBAI_CLIENT_SECRET)
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
   -url string
@@ -1539,6 +1540,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_OPERATOR_TOKEN` | operator token to store |  |
 | `INBAI_CLIENT_ID` | OAuth client id, instead of --client-id |  |
 | `INBAI_CLIENT_SECRET` | OAuth client secret |  |
@@ -1637,6 +1639,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_DATABASE_URL` | inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file |  |
 
 Examples:
@@ -1681,6 +1684,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | with --file, config file when --config is not given |  |
 | `INBAI_DATABASE_URL` | inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file |  |
 
 Examples:
@@ -1822,7 +1826,7 @@ Flags:
   -addr string
     	listen address (default "127.0.0.1:8787")
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
 ```
 
 Environment:

@@ -174,6 +174,7 @@ var commands = []cli.Command{
 		Description: "Mail for a domain this server hosts stays local. --off sends other domains to their MX hosts again. " +
 			"The command signs in to Stalwart as operator@<domain>.",
 		Env: []cli.EnvVar{
+			configEnvVar,
 			{Name: "INBAI_RELAY_PASSWORD", Text: "SMTP relay password"},
 			{Name: "INBAI_OPERATOR_PASSWORD", Text: "operator password (default the one init stored)"},
 			{Name: "INBAI_RECOVERY_PASSWORD", Text: "used when neither of the above is set"},
@@ -603,6 +604,7 @@ var commands = []cli.Command{
 			"credentials, which later commands use before operatorToken. Otherwise it checks and stores INBAI_OPERATOR_TOKEN " +
 			"and removes stored client credentials. --clear removes the stored client credentials only.",
 		Env: []cli.EnvVar{
+			configEnvVar,
 			{Name: "INBAI_OPERATOR_TOKEN", Text: "operator token to store"},
 			{Name: "INBAI_CLIENT_ID", Text: "OAuth client id, instead of --client-id"},
 			{Name: "INBAI_CLIENT_SECRET", Text: "OAuth client secret"},
@@ -640,7 +642,10 @@ var commands = []cli.Command{
 			"--full backs up an install that inbai init made in Docker mode, for example before an upgrade. " +
 			"It stops inbaid and Stalwart, copies both databases, config.json, the stack folder and the programs to a new folder, and starts them again. " +
 			"Mail waits in the meantime. A folder without backup.json is incomplete. --full uses databaseUrl in the config file and ignores INBAI_DATABASE_URL.",
-		Env:      []cli.EnvVar{{Name: "INBAI_DATABASE_URL", Text: "inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file"}},
+		Env: []cli.EnvVar{
+			configEnvVar,
+			{Name: "INBAI_DATABASE_URL", Text: "inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file"},
+		},
 		Examples: []string{"inbai backup --file inbai.json", "INBAI_DATABASE_URL=postgres://... inbai backup --file inbai.json", "inbai backup --full"},
 		Run:      backupCmd,
 	},
@@ -655,7 +660,10 @@ var commands = []cli.Command{
 			"It stops inbaid, puts the programs back, runs inbai init with the stored settings, replaces the inbAI database and starts inbaid. " +
 			"It asks first. What inbAI stored after the backup is lost. Mail stays, unless you pass --with-mail. " +
 			"Without --config it uses the config path that backup.json names, also when INBAI_CONFIG is set.",
-		Env:      []cli.EnvVar{{Name: "INBAI_DATABASE_URL", Text: "inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file"}},
+		Env: []cli.EnvVar{
+			{Name: configEnv, Text: "with --file, config file when --config is not given"},
+			{Name: "INBAI_DATABASE_URL", Text: "inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file"},
+		},
 		Examples: []string{"inbai restore --file inbai.json", "INBAI_DATABASE_URL=postgres://... inbai restore --file inbai.json", "<folder>/bin/inbai restore --full <folder>"},
 		Run:      restoreCmd,
 	},
