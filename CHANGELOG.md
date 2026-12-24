@@ -10,6 +10,11 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - MCP: `send_message` and `reply_message` take an optional `idempotencyKey`, over HTTP and over stdio. When a call times out, repeat it with the same key and the same content, and the message is not sent twice. Before, a repeat always sent a second message. An older `inbaid` or `inbai mcp serve` refuses the argument as unknown. See [Repeat a send](docs/agents/mcp.md#repeat-a-send).
 
+### Changed
+
+- `inbai` and `inbaid` now read the environment variable `INBAI_CONFIG` when `--config` is not given, and say on stderr which file that is. **Upgrade:** if you have the variable set, it was ignored before and is now used, also by commands that write or delete. Unset it to keep the default file. See [Config directory](docs/guides/install.md#config-directory).
+- The Compose stacks now report PostgreSQL as healthy only when it answers over the network. On a first start they did so before, while it was still being set up and the `inbai` database did not exist. A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
+
 ### Fixed
 
 - On a host with the systemd service, a command that uses another config file and an `http` address that systemd does not hold still sends nothing there, but it no longer tells you to reinstall or uninstall the service, unless you changed the `apiUrl` of the service. It says how to use another `inbaid`, and when the socket of the service is not active it names `inbai service status`. See [Run inbaid as a service](docs/guides/install.md#run-inbaid-as-a-service).
@@ -25,7 +30,6 @@ Beta release. Changes since `v0.1.0-beta.6`. Read the **Upgrade** lines under Ch
 
 ### Changed
 
-- `inbai` and `inbaid` now read the environment variable `INBAI_CONFIG` when `--config` is not given, and say on stderr which file that is. **Upgrade:** if you have the variable set, it was ignored before and is now used, also by commands that write or delete. Unset it to keep the default file. See [Config directory](docs/guides/install.md#config-directory).
 - When `inbai init` runs again on the same install, as it does in `inbai upgrade`, `Do next` no longer lists the steps of a first install. A public host is told to run `inbai doctor`, and a local install to start `inbaid` again. On a public host, a changed mail host or API host name still gives the full list, and so does the first `--public`.
 - The Compose stacks name exact versions of PostgreSQL (`postgres:16.16-alpine`) and Caddy (`caddy:2.11.9`), as they do for Stalwart. An existing install moves to them with `inbai upgrade`, or with the `inbai init` after the install script, and keeps its data. Before, a server kept the PostgreSQL and Caddy of the day it was installed. A hand-run stack in `deploy/compose` gets them with the new `compose.yaml`. See [Upgrade Stalwart](docs/guides/public-host.md#upgrade-stalwart).
 - The systemd service shows `inbaid` only the files it needs: the home folders look empty except for its config, and it cannot open the Docker socket or any other Unix socket. The unit is applied by `inbai init --public`, `inbai upgrade` on a public host, and `inbai service install`. **Upgrade:** if you install the unit by hand, or your own override names a file in a home folder (such as `INBAI_IMAP_ACCOUNTS`) or a database on a Unix socket, add the lines in [Run inbaid as a service](docs/guides/install.md#run-inbaid-as-a-service). If the address of your own PostgreSQL names a file in a home folder with a space in its path, such as a certificate, `inbai service install` now stops and says so. Rename the file first.
@@ -43,7 +47,6 @@ Beta release. Changes since `v0.1.0-beta.6`. Read the **Upgrade** lines under Ch
 
 ### Fixed
 
-- On a first start, the Compose stacks no longer report PostgreSQL as healthy while it is still being set up, before the `inbai` database exists. A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
 - IMAP mode: a request that is cancelled or runs out of time now ends its connection to the IMAP or SMTP server. It kept waiting for as long as the server held the connection open. A mail server that is silent for 60 seconds ends the call with an error in the server log. After a whole message is sent, `inbaid` waits up to 10 minutes for the SMTP server's reply, also when the request is cancelled, so that a sent message is not reported as failed. See [IMAP and SMTP](examples/imap/README.md#transport-security).
 - IMAP mode: a message read now has `subject`, `messageId`, `inReplyTo`, `references`, and the right `receivedAt`. Before, a reply had the subject `Re: ` and no `In-Reply-To` or `References`, so mail apps did not show it in its thread. `hiddenTextRemoved` on a message read now covers `subject` too. See [IMAP mode](docs/agents/untrusted-mail.md#imap-mode).
 - IMAP mode: a sent `subject` that is not ASCII, or is too long for one line, is now encoded as mail standards require. A `subject` that was already encoded by the caller is now sent as literal text, so give `subject` as plain text. At most 50 ids are sent in `References`: the first and the last 49.

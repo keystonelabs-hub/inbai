@@ -170,27 +170,31 @@ Expected: `inbaid runs as the systemd service inbaid and starts at boot.` If it 
 
 ### Config on a shared server
 
-On a Linux server that other people or programs also use, keep `config.json` in a folder that root owns, such as `/etc/inbai`. The file itself belongs to the user that `inbaid` runs as, with mode `0600`. After `inbai init`, run this as that user:
+On a Linux server that other people or programs also use, keep `config.json` in a folder outside the home folders, such as `/etc/inbai`, so that the service needs no file from a home folder. The user that `inbaid` runs as owns the folder and the file. After `inbai init`, run this as that user:
 
 ```sh
-sudo install -d -m 755 /etc/inbai
-sudo install -m 600 -o "$USER" ~/.config/inbai/config.json /etc/inbai/config.json
-sudo install -m 600 -o "$USER" /dev/null /etc/inbai/config.json.lock
-inbai service install --config /etc/inbai/config.json
+sudo install -d -m 700 -o "$USER" /etc/inbai &&
+  install -m 600 ~/.config/inbai/config.json /etc/inbai/config.json &&
+  inbai service install --config /etc/inbai/config.json
+```
+
+Check that `inbaid` answers:
+
+```sh
+inbai service status --config /etc/inbai/config.json
+```
+
+When `inbai service install` ended without an error and the check shows `/healthz: ok`, delete the old files:
+
+```sh
 rm -f ~/.config/inbai/config.json ~/.config/inbai/config.json.lock
 ```
 
-The lock file must be there first, because your user cannot make a file in that folder. Keep the `stack` folder in `<config-dir>`: the config still points to it. From now on, pass `--config /etc/inbai/config.json` to `inbai`, or set `INBAI_CONFIG` to that path in your shell.
+Keep the `stack` folder in `<config-dir>`: the config still points to it. From now on, pass `--config /etc/inbai/config.json` to `inbai`, or set `INBAI_CONFIG` to that path in your shell. Run `inbai` as your user, not with `sudo`. With `sudo` a command that changes the config leaves a file that `inbaid` cannot read, and a command that installs the service sets it to run as root.
 
-A command that changes `config.json` writes a new file next to it. This goes for `inbai init`, `upgrade`, `restore --full`, `login`, `inbox create`, `inbox delete`, `inbox generate`, and `retention --days`. Give your user the folder while such a command runs, and give it back to root afterwards:
+Do not run `inbai init --domain` without `--config /etc/inbai/config.json` or `INBAI_CONFIG`. It finds no config in `<config-dir>`, writes a second one beside the same `stack` folder, and replaces the API key and the operator password of the install that runs.
 
-```sh
-sudo chown "$USER" /etc/inbai
-inbai upgrade --config /etc/inbai/config.json
-sudo chown root /etc/inbai
-```
-
-Run these commands as your user, not with `sudo`. With `sudo` the new file belongs to root, so `inbaid` cannot read it, and a command that installs the service sets it to run as root.
+Keep the password and certificate files of a PostgreSQL of your own, and `inbaid` itself, outside the home folders too.
 
 ### By hand
 
@@ -222,7 +226,9 @@ Use this on a host where you cannot run `inbai service install`, or to see what 
    ```
 
    The unit hides `/home` and `/root` from `inbaid`. `BindReadOnlyPaths=` shows it those two files, and the empty line before it removes the unit's default path. If `/home` is a link to another folder on your server, write this path with `/home`, not with that folder. If you installed with `--prefix`, also override `ExecStart` to the path of `inbaid`, and when that path is in a home folder, add a `BindReadOnlyPaths=` line for it.
-3. As that user, make the lock file. It must be there before `inbaid` starts:
+
+   For a config outside the home folders, as in [Config on a shared server](#config-on-a-shared-server), set `INBAI_CONFIG` to that path, keep the empty `BindReadOnlyPaths=` line and leave out the two lines with home paths.
+3. As that user, make the lock file beside `config.json`. It must be there before `inbaid` starts:
 
    ```sh
    install -m 600 /dev/null ~/.config/inbai/config.json.lock
@@ -250,7 +256,7 @@ Use this on a host where you cannot run `inbai service install`, or to see what 
 
    Expected: `Active: active (running)`. If it is not, read its output with `journalctl -u inbaid -e`. systemd tries again every five seconds. The usual causes are a wrong `User=` or `INBAI_CONFIG` (the message names the config file that was not found and says to run `inbai init`, also when the file exists but `BindReadOnlyPaths=` does not name it, or says the config is missing a service API key and to run `inbai init`), or the PostgreSQL and Stalwart containers not running.
 
-An override you made with `systemctl edit` is `override.conf`. It is read after the `10-inbai.conf` that `inbai service install` writes, so it wins. Remove it with `sudo systemctl revert inbaid` if you switch to `inbai service install`. An override that has an empty `BindReadOnlyPaths=` line also removes the line for the lock file, so it must name both files.
+An override you made with `systemctl edit` is `override.conf`. It is read after the `10-inbai.conf` that `inbai service install` writes, so it wins. Remove it with `sudo systemctl revert inbaid` if you switch to `inbai service install`. An override that has an empty `BindReadOnlyPaths=` line also removes the line for the lock file, so for a config in a home folder it must name both files.
 
 Keep your own changes in such an override and not in `inbaid.service` itself: `inbai service install`, and every later `inbai init --public`, replaces that file and `inbaid.socket` with the packaged units.
 
