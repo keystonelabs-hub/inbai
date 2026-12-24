@@ -76,7 +76,7 @@ func TestTaggedNoToLoginNamesTheAccountAndServerText(t *testing.T) {
 
 // The words of the server do not count, only its code.
 func TestANoToLoginIsARefusedLoginWithoutATemporaryCode(t *testing.T) {
-	for _, text := range []string{"", " [AUTHENTICATIONFAILED] no", " [EXPIRED] change it", " service [UNAVAILABLE] now", " UNAVAILABLE"} {
+	for _, text := range []string{"", " [AUTHENTICATIONFAILED] no", " [EXPIRED] change it", " [LIMIT] too many logins", " service [UNAVAILABLE] now", " UNAVAILABLE"} {
 		_, err := loginServer(t, func(tag, _ string) string { return tag + " NO" + text + "\r\n" }).MailState(context.Background(), "alice")
 		if !errors.Is(err, mailbackend.ErrLoginRefused) {
 			t.Errorf("NO%s is not ErrLoginRefused: %v", text, err)
@@ -90,7 +90,6 @@ func TestOnlyANoToLoginIsARefusedLogin(t *testing.T) {
 		"hangs up":     func(_, _ string) string { return "" },
 		"unavailable":  func(tag, _ string) string { return tag + " NO [UNAVAILABLE] Temporary failure\r\n" },
 		"in use":       func(tag, _ string) string { return tag + " no [inuse] try later\r\n" },
-		"limit":        func(tag, _ string) string { return tag + " NO [LIMIT] too many connections\r\n" },
 		"server bug":   func(tag, _ string) string { return tag + " NO [SERVERBUG] internal error\r\n" },
 		"NO to STATUS": func(tag, cmd string) string {
 			if strings.HasPrefix(cmd, "LOGIN") {
