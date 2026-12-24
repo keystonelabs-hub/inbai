@@ -55,6 +55,8 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 
 HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. The list, the search, and the other messages are not affected.
 
+In a list or search entry, a subject over 64 KiB is empty, with `hiddenTextRemoved` set to true.
+
 ### What this does not cover
 
 This is best effort. inbAI reads the HTML and its style sheets. It does not draw the message the way a mail app does. These are not caught.

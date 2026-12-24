@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -469,6 +470,9 @@ type fakeInbox struct {
 	bodyCalls    []map[string]any
 	// answer, when set, answers a request for bodies in place of the store.
 	answer func(ids []string) (response []any, ok bool)
+	// subjectBytes, when set, is how many bytes the subject of a message takes
+	// in the response, for a test with long subjects.
+	subjectBytes map[string]int
 }
 
 func (f *fakeInbox) client() *Client {
@@ -502,11 +506,21 @@ func (f *fakeInbox) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if !bodies {
 			f.subjectCalls = append(f.subjectCalls, args[0])
-			list := []any{}
+			list, size := []any{}, 0
+			subjects := slices.Contains(strs(args[0]["properties"]), "subject")
 			for _, id := range ids {
 				if m, ok := f.mail[account][id]; ok {
-					list = append(list, map[string]any{"id": id, "subject": m.subject, "blobId": m.blob, "receivedAt": "2026-11-24T12:00:00Z"})
+					item := map[string]any{"id": id, "blobId": m.blob, "receivedAt": "2026-11-24T12:00:00Z"}
+					if subjects {
+						item["subject"] = m.subject
+						size += f.subjectBytes[id]
+					}
+					list = append(list, item)
 				}
+			}
+			if size > maxJMAPResponse {
+				_, _ = w.Write(bytes.Repeat([]byte(" "), maxJMAPResponse+1))
+				return
 			}
 			writeMethods(w, []any{[]any{"Email/get", map[string]any{"list": list}, "g"}})
 			return
@@ -952,6 +966,168 @@ func listSurvives(t *testing.T, answer any) {
 	}
 	if after := len(inbox.fetched()); after != before {
 		t.Fatalf("the second list read bodies %d more times", after-before)
+	}
+}
+
+// Subjects that together are too large for one response are read in smaller
+// batches, so every message is listed.
+func TestListAndSearchReadLongSubjectsInSmallerBatches(t *testing.T) {
+	for name, tc := range map[string]struct {
+		count    int
+		each     int
+		noTitle  bool
+		maxCalls int
+		again    int // the most requests for the same page a second time
+	}{
+		"too large together": {count: mailbackend.MaxLimit, each: maxJMAPResponse / 40, maxCalls: 7, again: 7},
+		"too large alone":    {count: 6, each: maxJMAPResponse + 1, noTitle: true, maxCalls: 3*6 - 1, again: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}, subjectBytes: map[string]int{}}
+			for i := range tc.count {
+				id := fmt.Sprintf("m%d", i)
+				inbox.order = append(inbox.order, id)
+				inbox.mail["alice-id"][id] = htmlMail("subject "+id, "blob-"+id, "<p>text "+id+"</p>")
+				inbox.subjectBytes[id] = tc.each
+			}
+			mail := Mail{Client: inbox.client()}
+			page := mailbackend.Page{Limit: tc.count}
+			// The hourly deletion of old mail uses List with this page as well.
+			list := func() ([]mailbackend.Message, string, error) {
+				return mail.List(context.Background(), "alice-id", page)
+			}
+			search := func() ([]mailbackend.Message, string, error) {
+				return mail.Search(context.Background(), "alice-id", "text", page)
+			}
+			for run, read := range []func() ([]mailbackend.Message, string, error){list, search} {
+				inbox.subjectCalls = nil
+				want := tc.maxCalls
+				if run > 0 {
+					want = tc.again
+				}
+				got, _, err := read()
+				if err != nil || len(got) != tc.count {
+					t.Fatalf("%d messages, %v", len(got), err)
+				}
+				for i, m := range got {
+					id := inbox.order[i]
+					title := "subject " + id
+					if tc.noTitle {
+						title = ""
+					}
+					if m.ID != id || m.Subject != title || m.HiddenTextRemoved != tc.noTitle || m.Preview != "text "+id || m.ReceivedAt.IsZero() {
+						t.Fatalf("message %d: %+v", i, m)
+					}
+				}
+				if calls := len(inbox.subjectCalls); calls > want {
+					t.Errorf("read %d: %d requests for subjects, want at most %d", run, calls, want)
+				}
+			}
+		})
+	}
+}
+
+// One long subject leaves the subjects of the other messages as they are.
+func TestListKeepsTheOtherSubjects(t *testing.T) {
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {}}, subjectBytes: map[string]int{"m4": maxJMAPResponse + 1}}
+	for i := range 9 {
+		id := fmt.Sprintf("m%d", i)
+		inbox.order = append(inbox.order, id)
+		inbox.mail["alice-id"][id] = htmlMail("subject "+id, "blob-"+id, "<p>text</p>")
+	}
+	got, err := ListMessages(context.Background(), inbox.client(), "alice-id")
+	if err != nil || len(got) != 9 {
+		t.Fatalf("%d messages, %v", len(got), err)
+	}
+	for i, m := range got {
+		want, gone := "subject "+inbox.order[i], false
+		if i == 4 {
+			want, gone = "", true
+		}
+		if m.ID != inbox.order[i] || m.Subject != want || m.HiddenTextRemoved != gone {
+			t.Errorf("message %d: %+v", i, m)
+		}
+	}
+}
+
+// A subject over 64 KiB is left out of a list, and is not asked for again as
+// long as the message is the same one.
+func TestListRemembersALongSubject(t *testing.T) {
+	inbox := &fakeInbox{t: t, order: []string{"new", "a", "b", "c"},
+		mail: map[string]map[string]stored{"alice-id": {}, "bob-id": {}}}
+	for _, id := range []string{"a", "b", "c"} {
+		inbox.mail["alice-id"][id] = htmlMail("subject "+id, "blob-"+id, "<p>text "+id+"</p>")
+	}
+	// The longest subject that is shown, and one byte more.
+	fits := strings.Repeat("a", 64<<10)
+	inbox.mail["alice-id"]["a"] = htmlMail(fits, "blob-a", "<p>text a</p>")
+	inbox.mail["alice-id"]["b"] = htmlMail(fits+"a", "blob-b", "<p>text b</p>")
+	client := inbox.client()
+	// list reads an inbox and wants these subjects, where "" is one that was
+	// left out. It returns the ids it asked for a subject of.
+	list := func(account string, want ...string) (asked []string) {
+		t.Helper()
+		inbox.subjectCalls = nil
+		got, err := ListMessages(context.Background(), client, account)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%d messages, %v, want %d", len(got), err, len(want))
+		}
+		var ids []string
+		for _, id := range inbox.order {
+			if _, ok := inbox.mail[account][id]; ok {
+				ids = append(ids, id)
+			}
+		}
+		for i, m := range got {
+			if m.ID != ids[i] || m.Subject != want[i] || m.HiddenTextRemoved != (want[i] == "") || m.Preview != "text "+m.ID || m.ReceivedAt.IsZero() {
+				t.Errorf("message %d: %s with a subject of %d bytes, want %d", i, m.ID, len(m.Subject), len(want[i]))
+			}
+		}
+		for _, call := range inbox.subjectCalls {
+			if slices.Contains(strs(call["properties"]), "subject") {
+				asked = append(asked, strs(call["ids"])...)
+			}
+		}
+		return asked
+	}
+	list("alice-id", fits, "", "subject c")
+	if asked := list("alice-id", fits, "", "subject c"); !slices.Equal(asked, []string{"a", "c"}) {
+		t.Errorf("the second list asked for the subjects of %v", asked)
+	}
+	// Many other messages do not push it out.
+	for i := range previewCacheSize {
+		client.previews.put(previewKey{"carol-id", fmt.Sprint(i), "blob"}, preview{})
+	}
+	// A new message is listed in its place.
+	inbox.mail["alice-id"]["new"] = htmlMail("subject new", "blob-new", "<p>text new</p>")
+	if asked := list("alice-id", "subject new", fits, "", "subject c"); !slices.Equal(asked, []string{"new", "a", "c"}) {
+		t.Errorf("the list with a new message asked for the subjects of %v", asked)
+	}
+
+	// The same id in another account, and the same id with other content, are
+	// other messages.
+	inbox.mail["bob-id"]["b"] = htmlMail("subject of bob", "blob-b", "<p>text b</p>")
+	list("bob-id", "subject of bob")
+	inbox.mail["alice-id"]["b"] = htmlMail("another subject", "blob-b2", "<p>text b</p>")
+	list("alice-id", "subject new", fits, "another subject", "subject c")
+
+	// A message that is gone is left out.
+	delete(inbox.mail["alice-id"], "b")
+	list("alice-id", "subject new", fits, "subject c")
+}
+
+// Without a blobId there is nothing to know the message by, so its subject is
+// asked for every time.
+func TestListDoesNotRememberAMessageWithoutABlobID(t *testing.T) {
+	inbox := &fakeInbox{t: t, order: []string{"m"},
+		mail: map[string]map[string]stored{"alice-id": {"m": htmlMail(strings.Repeat("a", 64<<10+1), "", "<p>text</p>")}}}
+	client := inbox.client()
+	if got, err := ListMessages(context.Background(), client, "alice-id"); err != nil || len(got) != 1 || got[0].Subject != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	inbox.mail["alice-id"]["m"] = htmlMail("subject", "", "<p>text</p>")
+	if got, err := ListMessages(context.Background(), client, "alice-id"); err != nil || len(got) != 1 || got[0].Subject != "subject" {
+		t.Fatalf("%+v, %v", got, err)
 	}
 }
 

@@ -6,6 +6,7 @@ package stalwart
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -406,31 +407,13 @@ func queryMessages(ctx context.Context, client *Client, accountID string, filter
 	if len(ids) == 0 {
 		return nil, "", nil
 	}
-	// Stalwart's own preview is not asked for: it is built from text a person
-	// may not see. blobId names the content of the message, so a preview made
-	// once can be kept. See previewsOf.
-	raw, err = client.invoke(ctx, "g", "Email/get", map[string]any{
-		"accountId":  accountID,
-		"ids":        ids,
-		"properties": []string{"subject", "receivedAt", "blobId"},
-	})
+	list, err := pageEntries(ctx, client, accountID, ids)
 	if err != nil {
 		return nil, "", err
 	}
-	var got struct {
-		List []struct {
-			ID         string    `json:"id"`
-			Subject    string    `json:"subject"`
-			BlobID     string    `json:"blobId"`
-			ReceivedAt time.Time `json:"receivedAt"`
-		} `json:"list"`
-	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		return nil, "", err
-	}
-	listed := make([]string, len(got.List))
-	blobs := make(map[string]string, len(got.List))
-	for i, item := range got.List {
+	listed := make([]string, len(list))
+	blobs := make(map[string]string, len(list))
+	for i, item := range list {
 		listed[i] = item.ID
 		blobs[item.ID] = item.BlobID
 	}
@@ -438,9 +421,10 @@ func queryMessages(ctx context.Context, client *Client, accountID string, filter
 	if err != nil {
 		return nil, "", err
 	}
-	found := make([]Message, len(got.List))
-	for i, item := range got.List {
+	found := make([]Message, len(list))
+	for i, item := range list {
 		subject, removed := visible.Clean(item.Subject)
+		removed = removed || item.noSubject
 		found[i] = Message{
 			ID:                item.ID,
 			Subject:           subject,
@@ -450,6 +434,135 @@ func queryMessages(ctx context.Context, client *Client, accountID string, filter
 		}
 	}
 	return found, next, nil
+}
+
+// listEntry is what a list or a search reads of one message before its body.
+type listEntry struct {
+	ID         string    `json:"id"`
+	Subject    string    `json:"subject"`
+	BlobID     string    `json:"blobId"`
+	ReceivedAt time.Time `json:"receivedAt"`
+	// noSubject is set when the subject is over maxListSubject.
+	noSubject bool
+}
+
+// maxListSubject is the most bytes of a subject in a list or a search. A
+// longer one is empty there, with noSubject set. A page can take several
+// requests, so maxJMAPResponse does not limit the page.
+const maxListSubject = 64 << 10
+
+// pageEntries returns the entry of each message in ids that Stalwart still
+// has.
+//
+// A message known to have a subject over maxListSubject is read without it, all
+// of them in one request, so its subject is asked for once and not for every
+// list. blobId changes when the content does, so an id that came to mean
+// another message is read as a new one.
+func pageEntries(ctx context.Context, client *Client, accountID string, ids []string) ([]listEntry, error) {
+	var long, rest []string
+	blobs := make(map[string]string)
+	for _, id := range ids {
+		if blob, ok := client.longSubjects.get(messageKey{accountID, id}); ok {
+			long = append(long, id)
+			blobs[id] = blob
+		} else {
+			rest = append(rest, id)
+		}
+	}
+	if len(long) == 0 {
+		return listEntries(ctx, client, accountID, ids)
+	}
+	known, err := getEntries(ctx, client, accountID, long, "receivedAt", "blobId")
+	if err != nil {
+		return nil, err
+	}
+	var list []listEntry
+	for _, item := range known {
+		if item.BlobID != blobs[item.ID] {
+			rest = append(rest, item.ID)
+			continue
+		}
+		item.noSubject = true
+		list = append(list, item)
+	}
+	if len(rest) > 0 {
+		read, err := listEntries(ctx, client, accountID, rest)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, read...)
+	}
+	slices.SortStableFunc(list, func(a, b listEntry) int {
+		return slices.Index(ids, a.ID) - slices.Index(ids, b.ID)
+	})
+	return list, nil
+}
+
+// listEntries returns the entry of each message in ids that Stalwart still
+// has, in the order it returned them.
+//
+// Long subjects can together make the response larger than maxJMAPResponse.
+// Then the batch is read again in two halves, so the messages can still be
+// listed. A message with a subject over maxListSubject gets an empty one with
+// noSubject set, and still has its date, which the deletion of old mail needs.
+// n ids take at most 3n-1 requests, and n is at most mailbackend.MaxLimit.
+func listEntries(ctx context.Context, client *Client, accountID string, ids []string) ([]listEntry, error) {
+	list, err := getEntries(ctx, client, accountID, ids, "subject", "receivedAt", "blobId")
+	if !errors.Is(err, errResponseTooLarge) {
+		for i := range list {
+			if len(list[i].Subject) > maxListSubject {
+				client.leaveOutSubject(accountID, &list[i])
+			}
+		}
+		return list, err
+	}
+	if len(ids) == 1 {
+		list, err = getEntries(ctx, client, accountID, ids, "receivedAt", "blobId")
+		for i := range list {
+			client.leaveOutSubject(accountID, &list[i])
+		}
+		return list, err
+	}
+	half := len(ids) / 2
+	list, err = listEntries(ctx, client, accountID, ids[:half])
+	if err != nil {
+		return nil, err
+	}
+	rest, err := listEntries(ctx, client, accountID, ids[half:])
+	if err != nil {
+		return nil, err
+	}
+	return append(list, rest...), nil
+}
+
+// leaveOutSubject empties the subject of item and remembers the message. One
+// without a blobId is not remembered, so it is read every time.
+func (c *Client) leaveOutSubject(accountID string, item *listEntry) {
+	item.Subject, item.noSubject = "", true
+	if item.BlobID != "" {
+		c.longSubjects.put(messageKey{accountID, item.ID}, item.BlobID)
+	}
+}
+
+// getEntries reads properties of ids. Stalwart's own preview is not asked for:
+// it is built from text a person may not see. blobId names the content of the
+// message, so a preview made once can be kept. See previewsOf.
+func getEntries(ctx context.Context, client *Client, accountID string, ids []string, properties ...string) ([]listEntry, error) {
+	raw, err := client.invoke(ctx, "g", "Email/get", map[string]any{
+		"accountId":  accountID,
+		"ids":        ids,
+		"properties": properties,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var got struct {
+		List []listEntry `json:"list"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return nil, err
+	}
+	return got.List, nil
 }
 
 // headerFields reads the headers property, an array of EmailHeader objects

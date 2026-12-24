@@ -30,7 +30,7 @@ var jmapUsing = []string{
 }
 
 // Client calls Stalwart's JMAP endpoint. It does not import Stalwart source.
-// Use it through a pointer: it holds the previews every request shares.
+// Use it through a pointer: it holds the caches every request shares.
 type Client struct {
 	BaseURL  string
 	User     string
@@ -39,6 +39,9 @@ type Client struct {
 	APIKey   string
 
 	previews previewCache
+	// longSubjects has the blobId of each message known to have a subject over
+	// maxListSubject. See pageEntries.
+	longSubjects recent[messageKey, string]
 }
 
 // notTakenError wraps an error of a request the mail server did not act on: no

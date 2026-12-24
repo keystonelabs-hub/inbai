@@ -24,8 +24,8 @@ const (
 	// previewBatch is the most messages in one request for bodies.
 	previewBatch = 25
 
-	// previewCacheSize is the most previews a Client keeps. A preview is at
-	// most 256 characters, so a full cache is a few MiB.
+	// previewCacheSize is the most entries each cache of a Client keeps. A
+	// preview is at most 256 characters, so a full cache is a few MiB.
 	previewCacheSize = 8192
 )
 
@@ -43,28 +43,35 @@ type previewKey struct {
 	account, message, blob string
 }
 
-// previewCache keeps the newest previewCacheSize previews made through one
-// Client, for every request of the process. The zero value is ready. It is
-// safe for use from many goroutines.
-type previewCache struct {
+// messageKey names one message. A message id is only unique in its account.
+type messageKey struct {
+	account, message string
+}
+
+// recent keeps the newest previewCacheSize values put in it, for every request
+// that uses one Client. The zero value is ready. It is safe for use from many
+// goroutines.
+type recent[K comparable, V any] struct {
 	mu    sync.Mutex
-	kept  map[previewKey]preview
-	order []previewKey // ring of the keys in kept, oldest at next
+	kept  map[K]V
+	order []K // ring of the keys in kept, oldest at next
 	next  int
 }
 
-func (c *previewCache) get(key previewKey) (preview, bool) {
+type previewCache = recent[previewKey, preview]
+
+func (c *recent[K, V]) get(key K) (V, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	found, ok := c.kept[key]
 	return found, ok
 }
 
-func (c *previewCache) put(key previewKey, value preview) {
+func (c *recent[K, V]) put(key K, value V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.kept == nil {
-		c.kept = make(map[previewKey]preview)
+		c.kept = make(map[K]V)
 	}
 	if _, ok := c.kept[key]; ok {
 		c.kept[key] = value
