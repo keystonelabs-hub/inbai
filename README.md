@@ -37,7 +37,7 @@ curl --fail --location --proto '=https' --tlsv1.2 -o install.sh https://raw.gith
 sh install.sh
 ```
 
-The script checks the release's SHA-256 before it installs into `/usr/local/bin`, and `--dry-run` prints the plan. You can also download an archive for macOS, Linux, or Windows, with `checksums.txt`, from [GitHub Releases](https://github.com/keystonelabs-hub/inbai/releases), or build from source with Go 1.27.4 or newer:
+The script checks the release's SHA-256 before it installs into `/usr/local/bin`, and `--dry-run` prints the plan. You can also download an archive for macOS, Linux, or Windows, with `checksums.txt`, from [GitHub Releases](https://github.com/keystonelabs-hub/inbai/releases), or build from source with Go 1.27.5 or newer:
 
 ```sh
 make build
