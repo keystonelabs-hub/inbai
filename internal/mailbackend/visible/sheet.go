@@ -57,6 +57,8 @@ type sheet struct {
 
 	below  map[string]bool // the custom properties that can be below 0: see define
 	unread bool            // some can be set in a place that is not read
+	missed bool            // a style sheet could not be read: see miss
+	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them
 }
 
@@ -71,6 +73,7 @@ var universal = &selector{parts: [][]simple{nil}}
 
 // parse reads a list of rules inside the condition cond.
 func (sh *sheet) parse(css string, cond, depth int) {
+	late := depth > 0
 	for i := 0; i < len(css) && !sh.tooBig; {
 		switch {
 		case cssSpace(css[i]):
@@ -86,9 +89,13 @@ func (sh *sheet) parse(css string, cond, depth int) {
 		at := css[i] == '@'
 		open, block := preludeEnd(css, i, at)
 		if !block {
+			if at && !sh.anImport(css[i:open], cond, late) {
+				late = true
+			}
 			i = open + 1
 			continue
 		}
+		late = true
 		pre := cssTrim(css[i:open])
 		end := matchBrace(css, open)
 		body := css[open+1 : end]
@@ -154,8 +161,7 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 	case "media":
 		return sh.media(cond, pre[1+len(name):])
 	case "supports", "layer", "container", "scope", "document", "-moz-document", "starting-style":
-		sh.conds = append(sh.conds, condition{parent: cond, fixed: maybe})
-		return len(sh.conds) - 1, true
+		return sh.perhaps(cond), true
 	}
 	return 0, false // @font-face, @keyframes, @page and the like hold no style rules
 }

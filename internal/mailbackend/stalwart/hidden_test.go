@@ -125,6 +125,23 @@ func TestGetMessageWithNothingHiddenHasNoFlag(t *testing.T) {
 	}
 }
 
+func TestGetMessageNotesAStyleSheetThatIsNotRead(t *testing.T) {
+	for address, gone := range map[string]bool{"cid:sheet": true, "https://example.com/a.css": false} {
+		client := readServer(t, map[string]any{
+			"id": "msg", "subject": "hello",
+			"htmlBody":   []any{part("1", "text/html")},
+			"bodyValues": map[string]any{"1": value(`<link rel="stylesheet" href="` + address + `"><p>MARKER-1</p>`)},
+		}, nil)
+		got, err := GetMessage(context.Background(), client, "alice-id", "msg", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Text != "MARKER-1" || got.HiddenTextRemoved != gone {
+			t.Errorf("%s: text %q HiddenTextRemoved %v, want %v", address, got.Text, got.HiddenTextRemoved, gone)
+		}
+	}
+}
+
 // A mail app shows the HTML part of a multipart/alternative message. The
 // text part is in textBody, which is not asked for, and is never the text.
 func TestGetMessageReadsTheHTMLPartNotTheTextAlternative(t *testing.T) {

@@ -43,6 +43,7 @@ const (
 	axTouch // no mouse
 	axForced
 	axScheme // the mail app follows color-scheme. No media query asks about it.
+	axSheets // the mail app uses style sheets at an address. The same.
 	axes
 )
 
@@ -55,6 +56,7 @@ var desktop = view{axWidth: screenWidth, axHeight: screenHeight, axDeviceWidth: 
 var axisRange = [axes][2]float64{
 	axWidth: {200, 4000}, axHeight: {100, 100000}, axDeviceWidth: {200, 8000}, axDeviceHeight: {200, 8000}, axRatio: {1, 4},
 	axPortrait: {0, 1}, axDark: {0, 1}, axStill: {0, 1}, axTouch: {0, 1}, axForced: {0, 1}, axScheme: {0, 1},
+	axSheets: {0, 1},
 }
 
 // mediaTest is true when the value on an axis is from lo to hi.

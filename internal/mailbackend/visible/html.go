@@ -98,7 +98,13 @@ func Parts(srcs []string) (texts []string, removed bool) {
 	for i, part := range blocks {
 		all.part = i
 		for _, b := range part {
-			if cond, ok := all.media(always, b.media); ok {
+			if b.link {
+				cond := always
+				if b.unsure {
+					cond = all.perhaps(cond)
+				}
+				all.load(b.css, b.media, cond)
+			} else if cond, ok := all.media(always, b.media); ok {
 				all.parse(b.css, cond, 0)
 			} else {
 				all.skip(b.css)
@@ -173,6 +179,7 @@ func Parts(srcs []string) (texts []string, removed bool) {
 			}
 		}
 	}
+	removed = removed || all.missed
 	if len(views) > 1 {
 		for i, p := range pages {
 			text, dropped := p.result()
@@ -261,15 +268,25 @@ func mayAsk(s string) bool {
 	return asksWindow(s)
 }
 
-// styleBlock is the text of one style element and its media query list.
-type styleBlock struct{ css, media string }
+// styleBlock is the text of one style element and its media query list, or the address of
+// the style sheet that a link element names.
+type styleBlock struct {
+	css, media string
+	link       bool
+	unsure     bool // the sheet may not be in use
+}
 
-// styleBlocks reads every style element in a part, wherever it is. A style in another one
-// is read as part of both, so it stops when it has read more than left bytes.
+// styleBlocks reads every style element and every link to a style sheet in a part, wherever
+// it is. A style in another one is read as part of both, so it stops when it has read more
+// than left bytes.
 func styleBlocks(doc *html.Node, left *int) []styleBlock {
 	var out []styleBlock
 	for n := range doc.Descendants() {
-		if n.Type != html.ElementNode || n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg") {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		link := n.Data == "link" && n.Namespace == ""
+		if !link && (n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg")) {
 			continue
 		}
 		if inTemplate(n) {
@@ -279,6 +296,13 @@ func styleBlocks(doc *html.Node, left *int) []styleBlock {
 			continue
 		}
 		media, _ := attrOf(n, "media")
+		if link {
+			if b := linked(n); b.link {
+				b.media = stripComments(media)
+				out = append(out, b)
+			}
+			continue
+		}
 		var css strings.Builder
 		for c := range n.Descendants() {
 			*left -= len(c.Data) + 1
@@ -289,9 +313,26 @@ func styleBlocks(doc *html.Node, left *int) []styleBlock {
 				css.WriteString(c.Data)
 			}
 		}
-		out = append(out, styleBlock{stripComments(css.String()), stripComments(media)})
+		out = append(out, styleBlock{css: stripComments(css.String()), media: stripComments(media)})
 	}
 	return out
+}
+
+// linked returns the style sheet that a link element names. Its link is false when it
+// names none. A browser does not use one that is off, or one of a set the reader can choose.
+func linked(n *html.Node) (b styleBlock) {
+	rel, _ := attrOf(n, "rel")
+	for _, word := range cssFields(asciiLower(rel)) {
+		b.link = b.link || word == "stylesheet"
+		b.unsure = b.unsure || word == "alternate"
+	}
+	b.css, _ = attrOf(n, "href")
+	b.link = b.link && cssTrim(b.css) != ""
+	for _, name := range [...]string{"disabled", "title"} {
+		_, has := attrOf(n, name)
+		b.unsure = b.unsure || has
+	}
+	return b
 }
 
 func inTemplate(n *html.Node) bool {

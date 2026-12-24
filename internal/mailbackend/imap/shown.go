@@ -590,16 +590,35 @@ func hasElement(n *html.Node) bool {
 // plainTest is an attribute test in a style, with its name written out.
 var plainTest = regexp.MustCompile(`\[\s*([\w-]+)\s*(?:[\]=~^$*]|\|=)`)
 
+// anImport is an @import in a style, or an at-rule that may be one, and webImport
+// one that names a style sheet on a web server.
+var (
+	anImport  = regexp.MustCompile(`(?i)@(?:import|[\w-]*\\)`)
+	webImport = regexp.MustCompile(`(?i)@import\s*(?:url\(\s*)?["']?(?:https?:)?//`)
+)
+
 // tests reports whether a style in one of the pages tests an attribute in names. A
-// test that is not plain counts as one. The function attr() does not: package
-// visible takes any value for it.
+// test that is not plain counts as one, and so does a style sheet in an address, which
+// package visible may read. The function attr() does not: package visible takes any
+// value for it.
 func tests(docs []*html.Node, names map[string]bool) bool {
 	for _, doc := range docs {
 		for n := range doc.Descendants() {
-			if n.Type != html.ElementNode || n.Data != "style" {
+			if n.Type != html.ElementNode {
+				continue
+			}
+			if n.Data == "link" && slices.ContainsFunc(n.Attr, func(a html.Attribute) bool {
+				return a.Key == "href" && strings.Contains(strings.ToLower(strings.Join(strings.Fields(a.Val), "")), "data:")
+			}) {
+				return true
+			}
+			if n.Data != "style" {
 				continue
 			}
 			css := styleCode(n)
+			if len(anImport.FindAllStringIndex(css, -1)) != len(webImport.FindAllStringIndex(css, -1)) {
+				return true
+			}
 			plain := plainTest.FindAllStringSubmatch(css, -1)
 			if len(plain) != strings.Count(css, "[") || hasElement(n) {
 				return true

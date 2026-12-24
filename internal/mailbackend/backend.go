@@ -141,7 +141,8 @@ type Message struct {
 	// Text or an attachment name because a person would not see it. On a read
 	// it covers all four. In a list or search result it covers the subject and
 	// the body the preview was made from, not attachment names. It is also set
-	// when an HTML body could not be read safely and was left out whole.
+	// when an HTML body could not be read safely and was left out whole, and when
+	// the HTML names a style sheet that is not read.
 	HiddenTextRemoved bool         `json:"hiddenTextRemoved,omitempty"`
 	MessageID         []string     `json:"messageId,omitempty"`
 	InReplyTo         []string     `json:"inReplyTo,omitempty"`
