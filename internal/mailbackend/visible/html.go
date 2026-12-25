@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -168,6 +169,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	if len(views) > 1 {
 		seen = map[*html.Node]*matched{}
 	}
+	letters := slices.ContainsFunc(valid, lettersRTL)
 	pages := make([]*page, len(docs))
 	styles := new([maxDepth + 1]*computed)
 	for v := range views {
@@ -182,6 +184,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.box = pageSpan(root.win, ask.width)
 		root.pos = root.box
 		root.scheme = scheme
+		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
 			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m, floated: i > 0, pulled: i > 0, styles: styles}
@@ -562,7 +565,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			return !w.flow.on
 		}
 		alt.quirk = quirks
-		c.odd = c.odd || alt.odd
+		c.odd, c.facing = c.odd || alt.odd, c.facing.or(alt.facing)
 		if alt.own[pClear] != c.own[pClear] {
 			c.own[pClear] = opaqueValue
 		}
