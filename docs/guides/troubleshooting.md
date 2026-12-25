@@ -213,9 +213,11 @@ If the file already belongs to root, a command that you run as yourself says `pe
 sudo chown <user> <config-dir>/config.json
 ```
 
-When root also made the folder, run `sudo chown <user> <config-dir>` too.
+When root also made the folder, run `sudo chown <user> <config-dir>` too. Do the same for `<config-dir>/config.json.lock` when that file is there: a lock file that belongs to root stops `inbai service install` and `inbai backup --full` with `permission denied`.
 
 If `inbai init` ran with `sudo`, the files in the `stack` folder belong to root too. Run `sudo chown -R <user>` on that folder. If `inbai service install` ran with `sudo`, the service runs as root: run `inbai service install` again as that user.
+
+A backup folder that `sudo inbai backup --full` made belongs to root, so `inbai restore --full` as that user refuses it. Run `sudo chown -R <user>` on the backup folder first. The folders above it must belong to that user or to root.
 
 ## Everything stopped after a reboot
 
