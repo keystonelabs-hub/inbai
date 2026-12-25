@@ -5,7 +5,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /out/inbaid ./cmd/inbaid
+# As in a release: no debug data (-s -w). Error traces keep function, file, and line.
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/inbaid ./cmd/inbaid
 
 FROM debian:bookworm-slim
 RUN apt-get update \
