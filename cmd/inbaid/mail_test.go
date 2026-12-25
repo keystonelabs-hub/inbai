@@ -84,3 +84,39 @@ func TestServeChecksTheMailServer(t *testing.T) {
 		t.Fatalf("exit %d stderr %s", code, stderr.String())
 	}
 }
+
+func TestServeSaysWhenItDoesNotCheckTheMailServer(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	const line = "INBAI_TLS_INSECURE=1: the certificate of the mail server is not checked.\n"
+	for _, tc := range []struct {
+		name, value, insecure string
+		says                  bool
+	}{
+		{"set", strings.Repeat("0", 64), "1", true},
+		{"not set", strings.Repeat("0", 64), "", false},
+		{"a config without the value", "", "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			// Without a domainId, serve asks the mail server for it, and stops at the answer.
+			raw := `{"domain":"example.com","stalwartUrl":"` + srv.URL + `","apiKey":"k","inboxRoleId":"r","operatorToken":"inb_` + strings.Repeat("a", 64) + `","stalwartCertSha256":"` + tc.value + `"}`
+			if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			getenv := func(key string) string {
+				if key == "INBAI_TLS_INSECURE" {
+					return tc.insecure
+				}
+				return ""
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"serve", "--addr", "127.0.0.1:0", "--config", path}, &stdout, &stderr, getenv); code != 1 {
+				t.Fatalf("exit %d stderr %s", code, stderr.String())
+			}
+			if strings.Contains(stderr.String(), line) != tc.says {
+				t.Fatalf("stderr %s", stderr.String())
+			}
+		})
+	}
+}

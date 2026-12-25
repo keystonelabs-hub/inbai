@@ -201,7 +201,7 @@ It also brings the Stalwart side up to date:
 
 - A role missing a permission inbAI needs gets it. Permissions added by hand are kept.
 - Stalwart is set to write its own `Authentication-Results` header on every message it accepts.
-- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. Stalwart holds the private key, and init does not write it to a file.
+- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. When an existing `config.json` has no value there, init replaces the certificate an earlier run made. See [Other secrets](leaked-secrets.md#other-secrets). Stalwart holds the private key, and init does not write it to a file.
 
 A config without an operator password gets a new one, and Docker mode sets it on `operator@<domain>`.
 

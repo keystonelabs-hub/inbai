@@ -115,6 +115,9 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		writef(stderr, "%s\n", err)
 		return 2
 	}
+	if cfg.StalwartCertSha256 != "" && getenv("INBAI_TLS_INSECURE") == "1" {
+		writef(stderr, "INBAI_TLS_INSECURE=1: the certificate of the mail server is not checked.\n")
+	}
 	cfg, insecure := serverMail(cfg, getenv)
 	client := &stalwart.Client{
 		BaseURL: cfg.StalwartURL,

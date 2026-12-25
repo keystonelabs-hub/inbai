@@ -286,6 +286,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			Hostname:         mailHostname,
 			OperatorPassword: password,
 			CreateAPIKey:     existing.APIKey == "",
+			RenewCertificate: renewCertificate(existing.File),
 		})
 		if err != nil {
 			writef(stderr, "init: %s\n", err)
@@ -581,6 +582,14 @@ const (
 	initMailRecordsAttempts = 4
 	initMailRecordsGap      = 6 * time.Second
 )
+
+// renewCertificate reports whether init gives Stalwart a new certificate instead
+// of keeping the one an earlier run created. That is so on a rerun whose config
+// has no value for it, as when the operator removed it because the old
+// certificate leaked. A first run keeps one it finds.
+func renewCertificate(existing config.File) bool {
+	return existing.Domain != "" && existing.StalwartCertSha256 == ""
+}
 
 // readInitMailRecords reads the mail DNS records for a public init. Stalwart may still be
 // restarting out of recovery mode, so it tries a few times over about 20 seconds. It never

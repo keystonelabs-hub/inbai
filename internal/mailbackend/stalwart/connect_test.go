@@ -95,12 +95,18 @@ func TestHTTPClientForAnotherHost(t *testing.T) {
 
 func TestLoopback(t *testing.T) {
 	for raw, want := range map[string]bool{
-		"https://127.0.0.1:8443":   true,
-		"https://localhost":        true,
-		"https://[::1]:8443":       true,
-		"https://mail.example.com": false,
-		"https://stalwart":         false,
-		"://":                      false,
+		"https://127.0.0.1:8443":          true,
+		"https://localhost":               true,
+		"https://[::1]:8443":              true,
+		"https://LOCALHOST:8443":          true,
+		"https://localhost.:8443":         true,
+		"https://127.0.0.2":               true,
+		"https://[::ffff:127.0.0.1]:8443": true,
+		"https://mail.example.com":        false,
+		"https://localhost.example.com":   false,
+		"https://192.0.2.1":               false,
+		"https://stalwart":                false,
+		"://":                             false,
 	} {
 		if got := Loopback(raw); got != want {
 			t.Errorf("Loopback(%q) = %v", raw, got)

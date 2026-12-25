@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -30,12 +31,26 @@ type certificateServer struct {
 	stored    []map[string]any
 	defaultID any
 	refuse    bool
+	created   int
 	methods   []string
 	keyPEM    string
 }
 
 func (s *certificateServer) add(id, certPEM string) {
 	s.stored = append(s.stored, map[string]any{"id": id, "certificate": map[string]any{"@type": "Text", "value": certPEM}})
+}
+
+// addReference adds a certificate that Stalwart reads from a file or an
+// environment variable, so its text is not in an answer.
+func (s *certificateServer) addReference(id string, source map[string]any, notAfter time.Time, names ...string) {
+	has := map[string]any{}
+	for _, name := range names {
+		has[name] = true
+	}
+	s.stored = append(s.stored, map[string]any{
+		"id": id, "certificate": source,
+		"subjectAlternativeNames": has, "notValidAfter": notAfter.UTC().Format(time.RFC3339),
+	})
 }
 
 func (s *certificateServer) start(t *testing.T) *Client {
@@ -61,14 +76,25 @@ func (s *certificateServer) answer(t *testing.T, w http.ResponseWriter, name str
 	case "x:Certificate/get":
 		writeMethod(w, name, "cg", map[string]any{"list": s.stored})
 	case "x:Certificate/set":
+		if destroy, ok := args["destroy"].([]any); ok {
+			if s.refuse {
+				writeMethod(w, name, "cx", map[string]any{"notDestroyed": map[string]any{destroy[0].(string): map[string]any{"type": "objectIsLinked"}}})
+				return
+			}
+			s.stored = slices.DeleteFunc(s.stored, func(one map[string]any) bool { return slices.Contains(destroy, one["id"]) })
+			writeMethod(w, name, "cx", map[string]any{"destroyed": destroy})
+			return
+		}
 		if s.refuse {
 			writeMethod(w, name, "cc", map[string]any{"notCreated": map[string]any{"inbai": map[string]any{"type": "invalidProperties"}}})
 			return
 		}
 		create := args["create"].(map[string]any)["inbai"].(map[string]any)
 		s.keyPEM = create["privateKey"].(map[string]any)["secret"].(string)
-		s.add("new", create["certificate"].(map[string]any)["value"].(string))
-		writeMethod(w, name, "cc", map[string]any{"created": map[string]any{"inbai": map[string]any{"id": "new"}}})
+		s.created++
+		id := fmt.Sprintf("new%d", s.created)
+		s.add(id, create["certificate"].(map[string]any)["value"].(string))
+		writeMethod(w, name, "cc", map[string]any{"created": map[string]any{"inbai": map[string]any{"id": id}}})
 	case "x:SystemSettings/get":
 		writeMethod(w, name, "cd", map[string]any{"list": []any{map[string]any{"id": "singleton", "defaultCertificateId": s.defaultID}}})
 	case "x:SystemSettings/set":
@@ -103,7 +129,7 @@ func certificateFor(t *testing.T, notAfter time.Time, names ...string) string {
 func TestEnsureCertificateCreatesOneAndFindsItAgain(t *testing.T) {
 	server := &certificateServer{}
 	client := server.start(t)
-	sum, err := ensureCertificate(context.Background(), client, "mail.example.com")
+	sum, err := ensureCertificate(context.Background(), client, "mail.example.com", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +152,7 @@ func TestEnsureCertificateCreatesOneAndFindsItAgain(t *testing.T) {
 	}
 
 	server.methods = nil
-	again, err := ensureCertificate(context.Background(), client, "mail.example.com")
+	again, err := ensureCertificate(context.Background(), client, "mail.example.com", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,9 +164,67 @@ func TestEnsureCertificateCreatesOneAndFindsItAgain(t *testing.T) {
 	}
 }
 
+func TestEnsureCertificateReplacesItsOwn(t *testing.T) {
+	ctx, until := context.Background(), time.Now().AddDate(1, 0, 0)
+	for _, tc := range []struct {
+		name  string
+		own   int
+		renew bool
+		kept  bool // the certificate that is there stays
+	}{
+		{"one, and no renewal", 1, false, true},
+		{"one", 1, true, false},
+		{"none, as after a run that stopped halfway", 0, true, false},
+		{"two", 2, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &certificateServer{}
+			client := server.start(t)
+			server.add("mail", certificateFor(t, until, "mail.example.com"))
+			server.addReference("file", map[string]any{"@type": "File", "filePath": "/certs/www.pem"}, until, "www.example.com")
+			var before string
+			for range tc.own {
+				certPEM, _, sum, err := newCertificate()
+				if err != nil {
+					t.Fatal(err)
+				}
+				server.add(fmt.Sprintf("own%d", len(server.stored)), certPEM)
+				before = sum
+			}
+			sum, err := ensureCertificate(ctx, client, "mail.example.com", tc.renew)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (sum == before) != tc.kept {
+				t.Fatalf("returned %q, the one before was %q", sum, before)
+			}
+			stored, err := listCertificates(ctx, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(stored) != 3 || stored[0].id != "mail" || stored[1].id != "file" || stored[2].keySHA256 != sum || !stored[2].own() {
+				t.Fatalf("returned %q for %+v", sum, stored)
+			}
+		})
+	}
+}
+
+func TestEnsureCertificateReportsACertificateItCannotReplace(t *testing.T) {
+	server := &certificateServer{refuse: true}
+	certPEM, _, _, err := newCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.add("own", certPEM)
+	_, err = ensureCertificate(context.Background(), server.start(t), "mail.example.com", true)
+	if err == nil || !strings.Contains(err.Error(), "objectIsLinked") || len(server.stored) != 1 {
+		t.Fatalf("err = %v, stored %v", err, server.stored)
+	}
+}
+
 func TestEnsureCertificateReportsARefusal(t *testing.T) {
 	server := &certificateServer{refuse: true}
-	if _, err := ensureCertificate(context.Background(), server.start(t), "mail.example.com"); err == nil || !strings.Contains(err.Error(), "invalidProperties") {
+	if _, err := ensureCertificate(context.Background(), server.start(t), "mail.example.com", false); err == nil || !strings.Contains(err.Error(), "invalidProperties") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -169,7 +253,7 @@ func TestEnsureCertificateKeepsTheOneOtherClientsGet(t *testing.T) {
 				until := map[string]time.Time{"soon": soon, "later": later, "expired": time.Now().AddDate(0, 0, -1)}[id]
 				server.add(id, certificateFor(t, until, names...))
 			}
-			if _, err := ensureCertificate(context.Background(), server.start(t), "mail.example.com"); err != nil {
+			if _, err := ensureCertificate(context.Background(), server.start(t), "mail.example.com", false); err != nil {
 				t.Fatal(err)
 			}
 			if server.defaultID != tc.want {
@@ -179,5 +263,35 @@ func TestEnsureCertificateKeepsTheOneOtherClientsGet(t *testing.T) {
 				t.Fatal("no certificate was created")
 			}
 		})
+	}
+}
+
+func TestEnsureCertificateReadsTheNamesOfAReference(t *testing.T) {
+	soon, later := time.Now().AddDate(1, 0, 0), time.Now().AddDate(2, 0, 0)
+	for _, source := range []map[string]any{
+		{"@type": "File", "filePath": "/certs/mail.pem"},
+		{"@type": "EnvironmentVariable", "variableName": "MAIL_CERTIFICATE"},
+	} {
+		for _, tc := range []struct {
+			name  string
+			names []string
+			want  any
+		}{
+			{"for the mail host", []string{"mail.example.com", "www.example.com"}, nil},
+			{"for another name", []string{"www.example.com"}, "reference"},
+			{"that Stalwart could not read", nil, "text"},
+		} {
+			t.Run(source["@type"].(string)+" "+tc.name, func(t *testing.T) {
+				server := &certificateServer{}
+				server.add("text", certificateFor(t, soon, "old.example.com"))
+				server.addReference("reference", source, later, tc.names...)
+				if _, err := ensureCertificate(context.Background(), server.start(t), "mail.example.com", false); err != nil {
+					t.Fatal(err)
+				}
+				if server.defaultID != tc.want {
+					t.Fatalf("default certificate %v, want %v", server.defaultID, tc.want)
+				}
+			})
+		}
 	}
 }

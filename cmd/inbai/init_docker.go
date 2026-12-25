@@ -214,6 +214,7 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 			OperatorPassword:      opts.OperatorPassword,
 			ResetOperatorPassword: opts.ResetOperatorPassword,
 			CreateAPIKey:          opts.Existing.APIKey == "",
+			RenewCertificate:      renewCertificate(opts.Existing),
 		})
 		return err
 	})

@@ -81,8 +81,13 @@ func (c *mailCertificate) answer(t *testing.T, w http.ResponseWriter, name strin
 			map[string]any{"id": "cert", "certificate": map[string]any{"@type": "Text", "value": c.certPEM}},
 		}})
 	default:
+		if _, ok := args["destroy"]; ok {
+			c.certPEM, c.keyPEM = "", ""
+			writeInit(w, name, "cx", map[string]any{"destroyed": []string{"cert"}})
+			return
+		}
 		if c.certPEM != "" {
-			t.Errorf("init called %s on a server that has the certificate", name)
+			t.Errorf("init created a second certificate")
 		}
 		c.created++
 		create := args["create"].(map[string]any)["inbai"].(map[string]any)
@@ -162,13 +167,31 @@ func TestInitRerunStoresTheMailServerCertificate(t *testing.T) {
 		}
 	}
 
+	// Without the value, init replaces the certificate, and stores the new one.
+	stored, err := readStoredConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := stored.StalwartCertSha256
+	stored.StalwartCertSha256 = ""
+	writeStored(t, path, stored)
+	if code := run(dockerInitArgs(path, recovery, https), &output, &output, noEnv); code != 0 {
+		t.Fatalf("exit %d\n%s", code, output.String())
+	}
+	if stored, err = readStoredConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	if now := stored.StalwartCertSha256; now == old || now != cert.sha256(t) || cert.created != 2 {
+		t.Fatalf("stored %q after %q, %d certificates created", now, old, cert.created)
+	}
+
 	// Only the mail server has the private key.
 	block, _ := pem.Decode([]byte(cert.keyPEM))
 	line := strings.Split(cert.keyPEM, "\n")[1]
 	if block == nil || strings.Contains(output.String(), line) {
 		t.Fatal("init printed the private key")
 	}
-	err := filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
 		}

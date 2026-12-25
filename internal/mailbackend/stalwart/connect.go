@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -57,8 +58,8 @@ func Loopback(raw string) bool {
 	if err != nil {
 		return false
 	}
-	host := parsed.Hostname()
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
 // publicKeySHA256 is the SHA-256 of cert's public key, in hex.

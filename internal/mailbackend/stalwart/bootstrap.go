@@ -31,12 +31,14 @@ const (
 // Input is the operator's choice for the first boot.
 // ResetOperatorPassword sets OperatorPassword on an operator that already exists.
 // Without it, a rerun leaves that operator's password alone.
+// RenewCertificate replaces the certificate an earlier run created.
 type Input struct {
 	Domain                string
 	Hostname              string
 	OperatorPassword      string
 	ResetOperatorPassword bool
 	CreateAPIKey          bool
+	RenewCertificate      bool
 }
 
 // ErrAPIKeyRejected means Stalwart answered and refused the API key.
@@ -175,7 +177,7 @@ func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	certSHA256, err := ensureCertificate(ctx, client, hostname)
+	certSHA256, err := ensureCertificate(ctx, client, hostname, in.RenewCertificate)
 	if err != nil {
 		return Result{}, fmt.Errorf("mail server certificate: %w", err)
 	}

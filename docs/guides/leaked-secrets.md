@@ -108,7 +108,7 @@ Expected: `401` for the old token, then your agents. `inbai` reads `INBAI_OPERAT
 curl -sk -o /dev/null -w '%{http_code}\n' -u 'operator@agents.example.com:<old password>' "$STALWART/jmap/session"
 ```
 
-Expected: `401`. The same command with the new `operatorPassword` from `config.json` gives `200`.
+Expected: `401`. Use this command only with the old password: `curl -k` does not check which server answers.
 
 ## Recovery password
 
@@ -226,7 +226,13 @@ Expected: `password authentication failed for user "stalwart"` for the old passw
 curl -sk -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer <old key>' "$STALWART/jmap/session"
 ```
 
-Expected: `401`. The same command with the new `apiKey` from `config.json` gives `200`, and `inbai message send` works again.
+Expected: `401`. Use this command only with the old key: `curl -k` does not check which server answers. For the new key, run `inbai doctor`:
+
+```sh
+inbai doctor
+```
+
+Expected: lines that begin with `DNS`. `doctor` reads those records from Stalwart with the new key. When Stalwart refuses the key, `doctor` prints only an error with `HTTP 401`. On a local install, `fix` lines are normal. `inbai message send` works again too.
 
 ## Client secret
 
@@ -294,18 +300,19 @@ Expected: `401`.
 - **Reconnect code:** make a new one for the same agent, or let it expire. See [Rules for a reconnect code](agents.md#rules-for-a-reconnect-code).
 - **Sign-in connection:** run `inbai connection revoke`. See [List and revoke connections](agents.md#list-and-revoke-connections).
 - **Relay password:** change it with your relay provider, then run `inbai domain relay` again. See [domain relay](cli.md#domain-relay).
+- **Mail server certificate:** Stalwart holds the private key of the certificate that `inbaid` knows it by, so a copy of the `stalwart` database, as in a full backup, holds it too. In `config.json`, set `stalwartCertSha256` to `""`. Run `inbai init` again with the same domain and the same flags, then restart `inbaid`. `init` puts a new certificate in the place of the old one and saves its value. From the moment `init` does so until `inbaid` restarts, calls that reach the mail server fail with `internal error`.
 - **Signing key:** do the four steps in step 5 of [If everything leaked](#if-everything-leaked), also when nothing else leaked. Every access token issued before stops working.
 - **Webhook secret:** delete the webhook with `DELETE /v1/webhooks/{id}` and create it again. The new create returns a new secret. See [Webhooks](../agents/events.md#webhooks).
 
 ## If everything leaked
 
-A leaked `config.json` or stack `.env` holds the operator token, the operator password, the Stalwart API key, and the database password. A backup folder holds them too, and its `inbai.json` holds the signing key and webhook secrets.
+A leaked `config.json` or stack `.env` holds the operator token, the operator password, the Stalwart API key, and the database password. A backup folder holds them too, and its `inbai.json` holds the signing key and webhook secrets. A copy of the `stalwart` database, as in a full backup, also holds the private key of the [mail server certificate](#other-secrets).
 
 Replace them in this order. One `init` run replaces the API key, the operator password, and the database password together.
 
 1. Replace the [operator token](#operator-token), steps 1 to 3. Do this first: on a public host it works from the internet.
 2. Do steps 1 to 3 of the [database password](#database-password): a new password, `ALTER ROLE`, and `.env`.
-3. In `config.json`, set `apiKey` and `operatorPassword` to `""`.
+3. In `config.json`, set `apiKey` and `operatorPassword` to `""`. If a backup of the `stalwart` database, the database itself, or the whole server leaked, or someone had a shell on the server, set `stalwartCertSha256` to `""` too.
 4. Run `inbai init` again with the same domain and the same flags.
 5. If a backup, the `inbai` database, the whole server, or the signing key itself leaked, or someone had a shell on the server, replace the signing key in this order:
    1. Stop every `inbaid` process.
@@ -329,6 +336,7 @@ With `inbai init --url` or the [deploy/compose](../../deploy/compose/README.md) 
 - **Recovery password:** it is your Stalwart's recovery administrator password, such as `STALWART_RECOVERY_ADMIN_PASSWORD` in deploy/compose. Change it where your Stalwart sets it.
 - **Database password:** change it in your database, then in `databaseUrl` or `INBAI_DATABASE_URL`, and wherever Stalwart reads it, such as `PG_PASSWORD` in deploy/compose. Restart both.
 - **Stalwart API key:** set `apiKey` to `""` and run `inbai init --url` with `INBAI_RECOVERY_PASSWORD` while your Stalwart accepts its recovery administrator. It issues a new key and removes the service account's other keys. Restart `inbaid`.
+- **Mail server certificate:** set `stalwartCertSha256` to `""` and run `inbai init --url` in the same way. Stalwart uses the new certificate from its next start. Restart `inbaid` after that.
 - **Client secret and agent key:** the same steps.
 
 ## Next steps
