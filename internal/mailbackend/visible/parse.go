@@ -90,6 +90,7 @@ func parse(page string, left *allowance) (*html.Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.past.place()
 	return doc, nil
 }
 
@@ -111,6 +112,7 @@ type meter struct {
 	again bool      // the last tag may be html or body
 	depth int       // the length of open at the last step
 	last  []uintptr // repeats at the last step
+	past  past
 }
 
 // watch returns an option that lets m look at the parser. The parser type is not exported,
@@ -150,6 +152,19 @@ func (m *meter) Read(p []byte) (int, error) {
 	if m.left.copies < 0 || m.left.work < 0 {
 		return 0, errCostly
 	}
+	if m.past.own == "" {
+		if err := m.follow(); err != nil {
+			return 0, err
+		}
+	}
+	if d := &m.past; d.own != "" {
+		n := copy(p, m.page[m.at:d.before])
+		m.at += n
+		own := copy(p[n:], d.own)
+		d.own = d.own[own:]
+		m.ends, m.again = false, false
+		return n + own, nil
+	}
 	if m.at == len(m.page) {
 		return 0, io.EOF
 	}
@@ -187,6 +202,9 @@ func (m *meter) step(size int) int {
 	end := strings.IndexByte(rest, '>') + 1
 	if end == 0 {
 		return len(rest)
+	}
+	if m.past.tag == tagEmpty {
+		return end // the text after it needs a tag before it
 	}
 	// No other tag can start or end before the next < that starts one. A < at the end of
 	// text is not in the step, whatever follows it, because no > comes after it.
@@ -281,7 +299,15 @@ func (m *meter) count() {
 	m.last = m.last[:repeats]
 
 	// The parser looks through both lists for each tag and for each element it copies.
-	m.left.work -= (m.depth + depth + repeats) * (1 + copies)
+	work := (m.depth + depth + repeats) * (1 + copies)
+	if m.past.cheap && copies == 0 {
+		// It only looks for the last one of repeats, and for none after the start of a cell.
+		work = ownWork + repeats
+		if repeats > 0 && (*html.Node)(m.repeats.Index(repeats-1).UnsafePointer()).Data != "" {
+			work += depth
+		}
+	}
+	m.left.work -= work
 	if grew { // it compares a new one with those in the list
 		for i := range repeats {
 			m.left.work -= weigh(m.repeats.Index(i))
