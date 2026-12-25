@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"math"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -28,14 +29,31 @@ type facing struct {
 	page    direction // the one of the page, which can be scrolled only that way
 	turned  bool      // lines can go from top to bottom here
 	pinned  bool      // a box around the element shows nothing outside it, or stays in its place
+	stuck   bool      // a box around it stays in its place from side to side
 	letters bool      // the message has letters that go from right to left
+	bounded bool      // the html or the body element can keep its direction from the page
+	late    bool      // what is in a box that cuts, see cut, can start further on than that box does
+
+	high float64 // the height of the box that goes with placed, or infinite when it is not known
+	cuts bool    // that box shows nothing above or below it
+
+	// A box around the element that has no width of its own shows nothing outside it. whole is
+	// true when what is in the element is as wide as that box, and wide is the last width that
+	// a box around that one has, or mailWidth when that is more.
+	cut, whole bool
+	wide       float64
 }
 
-var pageFacing = facing{own: leftToRight, flow: leftToRight, placed: leftToRight, page: leftToRight}
+// badDir is the direction of a body element with a dir attribute that has no known value. Some
+// browsers then take it as from left to right, and others leave the attribute out.
+const badDir = "bad"
+
+var pageFacing = facing{own: leftToRight, flow: leftToRight, placed: leftToRight, page: leftToRight, high: infinite, wide: mailWidth}
 
 // or is f where the element can also have the style of o.
 func (f facing) or(o facing) facing {
-	return facing{f.own | o.own, f.flow | o.flow, f.placed | o.placed, f.page | o.page, f.turned || o.turned, f.pinned || o.pinned, f.letters || o.letters}
+	return facing{f.own | o.own, f.flow | o.flow, f.placed | o.placed, f.page | o.page, f.turned || o.turned, f.pinned || o.pinned,
+		f.stuck || o.stuck, f.letters || o.letters, f.bounded || o.bounded, f.late || o.late, min(f.high, o.high), f.cuts || o.cuts, f.cut || o.cut, f.whole || o.whole, min(f.wide, o.wide)}
 }
 
 // lettersRTL is true when an HTML text has a letter or a mark that goes from right to left. It
@@ -58,6 +76,8 @@ func (c *computed) face(tag string, p *props) {
 		if c.facing.letters {
 			c.facing.own = eitherWay
 		}
+	case v.set && v.v == badDir:
+		c.facing.own |= leftToRight
 	case v.set && !globalWords[v.v]:
 		c.rtl = v.v != "ltr"
 		switch v.v {
@@ -106,20 +126,80 @@ func (c *computed) faces(tag string) {
 	switch c.own[pPosition] {
 	case "relative", "absolute", "fixed", "sticky":
 		f.placed = f.own
+		c.places(tag)
 	default:
 		for _, p := range []prop{pPosition, pTransform, pTranslate, pScale, pFilter, pContain, pContentVisibility, pOdd} {
 			if v := c.own[p]; v != "" && v != "none" && v != "static" {
 				f.placed |= f.own
+				c.places(tag)
 			}
 		}
 	}
 	pos, rect, path := c.own[pPosition], c.own[pClip], c.own[pClipPath]
 	f.pinned = f.pinned || pos == "fixed" || pos == opaqueValue || rect != "" && rect != "auto" || path != "" && path != "none"
+	f.stuck = f.stuck || pos == "sticky" && (!c.auto(pLeft) || !c.auto(pRight))
 	switch tag {
 	case "html":
-		f.page, f.placed = f.own, f.own
-	case "body":
-		f.page, f.placed = f.page|f.own, f.placed|f.own
+		f.page, f.placed, f.bounded = f.own, f.own, c.bounds()
+	case "body": // the page goes the way it goes, whatever the html element says
+		// With a bound, a mail app may take the direction of either element or none, so text
+		// has to be in view in each case.
+		if f.bounded = f.bounded || c.bounds(); f.bounded {
+			f.page |= f.own | leftToRight
+		} else {
+			f.page = f.own
+		}
+		f.placed = f.own
+	}
+	c.cutsAcross(tag)
+	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform] != "" || c.own[pTranslate] != "" ||
+		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
+}
+
+// bounds is true for a style with which an html or a body element does not pass its direction
+// on to the page, or may not.
+func (c *computed) bounds() bool {
+	contain, shown := c.own[pContain], c.own[pContentVisibility]
+	return contain != "" && contain != "none" || shown != "" && shown != "visible" || c.own[pOdd] != "" ||
+		c.own[pDisplay] == "contents" || c.own[pDisplay] == opaqueValue
+}
+
+// inset is true when the margin and the padding on one side move the text in the box far in.
+func (c *computed) inset(margin, pad prop) bool {
+	m, _ := c.px(margin, mailWidth)
+	p, _ := c.px(pad, mailWidth)
+	return m+p >= -farBefore
+}
+
+// places keeps the height of the element for what it places.
+func (c *computed) places(tag string) {
+	f := &c.facing
+	f.high, f.cuts = infinite, false
+	if c.minH == c.maxH && c.maxH < infinite {
+		f.high = c.maxH + c.win.dip(c.heightBy)
+	}
+	if tag != "body" && tag != "html" {
+		x, y := c.own[pOverflowX], c.own[pOverflowY]
+		f.cuts = clipping(y) || clipping(x) && x != "clip" || c.containsPaint()
+	}
+}
+
+// cutsAcross keeps whether the element cuts what is in it from side to side and has no width.
+func (c *computed) cutsAcross(tag string) {
+	f := &c.facing
+	if !c.boxed(tag) {
+		return
+	}
+	if width, ok := c.size(pWidth); ok && !f.cut {
+		f.wide = max(width, mailWidth)
+	}
+	x, y := c.own[pOverflowX], c.own[pOverflowY]
+	switch {
+	case tag == "body", tag == "html": // the window cuts it, and that can be scrolled
+	case clipping(x), clipping(y) && y != "clip", c.containsPaint():
+		f.cut, f.whole = true, true
+	case !c.auto(pWidth), !c.auto(pMaxWidth), c.floats(), c.outOfFlow(), layoutOf(tag, c.own[pDisplay]) != layoutBlock:
+		f.whole = false
 	}
 }
 
@@ -145,10 +225,10 @@ func (c *computed) idle(p prop, clips bool) bool {
 	case pLeft:
 		other, size, wins = pRight, pWidth, way == rightToLeft
 	}
-	if pos == "absolute" && c.between(p) {
+	if pos == "absolute" && c.pulled(p) != pullNone {
 		return false
 	}
-	if pos == "absolute" && (clips || p == pLeft) {
+	if pos == "absolute" && (clips || p == pLeft && f.page != rightToLeft) {
 		// Without a size of its own the box goes from the one offset to the other.
 		if _, state := c.px(size, 0); state != lenKnown {
 			return false
@@ -157,31 +237,79 @@ func (c *computed) idle(p prop, clips bool) bool {
 	return wins && !c.auto(other)
 }
 
-// between is true when the place of the box between its offset p and the one on the other side
-// goes by both of them, because of an automatic margin or an alignment.
-func (c *computed) between(p prop) bool {
-	margins, align := [...]prop{pMarginLeft, pMarginRight}, pJustifySelf
-	if p == pBottom {
-		margins, align = [...]prop{pMarginTop, pMarginBottom}, pAlignSelf
+// pull says how much an offset counts when the one on the other side is set too.
+type pull uint8
+
+const (
+	pullNone pull = iota
+	pullHalf      // the box is in the middle between the two
+	pullFull
+)
+
+// pulled is how much the offset p moves a box that has a size of its own and an offset on the
+// other side, because of an automatic margin or an alignment.
+func (c *computed) pulled(p prop) pull {
+	near, far, align := pMarginRight, pMarginLeft, pJustifySelf
+	switch p {
+	case pLeft:
+		near, far = far, near
+	case pBottom:
+		near, far, align = pMarginBottom, pMarginTop, pAlignSelf
 	}
-	for _, m := range margins {
-		if v := c.own[m]; v == "auto" || v == opaqueValue {
-			return true
+	// Where the two offsets leave no room, a box that would start before the box it is placed in
+	// starts where that one does. A margin or an alignment has to say otherwise.
+	v, state := c.px(p, 0)
+	most, _ := c.px(p, farAfter)
+	squeezed := state == lenKnown && min(v, most)-c.reach(p) >= 0
+	switch n, f := c.own[near], c.own[far]; {
+	case n == opaqueValue, f == opaqueValue:
+		return pullFull
+	case n == "auto" && f == "auto":
+		if squeezed && p != pBottom {
+			return pullNone
 		}
+		return pullHalf
+	case n == "auto":
+		return pullNone
+	case f == "auto":
+		return pullFull
 	}
-	switch c.own[align] {
-	case "", "auto", "normal", "stretch", "start":
-		return false
+	word, unsafe := alignOf(c.own[align], align == pJustifySelf)
+	switch {
+	case word == "", word == "auto", word == "normal", word == "stretch", word == "start",
+		squeezed && !unsafe && word != opaqueValue:
+		return pullNone
+	case word == "center":
+		return pullHalf
 	}
-	return true
+	return pullFull
 }
 
-// scrolls is true when a box can be scrolled to after its offset p, which is right or bottom,
-// has moved it out of the box it is placed in on that side.
+// alignOf reads the value of align-self or justify-self. The one of place-self has both, the
+// first for align-self. unsafe is true when the box can go out of the one it is placed in.
+func alignOf(v string, justify bool) (word string, unsafe bool) {
+	f := strings.Fields(v)
+	for range 2 {
+		n := 1
+		if len(f) > 1 && (f[0] == "first" || f[0] == "last" || f[0] == "safe" || f[0] == "unsafe") {
+			n = 2
+		}
+		if len(f) < n {
+			return word, unsafe
+		}
+		word, unsafe = f[n-1], f[0] == "unsafe"
+		if f = f[n:]; !justify || len(f) == 0 {
+			break
+		}
+	}
+	return word, unsafe
+}
+
+// scrolls is true when a box can be scrolled to after its offset p has moved it below the box
+// it is placed in, or out of it on the side a page can be scrolled to.
 func (c *computed) scrolls(p prop, inClip bool) bool {
 	pos, f := c.own[pPosition], &c.facing
-	return !inClip && !f.turned && !f.pinned && pos != "fixed" && pos != opaqueValue &&
-		(p == pBottom || f.page == leftToRight)
+	return !inClip && !f.turned && !f.pinned && pos != "fixed" && pos != opaqueValue && (p == pBottom || !f.stuck)
 }
 
 // movesOff is true when the offset p moves the box so far that its text is not seen. clips is
@@ -190,12 +318,47 @@ func (c *computed) movesOff(p prop, clips, inClip bool) bool {
 	if c.idle(p, clips || inClip) {
 		return false
 	}
+	switch p {
+	case pTop:
+		return c.goesOff(p, false, clips, inClip) || c.blockOff(pBlockStart, clips, inClip)
+	case pBottom:
+		return c.goesOff(p, true, clips, inClip) || c.above(clips) || c.blockOff(pBlockEnd, clips, inClip)
+	}
+	// A page that goes from left to right cannot be scrolled to what is before its left edge, and
+	// one that goes from right to left not to what is after its right edge. In a box that clips,
+	// neither side can be scrolled to, but a relative box moves from where its line starts.
+	page := c.facing.page
+	if inClip && (c.facing.own != rightToLeft || c.own[pPosition] != "relative") {
+		page |= leftToRight
+	}
+	return page&leftToRight != 0 && c.goesOff(p, p == pRight, clips, inClip) ||
+		page&rightToLeft != 0 && c.goesOff(p, p == pLeft, clips, inClip) || c.cutOff(p)
+}
+
+// blockOff is movesOff for pBlockStart or pBlockEnd in text with lines from top to bottom. There
+// they are from the left or from the right, and which is not known here. From the right is off
+// sooner.
+func (c *computed) blockOff(p prop, clips, inClip bool) bool {
+	if !c.facing.turned || c.auto(p) {
+		return false
+	}
+	o := *c
+	o.own[pLeft], o.own[pRight] = "", c.own[p]
+	return o.goesOff(pRight, true, clips, inClip)
+}
+
+// goesOff is movesOff for one offset. back is true when it moves the box, above 0, to the side
+// that cannot be scrolled to.
+func (c *computed) goesOff(p prop, back, clips, inClip bool) bool {
 	pos, least, most := c.own[pPosition], farBefore+0.0, farAfter+0.0
-	if p == pRight || p == pBottom {
-		// Below 0 these move the box to where left and top do above 0, and the other way round.
+	if back {
+		// Below 0 these move the box to where the others do above 0, and the other way round.
 		if c.scrolls(p, inClip) {
 			least = -farAfter
 		}
+		// This also leaves out a text that a relative bottom moves up next to a picture that is
+		// higher than that. The height of a picture is often not known here, and without it the
+		// text can just as well be above the page.
 		if pos == "relative" || pos == opaqueValue {
 			most = -farBefore
 		}
@@ -208,19 +371,162 @@ func (c *computed) movesOff(p prop, clips, inClip bool) bool {
 	}
 	// An offset of 100% or more puts the box past the far edge of the box it is placed in.
 	v, state := c.px(p, 100)
-	if fixed, _ := c.px(p, 0); state == lenKnown && fixed >= 0 && v-fixed >= 100 {
-		return true
-	}
-	if p != pRight {
+	if state != lenKnown {
 		return false
 	}
-	// So does one from the right that is as long as that box is wide.
-	wide := mailWidth
+	more := 0.0
+	if back && p != pBottom {
+		more = c.beyond(p, 100) - c.beyond(p, 0)
+	}
+	if fixed, _ := c.px(p, 0); fixed >= 0 && v-fixed+more >= 100 {
+		return true
+	}
+	// So does one that is as long as that box is wide, on the side that cannot be scrolled to.
+	wide, high, asks := mailWidth, infinite, asksWindow(c.own[p])
+	if pos == "fixed" { // there it is the window
+		high = windowHeights[len(windowHeights)-1]
+	}
+	if asks {
+		win := c.win
+		if win == nil {
+			win = &desktopWindow
+		}
+		if wide = win.w; pos == "fixed" {
+			high = win.h
+		}
+	}
+	switch {
+	case p == pLeft || p == pRight:
+		if !back && pos != "fixed" {
+			return false
+		}
+	case back:
+		wide = min(high, farAfter)
+	default:
+		wide = high
+	}
+	pct := wide
+	if math.IsInf(wide, 1) {
+		return false
+	}
+	v, _ = c.px(p, pct)
+	return v+c.reach(p)+c.beyond(p, pct) >= wide
+}
+
+// beyond is how much further than its offset p the text of a box starts, because of the margin
+// and the padding on that side. pct is what a percentage is a part of.
+func (c *computed) beyond(p prop, pct float64) (more float64) {
+	margin, pad, other, size := pMarginRight, pPadRight, pLeft, pWidth
+	switch p {
+	case pTop:
+		return 0
+	case pLeft:
+		margin, pad, other = pMarginLeft, pPadLeft, pRight
+	case pBottom:
+		margin, pad, other, size, pct = pMarginBottom, pPadBottom, pTop, pHeight, c.room
+	}
+	if _, state := c.px(size, 0); !c.auto(other) && (state != lenKnown || c.pulled(p) == pullHalf) {
+		return 0 // the text starts at the other side of the box
+	}
+	for _, q := range []prop{margin, pad} {
+		v, state := c.px(q, pct)
+		if state == lenOpaque {
+			return farAfter
+		}
+		more += max(0, v+c.reach(q))
+	}
+	return more
+}
+
+// above is true when the bottom of a box puts it above the box it is placed in, and that one or
+// the box itself shows nothing there. Where they do, it is true only when the box is so far up
+// that a label next to the box it is placed in would not be there.
+func (c *computed) above(clips bool) bool {
+	f := &c.facing
+	v, state := c.px(pBottom, f.high)
+	if c.own[pPosition] != "absolute" || math.IsInf(f.high, 1) || state != lenKnown {
+		return false
+	}
+	v += c.reach(pBottom)
+	cuts, far := f.cuts, -farBefore+0.0
+	if !c.auto(pTop) {
+		_, height := c.px(pHeight, 0)
+		switch k := c.pulled(pBottom); {
+		case k == pullHalf:
+			far = infinite
+		case k == pullNone, height != lenKnown && c.own[pMarginTop] == "auto":
+			// It goes from the one offset to the other, and its text starts at the top.
+			cuts, far = clips, infinite
+		}
+	}
+	v += c.beyond(pBottom, 0)
+	return cuts && v >= f.high || v-f.high >= far
+}
+
+// cutOff is true when the offset p moves a box that stays in the flow past the end of a box
+// around it that shows nothing there. What is known of the place of the box is for one window.
+func (c *computed) cutOff(p prop) bool {
+	f := &c.facing
+	if !f.cut || c.own[pPosition] != "relative" || p != pLeft && p != pRight {
+		return false
+	}
+	wide := f.wide
 	if asksWindow(c.own[p]) {
 		if wide = desktopWindow.w; c.win != nil {
 			wide = c.win.w
 		}
 	}
-	v, state = c.px(p, wide)
-	return state == lenKnown && v+c.reach(p) >= wide
+	fixed, state := c.px(p, 0)
+	if state != lenKnown {
+		return false
+	}
+	v, _ := c.px(p, 100)
+	part := v - fixed
+	if !(f.whole && fixed >= 0 && part >= 100) && fixed+c.reach(p) < wide {
+		return false
+	}
+	px, pct := c.pullsBack(p)
+	if px == 0 && pct == 0 {
+		return true
+	}
+	// Of a text that starts just before the end, most can be out of sight.
+	fixed, part = fixed+px-farBefore, part+pct
+	return f.whole && fixed+(part-100)/100*mailWidth > 0 || fixed+c.reach(p) > wide
+}
+
+// pullsBack is how far a margin below 0 moves the text of a box back to where its offset p moves
+// it from, in px and in percent. It is 0 when that is not known.
+func (c *computed) pullsBack(p prop) (px, pct float64) {
+	f, margin, pad, back := &c.facing, pMarginLeft, pPadLeft, leftToRight
+	if p == pRight {
+		margin, pad, back = pMarginRight, pPadRight, rightToLeft
+	}
+	// The margin moves the box only on the side its line starts at, and the text only when that
+	// starts there too. Without a width of its own the box gets wider by as much.
+	switch c.align {
+	case "", "start", "justify":
+	default:
+		return 0, 0
+	}
+	if f.turned || f.late || f.flow != back || f.own != back || c.floats() || c.own[pJustifySelf] != "" || c.indent > 0 ||
+		c.own[pTransform] != "" || c.own[pTranslate] != "" {
+		return 0, 0
+	}
+	// A turned or mirrored box, one with a wide border, and one that lays its content out in its
+	// own way can have the text at the other side.
+	if c.own[pScale] != "" || c.own[pOdd] != "" || c.kids != kidsFlow {
+		return 0, 0
+	}
+	for _, q := range []prop{margin, pad} {
+		at0, state := c.px(q, 0)
+		if state == lenOpaque {
+			return 0, 0
+		}
+		at100, _ := c.px(q, 100)
+		px, pct = px+at0+c.reach(q), pct+at100-at0
+	}
+	if px > 0 || pct > 0 {
+		return 0, 0
+	}
+	return px, pct
 }

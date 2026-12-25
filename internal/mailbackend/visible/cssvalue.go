@@ -65,6 +65,9 @@ func isOpaque(v string) bool {
 			// up and down when a window grows: no list of windows shows all it does.
 			p := lenParser{s: v, i: j, c: lenCtx{16, 100, 16, nil}}
 			l, ok := p.value()
+			if p.area && !strings.Contains(v, "/") {
+				continue // a length times a length is not a value, so the declaration has no effect
+			}
 			if !ok || math.IsNaN(l.v) || math.IsInf(l.v, 0) || l.turns() {
 				return true
 			}
@@ -716,6 +719,7 @@ type lenParser struct {
 	c     lenCtx
 	depth int
 	all   bool // a number outside math has a slope too
+	area  bool // it stopped at a length times a length
 }
 
 func (p *lenParser) ws() bool {
@@ -832,6 +836,9 @@ func (p *lenParser) product() (length, bool) {
 				return length{}, false
 			}
 			rhs.v = 1 / rhs.v
+		} else if !v.unitless && !rhs.unitless {
+			p.area = true // one of the two has to be a number
+			return length{}, false
 		}
 		out := v.times(rhs.v)
 		if v.slope == nil {
