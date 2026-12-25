@@ -105,6 +105,26 @@ func TestHTMLKeepsPlacedTextInACard(t *testing.T) {
 	}))
 }
 
+// What moves the end of the card, or the placed text in it, counts too.
+func TestHTMLKeepsPlacedTextInACardThatMovesIt(t *testing.T) {
+	checkBoxes(t, true, []boxCase{
+		{"a margin that goes through the top of the card", `<div style="overflow:clip;position:relative"><p>New</p><div><p style="position:absolute;top:20%;right:0;margin:0">MARKER</p></div></div>`},
+		{"a card that can be scrolled down", `<div style="overflow-x:hidden;position:relative">New<p>Shoes</p><div style="position:absolute;top:300px;bottom:300px;left:10px">MARKER</div></div>`},
+		{"a card as high as the row it is in", `<div style="display:flex"><div style="contain:paint;transform:scale(1);flex:1"><div style="position:absolute;top:50%;left:50%">MARKER</div></div><div style="flex:1"><h2>New</h2></div></div>`},
+		{"a title moved up by half its height", `<div style="overflow-y:hidden;position:relative"><h3 style="position:absolute;top:50%;transform:translateY(-50%);font-size:11px">MARKER</h3><div style="height:20px"></div></div>`},
+	})
+}
+
+// A card that is read again starts with an empty label for the link around it, so an address
+// that is written out in full is not added a second time.
+func TestHTMLGivesTheAddressOfALinkedCardOnce(t *testing.T) {
+	const address = "https://shop.example/new"
+	got, _ := HTML(`<a href="` + address + `"><div style="overflow:hidden;position:relative">https://shop.exam<i style="position:absolute;top:0;right:0">ple/new</i></div></a>`)
+	if got != address {
+		t.Errorf("got %q, want %q", got, address)
+	}
+}
+
 // The caption can take more than one line. It then starts higher up and still ends where the
 // card ends, also in a card with a height.
 func TestHTMLKeepsAllWordsOfACaptionAtTheBottom(t *testing.T) {
