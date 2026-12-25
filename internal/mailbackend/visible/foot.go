@@ -1,0 +1,399 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"math"
+	"slices"
+	"strings"
+
+	"golang.org/x/net/html"
+)
+
+// This file finds the lower end of a box that cuts off what is outside it and is as high as
+// what is in it. A box in it that is out of the flow does not make it higher, so the text in
+// that one can be below the end. How high the box is, is known only when all of it is read. So
+// it is read once more when it has such a box in it: first for the heights, then for the text.
+
+// shut says whether a box that is as high as what is in it cuts off what is below that.
+type shut uint8
+
+const (
+	shutNone  shut = iota
+	shutSoon       // when it is not high: one that scrolls
+	shutQuite      // always
+)
+
+// shuts is how the box is shut. first is its display.
+func (c *computed) shuts(tag, first string) shut {
+	x, y := c.own[pOverflowX], c.own[pOverflowY]
+	switch part := partOf(tag, first); {
+	case part == partRows, part == partRow, c.minH >= c.maxH:
+		return shutNone
+	case c.hard(pOverflowY):
+		return shutQuite
+	case clipping(y), clipping(x) && x != "clip":
+		return shutSoon
+	}
+	return shutNone
+}
+
+// found is what the reading for the heights found out about a box.
+type found struct {
+	high  tall    // how high it is, or infinite when that is not known
+	down  float64 // how far down the margins that go through the top of it move it
+	cover float64 // how much higher the pictures in it can be than they are taken to be
+	// stretches is true for a box in a row that is as high as the row, when the row says so.
+	stretches bool
+}
+
+var notFound = &found{high: tall{px: infinite}}
+
+// known is true when the height was found.
+func (h *found) known() bool { return h != nil && h.high.px < infinite }
+
+// reread is what is known about the readings of the box being read.
+type reread struct {
+	of     *html.Node // the box that is read again when that is needed, or nil
+	needed bool       // it is needed
+	sizes  bool       // this is the reading for the heights
+	boxes  map[*html.Node]*found
+	shut   bool // a box around what is being read is shut
+	loose  bool // that box is not as high as the floats in it
+}
+
+// starts is true for a box that is read again with all that is in it when that is needed. How
+// high a box in a table or a row is depends on the others in it, so these are read again as a
+// whole for a box that is a part of them.
+func (r *reread) starts(n *html.Node, c *computed, item bool) bool {
+	part := partOf(n.Data, c.own[pDisplay])
+	if r.of != nil {
+		return r.of != n && c.shut != shutNone && !item && part == partNone && !r.shut && r.boxes == nil
+	}
+	return c.shut != shutNone || c.kids != kidsFlow || part == partTable
+}
+
+// stops is true when the rest of the box does not matter, because it is read again.
+func (r *reread) stops() bool { return r.needed && r.boxes == nil }
+
+// again reads an element, and once more with the heights of the boxes in it when text in it
+// goes by them. The arguments are those of inside.
+func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
+	was, box, others := *w, *c, slices.Clone(alts)
+	was.reread.of, was.reread.needed = n, false
+	var label int
+	var image bool
+	if w.link != nil {
+		label, image = len(w.link.label), w.link.image
+	}
+	back := func() {
+		m := w.m
+		*w, *c = was, box
+		w.m = m
+	}
+	outer := w.reread
+	defer func() { w.reread = outer }()
+	w.reread = was.reread
+	w.inside(n, c, alts, item, open, depth)
+	if !w.reread.needed || w.m.spent {
+		return
+	}
+	back()
+	boxes := map[*html.Node]*found{}
+	w.reread.sizes, w.reread.boxes = true, boxes
+	w.out, w.link, w.marks = writer{}, nil, nil
+	w.inside(n, c, slices.Clone(others), item, open, depth)
+	back()
+	w.reread.boxes = boxes
+	if w.link != nil {
+		w.link.label, w.link.image = w.link.label[:label], image
+	}
+	w.inside(n, c, others, item, open, depth)
+}
+
+// boxAgain notes what the box of n means for the text in it, and returns what ends that.
+func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool) (end func()) {
+	r := &w.reread
+	if r.of == nil {
+		return func() {}
+	}
+	placed, floats := c.outOfFlow(), c.floats() && !item
+	always := placed
+	for i := range alts {
+		always = always && alts[i].outOfFlow()
+		placed, floats = placed || alts[i].outOfFlow(), floats || alts[i].floats() && !item
+	}
+	r.needed = r.needed || !w.blank && !w.sizing && (placed && r.shut || floats && r.loose)
+	if r.boxes != nil {
+		if c.found = r.boxes[n]; c.found == nil || r.sizes {
+			c.found = notFound
+		}
+	}
+	shut, loose := r.shut, r.loose
+	r.shut = shut || c.shut != shutNone
+	r.loose = !c.holdsFloats(n.Data, item) && (loose || c.shut != shutNone)
+	cuts := w.cuts
+	return func() {
+		r.shut, r.loose = shut, loose
+		if always && c.found.known() {
+			w.cuts = cuts // where the others are does not go by it
+		}
+	}
+}
+
+// adrift is true for a box out of the flow that has no offsets up and down, so it is where the
+// order of the ones in the flow around it puts it.
+func (c *computed) adrift() bool {
+	return c.outOfFlow() && c.found.known() && c.auto(pTop) && c.auto(pBottom)
+}
+
+// size notes how high the box of n is, which has just been read and stands at p.
+func (w *walker) size(n *html.Node, c *computed, item bool, p place) {
+	r := &w.reread
+	if r.boxes != nil {
+		w.flow.cover += c.tableRoom(n)
+	}
+	if !r.sizes || w.blank || w.sizing || !p.boxed {
+		return
+	}
+	h := w.flow.found(c, &p)
+	h.stretches = item && c.auto(pHeight) && stretches(c.own[pAlignSelf])
+	r.boxes[n] = h
+	if (c.kids != kidsRow && !w.flow.row) || !stretches(c.own[pAlignItems]) {
+		return
+	}
+	for ch := n.FirstChild; ch != nil && w.m.pay(1); ch = ch.NextSibling {
+		if o := r.boxes[ch]; o != nil && o.stretches {
+			o.high = higher(o.high, tall{h.high.px - c.pad(pPadTop) - c.pad(pPadBottom), h.high.by})
+			o.cover = max(o.cover, h.cover)
+		}
+	}
+}
+
+// tableRoom is how much higher a table or a cell is because of the room that is in and between cells
+// without a style that says so.
+func (c *computed) tableRoom(n *html.Node) (px float64) {
+	table := n
+	if n.Data != "table" && n.Data != "td" && n.Data != "th" {
+		return 0
+	}
+	for table != nil && table.Data != "table" {
+		table = table.Parent
+	}
+	if table == nil {
+		return 0
+	}
+	size := func(name string, usual float64) float64 {
+		if v, set := attrOf(table, name); set {
+			d, _ := dimension(v)
+			l, _ := evalLength(d, lenCtx{})
+			return l.v
+		}
+		return usual
+	}
+	if !c.collapses {
+		px = size("cellspacing", 2)
+	}
+	for _, p := range []prop{pPadTop, pPadBottom} {
+		if n != table && c.own[p] == "" {
+			px += size("cellpadding", 1)
+		}
+	}
+	return px
+}
+
+// stretches is false for an alignment with which a box is not as high as the row it is in.
+func stretches(align string) bool {
+	return align == "" || align == "auto" || align == "normal" || align == "stretch"
+}
+
+// found is what there is to know about the box c, which stands at p, at the end of it.
+func (f flow) found(c *computed, p *place) *found {
+	f.clearInner(c, pClearLast)
+	f.finish(c, p)
+	if c.outOfFlow() {
+		f.settle()
+	}
+	shift := 0.0
+	if c.own[pPosition] == "relative" {
+		shift = c.offset()
+	}
+	h := &found{}
+	from := p.inBy
+	switch {
+	case !p.open:
+	case f.open: // nothing is in it
+		f.settle()
+		fallthrough
+	default:
+		h.down, from = f.top-shift-p.y, f.topBy
+	}
+	h.high = c.fit(tall{f.y - shift - p.y - h.down + c.pad(pPadBottom), f.yBy.since(from).plus(c.rate(pPadBottom, false))})
+	h.cover = c.covers(f.cover-p.before.cover, h.high.px)
+	return h
+}
+
+// covers is how much of what the pictures in a box can be higher makes the box higher, which
+// is high px high without that.
+func (c *computed) covers(more, high float64) float64 {
+	return max(0, min(more, c.maxH-high))
+}
+
+// cover is how much higher a picture can be than h and by say, which image has worked out. A
+// picture that has no height here can be a tall one.
+func (c *computed) cover(w, h float64, by rates) float64 {
+	most := infinite
+	if v, ok := c.size(pMaxHeight); ok {
+		most = max(0, v)
+	}
+	more := by[2].hi - by[2].lo
+	if _, set := c.size(pHeight); by.unknown() || !set && h == 0 {
+		wide, state := c.px(pWidth, c.room)
+		if state != lenKnown {
+			wide = c.room
+		}
+		if w = max(w, wide); c.own[pMaxWidth] != "" {
+			if most, state := c.px(pMaxWidth, c.room); state == lenKnown {
+				w = min(w, most)
+			}
+		}
+		more = 2 * w
+	}
+	return max(0, min(more, most-h)) * c.scale()
+}
+
+// foot is the lower end of a box that is shut, for what is in it and out of the flow.
+type foot struct {
+	set   bool
+	y     float64
+	cover float64 // how much further down the pictures above it can move it: see flow.cover
+	by    edgeRate
+}
+
+// shutAt sets the lower end of the box c, which starts at f.y.
+func (f *flow) shutAt(c *computed) {
+	h := c.found
+	if c.shut == shutNone || !h.known() {
+		return
+	}
+	px, by := h.high.px, h.high.by
+	if math.IsInf(c.win.dip(by), 1) { // then only its least height is sure
+		px, by = c.minH, rates{}
+	}
+	if c.shut == shutSoon && px+h.cover-c.rims.top-c.rims.bottom >= scrollable {
+		return
+	}
+	at := foot{true, f.y + h.down + px - c.rims.bottom, f.cover + h.cover, edgeRate{f.yBy, by.minus(c.rimBy(pPadBottom))}}
+	if h.high.by == (rates{}) && px+h.cover-c.rims.top-c.rims.bottom <= 0 {
+		at.y = -infinite // there is no room in it at all, so no half of a line shows either
+	}
+	if !f.foot.set || at.y+at.cover < f.foot.y+f.foot.cover {
+		f.foot = at
+	}
+}
+
+// stopAt also cuts what is read next at the end e.
+func (f *flow) stopAt(win *window, e foot) {
+	if !e.set {
+		return
+	}
+	y := e.y + e.cover - f.cover
+	f.cutBy.bottom = nearer(win, f.cut.bottom, f.cutBy.bottom, y, e.by.at, e.by.size, true)
+	f.cut.bottom = min(f.cut.bottom, y)
+}
+
+// rest goes to where a box out of the flow is that has no offsets, up and down: beside what is
+// on the line before it, or at the start of the row or the column it is in.
+func (f *flow) rest(before *flow, kind layout, item bool) {
+	switch {
+	case f.stack:
+		f.y, f.yBy, f.cover = f.start, f.startBy, before.cover
+	case item && max(before.line, before.low-before.y) > 0, before.line > 0 && (kind == layoutInline || kind == layoutBox):
+		f.y, f.yBy, f.cover = before.y, before.yBy, before.cover
+	}
+}
+
+// stand puts a box where its offsets say, up and down, when they count from at, and cuts it at
+// the end of the boxes around at.
+func (f *flow) stand(c *computed, tag string, at *origin) {
+	e, h, own := at.foot, at.low-at.y, c.found
+	margins := c.margin(pMarginTop, tag) + c.margin(pMarginBottom, tag)
+	highBy := at.lowBy.since(at.yBy)
+	v, state := c.px(pTop, h)
+	below, stateBelow := c.px(pBottom, h)
+	_, px := c.size(pTop)
+	atTop := px || h < infinite && state == lenKnown
+	atBottom := h < infinite && stateBelow == lenKnown
+	if atTop && atBottom && own.known() && c.auto(pHeight) { // it goes from the one to the other
+		tallest := *own
+		tallest.high = tall{max(0, h-v-below-margins), highBy}
+		tallest.cover = max(own.cover, at.lowCover-at.cover)
+		tallest.high.px = min(max(tallest.high.px, c.minH), c.maxH)
+		c.found = &tallest
+	}
+	switch {
+	case px:
+		f.y, f.yBy, f.cover = at.y+v, at.yBy.plus(c.rate(pTop, false)), at.cover
+	case atTop:
+		more, _ := c.px(pTop, h+100)
+		part := (more - v) / 100
+		by := highBy.times(part, part)
+		f.y, f.yBy, f.cover = at.y+v, at.yBy.plus(by), at.cover+part*(at.lowCover-at.cover)
+		e.by = edgeRate{f.yBy, e.by.at.plus(e.by.size).after(at.lowBy).plus(highBy.times(1-part, 1-part))}
+	case atBottom && own.known():
+		f.y = at.low - below - own.high.px - margins
+		f.yBy = at.lowBy.minus(own.high.by).minus(c.rateOf(c.own[pBottom], highBy, false, false)).
+			minus(c.marginBy(pMarginTop, tag)).minus(c.marginBy(pMarginBottom, tag))
+		f.cover = at.lowCover
+		e.by = edgeRate{at.lowBy, e.by.at.plus(e.by.size).after(at.lowBy)}
+		if more := own.high.by[2].hi; more > 0 && more < unknownPx {
+			// More lines in it move its start up and not its end down.
+			up := rates{2: {more, more}}
+			e.by.size, f.cutBy.bottom.size = e.by.size.plus(up), f.cutBy.bottom.size.plus(up)
+		}
+	default:
+		e.by = edgeRate{f.yBy, e.by.at.plus(e.by.size).after(f.yBy)}
+	}
+	if own.known() {
+		f.cut.top -= max(0, f.cover-at.cover)
+	}
+	f.stopAt(c.win, e)
+	f.foot, f.ends = foot{}, false
+}
+
+// after is since for a place further down in the same flow, which has the doubt of the first.
+func (r rates) after(then rates) rates {
+	r = r.since(then)
+	for i, v := range r {
+		r[i] = rate{min(v.lo, v.hi), max(v.lo, v.hi)}
+	}
+	return r
+}
+
+// drawnBy is d with the parts of its own height by which a transform moves the box. It is known
+// only for a box that is out of the flow.
+func (c *computed) drawnBy(d drawn, transform string) drawn {
+	if !c.outOfFlow() || !c.found.known() || d.turned {
+		return d
+	}
+	move := func(v string) {
+		if v = cssTrim(v); strings.HasSuffix(v, "%") && plainNumber(strings.TrimSuffix(v, "%")) {
+			l, _ := evalLength(v, lenCtx{c.font, c.found.high.px, c.rem, c.win})
+			d.by[1] += l.v * d.times[1]
+		}
+	}
+	if list := splitTop(c.own[pTranslate], cssSpace); len(list) > 1 {
+		move(list[1])
+	}
+	list, _ := funcList(transform)
+	for _, fn := range list {
+		switch args := fn.list(); {
+		case fn.name == "translatey" && len(args) > 0:
+			move(args[0])
+		case strings.HasPrefix(fn.name, "translate") && fn.name != "translatex" && fn.name != "translatez" && len(args) > 1:
+			move(args[1])
+		}
+	}
+	return d
+}

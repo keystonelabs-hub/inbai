@@ -75,6 +75,7 @@ type tableCell struct {
 	row, span int
 	rise      rise
 	from, to  int // its part of walker.marks
+	found     *found
 }
 
 // mark is a piece of text on one line, in a cell.
@@ -135,7 +136,7 @@ func partOf(tag, display string) tablePart {
 // was in it.
 func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (leave func(in inBox)) {
 	kind := partOf(n.Data, c.own[pDisplay])
-	if kind == partNone || !p.before.on || w.sizing || c.floats() || c.outOfFlow() || (w.rows == nil && math.IsInf(p.before.cut.bottom, 1)) {
+	if kind == partNone || w.sizing || c.floats() || c.outOfFlow() || !w.reread.sizes && (!p.before.on || w.rows == nil && math.IsInf(p.before.cut.bottom, 1)) {
 		return func(inBox) {}
 	}
 	outer := w.rows
@@ -169,7 +170,7 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 			if v, _ := attrOf(n, "rowspan"); cssTrim(v) == "0" && w.m.pay(maxColumns) {
 				cell.span = maxColumns
 			}
-			cell.inBox, cell.to = in, len(w.marks)
+			cell.inBox, cell.to, cell.found = in, len(w.marks), w.reread.boxes[n]
 			for i := len(t.cells) - 1; i >= 0 && t.cells[i].to > cell.from; i-- { // some of it was left out
 				t.cells[i].to = cell.from
 			}
@@ -275,7 +276,18 @@ func (w *walker) settle(t *rows, extra tall, win *window) {
 	}
 	f := &w.flow
 	first := len(w.marks) // of those that are cut off
+	covers := make([]float64, len(t.rows))
 	for _, c := range t.cells {
+		if c.found != nil {
+			covers[c.row] = max(covers[c.row], c.found.cover)
+		}
+	}
+	for _, c := range t.cells {
+		if h := c.found; h != nil && w.reread.sizes { // a cell is as high as its rows
+			at, end := &starts[c.row], &starts[c.row+c.span]
+			h.high = higher(h.high, tall{end.y.px - at.y.px, end.y.by.since(at.y.by)})
+			h.cover = max(h.cover, covers[c.row])
+		}
 		if c.to = min(c.to, len(w.marks)); c.from >= c.to { // some of it was left out
 			continue
 		}

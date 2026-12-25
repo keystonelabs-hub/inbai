@@ -35,6 +35,9 @@ const (
 	sizePerStep = 32
 	// seenCost is the work an element is counted as in each view after the first.
 	seenCost = 10
+	// againCost is how many times less that is when a box is read again for its height. That
+	// happens a few times at most, so that a long message with many cards is still read.
+	againCost = 4
 )
 
 var (
@@ -255,6 +258,7 @@ type walker struct {
 	cuts    int                 // how many pieces of text such a box cut off
 	blank   bool                // what is being read is not shown, and only takes up room
 	sizing  bool                // see measure
+	reread  reread              // see foot.go
 	ordered bool                // the same because of a style of one of them
 	moved   bool                // the box being read has them in an order that is not known here
 	floated bool                // there can be a float beside what is being read
@@ -586,7 +590,11 @@ type matchedRule struct {
 // match finds the rules for n. With one view, those that do not apply in it are left out.
 func (w *walker) match(n *html.Node) *matched {
 	if f := w.seen[n]; f != nil {
-		w.m.steps -= seenCost + len(f.rules) + len(f.inline)
+		cost := seenCost + len(f.rules) + len(f.inline)
+		if w.reread.boxes != nil {
+			cost /= againCost
+		}
+		w.m.steps -= cost
 		return f
 	}
 	f := &matched{}
@@ -727,7 +735,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		} else if alt.clipW < infinite {
 			c.clipWBy = c.clipWBy.or(alt.clipWBy)
 		}
-		c.clipH, c.clipW = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW)
+		c.clipH, c.clipW, c.shut = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW), max(c.shut, alt.shut)
 		if alt.sameText(&c) {
 			return false
 		}
@@ -966,6 +974,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 		return
 	}
+	if w.reread.starts(n, c, item) && !w.blank && !w.sizing {
+		w.again(n, c, alts, item, open, depth)
+		return
+	}
+	defer w.boxAgain(n, c, alts, item)()
 	if led := w.led; c.outOfFlow() {
 		w.led = false
 		defer func() { w.led = led }()
@@ -1036,7 +1049,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		h, _, by := c.line(c.fonts())
 		w.flow.br(h, by, c.lineSrc)
 	}
-	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
+	for ch := n.FirstChild; ch != nil && !w.m.spent && !w.reread.stops(); ch = ch.NextSibling {
 		if shadow {
 			w.drop(ch)
 			continue
@@ -1059,6 +1072,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && w.ordered && c.piles() && w.flow.overflows(c.win) {
 		w.cuts++ // and any of it can be what does not fit
 	}
+	w.size(n, c, item, at)
 	leave(w.flow.leave(c, n.Data, item, at))
 	if w.flow.on && inRow.n == n && !inRow.firm && !inRow.unsure {
 		w.flow.mayRise(&at, c)
@@ -1091,7 +1105,7 @@ func (w *walker) whole(c *computed, alts []computed) (end func()) {
 		label, image = len(link.label), link.image
 	}
 	w.ordered = strings.Contains(c.own[pFlexDirection], "column-reverse") || strings.Contains(c.own[pFlexWrap], "reverse")
-	if w.moved = c.moves() || (c.maybe != nil && c.maybe.moves); !w.moved {
+	if w.moved = c.moves() || (c.maybe != nil && c.maybe.moves) || w.moved && c.adrift(); !w.moved {
 		for i := range alts {
 			w.moved = w.moved || alts[i].moves()
 		}
