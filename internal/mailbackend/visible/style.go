@@ -157,6 +157,7 @@ type computed struct {
 	up          float64 // how far it and the boxes around it are moved up
 	odd         bool    // something not read here can move it, or one around it
 	mixed       bool    // it may have more than one style
+	vague       bool    // it or one around it may
 	root        bool    // neither margins nor floats go through it, whatever its display says
 	zoom        float64 // how much larger the box is than its lengths say, or 0: see zoomed
 	less        bool    // it can be less high than what is in it, one below the other
@@ -203,6 +204,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy = rates{}, rates{}
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
+		s.vague = false
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b

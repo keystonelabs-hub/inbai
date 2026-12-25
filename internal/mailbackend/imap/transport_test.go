@@ -62,6 +62,8 @@ type fakeOptions struct {
 	arrived  func()      // called after the DATA body, before the reply
 	drip     func() bool // sends one more line of an unfinished final reply while true
 	hangUp   bool        // close the connection after the DATA body, with no reply
+
+	onAuth func(line string) string // gives the reply to AUTH in place of auth, "" hangs up
 }
 
 // fakeIMAPTLS is an IMAP server that answers CAPABILITY, STARTTLS, LOGIN,
@@ -176,7 +178,13 @@ func fakeSMTPTLS(t *testing.T, cfg *tls.Config, opts fakeOptions, seen *record) 
 				read, write = bufio.NewReader(conn), bufio.NewWriter(conn)
 				continue
 			case "AUTH":
-				say(write, "%s", reply(opts.auth, "235 ok"))
+				answer := opts.auth
+				if opts.onAuth != nil {
+					if answer = opts.onAuth(line); answer == "" {
+						return
+					}
+				}
+				say(write, "%s", reply(answer, "235 ok"))
 			case "MAIL":
 				say(write, "%s", reply(opts.mail, "250 ok"))
 			case "RCPT":

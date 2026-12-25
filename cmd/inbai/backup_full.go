@@ -213,7 +213,7 @@ func loadFullInstall(ctx context.Context, configFlag string, progressOut io.Writ
 
 // loadStackInstall is loadFullInstall without the look at the inbaid service.
 func loadStackInstall(configFlag string, progressOut io.Writer, getenv func(string) string) (fullInstall, error) {
-	path, err := configFilePath(configFlag)
+	path, err := configFilePath(configFlag, progressOut, getenv)
 	if err == nil {
 		path, err = filepath.Abs(path)
 	}

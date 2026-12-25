@@ -192,23 +192,32 @@ func TestServeSaysWhenTheConfigFileIsMissing(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("AppData", home)
-	defaultPath, err := configPathOf("")
+	defaultPath, err := configPathOf("", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	explicit := filepath.Join(t.TempDir(), "missing.json")
+	named := filepath.Join(t.TempDir(), "named.json")
 	cases := []struct {
 		name string
 		args []string
+		env  string
 		want string
 	}{
-		{"default path", []string{"serve"}, "config file not found at " + defaultPath + ": run inbai init to write it"},
-		{"explicit path", []string{"serve", "--config", explicit}, "config file " + explicit + " does not exist: check --config, or run inbai init to write it"},
+		{"default path", []string{"serve"}, "", "config file not found at " + defaultPath + ": run inbai init to write it"},
+		{"explicit path", []string{"serve", "--config", explicit}, "", "config file " + explicit + " does not exist: check --config, or run inbai init to write it"},
+		{"INBAI_CONFIG", []string{"serve"}, named, "config file " + named + " does not exist: check INBAI_CONFIG, or run inbai init to write it"},
+		{"--config wins over INBAI_CONFIG", []string{"serve", "--config", explicit}, named, "config file " + explicit + " does not exist: check --config, or run inbai init to write it"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := run(tc.args, &stdout, &stderr, func(string) string { return "" })
+			code := run(tc.args, &stdout, &stderr, func(k string) string {
+				if k == "INBAI_CONFIG" {
+					return tc.env
+				}
+				return ""
+			})
 			if code != 2 || !strings.Contains(stderr.String(), tc.want+", or set INBAI_OPERATOR_TOKEN") {
 				t.Fatalf("exit %d stderr %s", code, stderr.String())
 			}

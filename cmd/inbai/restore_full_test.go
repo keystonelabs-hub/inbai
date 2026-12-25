@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -75,6 +76,21 @@ func TestFullRestoreWithoutMail(t *testing.T) {
 	assertInOrder(t, stdout, "Agents, keys, grants and events made after the backup are lost", "mail and inboxes stay",
 		"Keys, tokens and secrets that you revoked or replaced after the backup work again",
 		"Restored the programs and the inbAI database of inbAI "+version.Version+" from "+dir+". Every hosted MCP client must sign in again.\n")
+}
+
+func TestFullRestoreUsesTheConfigPathOfTheBackup(t *testing.T) {
+	h, dir := newRestoreHost(t)
+	other := filepath.Join(t.TempDir(), "config.json")
+	h.writeConfig(other, "other")
+	env := map[string]string{configEnv: other}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"restore", "--full", dir, "--yes"}, &stdout, &stderr, func(key string) string { return env[key] })
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if i := slices.Index(h.initArgs, "--config"); i < 0 || h.initArgs[i+1] != h.config {
+		t.Errorf("init %v, want --config %s", h.initArgs, h.config)
+	}
 }
 
 func TestFullRestoreWithMail(t *testing.T) {

@@ -423,7 +423,7 @@ func (h serviceHost) plan(opts serviceOptions) (servicePlan, error) {
 	if err := h.checkHost(); err != nil {
 		return servicePlan{}, err
 	}
-	path, err := configFilePath(opts.ConfigPath)
+	path, err := configFilePath(opts.ConfigPath, nil, nil)
 	if err != nil {
 		return servicePlan{}, serviceFail("config directory: %v", err)
 	}
@@ -935,7 +935,7 @@ func checkOK(ctx context.Context, client *http.Client, url string) error {
 }
 
 // serviceCmd runs one subcommand: install, status, or uninstall.
-func serviceCmd(name string, args []string, stdout, stderr io.Writer) int {
+func serviceCmd(name string, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("service "+name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "config file written by inbai init")
@@ -963,6 +963,10 @@ func serviceCmd(name string, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	opts := serviceOptions{ConfigPath: *configPath}
+	// uninstall reads no config file.
+	if opts.ConfigPath == "" && name != "uninstall" {
+		opts.ConfigPath = envConfigPath(stderr, getenv)
+	}
 	if inbaid != nil {
 		opts.Inbaid = *inbaid
 	}
@@ -1032,7 +1036,7 @@ func serviceStatusCmd(ctx context.Context, opts serviceOptions, asJSON bool, std
 		return 1
 	}
 	apiURL := config.DefaultAPIURL
-	if path, err := configFilePath(opts.ConfigPath); err == nil {
+	if path, err := configFilePath(opts.ConfigPath, nil, nil); err == nil {
 		if cfg, err := readConfig(path); err == nil && cfg.APIURL != "" {
 			apiURL = apiURLOrDefault(cfg.APIURL)
 		}

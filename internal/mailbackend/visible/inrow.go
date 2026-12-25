@@ -1,0 +1,614 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strings"
+	"unicode"
+
+	"golang.org/x/net/html"
+)
+
+// This file says how wide a box without a width of its own is beside others, in a flex row or
+// in a row of a table. A browser makes it as wide as the text in it, and then narrower until
+// the row fits, but never narrower than the longest word in it. So its text wraps in the room
+// that is left beside the others.
+//
+// That room is used only when a browser is sure to make the box that narrow: when all the
+// others in the row have a known width, nothing in the row has more than one style or a value
+// that is not known, and what is in the box can wrap in that room in the narrowest window
+// too. In every other case the box is taken to be as wide as the row.
+
+// inRow is the box in a row that gets the room beside the others, and that room.
+type inRow struct {
+	n          *html.Node // nil when there is no such box
+	wide, slim float64    // as computed.wide and computed.slim
+	wideBy     rates
+	firm       bool // the others keep their width
+}
+
+// lineSlack is how much wider each box can be than its lengths say: a thin border on each
+// side.
+const lineSlack = 2 * thinBorder
+
+// rowSteps is the work done to find the room of such boxes in a message, in steps. When there is
+// no more left, the boxes after that are taken to be as wide as the row.
+const rowSteps = maxSteps / 10
+
+// farOff is how far off the place of a row can be, in px, before a box in it is taken to be as
+// wide as the row. The text in such a box can have more or less lines than it is taken to have,
+// and with knownPx reached nothing below it is kept.
+const farOff = knownPx / 2
+
+// give makes the box as wide as its room.
+func (r *inRow) give(c *computed) { c.wide, c.slim, c.wideBy = r.wide, r.slim, r.wideBy }
+
+// roomInRow finds the box in the row n that gets the room beside the others. c and alts are
+// the styles of n, and what is in it starts at the place in w.flow.
+func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int) (r inRow) {
+	f, cells := &w.flow, n.Data == "tr"
+	switch wrap := c.own[pFlexWrap]; {
+	case len(alts) > 0 || c.vague || c.maybe != nil || c.odd || f.shared || len(f.floats) > 0 || w.sheet.widens:
+		return r
+	case cells && (c.own[pDisplay] != "" || !severalCells(n)), w.m.rows <= 0:
+		return r
+	case f.yBy[2].lo < -farOff || f.yBy[2].hi > farOff:
+		return r
+	case strings.Contains(wrap, "wrap") && !strings.Contains(wrap, "nowrap"), wrap == opaqueValue,
+		c.own[pFlexDirection] == opaqueValue, c.own[pContain] != "", c.own[pContentVisibility] != "":
+		return r
+	case !f.holdsRow(c) || !w.alone(n) || c.onLine():
+		return r
+	}
+	was := *w
+	w.m.steps, w.doubt = w.m.rows, false
+	defer func() {
+		was.m.rows = w.m.steps
+		*w = was
+	}()
+
+	left := share{px: c.wide, slim: c.slim, part: 1}
+	firm, boxes := true, 0
+	var box *html.Node
+	var own computed
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == html.TextNode && strings.Trim(ch.Data, cssSpaces) != "" {
+			return inRow{} // it stands in a box of its own
+		}
+		if ch.Type != html.ElementNode {
+			continue
+		}
+		in, state := w.plain(ch, c)
+		switch {
+		case state == boxOdd || cells && !w.plainCell(ch, &in):
+			return inRow{}
+		case state == boxNone || in.outOfFlow():
+			continue
+		case in.onLine():
+			return inRow{}
+		}
+		boxes++
+		framed := in.unsized(ch) && w.frames(ch, &in, depth+1)
+		grow, _ := in.factor(pGrow, 0)
+		switch shrink, _ := in.factor(pShrink, 1); {
+		case in.unsized(ch):
+			if box != nil || !in.free() || !cells && !in.fills(grow) {
+				return inRow{}
+			}
+			box, own = ch, in
+		case !cells && grow != 0 || !left.take(&in, ch, c):
+			return inRow{}
+		case cells || framed:
+			// What is in a cell can make it wider than its width.
+			words := inBlock{w: w, fits: in.wide + 3*lineSlack}
+			if in.wide <= 0 || !words.read(ch, &in, depth+1) || !words.end() {
+				return inRow{}
+			}
+		case shrink != 0:
+			firm = false
+		}
+	}
+	if box == nil {
+		return inRow{}
+	}
+	if cells {
+		between, ok := w.betweenCells(n, boxes)
+		if !ok {
+			return inRow{}
+		}
+		left.px, left.slim = left.px-between, left.slim-between
+	} else if boxes > 1 && (c.opaque(pGapX) || !left.length(c, pGapX, c, float64(boxes-1))) {
+		return inRow{}
+	}
+	if !left.pads(&own, c) || own.nowrap {
+		return inRow{}
+	}
+	r = inRow{n: box, wide: left.px, slim: min(left.slim, left.px), wideBy: c.wideBy.times(left.part, left.part).minus(left.rest), firm: firm}
+	words := inBlock{w: w, fits: r.slim - 2*pageMargin - float64(boxes)*lineSlack}
+	if r.slim <= 0 || !words.read(box, &own, depth+1) || !words.end() || w.sheet.widens {
+		return inRow{}
+	}
+	return r
+}
+
+// frames is true when there is only a picture with a known width in the box n without a width,
+// and gives c, the style of n, that width.
+func (w *walker) frames(n *html.Node, c *computed, depth int) bool {
+	parent := *c
+	for ; depth <= maxDepth; depth++ {
+		var only *html.Node
+		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+			switch {
+			case ch.Type == html.CommentNode, ch.Type == html.TextNode && strings.Trim(ch.Data, cssSpaces) == "":
+			case only != nil || ch.Type != html.ElementNode:
+				return false
+			default:
+				only = ch
+			}
+		}
+		if only == nil {
+			return false
+		}
+		in, state := w.plain(only, &parent)
+		if state != boxPlain || in.outOfFlow() || in.own[pMinWidth] != "" || in.own[pMaxWidth] != "" {
+			return false
+		}
+		if only.Data == "img" {
+			width := in.own[pWidth]
+			if v, set := attrOf(only, "width"); set && width == "" {
+				width, _ = dimension(v)
+			}
+			in.own[pWidth] = width
+			if v, known := in.size(pWidth); !known || v <= 0 {
+				return false
+			}
+			c.own[pWidth] = width
+			return true
+		}
+		if in.own[pWidth] != "" {
+			return false
+		}
+		n, parent = only, in
+	}
+	return false
+}
+
+// shares is true when how wide the box c at p is can depend on what is beside it or in it.
+// For the cells of a table see walker.alone.
+func (p *place) shares(c *computed, tag string) bool {
+	part := partOf(tag, c.own[pDisplay])
+	if part == partCell && (tag == "td" || tag == "th") {
+		return c.floats()
+	}
+	for _, v := range []prop{pWidth, pMinWidth, pMaxWidth} {
+		if _, state := c.px(v, 0); state != lenKnown && c.own[v] != "" && c.own[v] != "auto" && c.own[v] != "none" {
+			return true
+		}
+	}
+	return p.side || c.outOfFlow() || c.grid() || part != partNone && !tableTags[tag]
+}
+
+// alone is true when no table around the row n can be made wider by something else in it.
+func (w *walker) alone(n *html.Node) bool {
+	other := func(n *html.Node, next func(*html.Node) *html.Node) bool {
+		for n = next(n); n != nil; n = next(n) {
+			if n.Type == html.ElementNode || n.Type == html.TextNode && strings.Trim(n.Data, cssSpaces) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	alone := true
+	for ; n != nil && n != w.flow.root; n = n.Parent {
+		if n.Data == "table" && !alone {
+			return false
+		}
+		alone = alone && !other(n, func(n *html.Node) *html.Node { return n.PrevSibling }) &&
+			!other(n, func(n *html.Node) *html.Node { return n.NextSibling })
+	}
+	return true
+}
+
+// severalCells is true when there is more than one element in the row n. In most messages the
+// tables around the text have only one cell in a row, and that is as wide as the row.
+func severalCells(n *html.Node) bool {
+	count := 0
+	for ch := n.FirstChild; ch != nil && count < 2; ch = ch.NextSibling {
+		if ch.Type == html.ElementNode {
+			count++
+		}
+	}
+	return count > 1
+}
+
+// plainCell is true for a cell in one row and one column that a style does not make something
+// else.
+func (w *walker) plainCell(n *html.Node, c *computed) bool {
+	_, nowrap := attrOf(n, "nowrap")
+	return (n.Data == "td" || n.Data == "th") && !nowrap && c.rise != riseBaseline && c.own[pDisplay] == "" && !c.outOfFlow() &&
+		w.span(n, "colspan") == 1 && w.span(n, "rowspan") == 1 && !strings.Contains(c.own[pWidth], "(") &&
+		(!strings.Contains(c.own[pWidth], "%") || c.pad(pPadLeft)+c.pad(pPadRight) == 0)
+}
+
+// betweenCells is how much room there is between the cells of the table n, or the one around
+// it, in a row with that many of them, and what is in them.
+// ok is false when that is more than a browser takes for a table that does not say it.
+func (w *walker) betweenCells(n *html.Node, cells int) (px float64, ok bool) {
+	for n != nil && n.Data != "table" {
+		n = n.Parent
+	}
+	if n == nil {
+		return 0, false
+	}
+	size := func(name string, usual float64) float64 {
+		v, set := attrOf(n, name)
+		if !set {
+			return usual
+		}
+		d, _ := dimension(v)
+		l, known := evalLength(d, lenCtx{})
+		if !known || strings.Contains(d, "%") || l.v > usual {
+			ok = false
+		}
+		return l.v
+	}
+	ok = true
+	px = size("cellspacing", 2)*float64(cells+1) + size("cellpadding", 1)*float64(2*cells) + size("border", 0)
+	return px, ok
+}
+
+// holdsRow is true when the row c lies inside the edges that cut off what is to the side of
+// it, in every window.
+func (f *flow) holdsRow(c *computed) bool {
+	if f.cut.right >= infinite || f.cut.left > f.left+knownPx {
+		return false
+	}
+	room := f.cut.right - f.left - c.wide
+	by := f.cutBy.right.at.plus(f.cutBy.right.size).minus(f.leftBy.plus(c.wideBy))
+	return room > -knownPx && c.win.dip(by) <= room+edgeRoom
+}
+
+// share is what is left of the width of a row.
+type share struct {
+	px, slim float64
+	part     float64 // the part of the row that is left when only the percentages are taken
+	rest     rates   // how fast the other lengths that are taken move
+}
+
+// length takes the length of p of in, times the number of them, from what is left. row is
+// what a percentage is a part of. It is false for a length below 0 or not known.
+func (s *share) length(in *computed, p prop, row *computed, times float64) bool {
+	v := in.own[p]
+	if v == "" || v == "auto" || v == "normal" {
+		return true
+	}
+	px, state := in.px(p, row.wide)
+	if state != lenKnown || px < 0 {
+		return false
+	}
+	thin := px
+	if strings.Contains(v, "%") {
+		if thin, state = in.px(p, row.slim); state != lenKnown || strings.Contains(v, "(") {
+			return false
+		}
+		part, _ := in.px(p, 1)
+		s.part -= part * times
+	} else {
+		s.rest = s.rest.plus(in.rateOf(v, rates{}, true, true).times(times, times))
+	}
+	s.px, s.slim = s.px-px*times, s.slim-thin*times
+	return true
+}
+
+// pads takes the paddings and the margins to the side of a box.
+func (s *share) pads(in, row *computed) bool {
+	for _, p := range []prop{pPadLeft, pPadRight, pMarginLeft, pMarginRight} {
+		if !s.length(in, p, row, 1) {
+			return false
+		}
+	}
+	return true
+}
+
+// take takes a box with a width.
+func (s *share) take(in *computed, n *html.Node, row *computed) bool {
+	if in.own[pWidth] == "" {
+		v, _ := attrOf(n, "width")
+		in.own[pWidth], _ = dimension(v)
+	}
+	switch basis := in.own[pBasis]; {
+	case basis != "" && basis != "auto" && basis != in.own[pWidth]:
+		return false
+	case in.opaque(pWidth) || in.opaque(pMinWidth) || in.opaque(pMaxWidth) || !s.pads(in, row):
+		return false
+	}
+	for _, p := range []prop{pPadLeft, pPadRight} {
+		if strings.Contains(in.own[p], "%") {
+			return false
+		}
+	}
+	if _, state := in.px(pWidth, row.wide); state != lenKnown {
+		return false
+	}
+	in.wide, in.wideBy, in.slim = row.wide, row.wideBy, row.slim
+	in.own[pMarginLeft], in.own[pMarginRight], in.own[pDisplay] = "", "", "block"
+	in.measure("div", false)
+	s.px, s.slim, s.rest = s.px-in.wide, s.slim-in.wide, s.rest.plus(in.wideBy)
+	return true
+}
+
+// unsized is true for a box in a row that has no width of its own.
+func (c *computed) unsized(n *html.Node) bool {
+	return n.Data != "img" && (c.own[pWidth] == "" || c.own[pWidth] == "auto")
+}
+
+// fills is true for a box without a width that takes the room it can get, down to that of the
+// longest word in it. grow is its flex-grow.
+func (c *computed) fills(grow float64) bool {
+	if shrink, ok := c.factor(pShrink, 1); !ok || shrink < 1 {
+		return false
+	}
+	switch c.own[pBasis] {
+	case "", "auto", "content":
+	case "0", "0px", "0%":
+		if grow < 1 {
+			return false
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+// free is true for a box that nothing keeps from being as wide as its room.
+func (c *computed) free() bool {
+	return c.own[pMinWidth] == "" && c.own[pMaxWidth] == "" && c.stays()
+}
+
+// stays is true for a box that nothing moves, and whose width comes from what is in it.
+func (c *computed) stays() bool {
+	for _, p := range []prop{pContain, pContentVisibility, pColumns, pLeft, pRight, pTransform, pTranslate} {
+		if c.own[p] != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// onLine is true for a box in a row, or a row, that can put its first line beside the last one
+// of another box, or beside the lower end of a picture.
+func (c *computed) onLine() bool {
+	for _, p := range []prop{pAlignItems, pAlignSelf} {
+		if v := c.own[p]; v == opaqueValue || strings.Contains(v, "baseline") {
+			return true
+		}
+	}
+	return false
+}
+
+// factor reads flex-grow or flex-shrink. initial is its value when it is not set.
+func (c *computed) factor(p prop, initial float64) (v float64, ok bool) {
+	if c.own[p] == "" {
+		return initial, true
+	}
+	l, ok := evalLength(c.own[p], lenCtx{})
+	if !ok {
+		return -1, false // not known
+	}
+	return l.v, true
+}
+
+type boxState uint8
+
+const (
+	boxPlain boxState = iota
+	boxNone           // it is not there
+	boxOdd            // how wide it is can depend on something that is not looked at here
+)
+
+// plain works out the style of n for this file.
+func (w *walker) plain(n *html.Node, parent *computed) (c computed, state boxState) {
+	if w.m.spent || !w.m.read(n) {
+		return c, boxOdd
+	}
+	_, hidden := attrOf(n, "hidden")
+	_, popover := attrOf(n, "popover")
+	skip := n.Namespace == "" && skipTags[n.Data]
+	if n.Namespace != "" || !skip && (dropTags[n.Data] || hidden || popover || w.gone[n]) {
+		return c, boxOdd
+	}
+	c, alts, _ := w.style(n, parent, nil)
+	odd := c.odd
+	if n.Data == "img" || n.Data == "br" || skip { // these are not among the plain ones
+		odd = c.own[pOdd] != "" || c.own[pZoom] != "" || c.rtl
+	}
+	if len(alts) > 0 || c.vague || c.maybe != nil || odd {
+		return c, boxOdd
+	}
+	switch c.own[pDisplay] {
+	case "none":
+		return c, boxNone
+	case "", "block", "inline", "inline-block":
+	default:
+		return c, boxOdd
+	}
+	if skip || c.floats() || c.opaque(pLeft) || c.opaque(pRight) || c.own[pFloat] == opaqueValue || c.own[pPosition] == opaqueValue {
+		return c, boxOdd
+	}
+	return c, boxPlain
+}
+
+// inBlock adds up how wide the longest thing in a box is that no line can end in. Where that
+// is not sure, it is taken as wider than it can be.
+type inBlock struct {
+	w    *walker
+	fits float64 // the room there is
+	most float64 // the longest one before this one
+	run  float64 // the one being read
+	pads float64 // the paddings of the boxes around it
+}
+
+// end ends the one being read, and is false when it does not fit.
+func (b *inBlock) end() bool {
+	b.most, b.run = max(b.most, b.pads+b.run), 0
+	return b.most <= b.fits
+}
+
+// read reads what is in n, which has the style c. It is false when that does not fit, or when
+// how wide it is is not known.
+func (b *inBlock) read(n *html.Node, c *computed, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		switch ch.Type {
+		case html.TextNode:
+			if !b.w.m.pay(len(ch.Data)/16) || !b.text(ch.Data, c) {
+				return false
+			}
+		case html.ElementNode:
+			in, state := b.w.plain(ch, c)
+			if state == boxNone {
+				continue
+			}
+			if state == boxOdd || !b.box(ch, &in, depth) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// box reads an element in the box.
+func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
+	if n.Data == "br" {
+		return b.end()
+	}
+	if n.Data == "q" || c.own[pPosition] != "" && c.own[pPosition] != "static" && c.own[pPosition] != "relative" {
+		return false
+	}
+	if c.own[pMinWidth] != "" || !c.stays() {
+		return false
+	}
+	var side [2]float64
+	for i, p := range []prop{pPadLeft, pMarginLeft, pPadRight, pMarginRight} {
+		v, state := c.px(p, 0)
+		if state == lenOpaque || v < 0 || strings.Contains(c.own[p], "%") {
+			return false
+		}
+		side[i/2] += v
+	}
+	pads := lineSlack + side[0] + side[1]
+	switch partOf(n.Data, c.own[pDisplay]) {
+	case partTable: // only one with a single column
+		b.w.inColumns(n, false, nil)
+		between, ok := b.w.betweenCells(n, 1)
+		if !ok || b.w.columns > 1 {
+			return false
+		}
+		pads += between
+	case partCell:
+		if !b.w.plainCell(n, c) {
+			return false
+		}
+	}
+	if c.own[pWidth] == "" {
+		v, _ := attrOf(n, "width")
+		c.own[pWidth], _ = dimension(v)
+	}
+	wide, known := c.size(pWidth)
+	if v := c.own[pWidth]; !known && (n.Data == "img" || v != "" && v != "auto" && v != "100%") {
+		return false
+	}
+	if n.Data == "img" {
+		sides, _ := attrOf(n, "border")
+		space, _ := attrOf(n, "hspace")
+		if strings.Trim(sides+space, " 0") != "" {
+			return false
+		}
+		b.run += wide + pads
+		return true
+	}
+	kind := layoutOf(n.Data, c.own[pDisplay])
+	if kind == layoutInline {
+		b.run += side[0] + lineSlack
+		if !b.read(n, c, depth+1) {
+			return false
+		}
+		b.run += side[1]
+		return true
+	}
+	in := inBlock{w: b.w, fits: b.fits, most: wide + pads, pads: pads}
+	if kind != layoutBox && !b.end() || !in.read(n, c, depth+1) || !in.end() {
+		return false
+	}
+	b.run += in.most
+	return kind == layoutBox || b.end()
+}
+
+// text reads text in the box.
+func (b *inBlock) text(s string, c *computed) bool {
+	extra := max(0, c.spacing)
+	for _, r := range s {
+		if r < 0x80 && cssSpace(byte(r)) {
+			if !c.nowrap && c.space != spacePre {
+				if !b.end() {
+					return false
+				}
+				continue
+			}
+			r = ' '
+		}
+		most, ok := widest(r, b.w.sheet.capitals)
+		if !ok {
+			return false
+		}
+		b.run += most*c.font + extra
+	}
+	return b.pads+b.run <= b.fits
+}
+
+// widest is how wide a character is at most in the common fonts, times the font size. ok is
+// false for one that is not known here. capitals is true when a style can turn small letters
+// into large ones.
+func widest(r rune, capitals bool) (em float64, ok bool) {
+	switch {
+	case r == ' ':
+		return 0.62, true
+	case r < ' ', r == 0x7F:
+		return 0, false
+	case takesNoRoom(r):
+		return 0, true
+	case unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf): // many take room without a font for them
+		return 0, false
+	case strings.ContainsRune("mMwW@%&", r):
+		return 1.3, true
+	case r < 0x80 && unicode.IsDigit(r), r < 0x80 && unicode.IsLower(r) && !capitals:
+		return 0.75, true
+	case r < 0x80:
+		return 0.9, true
+	case r < 0x250: // Latin letters with a mark, and two letters in one
+		return 1.3, true
+	case r >= 0x370 && r < 0x530: // Greek and Cyrillic
+		return 1.3, true
+	case r >= 0x1E00 && r < 0x2000:
+		return 1.3, true
+	case r >= 0x2000 && r < 0x2070, r >= 0x20A0 && r < 0x20D0, r >= 0x2100 && r < 0x2800:
+		return 1.8, true // punctuation, money, arrows and signs
+	case runeWidth(r) == wideRune:
+		return 1.8, true
+	}
+	return 0, false
+}
+
+// takesNoRoom reports whether r has no width of its own in any font: the soft hyphen, the
+// accents that stand on the letter before them, and marks for joining and direction.
+func takesNoRoom(r rune) bool {
+	switch {
+	case r == 0xAD, r == 0xFEFF, r >= 0x300 && r <= 0x36F, r >= 0x200B && r <= 0x200F,
+		r >= 0x202A && r <= 0x202E, r >= 0x2060 && r <= 0x2064, r >= 0xFE00 && r <= 0xFE0F:
+		return true
+	}
+	return false
+}

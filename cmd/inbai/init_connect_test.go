@@ -21,6 +21,8 @@ import (
 // checks the connect code replaces firstConnectCode itself. It also points the init
 // preflight at fakes, so no test dials a real port or name server.
 func TestMain(m *testing.M) {
+	// A config file named in the shell that runs the tests must not reach a test.
+	_ = os.Unsetenv(configEnv)
 	firstConnectCode = func(context.Context, string) (string, bool, error) {
 		return "", false, errors.New("no database in this test")
 	}

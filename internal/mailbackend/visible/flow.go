@@ -66,6 +66,8 @@ type flow struct {
 	rtl    bool    // a box that is too wide for the line sticks out on the left
 	loose  bool    // what is in the box can be wider than far says
 	tight  bool    // the box around the text can be narrower than it is taken to be
+	snug   bool    // the box around the text has the room beside others in a row: see inRow
+	shared bool    // a row in the box around the text is taken as it is without inRow
 	taken  beside  // the room that floats take from the line
 	floats []float // the boxes that float in the box around the text
 	start  float64 // where the first row of a grid starts
@@ -78,6 +80,9 @@ type flow struct {
 	highBy rates   // how fast high moves with the window
 	far    float64 // how far to the right the box being read reaches
 	cut    edges
+
+	root *html.Node // the outermost box that cuts something off
+
 	origin struct { // the nearest box that positions what is in it
 		x, y, w       float64
 		cut           edges
@@ -300,6 +305,9 @@ func (f *flow) put(w, h float64, wraps bool, by rates, src *byte) (x, y float64)
 	}
 	if wraps && !first && f.x > f.from() && f.x+w > f.from()+f.space()*wrapRoom {
 		more := f.more
+		if f.snug {
+			more += max(0, f.x-f.from()-f.space())
+		}
 		f.newline()
 		f.loose, f.more = true, more
 		f.fit(w+f.lead, most+f.lead+f.trail, 0, h, h)
@@ -519,18 +527,8 @@ func (c *computed) measure(tag string, item bool) {
 		by(&broad, r, pPadLeft, pPadRight)
 	}
 	c.wide, c.wideBy = max(0, wide-padX), wideBy.minus(padBy)
-	if !table && c.auto(pWidth) && c.own[pMaxWidth] == "" && c.own[pMinWidth] == "" {
-		// All percentages are parts of the same width, so they are taken from it together.
-		left, rest := 1.0, rates{}
-		for _, p := range []prop{pMarginLeft, pMarginRight, pPadLeft, pPadRight} {
-			if v := c.own[p]; strings.HasSuffix(v, "%") {
-				px, _ := c.px(p, 1)
-				left -= px
-			} else {
-				rest = rest.plus(part(p))
-			}
-		}
-		c.wideBy = c.roomBy.times(left, left).minus(rest)
+	if !table && c.fillsRoom() {
+		c.wideBy = c.restBy(pMarginLeft, pMarginRight, pPadLeft, pPadRight)
 	}
 	c.slim = min(c.wide, max(0, slim-padX))
 	if kind == layoutCell || item || c.floats() || c.outOfFlow() {
@@ -549,6 +547,27 @@ func (c *computed) measure(tag string, item bool) {
 	if c.hard(pOverflowX) {
 		c.clipW = clipW
 	}
+}
+
+// fillsRoom is true for a box without a width, a least or a greatest one.
+func (c *computed) fillsRoom() bool {
+	return c.auto(pWidth) && c.own[pMaxWidth] == "" && c.own[pMinWidth] == ""
+}
+
+// restBy is the rate of what is left of the width of the box around this one without the
+// lengths of ps. All percentages are parts of the same width, so they are taken from it
+// together.
+func (c *computed) restBy(ps ...prop) rates {
+	left, rest := 1.0, rates{}
+	for _, p := range ps {
+		if v := c.own[p]; strings.HasSuffix(v, "%") {
+			px, _ := c.px(p, 1)
+			left -= px
+		} else {
+			rest = rest.plus(c.rateOf(v, c.roomBy, true, noLess[p]))
+		}
+	}
+	return c.roomBy.times(left, left).minus(rest)
 }
 
 // hard is true when what is outside the box on the sides that p is for cannot be scrolled to.
@@ -1144,12 +1163,16 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		_, state := c.px(pWidth, 0)
 		f.tight = state != lenKnown && (narrow || f.tight)
 	}
+	// Beside a float too, the room can be less.
+	f.shared = f.shared || p.shares(c, tag) || p.holds && len(p.before.floats) > 0
 	f.lineBy, f.lined, f.lineSrc = rates{}, false, nil
 	f.high, f.highBy = -1, rates{}
 	// A part of a height that is not set is none, and in a grid it is a part of the row.
 	if _, set := c.size(pHeight); set && c.minH == c.maxH && !c.heightBy.unknown() && !c.grid() {
 		f.high = c.minH - c.pad(pPadTop) - c.pad(pPadBottom)
 		f.highBy = c.heightBy.minus(c.rate(pPadTop, false)).minus(c.rate(pPadBottom, false))
+		// What is in it can end below it, and where the box around it is cut off is not followed.
+		f.shared = f.shared || p.before.on && !clips && f.cut.bottom >= infinite
 	}
 	f.push, f.rtl, f.end = c.push(), c.rtl, f.left+c.wide
 	f.hug = f.push > 0 && c.flex()
@@ -1333,6 +1356,15 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	return in
 }
 
+// mayRise notes that the box c, which has just been read and started at p, can have more room
+// beside the others in the row than it was given, and then less lines.
+func (f *flow) mayRise(p *place, c *computed) {
+	was := &p.before // at the end of what is before it in the row
+	if more := max(f.y+f.line, f.low) - max(was.y+was.line, was.low, was.y+c.lineHeight()); more > 0 {
+		f.lineBy[2].lo -= more
+	}
+}
+
 // leftOut notes that something is left out since was, if that took up room.
 func (f *flow) leftOut(was *flow) {
 	f.rough = f.rough || f.y != was.y || f.line != was.line || f.low != was.low || f.margin != was.margin || f.pull != was.pull
@@ -1450,7 +1482,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			xBy = xBy.plus(wordBy.times(0.5, 0.5))
 		}
 		f.xBy = f.xBy.plus(wordBy)
-		if (emit == nil || f.taken.left > 0 || f.taken.right > 0) && !c.nowrap {
+		if beside := f.taken.left > 0 || f.taken.right > 0; f.snug && !beside && !c.nowrap {
+			f.widen(width, c.font, h)
+		} else if (emit == nil || beside) && !c.nowrap {
 			if f.more += width * (wideLetters - 1); f.x+f.more > f.from()+f.space() {
 				f.more = max(0, f.more-f.space())
 				f.yBy[2].hi += h // it can take one more line
@@ -1480,6 +1514,20 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	if emit != nil {
 		f.piece = top
 		emit(s[from:], shown)
+	}
+}
+
+// widen notes that the last word, w wide on a line h high, can have wide letters, and so can all
+// before it. f.x+f.more is where that word ends then. Below f.from it is on the line before.
+func (f *flow) widen(w, font, h float64) {
+	f.more += w*(wideLetters-1) + font/10 // a space gets wider too
+	at, end, most := f.x-f.from(), f.x-f.from()+f.more, w*wideLetters
+	switch {
+	case end > f.space():
+		f.yBy[2].hi += h // it takes one more line
+		f.more = most - at
+	case end > 0 && f.more < 0:
+		f.more = max(f.more, most-at) // no word stands on two lines
 	}
 }
 

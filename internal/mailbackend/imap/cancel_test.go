@@ -124,6 +124,7 @@ func (tc stallCase) run(t *testing.T, ctx context.Context, stalled func()) error
 	if took := time.Since(start); took > soon {
 		t.Errorf("took %s", took)
 	}
+	settled(t, backend)
 	if err == nil {
 		t.Fatal("no error from a silent server")
 	}
@@ -134,6 +135,7 @@ func (tc stallCase) run(t *testing.T, ctx context.Context, stalled func()) error
 }
 
 func TestDeadlineEndsACallToASilentServer(t *testing.T) {
+	setLeftLoginLimit(t, 10*time.Millisecond)
 	for _, tc := range stallCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,6 +152,7 @@ func TestDeadlineEndsACallToASilentServer(t *testing.T) {
 
 // The context has no deadline here. It is cancelled when the server goes silent.
 func TestCancelEndsACallToASilentServer(t *testing.T) {
+	setLeftLoginLimit(t, 10*time.Millisecond)
 	for _, tc := range stallCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())

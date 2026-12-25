@@ -141,12 +141,30 @@ func bind(ctx context.Context, conn net.Conn, addr string) *boundConn {
 // context no longer ends the connection, because the server may accept the
 // message from here on and only its reply tells.
 func (c *boundConn) commit() error {
+	if err := c.rebind(context.WithoutCancel(c.ctx)); err != nil {
+		return err
+	}
+	c.replyBy = time.Now().Add(finalReplyLimit)
+	return nil
+}
+
+// rebind ties the connection to ctx in place of the context it had. An error means that
+// the old one ended first.
+func (c *boundConn) rebind(ctx context.Context) error {
 	if !c.stop() || c.ctx.Err() != nil {
 		return c.explain("", 0, c.ctx.Err())
 	}
-	c.ctx = context.WithoutCancel(c.ctx)
-	c.replyBy = time.Now().Add(finalReplyLimit)
+	c.ctx = ctx
+	c.stop = context.AfterFunc(ctx, func() { _ = c.Conn.Close() })
 	return nil
+}
+
+// boundUnder returns the connection that dialMode bound, which may be under TLS.
+func boundUnder(conn net.Conn) *boundConn {
+	if secure, ok := conn.(*tls.Conn); ok {
+		conn = secure.NetConn()
+	}
+	return conn.(*boundConn)
 }
 
 func (c *boundConn) Read(p []byte) (int, error) {
@@ -314,11 +332,6 @@ func (b *Backend) openSMTP(ctx context.Context) (*smtp.Client, *boundConn, strin
 	if err != nil {
 		return nil, nil, "", err
 	}
-	under := conn
-	if secure, ok := conn.(*tls.Conn); ok {
-		under = secure.NetConn()
-	}
-	bound := under.(*boundConn) // dialMode binds every connection
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
@@ -338,7 +351,7 @@ func (b *Backend) openSMTP(ctx context.Context) (*smtp.Client, *boundConn, strin
 			return nil, nil, "", err
 		}
 	}
-	return client, bound, host, nil
+	return client, boundUnder(conn), host, nil
 }
 
 // smtpAuth is AUTH PLAIN. Over TLS it is net/smtp PlainAuth. With
