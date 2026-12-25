@@ -55,7 +55,7 @@ What an HTML part shows is known only when all of it was read: a style sheet at 
 
 HTML that is too deeply nested, that has styles for too many kinds of screens, or that needs much more memory or work to read than its size gives reason for, is left out the same way, with `hiddenTextRemoved` set to true. So a very large message can lose all of its HTML text, and sooner when its sizes follow the window. The list, the search, and the other messages are not affected.
 
-A word in angle brackets, such as `<name>` or `List<String>`, starts an element that nothing ends, so many of them nest deeply. inbAI reads them on as Chromium does, also when there are thousands. That stops when a word is an element of HTML, as in `List<Object>`, or when another tag comes that would nest just as deep: then the HTML is left out.
+A word in angle brackets, such as `<name>` or `List<String>`, starts an element that nothing ends, so many of them nest deeply. inbAI reads them on as Chromium does, also when there are thousands. That stops when a word is an element of HTML, as in `List<Object>`, or when another tag comes that would nest just as deep: then the HTML is left out. Many short lines with such words inside `<b>` or `<font>` can also reach the limit on work above, from about 700 lines, and are then left out.
 
 The messages on one page of a list or a search also share a limit on work, which a page of ordinary newsletters stays far below. When a page reaches it, each HTML message that is left has an empty `preview` with `hiddenTextRemoved` set to true. inbAI keeps the previews it made, so the next list or search of the same page goes on with the rest.
 
