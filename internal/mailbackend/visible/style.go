@@ -5,6 +5,7 @@ package visible
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,6 +20,7 @@ const (
 	minAlpha    = 0.1   // an opacity below this is not seen
 	minContrast = 1.2   // text with less contrast to its background is not seen
 	minScale    = 0.05  // a scale below this is not seen
+	maxScale    = 2     // a box drawn more times larger than this is not followed
 	farBefore   = -100  // an offset or indent this far left or up is off the screen
 	farMargin   = -500  // so is a margin or a translation this far
 	farAfter    = 3000  // and anything this far right or down
@@ -36,6 +38,7 @@ type pval struct {
 	v    string
 	prio uint64
 	set  bool
+	old  bool // see decl
 }
 
 type props [nProps]pval
@@ -54,8 +57,10 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 		if d.important {
 			pr |= prioImportant
 		}
-		if cur := &p[d.p]; !cur.set || pr >= cur.prio {
-			*cur = pval{d.v, pr, true}
+		cur := &p[d.p]
+		// A browser that knows the plain name leaves the old ones out, in whatever rule they are.
+		if !cur.set || cur.old && !d.old || cur.old == d.old && pr >= cur.prio {
+			*cur = pval{d.v, pr, true, d.old}
 		}
 	}
 }
@@ -78,7 +83,8 @@ func (p *props) cost(parent *computed) int {
 	for i := range p {
 		pr, v := prop(i), p[i].v
 		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
-			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v {
+			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v ||
+			pr == pTransformMoz && v == p[pTransform].v {
 			continue // read once
 		}
 		if v == "inherit" && pr < firstInherited {
@@ -136,6 +142,9 @@ type computed struct {
 	block             strut   // the letters of the block the text is in
 	scaled            bool    // a zoom makes it or an element around it larger or smaller than its lengths say
 	nowrap            bool    // lines end only at a line break
+	drawn, drawnMoz   drawn   // where a transform draws it, and where it does with pTransformMoz
+	thin              bool    // the box around the text is no wider than its widest word
+	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
 	facing            facing  // which way the offsets go: see offset.go
 	kids              kids    // how the elements in it are laid out
@@ -211,10 +220,10 @@ func (c *computed) sameText(o *computed) bool {
 	a, b := *c, *o
 	a.own, b.own = [firstInherited]string{}, [firstInherited]string{}
 	for _, s := range []*computed{&a, &b} {
-		s.quirk, s.nowrap, s.rtl, s.align, s.kids = false, false, false, "", kidsFlow
+		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
-		s.wideBy, s.roomBy = rates{}, rates{}
+		s.wideBy, s.roomBy, s.drawn, s.drawnMoz = rates{}, rates{}, drawn{}, drawn{}
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague = false
@@ -563,6 +572,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
+	was := c.ways | c.way()
 	switch v := p[pWhiteSpace]; {
 	case v.set && (v.v == "pre" || v.v == "pre-wrap" || v.v == "break-spaces"):
 		c.space = spacePre
@@ -576,10 +586,16 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 
 	if v := p[pWhiteSpace]; v.set && !globalWords[v.v] {
 		c.nowrap = v.v == "nowrap" || v.v == "pre"
+		c.ways = otherWays(was, v.v)
 	} else if !v.set && preTags[n.Data] && n.Data != "textarea" {
-		c.nowrap = true
+		c.nowrap, c.ways = true, 0
 	}
 	if v := p[pTextWrap]; v.set && !globalWords[v.v] {
+		was, opaque := c.ways|c.way(), v.v == opaqueMore || v.v == opaqueLine || v.v == opaqueSpace || v.v == opaqueValue
+		c.ways = lineWays(was, opaque || v.v != "nowrap", v.v == "nowrap" || v.v == opaqueLine || v.v == opaqueValue)
+		if opaque {
+			c.ways |= was
+		}
 		c.nowrap = v.v == "nowrap"
 		c.typeface.odd = v.v != "nowrap" && v.v != "wrap" // the lines can be made as long as each other
 	}
@@ -1061,9 +1077,85 @@ func shapeHides(f cssFunc) bool {
 	return true // path() and url() are not worked out
 }
 
-// transformHides reads transform, scale and translate.
+// drawn is where a transform draws a box: how many px further to the right and further down,
+// how many times wider and higher, and whether it is turned. A move by a part of the box is
+// not worked out, and nor is one after a turn.
+type drawn struct {
+	by, times [2]float64
+	turned    bool
+}
+
+func (d *drawn) move(axis int, by float64) {
+	if !d.turned {
+		d.by[axis] += by * d.times[axis]
+	}
+}
+
+// plainMove is true for a box that a browser draws exactly where drawn says: it only moves,
+// by lengths that need no working out. For any other value a browser may use another one, or
+// none when it is not valid.
+func (c *computed) plainMove() bool {
+	if c.own[pOdd] != "" || (c.own[pScale] != "" && c.own[pScale] != "none") {
+		return false // rotate and offset-path are among the odd ones
+	}
+	if v := c.own[pTranslate]; v != "" && v != "none" && !c.plainLengths(splitTop(v, cssSpace), 3) {
+		return false
+	}
+	for _, p := range []prop{pTransform, pTransformMoz} {
+		if v := c.own[p]; v != "" && v != "none" && !plainFuncs(v, c.plainStep) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainStep is true for a function of a transform that only moves a box, by such lengths.
+func (c *computed) plainStep(f cssFunc) bool {
+	most, known := plainMoves[f.name]
+	args := splitTop(f.args, isComma)
+	return known && strings.Count(f.args, ",") == len(args)-1 && (most < 3 || len(args) == 3) && c.plainLengths(args, most)
+}
+
+// plainMoves are the functions of a transform that only move, and how many lengths they take.
+var plainMoves = map[string]int{"translate": 2, "translatex": 1, "translatey": 1, "translate3d": 3}
+
+// plainLengths is true for one to most lengths, each a number with a unit or 0. A third one
+// is 0: a move towards the viewer draws a box larger in some.
+func (c *computed) plainLengths(list []string, most int) bool {
+	for i, v := range list {
+		v = cssTrim(v)
+		l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
+		switch unit := strings.TrimLeft(v, "+-.0123456789"); {
+		case !ok || i >= most:
+			return false
+		case l.v == 0 && unit == "":
+		case i == 2:
+			return false
+		case unit == "em" && c.fontUnknown, unit == "rem" && c.remUnknown, !plainUnits[unit]:
+			return false
+		}
+	}
+	return len(list) > 0
+}
+
+var plainUnits = words("px pt pc in cm mm q em rem %")
+
+// transformHides reads transform, scale and translate. When mail apps do not agree on the
+// transform, one that hides the box is enough.
 func (c *computed) transformHides() bool {
-	far := func(args []string) bool {
+	hides := c.transformedAway(c.own[pTransform])
+	c.drawnMoz = c.drawn
+	if v := c.own[pTransformMoz]; !hides && v != c.own[pTransform] {
+		hides = c.transformedAway(v)
+		c.drawn, c.drawnMoz = c.drawnMoz, c.drawn
+	}
+	return hides
+}
+
+// transformedAway is true when a box with this transform is not seen. It sets c.drawn.
+func (c *computed) transformedAway(transform string) bool {
+	c.drawn = drawn{times: [2]float64{1, 1}}
+	far := func(args []string, axis int) bool {
 		for i, a := range args {
 			if i > 1 {
 				break // a move towards or away from the viewer
@@ -1071,6 +1163,9 @@ func (c *computed) transformHides() bool {
 			for _, pct := range []float64{mailWidth, c.wide} {
 				l, ok := evalLength(a, lenCtx{c.font, pct, c.rem, c.win})
 				d := c.win.dip(c.rateOf(a, c.wideBy, true, false))
+				if ok && !l.pct {
+					c.drawn.move(axis+i, l.v)
+				}
 				if ok && (l.v-d <= farMargin || l.v+d >= farAfter) {
 					return true
 				}
@@ -1081,37 +1176,43 @@ func (c *computed) transformHides() bool {
 		}
 		return false
 	}
-	small := func(args []string) bool {
+	small := func(args []string, axis int) bool {
+		if len(args) == 1 && axis == 0 { // it is for both
+			args = append(args, args[0])
+		}
 		for i, a := range args {
 			if i > 1 {
 				break
 			}
-			if l, ok := evalLength(a, lenCtx{16, 1, 16, nil}); ok && math.Abs(l.v) < minScale {
+			l, ok := evalLength(a, lenCtx{16, 1, 16, nil})
+			if ok && math.Abs(l.v) < minScale {
 				return true
+			}
+			if ok {
+				c.drawn.times[axis+i] *= l.v
 			}
 		}
 		return false
 	}
-	switch v := c.own[pScale]; {
-	case v == opaqueValue:
-		return true
-	case v != "" && v != "none" && small(splitTop(v, cssSpace)):
-		return true
-	}
 	switch v := c.own[pTranslate]; {
 	case v == opaqueValue:
 		return true
-	case v != "" && v != "none" && far(splitTop(v, cssSpace)):
+	case v != "" && v != "none" && far(splitTop(v, cssSpace), 0):
 		return true
 	}
-	v := c.own[pTransform]
-	switch v {
+	switch v := c.own[pScale]; {
+	case v == opaqueValue:
+		return true
+	case v != "" && v != "none" && small(splitTop(v, cssSpace), 0):
+		return true
+	}
+	switch transform {
 	case "", "none":
 		return false
 	case opaqueValue:
 		return true
 	}
-	list, ok := funcList(v)
+	list, ok := funcList(transform)
 	if !ok {
 		return true
 	}
@@ -1126,21 +1227,31 @@ func (c *computed) transformHides() bool {
 	}
 	for _, f := range list {
 		args := f.list()
+		if strings.HasPrefix(f.name, "rotate") || strings.HasPrefix(f.name, "skew") {
+			c.drawn.turned = c.drawn.turned || slices.ContainsFunc(args, func(a string) bool {
+				deg, ok := angle(cssTrim(a))
+				return ok && deg != 0
+			})
+		}
 		switch f.name {
 		case "scale", "scale3d":
-			if small(args) {
+			if small(args, 0) {
 				return true
 			}
-		case "scalex", "scaley":
-			if small(args[:min(1, len(args))]) {
+		case "scalex":
+			if len(args) == 1 && small([]string{args[0], "1"}, 0) {
+				return true
+			}
+		case "scaley":
+			if small(args[:min(1, len(args))], 1) {
 				return true
 			}
 		case "translate", "translate3d":
-			if far(args) {
+			if far(args, 0) {
 				return true
 			}
 		case "translatex", "translatey":
-			if far(args[:min(1, len(args))]) {
+			if far(args[:min(1, len(args))], int(f.name[len(f.name)-1]-'x')) {
 				return true
 			}
 		case "rotatex", "rotatey", "skew", "skewx", "skewy":
@@ -1179,6 +1290,11 @@ func (c *computed) transformHides() bool {
 					return true
 				}
 			}
+			for i, scale := range []float64{m[at[0]], m[at[3]]} {
+				c.drawn.move(i, m[at[4+i]])
+				c.drawn.times[i] *= scale
+			}
+			c.drawn.turned = c.drawn.turned || m[at[1]] != 0 || m[at[2]] != 0
 		}
 	}
 	return false

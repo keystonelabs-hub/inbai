@@ -128,7 +128,7 @@ func (c *computed) faces(tag string) {
 		f.placed = f.own
 		c.places(tag)
 	default:
-		for _, p := range []prop{pPosition, pTransform, pTranslate, pScale, pFilter, pContain, pContentVisibility, pOdd} {
+		for _, p := range []prop{pPosition, pTransform, pTransformMoz, pTranslate, pScale, pFilter, pContain, pContentVisibility, pOdd} {
 			if v := c.own[p]; v != "" && v != "none" && v != "static" {
 				f.placed |= f.own
 				c.places(tag)

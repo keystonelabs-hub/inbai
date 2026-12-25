@@ -47,6 +47,11 @@ type edges struct{ top, right, bottom, left float64 }
 
 var noEdges = edges{-infinite, infinite, infinite, -infinite}
 
+// and is what is inside both.
+func (e edges) and(o edges) edges {
+	return edges{max(e.top, o.top), min(e.right, o.right), min(e.bottom, o.bottom), max(e.left, o.left)}
+}
+
 // flow is where the next text goes, in px from the corner of the outermost box that clips
 // and has a known size. Outside such a box nothing is measured and on is false.
 type flow struct {
@@ -84,12 +89,8 @@ type flow struct {
 
 	root *html.Node // the outermost box that cuts something off
 
-	origin struct { // the nearest box that positions what is in it
-		x, y, w       float64
-		cut           edges
-		xBy, yBy, wBy rates
-		cutBy         edgeRates
-	}
+	origin origin // the nearest box that positions what is in it
+	still  origin // the nearest one that a fixed box goes by too
 
 	// How fast x, y, left, margin, line, the gaps and the edges in cut move with the
 	// window. Every length that moves x or y is added to xBy or yBy, so the difference
@@ -555,6 +556,7 @@ func (c *computed) measure(tag string, item bool) {
 		c.wideBy = c.restBy(pMarginLeft, pMarginRight, pPadLeft, pPadRight)
 	}
 	c.slim = min(c.wide, max(0, slim-padX))
+	c.thin = (c.thin && c.fillsRoom()) || strings.Contains(c.own[pWidth]+c.own[pMaxWidth], "min-content")
 	if kind == layoutCell || item || c.floats() || c.outOfFlow() {
 		// How wide it is also depends on what stands beside it and on what is in it.
 		c.wideBy = c.wideBy.or(rates{})
@@ -1025,7 +1027,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	p.boxed = true
 	if !f.on {
 		*f = flow{on: true, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, deep: -infinite, first: -infinite}
-		f.origin.cut = noEdges
+		f.origin.cut, f.still.cut = noEdges, noEdges
 	}
 	p.side = !c.outOfFlow() && (item || f.sideways(c, tag))
 	p.stack = f.stack && !p.side && !c.outOfFlow()
@@ -1037,23 +1039,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	case c.outOfFlow():
 		f.newline()
 		f.settle()
-		f.cut, f.cutBy = f.origin.cut, f.origin.cutBy
-		if c.own[pPosition] == "fixed" {
-			f.cut, f.cutBy = noEdges, edgeRates{}
-		}
-		if v, ok := c.size(pTop); ok {
-			f.y, f.yBy = f.origin.y+v, f.origin.yBy.plus(c.rate(pTop, false))
-		}
-		if v, state := c.px(pLeft, f.origin.w); state == lenKnown {
-			f.x, f.xBy = f.origin.x+v, f.origin.xBy.plus(c.rateOf(c.own[pLeft], f.origin.wBy, false, false))
-		} else if v, state := c.px(pRight, f.origin.w); state == lenKnown {
-			w, _ := c.px(pWidth, f.origin.w)
-			if x := f.origin.x + f.origin.w - v - w; f.origin.x+f.origin.w > f.cut.right+edgeRoom || x < f.cut.left {
-				f.x = x
-				by := func(p prop) rates { return c.rateOf(c.own[p], f.origin.wBy, false, noLess[p]) }
-				f.xBy = f.origin.xBy.plus(f.origin.wBy).minus(by(pRight)).minus(by(pWidth))
-			}
-		}
+		f.place(c)
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	case p.side:
 		if f.cells && !item && !c.floats() && layoutOf(tag, c.own[pDisplay]) != layoutCell {
@@ -1148,6 +1134,16 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if c.maybe != nil {
 		f.yBy[2] = f.yBy[2].plus(c.maybe.down)
 	}
+	if p.before.on {
+		sure, cut := !p.side && c.plainMove(), noEdges
+		if c.drawnMoz != c.drawn {
+			moz := *f
+			moz.drawnAt(c.drawnMoz, sure)
+			cut = moz.cut
+		}
+		f.drawnAt(c.drawn, sure)
+		f.cut = f.cut.and(cut)
+	}
 	p.inBy = f.yBy
 	if clips {
 		was, by, none := f.cut, f.cutBy, rates{}
@@ -1166,9 +1162,27 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.cutBy.held.x, f.cutBy.held.w, f.cutBy.held.by = f.x, least, f.xBy
 		}
 	}
-	if pos := c.own[pPosition]; pos != "" && pos != "static" {
-		f.origin.x, f.origin.y, f.origin.w, f.origin.cut = f.x, f.y, c.wide, f.cut
-		f.origin.xBy, f.origin.yBy, f.origin.wBy, f.origin.cutBy = f.xBy, f.yBy, c.wideBy, f.cutBy
+	if pos, still := c.own[pPosition], c.holdsFixed(); still || pos != "" && pos != "static" {
+		at := *f
+		at.settle() // the space above the box, which the first text in it adds otherwise
+		// A place counts from outside the space in the box.
+		room := c.wide + c.pad(pPadLeft) + c.pad(pPadRight)
+		by := c.wideBy.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))
+		here := origin{at.x, at.y, room, at.cut, at.xBy, at.yBy, by, at.cutBy, nil}
+		placed, sure := c.surelyPlaced(tag), still && c.surelyHolds(tag, p.side)
+		if still {
+			is := here
+			if !sure {
+				was := f.still
+				is.outer = &was
+			}
+			f.still = is
+		}
+		if !sure && !placed {
+			was := f.origin
+			here.outer = &was
+		}
+		f.origin = here
 	}
 	f.x, f.y = f.x+c.pad(pPadLeft), f.y+c.pad(pPadTop)
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
@@ -1221,6 +1235,22 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.clearInner(c, pClearFirst)
 	f.x, f.xBy = f.x+c.indent, f.xBy.plus(c.rate(pTextIndent, false))
 	return p
+}
+
+// drawnAt takes the box being read as drawn where d says. Seen from the box, the edges
+// around it lie as far the other way. Without sure, where the box stands before the move is
+// a guess, and a word must be inside the edges both before and after it.
+func (f *flow) drawnAt(d drawn, sure bool) {
+	if max(math.Abs(d.times[0]), math.Abs(d.times[1])) > maxScale && f.cut != noEdges {
+		f.cut = edges{infinite, -infinite, -infinite, infinite} // how much of it is in them is not worked out
+		return
+	}
+	x, y, was := d.by[0], d.by[1], f.cut
+	f.cut.left, f.cut.right, f.cutBy.held.x = f.cut.left-x, f.cut.right-x, f.cutBy.held.x-x
+	f.cut.top, f.cut.bottom = f.cut.top-y, f.cut.bottom-y
+	if !sure {
+		f.cut = f.cut.and(was)
+	}
 }
 
 // leave ends the box of an element and goes to where the next one starts. It returns
@@ -1513,6 +1543,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		r, n := utf8.DecodeRuneInString(s[i:])
 		// A space that no line ends at is a letter of the word, when its width is known.
 		if unicode.IsSpace(r) && (word.set == 0 || r != 0xA0) {
+			if i+n == len(s) && f.line > 0 {
+				f.thinLines(c, high, 1) // what comes next can be on the line below
+			}
 			known := word.set != 0 && r < utf8.RuneSelf
 			switch {
 			case r == '\n' && c.space != spaceNormal:
@@ -1547,6 +1580,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			word.lo, word.hi = 0, [nFonts]float64{}
 			_, known := c.widths(s[i:end], 0, true, word.set, &word)
 			if past = i + known + 1; known == end-i {
+				if c.thin {
+					f.thinLines(c, high, f.linesOf(s, i, end))
+				}
 				// A line can end inside the word, after a hyphen for one. Here it does so
 				// wherever it might, and in along nowhere, so the word is never lower than
 				// along says.
@@ -1606,6 +1642,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		if fluid {
 			wordBy = c.fontBy.times(ems, ems).plus(spaceBy.times(letters, letters))
 		}
+		if c.thin {
+			f.thinLines(c, high, f.linesOf(s, start, i))
+		}
 		first, xBy := f.line == 0, f.xBy
 		most := width + (wide-ems)*c.font
 		other.hi[otherFont] = max(most, width*wideLetters)
@@ -1647,6 +1686,31 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		f.piece = top
 		emit(s[from:], shown)
 	}
+}
+
+// thinLines notes that what comes next can be n lines further down than it is read here, in
+// a box that is no wider than its widest word.
+func (f *flow) thinLines(c *computed, high float64, n int) {
+	if c.thin && !c.nowrap {
+		f.yBy[2].hi += float64(n) * max(high, f.line)
+	}
+}
+
+// linesOf is how many lines can end just before the word s[from:to] or in it.
+func (f *flow) linesOf(s string, from, to int) (n int) {
+	if f.line > 0 && (from > 0 || !f.gap) { // a space at the end of the text before it has counted
+		n++
+	}
+	prev := 'a'
+	for _, r := range s[from:to] {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && !strings.ContainsRune(",.:;&@_('\"$€£", prev) {
+				n++
+			}
+		}
+		prev = r
+	}
+	return n
 }
 
 // pieceLen is how long the first piece of the word s is that a line may end after: its letters

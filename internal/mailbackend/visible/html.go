@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"math/bits"
 	"slices"
 	"strings"
 	"unicode"
@@ -137,6 +138,9 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			if b.unsure {
 				cond = all.perhaps(cond)
 			}
+			if b.barred {
+				cond = all.when(cond, axPolicy, 0)
+			}
 			if b.link {
 				all.load(b.css, b.media, cond)
 			} else if cond, ok := all.media(cond, b.media); ok {
@@ -153,9 +157,14 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		}
 	}
 	var scheme theme
-	for _, doc := range docs {
-		dark, light := readAsks(doc, all, &ask)
+	inline := make([]int, len(docs)) // the condition of the style attributes in each part
+	for i, doc := range docs {
+		dark, light, barred := readAsks(doc, all, &ask)
 		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
+		if barred {
+			inline[i] = all.when(always, axPolicy, 0)
+			all.inUse = append(all.inUse, &rule{cond: inline[i]}) // the views depend on it
+		}
 	}
 	ask.fits()
 	m.steps -= all.work
@@ -188,7 +197,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, m: m, floated: i > 0, pulled: i > 0, styles: styles}
+			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, styles: styles}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -231,6 +240,7 @@ type walker struct {
 	state   []tri                   // for each condition in the sheet, whether it holds in the view being read
 	seen    map[*html.Node]*matched // what is the same in every view, or nil when there is one view
 	part    int                     // the part being read: a rule of another part may or may not apply
+	inline  int                     // the condition of the style attributes in it
 	m       matcher
 	out     writer
 	removed bool
@@ -263,13 +273,16 @@ type link struct {
 }
 
 // readAsks notes what the style attributes and the meta elements of a part ask about, and
-// returns the themes that its meta elements allow.
-func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light bool) {
+// returns the themes that its meta elements allow. barred is true when a browser does not
+// use its style attributes: see policy.
+func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred bool) {
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
 		}
 		if n.Data == "meta" {
+			_, attrs := policy(n)
+			barred = barred || attrs
 			name, _ := attrOf(n, "name")
 			if name = asciiLower(cssTrim(name)); name == "color-scheme" || name == "supported-color-schemes" {
 				content, _ := attrOf(n, "content")
@@ -286,7 +299,38 @@ func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light bool) {
 			ask.add(d)
 		}
 	}
-	return dark, light
+	return dark, light, barred
+}
+
+// policy reads a meta element with a content policy. blocks and attrs are true when a
+// browser then uses no style element after it, and no style attribute in the message. Many
+// mail apps do not follow it, so the message is read both ways.
+func policy(n *html.Node) (blocks, attrs bool) {
+	name, _ := attrOf(n, "http-equiv")
+	if asciiLower(name) != "content-security-policy" || n.Parent == nil || n.Parent.Data != "head" || n.Parent.Namespace != "" {
+		return false, false
+	}
+	content, _ := attrOf(n, "content")
+	for _, one := range strings.Split(asciiLower(content), ",") {
+		rules := map[string][]string{}
+		for _, s := range strings.Split(one, ";") {
+			if f := cssFields(s); len(f) > 0 && rules[f[0]] == nil {
+				rules[f[0]] = f // the first one with a name counts
+			}
+		}
+		bars := func(name string) bool {
+			for _, name := range [...]string{name, "style-src", "default-src"} {
+				if rule := rules[name]; rule != nil {
+					return !slices.Contains(rule, "'unsafe-inline'") || slices.ContainsFunc(rule, func(s string) bool {
+						return strings.HasPrefix(s, "'nonce-") || strings.HasPrefix(s, "'sha")
+					})
+				}
+			}
+			return false
+		}
+		blocks, attrs = blocks || bars("style-src-elem"), attrs || bars("style-src-attr")
+	}
+	return blocks, attrs
 }
 
 // mayAsk is false for a style attribute that asks nothing, which is nearly every one.
@@ -316,6 +360,7 @@ type styleBlock struct {
 	link       bool
 	title      string // of a style element
 	unsure     bool   // the sheet may not be in use
+	barred     bool   // a browser does not use it: see policy
 }
 
 // titles finds the style sheets that a browser uses of those with a title: the ones with the
@@ -342,7 +387,7 @@ func (t *titles) note(n *html.Node, title string) {
 	}
 	media, _ := attrOf(n, "media")
 	kind, _ := attrOf(n, "type")
-	media, kind = asciiLower(cssTrim(media)), asciiLower(cssTrim(kind))
+	media, kind = asciiLower(cssTrim(media)), asciiLower(kind)
 	t.more = t.more || title != t.first
 	t.pick = t.pick || n.Data == "link"
 	t.odd = t.odd || (media != "" && media != "all" && media != "screen") || (kind != "" && kind != "text/css") ||
@@ -374,6 +419,7 @@ func (t *titles) settle(parts [][]styleBlock) {
 // than left bytes.
 func styleBlocks(doc *html.Node, left *int, named *titles) []styleBlock {
 	var out []styleBlock
+	barred := false
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
@@ -383,19 +429,27 @@ func styleBlocks(doc *html.Node, left *int, named *titles) []styleBlock {
 			title, _ = attrOf(n, "title")
 			named.note(n, title)
 		}
+		if n.Data == "meta" {
+			blocks, _ := policy(n)
+			barred = barred || blocks
+		}
 		if !link && (n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg")) {
 			continue
 		}
 		if inside(n, "template") {
 			continue
 		}
-		if kind, ok := attrOf(n, "type"); ok && cssTrim(kind) != "" && asciiLower(cssTrim(kind)) != "text/css" {
+		kind, _ := attrOf(n, "type")
+		if link {
+			kind = cssTrim(kind) // a space around the type of a style element makes it another type
+		}
+		if kind != "" && asciiLower(kind) != "text/css" {
 			continue
 		}
 		media, _ := attrOf(n, "media")
 		if link {
 			if b := linked(n); b.link {
-				b.media = stripComments(media)
+				b.media, b.barred = stripComments(media), barred
 				out = append(out, b)
 			}
 			continue
@@ -410,7 +464,7 @@ func styleBlocks(doc *html.Node, left *int, named *titles) []styleBlock {
 				css.WriteString(c.Data)
 			}
 		}
-		out = append(out, styleBlock{css: stripComments(css.String()), media: stripComments(media), title: title})
+		out = append(out, styleBlock{css: stripComments(css.String()), media: stripComments(media), title: title, barred: barred})
 		named.odd = named.odd || (title != "" && cssTrim(out[len(out)-1].css) == "") // not a sheet in every browser
 	}
 	return out
@@ -528,6 +582,12 @@ func (w *walker) match(n *html.Node) *matched {
 	if style, ok := attrOf(n, "style"); ok {
 		f.inline = w.sheet.define(parseDecls(stripComments(style), nil))
 		w.m.pay(w.sheet.settle(f.inline))
+		if w.inline != always && n.Data != "html" { // a browser reads the html element before the policy
+			r := &rule{decls: f.inline, part: w.part, cond: w.inline}
+			r.quirky = slices.ContainsFunc(r.decls, func(d decl) bool { return d.quirk })
+			f.rules = append(f.rules, matchedRule{ruleSel: ruleSel{r, &selector{spec: prioInline >> 32}}})
+			f.inline = nil
+		}
 	}
 	if w.seen != nil && !w.m.spent {
 		w.seen[n] = f
@@ -1038,7 +1098,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		if w.flow.follows(c) {
 			size = len(n.Data) / 2 // the place of each word is worked out for the windows in between
 		}
-		w.m.steps -= size
+		w.m.steps -= size * (1 + bits.OnesCount8(c.ways)) // see flow.anyWay
 	}
 	hidden := w.blank || textHidden(c)
 	for i := range alts {
@@ -1052,7 +1112,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 		if w.flow.on {
 			was := w.flow
-			w.flow.text(n.Data, c, nil)
+			w.flow.anyWay(n.Data, c, nil)
 			w.flow.leftOut(&was)
 		}
 		return
@@ -1073,7 +1133,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 	}
 	if w.flow.on {
-		w.flow.text(n.Data, c, show)
+		w.flow.anyWay(n.Data, c, show)
 	} else {
 		show(n.Data, true)
 	}

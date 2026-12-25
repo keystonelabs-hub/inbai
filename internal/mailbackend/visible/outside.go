@@ -49,6 +49,12 @@ func (sh *sheet) perhaps(cond int) int {
 	return len(sh.conds) - 1
 }
 
+// when returns a condition inside cond that holds in the views with v on the axis by.
+func (sh *sheet) when(cond int, by axis, v float64) int {
+	sh.conds = append(sh.conds, condition{parent: cond, list: []mediaQuery{{base: yes, tests: []mediaTest{is01(by, v)}}}})
+	return len(sh.conds) - 1
+}
+
 // miss notes that a style sheet could not be read. What it hides is not known.
 func (sh *sheet) miss() { sh.missed, sh.unread, sh.reflows = true, true, true }
 
@@ -79,8 +85,7 @@ func (sh *sheet) load(addr, media string, cond int) {
 		return
 	}
 	if sh.within == 0 {
-		sh.conds = append(sh.conds, condition{parent: cond, list: []mediaQuery{{base: yes, tests: []mediaTest{is01(axSheets, 1)}}}})
-		cond = len(sh.conds) - 1
+		cond = sh.when(cond, axSheets, 1)
 	}
 	// Mail apps differ in which of several such sheets they use. So when there are several, no
 	// rule in them shows what another one hides.

@@ -368,7 +368,7 @@ func (c *computed) free() bool {
 
 // stays is true for a box that nothing moves, and whose width comes from what is in it.
 func (c *computed) stays() bool {
-	for _, p := range []prop{pContain, pContentVisibility, pColumns, pLeft, pRight, pTransform, pTranslate} {
+	for _, p := range []prop{pContain, pContentVisibility, pColumns, pLeft, pRight, pTransform, pTransformMoz, pTranslate} {
 		if c.own[p] != "" {
 			return false
 		}
