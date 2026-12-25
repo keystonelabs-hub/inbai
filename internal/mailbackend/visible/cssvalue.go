@@ -87,46 +87,191 @@ func nameChar(c byte) bool {
 // skipString returns the index after the CSS string that starts at s[i]. A string ends at
 // its quote or at a line break, as in a browser.
 func skipString(s string, i int) int {
+	end, _ := stringEnd(s, i)
+	return end
+}
+
+// stringEnd is skipString. broken is true for a string that a line break ends. A browser
+// does not use a value or a selector with one in it.
+func stringEnd(s string, i int) (end int, broken bool) {
 	quote := s[i]
 	for i++; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
-			i++
+			_, n := escaped(s[i+1:]) // it can take the line break after it
+			i += n
 		case '\n':
-			return i
+			return i, true
 		case quote:
-			return i + 1
+			return i + 1, false
+		}
+	}
+	return len(s), false
+}
+
+// commentMark stands where a comment was. It ends a word and is no space. A style has no
+// such byte of its own: a browser reads it as U+FFFD, and so does stripComments.
+const commentMark = "\x00"
+
+// spaced makes each comment a space. That is right in a value, but not in a selector, where
+// a space has a meaning: see joined.
+func spaced(s string) string { return strings.ReplaceAll(s, commentMark, " ") }
+
+// stripComments makes CSS ready for the functions that cut it into rules and declarations.
+// Every line break is a line feed, and a comment is a commentMark. An address in url( )
+// without quotes is one piece for a browser, so it is written without the characters that
+// start or end a block: see plainURL. U+FFFD is put in what is not valid for a browser.
+func stripComments(s string) string {
+	if strings.ContainsAny(s, "\r\f\x00") {
+		s = lineBreaks.Replace(s)
+	}
+	var b strings.Builder
+	from, last := 0, 0 // s[:from] is written, and the last name with an escape ends at last
+	put := func(upTo int, more string, next int) {
+		b.WriteString(s[from:upTo])
+		b.WriteString(more)
+		from = next
+	}
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '"', '\'':
+			end, broken := stringEnd(s, i)
+			if i = end; broken {
+				put(i, "\uFFFD", i)
+			}
+		case '/':
+			if i++; i == len(s) || s[i] != '*' {
+				continue
+			}
+			end := strings.Index(s[i+1:], "*/")
+			if end < 0 {
+				put(i-1, "", len(s))
+				return b.String()
+			}
+			end += i + 3
+			put(i-1, commentMark, end)
+			i = end
+		case '\\', '(':
+			start := i
+			for start > 0 && nameChar(s[start-1]) {
+				start--
+			}
+			if start >= last+2 && strings.HasPrefix(s[start-2:], "<!--") {
+				start += 2
+			}
+			for i < len(s) && (nameChar(s[i]) || escapes(s[i:])) {
+				if s[i] == '\\' {
+					_, n := escaped(s[i+1:])
+					i += n
+				}
+				i++
+				last = i
+			}
+			if i == len(s) || (s[i] != '(' && s[i] != '\\') {
+				continue
+			}
+			url := s[i] == '(' && namesURL(s, start, i)
+			if i++; !url {
+				continue
+			}
+			addr, end := plainURL(s, i)
+			if end < 0 {
+				continue
+			}
+			if addr != s[i:end] || end == len(s) {
+				put(i, addr+")", end+1)
+			}
+			i = end + 1
+		default:
+			i++
+		}
+	}
+	if from == 0 {
+		return s
+	}
+	if from < len(s) {
+		b.WriteString(s[from:])
+	}
+	return b.String()
+}
+
+// escapes is true when an escape starts s. A backslash before a line break is none.
+func escapes(s string) bool { return s[0] == '\\' && (len(s) == 1 || s[1] != '\n') }
+
+// namesURL is true when the name s[start:end], which stands before a bracket, is url. After
+// # or @ it is the name of something else.
+func namesURL(s string, start, end int) bool {
+	if n := end - start; n < 3 || (n > 3 && !strings.Contains(s[start:end], `\`)) {
+		return false
+	}
+	if start > 0 && (s[start-1] == '#' || s[start-1] == '@') {
+		return false
+	}
+	name, _ := ident(s[start:end])
+	return name == "url"
+}
+
+// plainURL reads the address without quotes that starts at s[i], after url and its bracket.
+// end is the index of the bracket that closes it, or len(s), or -1 when the address is in
+// quotes. addr is U+FFFD for an address that a browser does not take.
+func plainURL(s string, i int) (addr string, end int) {
+	end = i
+	for end < len(s) && cssSpace(s[end]) {
+		end++
+	}
+	if end < len(s) && (s[end] == '"' || s[end] == '\'') {
+		return "", -1
+	}
+	bad, space := false, false
+	for ; end < len(s) && s[end] != ')'; end++ {
+		c := s[end]
+		if cssSpace(c) {
+			space = true
+			continue
+		}
+		bad = bad || space || c == '"' || c == '\'' || c == '(' || c < ' ' || c == 0x7F
+		if c == '\\' {
+			bad = bad || end+1 == len(s) || !escapes(s[end:])
+			if escapes(s[end:]) {
+				_, n := escaped(s[end+1:])
+				end += n
+			}
+		}
+	}
+	if bad {
+		return "\uFFFD", end
+	}
+	return blockless.Replace(s[i:end]), end
+}
+
+// blockless writes what has a meaning in CSS outside an address in another way.
+var blockless = strings.NewReplacer("{", "%7B", "}", "%7D", "[", "%5B", "]", "%5D", "!", "%21")
+
+// blockEnd returns the index of the bracket that closes the one at s[i], or len(s). As in
+// a browser, any other closing bracket before it is a part of the block.
+func blockEnd(s string, i int) int {
+	var room [16]byte
+	open := room[:0]
+	for ; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '"', '\'':
+			i = skipString(s, i) - 1
+		case '\\':
+			i++
+		case '(':
+			open = append(open, ')')
+		case '[', '{':
+			open = append(open, c+2)
+		case ')', ']', '}':
+			if c != open[len(open)-1] {
+				continue
+			}
+			if open = open[:len(open)-1]; len(open) == 0 {
+				return i
+			}
 		}
 	}
 	return len(s)
-}
-
-// stripComments replaces each CSS comment with a space, so a comment still splits a word.
-func stripComments(s string) string {
-	if !strings.Contains(s, "/*") {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		switch {
-		case s[i] == '"' || s[i] == '\'':
-			end := skipString(s, i)
-			b.WriteString(s[i:end])
-			i = end
-		case s[i] == '/' && i+1 < len(s) && s[i+1] == '*':
-			end := strings.Index(s[i+2:], "*/")
-			if end < 0 {
-				return b.String()
-			}
-			b.WriteByte(' ')
-			i += end + 4
-		default:
-			b.WriteByte(s[i])
-			i++
-		}
-	}
-	return b.String()
 }
 
 // escaped decodes the CSS escape that follows a backslash. n is the number of bytes read.
@@ -194,20 +339,16 @@ func unescape(s string) string {
 // splitTop splits s at each sep that is outside a string and outside brackets.
 func splitTop(s string, sep func(byte) bool) []string {
 	var out []string
-	start, depth := 0, 0
+	start := 0
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; {
 		case c == '"' || c == '\'':
 			i = skipString(s, i) - 1
 		case c == '\\':
 			i++
-		case c == '(' || c == '[':
-			depth++
-		case c == ')' || c == ']':
-			if depth > 0 {
-				depth--
-			}
-		case depth == 0 && sep(c):
+		case c == '(' || c == '[' || c == '{':
+			i = blockEnd(s, i)
+		case sep(c):
 			if start < i {
 				out = append(out, s[start:i])
 			}

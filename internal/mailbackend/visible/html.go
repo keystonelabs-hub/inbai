@@ -120,25 +120,26 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	if err != nil {
 		return texts, true, 0
 	}
-	blocks := make([][]styleBlock, len(srcs))
+	blocks, named := make([][]styleBlock, len(srcs)), titles{}
 	for i, doc := range docs {
-		if blocks[i] = styleBlocks(doc, &css); css < 0 {
+		if blocks[i] = styleBlocks(doc, &css, &named); css < 0 {
 			return texts, true, 0
 		}
 	}
+	named.settle(blocks)
 	// One sheet holds the rules of every part, in the order of the parts, which is their
 	// order on one page. Each rule knows its part.
 	all := newSheet()
 	for i, part := range blocks {
 		all.part = i
 		for _, b := range part {
+			cond := always
+			if b.unsure {
+				cond = all.perhaps(cond)
+			}
 			if b.link {
-				cond := always
-				if b.unsure {
-					cond = all.perhaps(cond)
-				}
 				all.load(b.css, b.media, cond)
-			} else if cond, ok := all.media(always, b.media); ok {
+			} else if cond, ok := all.media(cond, b.media); ok {
 				all.parse(b.css, cond, 0)
 			} else {
 				all.skip(b.css)
@@ -311,23 +312,79 @@ func mayAsk(s string) bool {
 type styleBlock struct {
 	css, media string
 	link       bool
-	unsure     bool // the sheet may not be in use
+	title      string // of a style element
+	unsure     bool   // the sheet may not be in use
+}
+
+// titles finds the style sheets that a browser uses of those with a title: the ones with the
+// first title. first is the first title in all the parts, and more is true when there is another
+// one. odd is true when a sheet with a title may not count for the first one, such as one for
+// print, and pick when something else can choose the title, such as a link with a title.
+type titles struct {
+	first           string
+	more, odd, pick bool
+}
+
+// note reads the title of an element, which is a style sheet, a link to one or a meta element.
+func (t *titles) note(n *html.Node, title string) {
+	if n.Data == "meta" {
+		name, _ := attrOf(n, "http-equiv")
+		t.pick = t.pick || asciiLower(cssTrim(name)) == "default-style"
+		return
+	}
+	if title == "" {
+		return
+	}
+	if t.first == "" {
+		t.first = title
+	}
+	media, _ := attrOf(n, "media")
+	kind, _ := attrOf(n, "type")
+	media, kind = asciiLower(cssTrim(media)), asciiLower(cssTrim(kind))
+	t.more = t.more || title != t.first
+	t.pick = t.pick || n.Data == "link"
+	t.odd = t.odd || (media != "" && media != "all" && media != "screen") || (kind != "" && kind != "text/css") ||
+		n.Namespace != "" || inside(n, "template") || inside(n, "noscript") ||
+		// The parser moves some of what is in a table to before it, so this one can be the first.
+		(title != t.first && inside(n, "table"))
+}
+
+// settle marks the sheets that a browser may leave out because of their title. It needs the
+// titles of all the parts, so it comes after the last one is read.
+func (t *titles) settle(parts [][]styleBlock) {
+	for _, blocks := range parts {
+		own := ""
+		for i := range blocks {
+			b := &blocks[i]
+			if b.title == "" {
+				continue
+			}
+			if own == "" {
+				own = b.title
+			}
+			b.unsure = t.pick || (t.more && t.odd) || b.title != own || b.title != t.first
+		}
+	}
 }
 
 // styleBlocks reads every style element and every link to a style sheet in a part, wherever
 // it is. A style in another one is read as part of both, so it stops when it has read more
 // than left bytes.
-func styleBlocks(doc *html.Node, left *int) []styleBlock {
+func styleBlocks(doc *html.Node, left *int, named *titles) []styleBlock {
 	var out []styleBlock
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
 		}
-		link := n.Data == "link" && n.Namespace == ""
+		link, title := n.Data == "link" && n.Namespace == "", ""
+		if link || n.Data == "style" || n.Data == "meta" {
+			title, _ = attrOf(n, "title")
+			named.note(n, title)
+		}
 		if !link && (n.Data != "style" || (n.Namespace != "" && n.Namespace != "svg")) {
 			continue
 		}
-		if inTemplate(n) {
+		if inside(n, "template") {
 			continue
 		}
 		if kind, ok := attrOf(n, "type"); ok && cssTrim(kind) != "" && asciiLower(cssTrim(kind)) != "text/css" {
@@ -347,11 +404,12 @@ func styleBlocks(doc *html.Node, left *int) []styleBlock {
 			if *left < 0 {
 				return nil
 			}
-			if c.Type == html.TextNode {
+			if c.Type == html.TextNode && c.Parent == n {
 				css.WriteString(c.Data)
 			}
 		}
-		out = append(out, styleBlock{css: stripComments(css.String()), media: stripComments(media)})
+		out = append(out, styleBlock{css: stripComments(css.String()), media: stripComments(media), title: title})
+		named.odd = named.odd || (title != "" && cssTrim(out[len(out)-1].css) == "") // not a sheet in every browser
 	}
 	return out
 }
@@ -373,9 +431,10 @@ func linked(n *html.Node) (b styleBlock) {
 	return b
 }
 
-func inTemplate(n *html.Node) bool {
+// inside is true when n is in an HTML element with this tag.
+func inside(n *html.Node, tag string) bool {
 	for p := n.Parent; p != nil; p = p.Parent {
-		if p.Type == html.ElementNode && p.Data == "template" && p.Namespace == "" {
+		if p.Type == html.ElementNode && p.Data == tag && p.Namespace == "" {
 			return true
 		}
 	}
