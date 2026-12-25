@@ -223,7 +223,12 @@ func openTestDatabase(t *testing.T) *store.Postgres {
 }
 
 // openAccounts opens the backend on an account file with these logins by account id.
-func openAccounts(t *testing.T, imapAddr string, users map[string]string) *imap.Backend {
+func openAccounts(t *testing.T, addr string, users map[string]string) *imap.Backend {
+	t.Helper()
+	return openAccountsOn(t, addr, addr, users)
+}
+
+func openAccountsOn(t *testing.T, imapAddr, smtpAddr string, users map[string]string) *imap.Backend {
 	t.Helper()
 	logins := map[string]imap.Login{}
 	for id, user := range users {
@@ -238,7 +243,7 @@ func openAccounts(t *testing.T, imapAddr string, users map[string]string) *imap.
 		t.Fatal(err)
 	}
 	backend, err := imap.Open(imap.Config{
-		IMAP: imapAddr, SMTP: imapAddr, IMAPSecurity: "none", SMTPSecurity: "none", Accounts: accounts,
+		IMAP: imapAddr, SMTP: smtpAddr, IMAPSecurity: "none", SMTPSecurity: "none", Accounts: accounts,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -455,6 +460,90 @@ func TestIMAPSweepDoesNotRepeatARefusedLogin(t *testing.T) {
 	// A request soon after gets the same answer, without a new login.
 	if _, _, err := backend.List(ctx, "bob", mailbackend.Page{}); !errors.Is(err, mailbackend.ErrLoginRefused) || refused.Load() != 1 {
 		t.Fatalf("list err %v after %d refused logins", err, refused.Load())
+	}
+}
+
+// A send that is held back uses up neither the send limit nor its Idempotency-Key.
+func TestIMAPSendHeldBackAfterARefusedLoginCountsAsNotSent(t *testing.T) {
+	ctx := context.Background()
+	addr, refused := refuseBob(t)
+	svc := service.New(openAccounts(t, addr, map[string]string{"bob": "bob@example.com"}))
+	svc.SetSendLimits(1, 1, 1, 1)
+	operator := service.Caller{Operator: true}
+	if _, _, err := svc.List(ctx, operator, "bob", mailbackend.Page{}); !errors.Is(err, mailbackend.ErrLoginRefused) {
+		t.Fatalf("list err %v", err)
+	}
+	msg := mailbackend.Outbound{AccountID: "bob", From: "bob@example.com", To: "carl@example.net", Subject: "Hello", Body: "text"}
+	for i, key := range []string{"first", "first", "second", "second"} {
+		if err := svc.Deliver(ctx, operator, msg, key); !errors.Is(err, mailbackend.ErrLoginRefused) || errors.Is(err, mailbackend.ErrUnsure) {
+			t.Fatalf("send %d err %v", i+1, err)
+		}
+	}
+	if refused.Load() != 1 {
+		t.Fatalf("%d refused logins, want 1", refused.Load())
+	}
+}
+
+// refuseSends is a fake SMTP server that refuses every login, and the count of those logins.
+func refuseSends(t *testing.T) (addr string, refused *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	refused = new(atomic.Int32)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				_, _ = io.WriteString(conn, "220 ready\r\n")
+				for lines := bufio.NewScanner(conn); lines.Scan(); {
+					reply := "250-localhost\r\n250 AUTH PLAIN\r\n"
+					if strings.HasPrefix(lines.Text(), "AUTH") {
+						refused.Add(1)
+						reply = "535 5.7.8 no\r\n"
+					}
+					_, _ = io.WriteString(conn, reply)
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), refused
+}
+
+// An account that may read and not send keeps its events, also when an agent goes on sending.
+func TestIMAPSweepGoesOnWhenOnlySendsAreRefused(t *testing.T) {
+	ctx := context.Background()
+	log := &store.Memory{}
+	uidNext := new(atomic.Int32)
+	uidNext.Store(9)
+	smtpAddr, refused := refuseSends(t)
+	backend := openAccountsOn(t, fakeIMAPAt(t, new(atomic.Int32), uidNext), smtpAddr, map[string]string{"ada": "ada@example.com"})
+	feed := events.New(log)
+	if err := watchAccounts(ctx, log, feed, backend, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if err := feed.Sweep(ctx, backend); err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf("3:%d", uidNext.Load())
+		if state, _, err := log.State(ctx, "ada"); err != nil || state != want {
+			t.Fatalf("cursor %q err %v, want %s", state, err, want)
+		}
+		msg := mailbackend.Outbound{AccountID: "ada", From: "ada@example.com", To: "carl@example.net", Subject: "Hello", Body: "text"}
+		if err := backend.Deliver(ctx, msg); !errors.Is(err, mailbackend.ErrLoginRefused) {
+			t.Fatalf("send err %v", err)
+		}
+		uidNext.Add(1)
+	}
+	if refused.Load() != 1 {
+		t.Fatalf("%d refused logins, want 1", refused.Load())
 	}
 }
 
