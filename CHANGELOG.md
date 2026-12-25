@@ -10,6 +10,11 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - MCP: `send_message` and `reply_message` take an optional `idempotencyKey`, over HTTP and over stdio. When a call times out, repeat it with the same key and the same content, and the message is not sent twice. Before, a repeat always sent a second message. An older `inbaid` or `inbai mcp serve` refuses the argument as unknown. See [Repeat a send](docs/agents/mcp.md#repeat-a-send).
 
+### Changed
+
+- `inbai` and `inbaid` now read the environment variable `INBAI_CONFIG` when `--config` is not given, and say on stderr which file that is. **Upgrade:** if you have the variable set, it was ignored before and is now used, also by commands that write or delete. Unset it to keep the default file. See [Config directory](docs/guides/install.md#config-directory).
+- The Compose stacks now report PostgreSQL as healthy only when it answers over the network. On a first start they did so before, while it was still being set up and the `inbai` database did not exist. A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
+
 ### Fixed
 
 - A long HTML message with many `<` signs that start no tag, such as pasted program code, keeps its text. Before, `text` could come with nothing from the HTML and `hiddenTextRemoved` set.

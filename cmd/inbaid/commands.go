@@ -20,7 +20,8 @@ var program = &cli.Program{
 	},
 	Footer: `Configuration:
   inbaid serve reads inbai/config.json, the file inbai init writes, unless
-  INBAI_MAIL=imap. Run 'inbaid help serve' for its environment variables.
+  INBAI_MAIL=imap. --config names another file, and INBAI_CONFIG does when
+  --config is not given. Run 'inbaid help serve' for its environment variables.
 `,
 	DocsURL:  "https://github.com/keystonelabs-hub/inbai/tree/main/docs",
 	Commands: commands,
@@ -37,6 +38,7 @@ var commands = []cli.Command{
 			"Behind a TLS reverse proxy, set INBAI_PUBLIC_URL (or publicUrl in the config file) to the proxy's https URL. It is the issuer in the OAuth metadata. IMAP mode reads only the variable.\n\n" +
 			"Environment variables override the config file. A bad value stops startup with exit code 2.",
 		Env: []cli.EnvVar{
+			{Group: "Core", Name: "INBAI_CONFIG", Text: "config file when --config is not given", Default: "inbai/config.json in the user config directory"},
 			{Group: "Core", Name: "INBAI_OPERATOR_TOKEN", Text: "operator token", Default: "operatorToken in config"},
 			{Group: "Core", Name: "INBAI_SIGNING_KEY", Text: "signing key, 32+ bytes", Default: "stored, or random"},
 			{Group: "Core", Name: "INBAI_INGEST_SECRET", Text: "secret Stalwart sends to /v1/hooks/ingest"},

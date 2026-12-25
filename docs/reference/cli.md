@@ -6,6 +6,8 @@ Generated from the command tables in [cmd/inbai/commands.go](../../cmd/inbai/com
 
 In a terminal, `inbai help <command>` and `inbaid help <command>` print the same text, and so does `--help` after any command.
 
+A command that takes `--config` uses the file `INBAI_CONFIG` names when the flag is not given. An empty value counts as not set.
+
 ## inbai
 
 Operator CLI for inbAI, self-hosted email for AI agents.
@@ -103,7 +105,7 @@ Flags:
   -api-url string
     	inbaid API URL to store for later commands (default: keep the stored one, else http://127.0.0.1:8787)
   -config string
-    	config file to write (default inbai/config.json in the user config directory)
+    	config file to write (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -domain string
     	DNS domain to create (required on a first run; default on a rerun: keep the stored one)
   -hostname string
@@ -142,6 +144,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_RECOVERY_PASSWORD` | Stalwart recovery password; selects external mode |  |
 | `INBAI_OPERATOR_TOKEN` | operator token, when the config has none yet |  |
 | `COMPOSE_PROJECT_NAME` | Docker Compose project name |  |
@@ -399,6 +402,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_RELAY_PASSWORD` | SMTP relay password |  |
 | `INBAI_OPERATOR_PASSWORD` | operator password (default the one init stored) |  |
 | `INBAI_RECOVERY_PASSWORD` | used when neither of the above is set |  |
@@ -438,6 +442,12 @@ Flags:
   -json
     	print JSON
 ```
+
+Environment:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 
 Examples:
 
@@ -519,7 +529,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -domain string
     	domain to create the inbox in (default is the config domain)
   -json
@@ -607,7 +617,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -count int
     	number of addresses to create
   -domain string
@@ -793,7 +803,7 @@ Flags:
   -body string
     	plain text body
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -from string
     	sender address
   -json
@@ -824,7 +834,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -cursor string
     	opaque cursor from the previous page
   -json
@@ -858,7 +868,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
 ```
@@ -886,7 +896,7 @@ Flags:
   -body string
     	plain text body
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
   -to string
@@ -913,7 +923,7 @@ Flags:
 
 ```text
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
 ```
@@ -1519,7 +1529,7 @@ Flags:
   -client-id string
     	OAuth client id (uses INBAI_CLIENT_SECRET)
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
   -url string
@@ -1530,6 +1540,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_OPERATOR_TOKEN` | operator token to store |  |
 | `INBAI_CLIENT_ID` | OAuth client id, instead of --client-id |  |
 | `INBAI_CLIENT_SECRET` | OAuth client secret |  |
@@ -1628,6 +1639,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_DATABASE_URL` | inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file |  |
 
 Examples:
@@ -1649,7 +1661,7 @@ inbai restore --full dir [--with-mail] [--yes] [--config path]
 
 restore --file replaces the inbAI tables without asking. Stop inbaid first. The inbAI database is INBAI_DATABASE_URL when it is set, else databaseUrl in the config file, which inbai init writes in Docker mode. The address is never printed.
 
---full rolls back to a folder that inbai backup --full wrote. Run the inbai in that folder, so the old version does the work. It stops inbaid, puts the programs back, runs inbai init with the stored settings, replaces the inbAI database and starts inbaid. It asks first. What inbAI stored after the backup is lost. Mail stays, unless you pass --with-mail. Without --config it uses the config path that backup.json names.
+--full rolls back to a folder that inbai backup --full wrote. Run the inbai in that folder, so the old version does the work. It stops inbaid, puts the programs back, runs inbai init with the stored settings, replaces the inbAI database and starts inbaid. It asks first. What inbAI stored after the backup is lost. Mail stays, unless you pass --with-mail. Without --config it uses the config path that backup.json names, also when INBAI_CONFIG is set.
 
 Flags:
 
@@ -1672,6 +1684,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | with --file, config file when --config is not given |  |
 | `INBAI_DATABASE_URL` | inbAI PostgreSQL URL for --file; wins over databaseUrl in the config file |  |
 
 Examples:
@@ -1739,6 +1752,7 @@ Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | config file when --config is not given |  |
 | `INBAI_ACCESS_TOKEN` | access token to use as is |  |
 | `INBAI_CLIENT_ID` | OAuth client id |  |
 | `INBAI_CLIENT_SECRET` | OAuth client secret |  |
@@ -1812,13 +1826,14 @@ Flags:
   -addr string
     	listen address (default "127.0.0.1:8787")
   -config string
-    	config file (default inbai/config.json in the user config directory)
+    	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
 ```
 
 Environment:
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
+| `INBAI_CONFIG` | Core: config file when --config is not given | inbai/config.json in the user config directory |
 | `INBAI_OPERATOR_TOKEN` | Core: operator token | operatorToken in config |
 | `INBAI_SIGNING_KEY` | Core: signing key, 32+ bytes | stored, or random |
 | `INBAI_INGEST_SECRET` | Core: secret Stalwart sends to /v1/hooks/ingest |  |

@@ -22,7 +22,7 @@ import (
 func inboxCreate(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("inbox create", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "config file (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	quotaBytes := fs.Int64("quota-bytes", 0, "optional per-inbox disk storage cap in bytes")
 	domain := fs.String("domain", "", "domain to create the inbox in (default is the config domain)")
@@ -141,7 +141,7 @@ func inboxDelete(args []string, stdout, stderr io.Writer, getenv func(string) st
 func messageList(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("message list", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "config file (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	query := fs.String("query", "", "search message text")
 	cursor := fs.String("cursor", "", "opaque cursor from the previous page")
@@ -193,7 +193,7 @@ func messageList(args []string, stdout, stderr io.Writer, getenv func(string) st
 func messageSend(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("message send", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "config file (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	from := fs.String("from", "", "sender address")
 	to := fs.String("to", "", "recipient address")
@@ -234,7 +234,7 @@ func messageSend(args []string, stdout, stderr io.Writer, getenv func(string) st
 func messageGet(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("message get", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "config file (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -351,7 +351,7 @@ func messageAttachment(args []string, stdout, stderr io.Writer, getenv func(stri
 func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("message reply", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "config file (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	to := fs.String("to", "", "recipient address")
 	body := fs.String("body", "", "plain text body")
@@ -385,7 +385,7 @@ func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) s
 func messageDelete(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("message delete", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "config file (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -430,7 +430,7 @@ func readAttach(path string, stderr io.Writer) ([]apiFile, int) {
 }
 
 func openAPI(configPath *string, stderr io.Writer, getenv func(string) string) (config.File, string, apiClient, int) {
-	path, err := configFilePath(*configPath)
+	path, err := configFilePath(*configPath, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config: %s\n", err)
 		return config.File{}, "", apiClient{}, 1

@@ -57,7 +57,7 @@ func domainRelay(args []string, stdout, stderr io.Writer, getenv func(string) st
 	if getenv == nil {
 		getenv = func(string) string { return "" }
 	}
-	path, err := configFilePath(*configPath)
+	path, err := configFilePath(*configPath, stderr, getenv)
 	if err != nil {
 		writef(stderr, "config directory: %s\n", err)
 		return 1

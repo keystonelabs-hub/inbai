@@ -32,6 +32,8 @@ const socketChildEnv = "INBAI_TEST_SOCKET_CHILD"
 func TestMain(m *testing.M) {
 	switch os.Getenv(socketChildEnv) {
 	case "":
+		// A config file named in the shell that runs the tests must not reach a test.
+		_ = os.Unsetenv(configEnv)
 		os.Exit(m.Run())
 	case "serve": // the real command, with the arguments of this process
 		_ = os.Setenv("LISTEN_PID", strconv.Itoa(os.Getpid()))
