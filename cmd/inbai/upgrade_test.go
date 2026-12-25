@@ -265,6 +265,16 @@ func TestUpgradeRestartsAServiceThatInitDidNotRestart(t *testing.T) {
 		"inbai version", "inbai init --config "+h.config, callRestart, "GET /healthz", "GET /readyz", "inbai doctor --config "+h.config)
 }
 
+// A unit written by hand can name its config in a way that inbai does not read.
+func TestUpgradeWithAUnitThatNamesNoReadableConfig(t *testing.T) {
+	h := newUpgradeHost(t)
+	h.unitShows = "Environment="
+	if code, _, stderr := h.upgrade("--yes"); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.wantPrograms("new inbai", "new inbaid")
+}
+
 func TestUpgradeRefusesABadRelease(t *testing.T) {
 	good := tarEntry{name: "inbaid", body: "new inbaid"}
 	for title, tc := range map[string]struct {

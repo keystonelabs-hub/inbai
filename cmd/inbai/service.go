@@ -838,8 +838,14 @@ func (h serviceHost) installedConfig(ctx context.Context) string {
 	return ""
 }
 
+// errNoUnitConfig says that the unit of the inbaid service is there, but does not name its config
+// in a way that inbai reads.
+var errNoUnitConfig = errors.New("its unit sets no INBAI_CONFIG that inbai can read")
+
 // unitConfig returns the config path that the unit of the inbaid service names, also when this
-// user cannot see that file. It is empty when there is no service or its unit names none.
+// user cannot see that file. It is empty without an error only when there is no service. The unit
+// can name the config in another way, such as --config in ExecStart=, EnvironmentFile= or a path
+// with a space, or leave inbaid to its default path. That is errNoUnitConfig.
 func (h serviceHost) unitConfig(ctx context.Context) (string, error) {
 	if !h.isFile(serviceUnitPath) {
 		return "", nil
@@ -849,11 +855,11 @@ func (h serviceHost) unitConfig(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("systemctl show: %w: %s", err, strings.TrimSpace(out.String()))
 	}
 	for _, v := range strings.Fields(strings.TrimPrefix(out.String(), "Environment=")) {
-		if path, ok := strings.CutPrefix(v, "INBAI_CONFIG="); ok {
+		if path, ok := strings.CutPrefix(v, "INBAI_CONFIG="); ok && path != "" {
 			return path, nil
 		}
 	}
-	return "", nil
+	return "", errNoUnitConfig
 }
 
 // usesConfig reports whether the inbaid service of this host runs with the config at path.

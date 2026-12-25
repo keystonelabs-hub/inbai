@@ -446,6 +446,25 @@ func TestInstallServiceAsRoot(t *testing.T) {
 	}
 }
 
+// The unit that is there names its config in a way that inbai does not read. The install
+// replaces it, and a drop-in then names the config.
+func TestInstallServiceOverAUnitThatNamesNoReadableConfig(t *testing.T) {
+	srv := healthServer(t, 0)
+	cfg := serviceTestConfig(t, srv.URL)
+	f := &fakeRun{output: map[string]string{showConfig: "Environment=\n"}}
+	h := fakeServiceHostValue("linux", f)
+	isFile := h.isFile
+	h.isFile = func(p string) bool { return p == serviceUnitPath || isFile(p) }
+	useServiceHost(t, h)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"service", "install", "--config", cfg}, &out, &errOut, noEnv); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if got := f.files["/etc/systemd/system/inbaid.service.d/10-inbai.conf"]; !strings.Contains(got, "Environment=INBAI_CONFIG="+fakeConfigPath+"\n") {
+		t.Fatalf("drop-in:\n%s", got)
+	}
+}
+
 func TestInstallServiceThroughSudoMovesAnActiveService(t *testing.T) {
 	srv := healthServer(t, 0)
 	cfg := serviceTestConfig(t, srv.URL)

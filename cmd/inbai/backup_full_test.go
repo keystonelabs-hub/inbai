@@ -52,6 +52,7 @@ type fullHost struct {
 	byHand      bool   // inbaid serve runs in a terminal
 	socket      bool   // systemd holds the port, and the socket unit is there
 	unitConfig  string // the config path of the service, when it is another name
+	unitShows   string // the Environment= values of the service, when they name no config
 	noSudo      bool
 	crashing    bool // inbaid does not answer after a start
 	volumeFiles string
@@ -208,7 +209,11 @@ func (h *fullHost) runHost(ctx context.Context, out io.Writer, name string, args
 	call := strings.Join(append([]string{name}, args...), " ")
 	switch call {
 	case "systemctl show --property=Environment inbaid":
-		writef(out, "Environment=INBAI_CONFIG=%s\n", h.unitConfig)
+		if h.unitShows != "" {
+			writef(out, "%s\n", h.unitShows)
+		} else {
+			writef(out, "Environment=INBAI_CONFIG=%s\n", h.unitConfig)
+		}
 		return h.fail[call]
 	case "systemctl show --property=ActiveState,Listen inbaid.socket":
 		if h.socket {
@@ -569,6 +574,29 @@ func TestFullBackupNeedsToKnowTheConfigOfTheService(t *testing.T) {
 	h.unitConfig = filepath.Join(t.TempDir(), "config.json") // nothing is there
 	if code, _, stderr := h.backup(); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
+	}
+}
+
+// A unit written by hand can name its config in a way that inbai does not read. Backup and
+// restore then hold the lock beside their own config.
+func TestFullBackupAndRestoreWithAUnitThatNamesNoReadableConfig(t *testing.T) {
+	for _, shows := range []string{"Environment=", "Environment=\"INBAI_CONFIG=/srv/my mail/config.json\""} {
+		h, dir := newRestoreHost(t)
+		h.unitShows = shows
+		if code, _, stderr := h.run("restore", "--full", dir, "--yes"); code != 0 {
+			t.Fatalf("%s: restore exit %d: %s", shows, code, stderr)
+		}
+		if code, _, stderr := h.backup(); code != 0 {
+			t.Fatalf("%s: backup exit %d: %s", shows, code, stderr)
+		}
+		lock, err := config.TakeLock(h.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, stderr := h.backup("--dir", filepath.Join(h.home, "second")); code != 1 || !strings.Contains(stderr, "another inbai command is at work on this install") {
+			t.Errorf("%s: exit %d while the lock is held: %s", shows, code, stderr)
+		}
+		lock.Release()
 	}
 }
 

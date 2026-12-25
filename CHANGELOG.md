@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Changed
+
+- `inbai init` now also stops before it changes anything in these cases: a first init that stopped halfway is run again after the same Compose project was started from another folder, and a public or external init finds an `inbaid` service whose unit does not set `INBAI_CONFIG` to a plain path. When an init in the folder of a removed install fails, the next one now asks for `--new-install`. See [When init does not find the config](docs/guides/cli.md#when-init-does-not-find-the-config).
+
 ## v0.1.0-beta.8 (2026-12-27)
 
 Beta release. Changes since `v0.1.0-beta.7`. Read the **Upgrade** lines under Changed before upgrading.

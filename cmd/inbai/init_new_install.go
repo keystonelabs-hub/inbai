@@ -28,7 +28,7 @@ const firstInitMark = "first-init"
 
 const firstInitMarkText = "The first inbai init of this stack is not finished. Run inbai init again. It removes this file when it is done.\n"
 
-// askDockerTimeout bounds the question which volumes exist.
+// askDockerTimeout bounds one question to Docker before init writes anything.
 const askDockerTimeout = 30 * time.Second
 
 // newInstall is an init run whose config has no domain, so it says nothing of an earlier init.
@@ -54,7 +54,7 @@ func (n newInstall) check(ctx context.Context) (mark bool, refusal string) {
 		if n.allowed || service == "" {
 			return false, ""
 		}
-		return false, n.refusal("this host has an install", service)
+		return false, n.refusal("this host has an install", service, "")
 	}
 	mark, refusal = n.checkStack(ctx)
 	if refusal != "" || !n.service || n.allowed {
@@ -95,8 +95,21 @@ func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) 
 	own := stack && project == made
 	// No mark for --new-install on a finished stack. If this run fails, the stack is still the
 	// earlier install.
-	if own && (!finished || n.allowed) {
-		return !finished, ""
+	if own && finished && n.allowed {
+		return false, ""
+	}
+	if own && !finished {
+		// The first init of this folder stopped halfway. The project can belong to a stack in
+		// another folder since then, and that one has another database password. Volumes do not
+		// say which folder made them, so without a container init goes on.
+		folder, err := n.otherProjectFolder(ctx, project)
+		if err != nil && !errors.Is(err, exec.ErrNotFound) {
+			return false, fmt.Sprintf("init: could not ask Docker which folder the containers of the project %s belong to: %v.\nRun init again when Docker answers.\n", project, err) + nothingChanged
+		}
+		if folder != "" {
+			return false, n.otherStack(ctx, fmt.Sprintf("the project %s in Docker belongs to the stack in %s, not to the one in %s.", project, folder, n.stackDir))
+		}
+		return true, ""
 	}
 	volumes, err := dockerVolumes(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
@@ -107,7 +120,7 @@ func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) 
 			return false, fmt.Sprintf("init: could not ask Docker whether it has data of the project %s: %v.\nRun init again when Docker answers.\n", project, err) + nothingChanged
 		}
 		if hasProject(volumes, project) {
-			return false, n.otherStack(ctx, project)
+			return false, n.otherStack(ctx, fmt.Sprintf("Docker already has data of the project %s, but %s has no stack of that project.", project, n.stackDir))
 		}
 		if !finished || n.allowed {
 			return !finished, ""
@@ -122,28 +135,33 @@ func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) 
 		// docker compose down -v removes an install but leaves its files.
 		if service == "" {
 			progress(n.progress, "Docker has no data of the earlier install in %s. Setting up a new one.\n", n.stackDir)
-			return true, ""
+			// No mark, because another Docker than the one of that install may have answered. If
+			// this run fails, the next one asks again.
+			return false, ""
 		}
 		found = "Docker on this host has no data of that install.\n"
 	}
-	return false, n.refusal("the stack in "+n.stackDir+" belongs to an install", found+service)
+	return false, n.refusal("the stack in "+n.stackDir+" belongs to an install", found+service,
+		"If an earlier inbai init in this folder failed, run it again with --new-install.\n")
 }
 
 // refusal is what init prints before it stops when --new-install lets it go on. found is what
-// init knows about the install, in whole lines.
-func (n newInstall) refusal(what, found string) string {
+// init knows about the install, and more is what else to say about the flag, in whole lines.
+func (n newInstall) refusal(what, found, more string) string {
 	return fmt.Sprintf("init: %s that %s does not describe.\n%s", what, n.configPath, found) +
 		"To run init for that install, give its config file with --config or " + configEnv + ".\n" +
 		"To set up a new install anyway, give --new-install. A new install in the same Stalwart replaces the API key and the operator password, so the earlier config stops working.\n" +
+		more +
 		fmt.Sprintf("The new config keeps mail for %d days, and inbaid deletes older mail as soon as it starts with it. ", config.DefaultRetentionDays) +
 		"To keep older mail, stop the inbaid service and its socket if this host has them, give --no-service too, and change retentionDays in the new config before you start inbaid. 0 keeps all mail.\n" +
 		nothingChanged
 }
 
-// otherStack is what init prints when Docker has the volumes of the project, but not from the
-// stack in this folder. The database there has another password, so --new-install does not help.
-func (n newInstall) otherStack(ctx context.Context, project string) string {
-	return fmt.Sprintf("init: Docker already has data of the project %s, but %s has no stack of that project.\n%s", project, n.stackDir, n.otherServiceConfig(ctx)) +
+// otherStack is what init prints when Docker has the project, but not from the stack in this
+// folder. what says how init knows. The database there has another password, so --new-install
+// does not help.
+func (n newInstall) otherStack(ctx context.Context, what string) string {
+	return "init: " + what + "\n" + n.otherServiceConfig(ctx) +
 		"To run init for the install that has the data, give its config file with --config or " + configEnv + ", or its stack folder with --stack-dir.\n" +
 		"To set up a second install, set COMPOSE_PROJECT_NAME to another name and give it ports that are free.\n" +
 		nothingChanged
@@ -151,14 +169,45 @@ func (n newInstall) otherStack(ctx context.Context, project string) string {
 
 // dockerVolumes lists the names of the volumes that Docker has.
 func dockerVolumes(ctx context.Context) ([]string, error) {
+	out, err := askDocker(ctx, "volume", "ls", "--quiet")
+	return strings.Fields(out), err
+}
+
+// otherProjectFolder returns a stack folder other than this one that containers of the Compose
+// project were started from, also containers that are stopped. It is empty when there is none.
+func (n newInstall) otherProjectFolder(ctx context.Context, project string) (string, error) {
+	out, err := askDocker(ctx, "ps", "--all", "--filter", "label=com.docker.compose.project="+project,
+		"--format", `{{.Label "com.docker.compose.project.working_dir"}}`)
+	if err != nil {
+		return "", err
+	}
+	this, err := os.Stat(n.stackDir)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(out) {
+		folder := strings.TrimRight(line, "\r\n")
+		if folder == "" {
+			continue
+		}
+		// A folder can have two names, so compare the folders.
+		if info, err := os.Stat(folder); err != nil || !os.SameFile(info, this) {
+			return folder, nil
+		}
+	}
+	return "", nil
+}
+
+// askDocker runs one docker command that only asks, and returns what it prints.
+func askDocker(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, askDockerTimeout)
 	defer cancel()
 	var out bytes.Buffer
-	err := runDocker(ctx, "", nil, &out, "volume", "ls", "--quiet")
+	err := runDocker(ctx, "", nil, &out, args...)
 	if err != nil && ctx.Err() != nil {
-		return nil, fmt.Errorf("no answer in %s: %w", askDockerTimeout, err)
+		return "", fmt.Errorf("no answer in %s: %w", askDockerTimeout, err)
 	}
-	return strings.Fields(out.String()), err
+	return out.String(), err
 }
 
 // hasProject reports whether volumes has the Stalwart or the PostgreSQL volume of the project.

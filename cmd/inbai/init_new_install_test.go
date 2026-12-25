@@ -22,18 +22,36 @@ import (
 	"github.com/keystonelabs-hub/inbai/internal/config"
 )
 
+// askContainers is the question from which folders the containers of a project were started.
+func askContainers(project string) []string {
+	return []string{"ps", "--all", "--filter", "label=com.docker.compose.project=" + project,
+		"--format", `{{.Label "com.docker.compose.project.working_dir"}}`}
+}
+
 // fakeVolumes answers the question which Docker volumes exist, and counts how often init asks.
+// Docker has no containers.
 func fakeVolumes(t *testing.T, err error, names ...string) *int {
+	t.Helper()
+	return fakeContainers(t, err, nil, names...)
+}
+
+// fakeContainers is fakeVolumes with containers of the project inbai. folders has the stack
+// folder of each.
+func fakeContainers(t *testing.T, err error, folders []string, volumes ...string) *int {
 	t.Helper()
 	asked := 0
 	orig := runDocker
 	t.Cleanup(func() { runDocker = orig })
 	runDocker = func(_ context.Context, _ string, _ io.Reader, out io.Writer, args ...string) error {
-		if want := []string{"volume", "ls", "--quiet"}; !slices.Equal(args, want) {
-			t.Errorf("docker %v, want %v", args, want)
-		}
 		asked++
-		writef(out, "%s\n", strings.Join(names, "\n"))
+		switch {
+		case slices.Equal(args, askContainers("inbai")):
+			writef(out, "%s\n", strings.Join(folders, "\n"))
+		case slices.Equal(args, []string{"volume", "ls", "--quiet"}):
+			writef(out, "%s\n", strings.Join(volumes, "\n"))
+		default:
+			t.Errorf("unexpected docker %v", args)
+		}
 		return err
 	}
 	return &asked
@@ -368,6 +386,7 @@ func TestInitInAFolderWithoutTheStackOfTheProject(t *testing.T) {
 		{name: "the mark but no .env", volumes: []string{"inbai_postgres"}, files: map[string]string{firstInitMark: ""}, code: 2, says: data + "inbai, but "},
 		{name: "the mark and the .env of another project", volumes: []string{"mail_postgres"}, project: "mail", files: map[string]string{firstInitMark: "", ".env": "COMPOSE_PROJECT_NAME=inbai\n"}, code: 2, says: data + "mail, but "},
 		{name: "the .env of another project and --new-install", volumes: []string{"mail_postgres"}, project: "mail", flags: []string{"--new-install"}, files: map[string]string{".env": "COMPOSE_PROJECT_NAME=inbai\n"}, code: 2, says: data + "mail, but "},
+		{name: "the .env of another project and --new-install, and this project is free", project: "mail", flags: []string{"--new-install"}, files: map[string]string{".env": "COMPOSE_PROJECT_NAME=inbai\n"}},
 		{name: "another project, which is in use", volumes: []string{"mail_postgres"}, project: "mail", code: 2, says: data + "mail, but "},
 		{name: "another project, which is free", volumes: []string{"inbai_postgres", "inbai_stalwart"}, project: "mail"},
 		{name: "a first run"},
@@ -600,23 +619,157 @@ func TestInitFinishesAFirstRunThatStoppedHalfway(t *testing.T) {
 				t.Fatalf("the first run wrote a config: %v", err)
 			}
 			// The .env is the last stack file. Before it is there, nothing was started.
-			var volumes []string
-			want := 1
+			var volumes, folders []string
 			if _, err := os.Stat(filepath.Join(stack, ".env")); err == nil {
-				volumes, want = []string{"inbai_postgres", "inbai_stalwart"}, 0
+				volumes, folders = []string{"inbai_postgres", "inbai_stalwart"}, []string{stack, stack}
 			}
-			asked := fakeVolumes(t, nil, volumes...)
+			asked := fakeContainers(t, nil, folders, volumes...)
 			code, out, errOut := initOut(t, cfgPath)
 			if code != 0 {
 				t.Fatalf("second run exit %d: %s%s", code, out, errOut)
 			}
-			if *asked != want {
-				t.Errorf("init asked Docker %d times, want %d", *asked, want)
+			if *asked != 1 {
+				t.Errorf("init asked Docker %d times, want 1", *asked)
 			}
 			if hasMark(t, stack) {
 				t.Error("the mark is still there")
 			}
 		})
+	}
+}
+
+// The first init of the folder stopped halfway, and since then the project was started from
+// another folder.
+func TestInitStopsWhenAnotherFolderHasTheProject(t *testing.T) {
+	other := t.TempDir()
+	const belongs = "init: the project inbai in Docker belongs to the stack in "
+	noAnswer := errors.New("cannot connect to the Docker daemon")
+	cases := []struct {
+		name    string
+		folders func(stack string) []string
+		err     error
+		flags   []string
+		code    int
+		says    string
+	}{
+		{name: "another folder", folders: func(string) []string { return []string{other, other} }, code: 2, says: belongs + other + ", not to the one in "},
+		{name: "another folder and --new-install", folders: func(string) []string { return []string{other} }, flags: []string{"--new-install"}, code: 2, says: belongs + other + ", not to the one in "},
+		{name: "another folder and --json", folders: func(string) []string { return []string{other} }, flags: []string{"--json"}, code: 2, says: belongs + other + ", not to the one in "},
+		{name: "this folder and another one", folders: func(stack string) []string { return []string{stack, other} }, code: 2, says: belongs + other + ", not to the one in "},
+		{name: "a folder that is not there", folders: func(string) []string { return []string{filepath.Join(other, "gone")} }, code: 2, says: belongs + filepath.Join(other, "gone") + ", not to the one in "},
+		{name: "this folder", folders: func(stack string) []string { return []string{stack, stack} }},
+		{name: "this folder by another name", folders: func(stack string) []string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(stack, link); err != nil {
+				t.Skip(err)
+			}
+			return []string{link}
+		}},
+		{name: "a container that does not name its folder", folders: func(string) []string { return []string{""} }},
+		{name: "no container", folders: func(string) []string { return nil }},
+		{name: "Docker does not answer", folders: func(string) []string { return nil }, err: noAnswer, code: 2, says: "init: could not ask Docker which folder the containers of the project inbai belong to: cannot connect to the Docker daemon.\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			stack := filepath.Join(filepath.Dir(cfgPath), "stack")
+			recordCompose(t, func(_ context.Context, _, args []string) error {
+				if slices.Contains(args, "pull") {
+					return errors.New("exit status 1")
+				}
+				return nil
+			})
+			if code, _, errOut := initOut(t, cfgPath); code != 1 || !hasMark(t, stack) {
+				t.Fatalf("first run exit %d: %s", code, errOut)
+			}
+			before := stackSnapshot(t, cfgPath)
+			calls := fakeCompose(t, "")
+			fakeContainers(t, tc.err, tc.folders(stack), "inbai_postgres", "inbai_stalwart")
+			code, out, errOut := initOut(t, cfgPath, tc.flags...)
+			if code != tc.code || !strings.Contains(errOut, tc.says) {
+				t.Fatalf("exit %d, want %d and %q; stderr %s", code, tc.code, tc.says, errOut)
+			}
+			if tc.code == 0 {
+				return
+			}
+			if len(*calls) != 0 || out != "" || !maps.Equal(before, stackSnapshot(t, cfgPath)) {
+				t.Errorf("init ran docker compose %+v, printed %q or changed a file", *calls, out)
+			}
+			if strings.Contains(errOut, "give --new-install") || !strings.HasSuffix(errOut, "Nothing was written or changed.\n") {
+				t.Errorf("stderr %s", errOut)
+			}
+		})
+	}
+}
+
+// Another Docker than the one of the install can say that there are no volumes. When the run then
+// fails, the next one must ask again.
+func TestInitDoesNotMarkAFinishedStack(t *testing.T) {
+	fakeCompose(t, "")
+	cfgPath, stack := finishedInstall(t)
+	fakeVolumes(t, nil)
+	recordCompose(t, func(_ context.Context, env, _ []string) error {
+		if slices.Contains(env, "STALWART_RECOVERY_MODE=1") {
+			return errors.New("exit status 1")
+		}
+		return nil
+	})
+	if code, _, errOut := initOut(t, cfgPath); code != 1 || !strings.Contains(errOut, "Docker has no data of the earlier install in "+stack) {
+		t.Fatalf("the run that fails: exit %d: %s", code, errOut)
+	}
+	if hasMark(t, stack) {
+		t.Error("the stack of a finished install has the mark")
+	}
+	fakeCompose(t, "")
+	fakeContainers(t, nil, []string{stack}, "inbai_postgres", "inbai_stalwart")
+	const want = "If an earlier inbai init in this folder failed, run it again with --new-install.\n"
+	if code, _, errOut := initOut(t, cfgPath); code != 2 || !strings.Contains(errOut, want) {
+		t.Fatalf("the next run: exit %d, stderr lacks %q:\n%s", code, want, errOut)
+	}
+	if code, _, errOut := initOut(t, cfgPath, "--new-install"); code != 0 || hasMark(t, stack) {
+		t.Fatalf("with --new-install: exit %d, mark %v: %s", code, hasMark(t, stack), errOut)
+	}
+}
+
+// The unit of the service can name its config in a way that init does not read.
+func TestInitStopsWhenTheUnitHasNoReadableConfig(t *testing.T) {
+	const says = "Init could not find out which config the inbaid service of this host uses: its unit sets no INBAI_CONFIG that inbai can read.\n"
+	for name, shows := range map[string]string{
+		"nothing":             "Environment=\n",
+		"no value":            "Environment=INBAI_CONFIG=\n",
+		"a path with a space": "Environment=\"INBAI_CONFIG=/srv/my mail/config.json\"\n",
+		"other settings":      "Environment=INBAI_LISTEN_ADDR=127.0.0.1:8787 HOME=/srv/mail\n",
+	} {
+		for _, public := range []bool{true, false} {
+			t.Run(name, func(t *testing.T) {
+				h := fakeServiceHostValue("linux", &fakeRun{output: map[string]string{showConfig: shows}})
+				h.isFile = func(p string) bool { return p == serviceUnitPath }
+				useServiceHost(t, h)
+				calls := fakeCompose(t, "")
+				cfgPath := filepath.Join(t.TempDir(), "config.json")
+				initWith := func(flags ...string) (int, string) {
+					if public {
+						code, _, errOut := initOut(t, cfgPath, append([]string{"--public"}, flags...)...)
+						return code, errOut
+					}
+					recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+					args := append([]string{"init", "--domain", "example.com", "--config", cfgPath, "--url", recovery.URL}, flags...)
+					var out, errOut bytes.Buffer
+					code := run(args, &out, &errOut, recoveryEnv)
+					return code, errOut.String()
+				}
+				code, errOut := initWith()
+				if code != 2 || !strings.Contains(errOut, says) || !strings.HasSuffix(errOut, "Nothing was written or changed.\n") {
+					t.Fatalf("exit %d, stderr lacks %q:\n%s", code, says, errOut)
+				}
+				if _, err := os.Stat(cfgPath); len(*calls) != 0 || !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("init ran docker compose %+v or wrote a config: %v", *calls, err)
+				}
+				if code, errOut := initWith("--new-install"); code != 0 {
+					t.Fatalf("with --new-install exit %d: %s", code, errOut)
+				}
+			})
+		}
 	}
 }
 
