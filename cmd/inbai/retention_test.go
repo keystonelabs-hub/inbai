@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -45,5 +46,27 @@ func TestRetentionCommandSetsThePeriod(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"deleted":2`) {
 		t.Fatalf("run stdout %s", stdout.String())
+	}
+}
+
+func TestRetentionCommandShowsARefusedPeriod(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"title":"Bad request","status":400,"detail":"retention days must be from 0 to 36500"}`))
+	}))
+	defer srv.Close()
+	path := writeOperatorConfig(t, srv.URL)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"retention", "--config", path, "--days", "36501"}, &stdout, &stderr, func(string) string { return "operator-token" })
+	if code != 1 || !strings.Contains(stderr.String(), "retention days must be from 0 to 36500") {
+		t.Fatalf("exit %d stderr %s", code, stderr.String())
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the config changed, err %v", err)
 	}
 }

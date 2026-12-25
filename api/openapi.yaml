@@ -1088,11 +1088,15 @@ paths:
                 days:
                   type: integer
                   minimum: 0
+                  maximum: 36500
                 inbox:
                   type: string
       responses:
         "200":
           description: Stored
+        "400":
+          $ref: "#/components/responses/Problem"
+          description: days is missing, below 0, or above 36500. Nothing is stored.
         "403":
           $ref: "#/components/responses/Problem"
         "404":

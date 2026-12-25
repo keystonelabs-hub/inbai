@@ -251,5 +251,5 @@ func imapConfig(getenv func(string) string, stderr io.Writer) imap.Config {
 // (keep mail). INBAI_RETENTION_DAYS opts in. A period stored with
 // inbai retention --days still overrides it.
 func imapRetentionDays(getenv func(string) string) (int, error) {
-	return parseLimit(getenv, "INBAI_RETENTION_DAYS", 0)
+	return parseDays(getenv, "INBAI_RETENTION_DAYS", 0)
 }

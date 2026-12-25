@@ -271,7 +271,7 @@ With a database, the counters are in PostgreSQL and stay there after `inbaid` re
 
 ## Retention
 
-`GET /v1/retention` and `PUT /v1/retention`, operator only, read and set how many days mail is kept. Zero keeps it.
+`GET /v1/retention` and `PUT /v1/retention`, operator only, read and set how many days mail is kept. Zero keeps it. The longest period is 36500 days, about 100 years: `PUT` answers more, or a number below zero, with `400` and stores nothing.
 
 `POST /v1/retention/run` deletes mail older than that period. A message with no received time is kept. When one inbox fails, the others are still done, and the answer is the error.
 

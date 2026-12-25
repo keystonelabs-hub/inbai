@@ -75,7 +75,7 @@ func TestIMAPRetentionIsOffUnlessTheOperatorOptsIn(t *testing.T) {
 }
 
 func TestIMAPRetentionRejectsABadValue(t *testing.T) {
-	for _, value := range []string{"-1", "thirty"} {
+	for _, value := range []string{"-1", "thirty", "36501", "9223372036854775807", "9223372036854775808"} {
 		var stdout, stderr bytes.Buffer
 		code := run([]string{"serve"}, &stdout, &stderr, func(key string) string {
 			switch key {

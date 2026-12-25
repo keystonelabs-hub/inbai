@@ -23,7 +23,7 @@ func retentionCmd(args []string, stdout, stderr io.Writer, getenv func(string) s
 	}
 	configPath := fs.String("config", "", "config file")
 	asJSON := fs.Bool("json", false, "print JSON")
-	days := fs.Int("days", -1, "days to keep mail, or 0 to keep it")
+	days := fs.Int("days", -1, "days to keep mail, up to 36500, or 0 to keep it")
 	inbox := fs.String("inbox", "", "inbox id, or empty for the server default")
 	if err := fs.Parse(args); err != nil {
 		return 2
