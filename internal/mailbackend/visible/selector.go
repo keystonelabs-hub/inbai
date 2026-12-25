@@ -74,9 +74,45 @@ type selParser struct {
 // parseSelectors reads a selector list. ok is false when it cannot be read at all.
 // unsure is true when part of it was not understood and was taken to match.
 func parseSelectors(s string) (sels []*selector, unsure, ok bool) {
-	p := &selParser{s: s}
+	p := &selParser{s: joined(s)}
 	sels, ok = p.list()
 	return sels, p.unsure, ok && p.i == len(p.s)
+}
+
+// joined takes the comments out of a selector. Where that would make one word of two, it
+// puts a character that no selector has, or a space when the second is a number.
+func joined(s string) string {
+	if !strings.Contains(s, commentMark) {
+		return s
+	}
+	var b strings.Builder
+	word, last := false, byte(0)
+	for i := 0; i < len(s); {
+		if s[i] != commentMark[0] {
+			start := i
+			if escapes(s[i:]) {
+				_, n := escaped(s[i+1:])
+				i, word = i+1+n, true
+			} else {
+				word = nameChar(s[i]) || s[i] == '#'
+				i++
+			}
+			b.WriteString(s[start:i])
+			last = s[start]
+			continue
+		}
+		for i < len(s) && s[i] == commentMark[0] {
+			i++
+		}
+		switch {
+		case i == len(s):
+		case word && (s[i] == '(' || startsName(s[i:])), s[i] == '=' && strings.IndexByte("~|^$*", last) >= 0:
+			b.WriteByte('?')
+		case word && nameChar(s[i]):
+			b.WriteByte(' ')
+		}
+	}
+	return b.String()
 }
 
 func (p *selParser) ws() bool {
@@ -169,7 +205,7 @@ func (p *selParser) compound(sel *selector, spec *[3]int) ([]simple, bool) {
 				spec[1]++
 			}
 			p.i++
-			name, ok := p.name()
+			name, ok := p.ident()
 			if !ok {
 				return nil, false
 			}
@@ -194,29 +230,12 @@ func (p *selParser) compound(sel *selector, spec *[3]int) ([]simple, bool) {
 
 // ident reads a CSS identifier and decodes its escapes.
 func (p *selParser) ident() (string, bool) {
-	if ch := p.peek(); ch >= '0' && ch <= '9' {
+	if !startsName(p.s[p.i:]) {
 		return "", false
 	}
-	return p.name()
-}
-
-func (p *selParser) name() (string, bool) {
-	var b strings.Builder
-	for p.i < len(p.s) {
-		c := p.s[p.i]
-		switch {
-		case nameChar(c):
-			b.WriteByte(c)
-			p.i++
-		case c == '\\':
-			r, n := escaped(p.s[p.i+1:])
-			b.WriteRune(r)
-			p.i += 1 + n
-		default:
-			return b.String(), b.Len() > 0
-		}
-	}
-	return b.String(), b.Len() > 0
+	name, rest := cssName(p.s[p.i:])
+	p.i = len(p.s) - len(rest)
+	return name, name != ""
 }
 
 func (p *selParser) attr() (simple, bool) {
@@ -254,7 +273,7 @@ func (p *selParser) attr() (simple, bool) {
 		}
 		s.val = unquote(p.s[p.i+1 : end-1])
 		p.i = end
-	} else if s.val, ok = p.name(); !ok {
+	} else if s.val, ok = p.ident(); !ok {
 		return s, false
 	}
 	p.ws()
@@ -309,7 +328,7 @@ func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
 		if end < 0 {
 			return false
 		}
-		args, hasArgs = cssTrim(p.s[p.i+1:end]), true
+		args, hasArgs = p.s[p.i+1:end], true
 		p.i = end + 1
 	}
 	switch name {
@@ -406,20 +425,8 @@ func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
 
 // matchParen returns the index of the ) that closes the ( at s[i], or -1.
 func matchParen(s string, i int) int {
-	depth := 0
-	for ; i < len(s); i++ {
-		switch s[i] {
-		case '"', '\'':
-			i = skipString(s, i) - 1
-		case '\\':
-			i++
-		case '(':
-			depth++
-		case ')':
-			if depth--; depth == 0 {
-				return i
-			}
-		}
+	if end := blockEnd(s, i); end < len(s) {
+		return end
 	}
 	return -1
 }

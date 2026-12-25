@@ -17,7 +17,7 @@ const maxSheets = 4
 // not use it: it is then read as rules that may or may not apply. more is true when an
 // @import can still follow the at-rule.
 func (sh *sheet) anImport(rule string, cond int, late bool) (more bool) {
-	name, rest := ident(rule[1:])
+	name, rest := ident(spaced(rule[1:]))
 	if name != "import" {
 		return name == "charset" || name == "layer"
 	}
@@ -81,6 +81,15 @@ func (sh *sheet) load(addr, media string, cond int) {
 	if sh.within == 0 {
 		sh.conds = append(sh.conds, condition{parent: cond, list: []mediaQuery{{base: yes, tests: []mediaTest{is01(axSheets, 1)}}}})
 		cond = len(sh.conds) - 1
+	}
+	// Mail apps differ in which of several such sheets they use. So when there are several, no
+	// rule in them shows what another one hides.
+	sh.conds = append(sh.conds, condition{parent: cond, fixed: yes})
+	cond = len(sh.conds) - 1
+	if sh.first == 0 {
+		sh.first = cond
+	} else {
+		sh.conds[sh.first].fixed, sh.conds[cond].fixed = maybe, maybe
 	}
 	addr, _, cut := strings.Cut(addr[len("data:"):], "#")
 	css, ok := dataSheet(addr)
@@ -159,22 +168,35 @@ func percentDecoded(s string) []byte {
 
 // ident reads the name at the start of s, in lower case and without escapes.
 func ident(s string) (name, rest string) {
-	var b strings.Builder
+	name, rest = cssName(s)
+	return asciiLower(name), rest
+}
+
+// cssName is ident for a name in which case matters.
+func cssName(s string) (name, rest string) {
 	i := 0
+	for i < len(s) && nameChar(s[i]) {
+		i++
+	}
+	if i == len(s) || s[i] != '\\' {
+		return s[:i], s[i:]
+	}
+	var b strings.Builder
+	b.WriteString(s[:i])
 	for i < len(s) {
-		if s[i] == '\\' {
+		switch {
+		case escapes(s[i:]):
 			r, n := escaped(s[i+1:])
 			b.WriteRune(r)
 			i += 1 + n
-			continue
+		case nameChar(s[i]):
+			b.WriteByte(s[i])
+			i++
+		default:
+			return b.String(), s[i:]
 		}
-		if !nameChar(s[i]) {
-			break
-		}
-		b.WriteByte(s[i])
-		i++
 	}
-	return asciiLower(b.String()), s[i:]
+	return b.String(), ""
 }
 
 // sheetAddress reads the address at the start of s, which is a string or a url().
@@ -188,9 +210,9 @@ func sheetAddress(s string) (addr, rest string, ok bool) {
 	case s == "":
 		return "", "", false
 	case s[0] == '"' || s[0] == '\'':
-		end := skipString(s, 0)
-		if end < len(s) && skipString(s[:end]+" ", 0) > end {
-			return "", "", false // a line break ends it
+		end, broken := stringEnd(s, 0)
+		if broken {
+			return "", "", false
 		}
 		addr, rest = s[1:end], cssTrim(s[end:])
 		addr = strings.TrimSuffix(addr, s[:1])

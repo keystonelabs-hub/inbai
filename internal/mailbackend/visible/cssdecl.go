@@ -241,32 +241,34 @@ var (
 		"-moz-radial-gradient(", "-o-linear-gradient(", "-ms-linear-gradient("}
 )
 
-// parseDecls reads the declarations of a rule body or a style attribute. Comments are
-// already gone. A rule written inside the body is added to nested when that is not nil.
+// parseDecls reads the declarations of a rule body or a style attribute that went through
+// stripComments. A rule written inside the body is added to nested when that is not nil.
 func parseDecls(body string, nested *[]nestedRule) []decl {
 	var out []decl
-	start, depth := 0, 0
+	start := 0
+	held := false // the declaration at start goes on after a block
 	for i := 0; i < len(body); i++ {
-		switch c := body[i]; {
-		case c == '"' || c == '\'':
+		switch body[i] {
+		case '"', '\'':
 			i = skipString(body, i) - 1
-		case c == '\\':
+		case '\\':
 			i++
-		case c == '(' || c == '[':
-			depth++
-		case c == ')' || c == ']':
-			if depth > 0 {
-				depth--
+		case '(', '[':
+			i = blockEnd(body, i)
+		case '{':
+			end := blockEnd(body, i)
+			held = held || holdsBlocks(body[start:i], nested != nil)
+			if held || (nested != nil && oneBlock(body[start:i], body[min(end+1, len(body)):])) {
+				i = end
+				continue
 			}
-		case c == '{' && depth == 0:
-			end := matchBrace(body, i)
 			if nested != nil {
 				*nested = append(*nested, nestedRule{body[start:i], body[i+1 : end]})
 			}
 			i, start = end, end+1
-		case c == ';' && depth == 0:
+		case ';':
 			out = appendDecl(out, body[start:i])
-			start = i + 1
+			start, held = i+1, false
 		}
 	}
 	if start < len(body) {
@@ -275,36 +277,40 @@ func parseDecls(body string, nested *[]nestedRule) []decl {
 	return out
 }
 
-// matchBrace returns the index of the } that closes the { at s[i], or len(s).
-func matchBrace(s string, i int) int {
-	depth := 0
-	for ; i < len(s); i++ {
-		switch s[i] {
-		case '"', '\'':
-			i = skipString(s, i) - 1
-		case '\\':
-			i++
-		case '{':
-			depth++
-		case '}':
-			if depth--; depth == 0 {
-				return i
-			}
-		}
+// holdsBlocks is true when the text before a block starts a declaration that only a
+// semicolon ends. In a rule that is a custom property, or what starts with a function. A
+// style attribute has no rules, so there it is all but an at-rule.
+func holdsBlocks(before string, inRule bool) bool {
+	before = strings.TrimLeft(before, cssSpaces+commentMark)
+	if !inRule {
+		return before == "" || before[0] != '@' || !startsName(before[1:])
 	}
-	return len(s)
+	name, rest := cssName(before)
+	if inner, ok := strings.CutPrefix(rest, "("); ok && startsName(before) {
+		inner = strings.TrimLeft(inner, cssSpaces+commentMark)
+		return asciiLower(name) != "url" || inner == "" || inner[0] == '"' || inner[0] == '\''
+	}
+	return strings.HasPrefix(name, "--") && strings.HasPrefix(strings.TrimLeft(rest, cssSpaces+commentMark), ":")
+}
+
+// oneBlock is true when the block between before and after is the whole value of a
+// declaration, and not the body of a rule.
+func oneBlock(before, after string) bool {
+	name, rest := cssName(strings.TrimLeft(before, cssSpaces+commentMark))
+	after = strings.TrimLeft(after, cssSpaces+commentMark)
+	return name != "" && strings.Trim(rest, cssSpaces+commentMark) == ":" && (after == "" || after[0] == ';' || after[0] == '!')
 }
 
 // appendDecl adds the declaration in chunk when it sets a read property to a valid value.
 // An invalid declaration is dropped, as in a browser, so it does not replace an earlier one.
 func appendDecl(out []decl, chunk string) []decl {
-	colon := strings.IndexByte(chunk, ':')
-	if colon < 0 {
+	name, val := cssName(cssTrim(spaced(chunk)))
+	if val = cssTrim(val); val == "" || val[0] != ':' {
 		return out
 	}
-	name := cssTrim(unescape(chunk[:colon]))
+	val = cssTrim(val[1:])
 	if strings.HasPrefix(name, "--") {
-		if !plainMore(cssTrim(chunk[colon+1:])) {
+		if !plainMore(val) {
 			out = append(out, decl{p: pName, v: name})
 		}
 		return out
@@ -315,16 +321,16 @@ func appendDecl(out []decl, chunk string) []decl {
 	}
 	props, ok := longhands[name]
 	if !ok {
-		if v := oddDecl(name, chunk[colon+1:]); v != "" {
+		if v := oddDecl(name, val); v != "" {
 			out = append(out, decl{p: pOdd, v: v})
 			if strings.HasSuffix(name, "writing-mode") {
 				out = append(out, decl{p: pTurned, v: v})
 			}
 		}
-		if v := widerDecl(name, chunk[colon+1:]); v != "" {
+		if v := widerDecl(name, val); v != "" {
 			out = append(out, decl{p: pWider, v: v})
 		}
-		above, below := edgeDecl(name, chunk[colon+1:])
+		above, below := edgeDecl(name, val)
 		if above != "" {
 			out = append(out, decl{p: pEdge, v: above})
 		}
@@ -333,10 +339,9 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return out
 	}
-	val := cssTrim(chunk[colon+1:])
 	important := false
 	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
-		if asciiLower(cssTrim(val[bang+1:])) == "important" {
+		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
 			important, val = true, val[:bang]
 		} else if !strings.ContainsAny(val, `"'`) {
 			return out

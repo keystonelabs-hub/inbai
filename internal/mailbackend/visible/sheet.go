@@ -58,6 +58,7 @@ type sheet struct {
 	below  map[string]bool // the custom properties that can be below 0: see define
 	unread bool            // some can be set in a place that is not read
 	missed bool            // a style sheet could not be read: see miss
+	first  int             // the condition of the first of those that was read
 	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them
 
@@ -79,17 +80,17 @@ func (sh *sheet) parse(css string, cond, depth int) {
 	late := depth > 0
 	for i := 0; i < len(css) && !sh.tooBig; {
 		switch {
-		case cssSpace(css[i]):
+		case cssSpace(css[i]), css[i] == commentMark[0]:
 			i++
 			continue
-		case strings.HasPrefix(css[i:], "<!--"):
+		case depth == 0 && strings.HasPrefix(css[i:], "<!--"):
 			i += 4
 			continue
-		case strings.HasPrefix(css[i:], "-->"):
+		case depth == 0 && strings.HasPrefix(css[i:], "-->"):
 			i += 3
 			continue
 		}
-		at := css[i] == '@'
+		at := css[i] == '@' && startsName(css[i+1:])
 		open, block := preludeEnd(css, i, at)
 		if !block {
 			if at && !sh.anImport(css[i:open], cond, late) {
@@ -99,8 +100,8 @@ func (sh *sheet) parse(css string, cond, depth int) {
 			continue
 		}
 		late = true
-		pre := cssTrim(css[i:open])
-		end := matchBrace(css, open)
+		pre := css[i:open]
+		end := blockEnd(css, open)
 		body := css[open+1 : end]
 		i = end + 1
 		if at {
@@ -111,10 +112,18 @@ func (sh *sheet) parse(css string, cond, depth int) {
 	}
 }
 
+// startsName is true when a CSS name starts s. An @ before anything else starts no at-rule.
+func startsName(s string) bool {
+	s = strings.TrimPrefix(s, "-")
+	if s == "" || (s[0] >= '0' && s[0] <= '9') {
+		return false
+	}
+	return nameChar(s[0]) || escapes(s)
+}
+
 // preludeEnd finds the { that starts the block of the rule at css[i]. An at-rule can also
 // end at a semicolon, and then block is false.
 func preludeEnd(css string, i int, at bool) (end int, block bool) {
-	depth := 0
 	for ; i < len(css); i++ {
 		switch c := css[i]; {
 		case c == '"' || c == '\'':
@@ -122,14 +131,10 @@ func preludeEnd(css string, i int, at bool) (end int, block bool) {
 		case c == '\\':
 			i++
 		case c == '(' || c == '[':
-			depth++
-		case c == ')' || c == ']':
-			if depth > 0 {
-				depth--
-			}
-		case c == '{' && depth == 0:
+			i = blockEnd(css, i)
+		case c == '{':
 			return i, true
-		case c == ';' && depth == 0 && at:
+		case c == ';' && at:
 			return i, false
 		}
 	}
@@ -156,13 +161,10 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 			sh.skip(pre + body)
 		}
 	}()
-	name := pre[1:]
-	if end := strings.IndexAny(name, cssSpaces+"("); end >= 0 {
-		name = name[:end]
-	}
-	switch asciiLower(unescape(name)) {
+	name, rest := ident(pre[1:])
+	switch name {
 	case "media":
-		return sh.media(cond, pre[1+len(name):])
+		return sh.media(cond, rest)
 	case "supports", "layer", "container", "scope", "document", "-moz-document", "starting-style":
 		return sh.perhaps(cond), true
 	}
@@ -210,7 +212,7 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 		}
 	}
 	for _, n := range nested {
-		inner := cssTrim(n.prelude)
+		inner := strings.TrimLeft(n.prelude, cssSpaces+commentMark)
 		if nest >= maxNestDepth || inner == "" || sh.tooBig {
 			sh.skip(n.body)
 			continue

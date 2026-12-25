@@ -116,7 +116,7 @@ func (q *mediaQuery) never() bool {
 // media returns the condition of a block with this media query list inside parent. ok is
 // false when it never applies.
 func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
-	params = asciiLower(cssTrim(params))
+	params = asciiLower(cssTrim(spaced(params)))
 	if params == "" {
 		return parent, true
 	}
@@ -125,7 +125,7 @@ func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
 		return at, at >= 0
 	}
 	var list []mediaQuery
-	for _, s := range strings.Split(params, ",") {
+	for _, s := range splitTop(params, isComma) {
 		if q := parseMediaQuery(s); !q.never() {
 			list = append(list, q)
 		}
