@@ -166,8 +166,8 @@ func (m *meter) Read(p []byte) (int, error) {
 
 // step returns how much of the page to give next, at most size bytes. It never has more than
 // the end of the half-read token and one tag, so that what the parser does with each tag is
-// counted. A > that ends nothing does not end the step, because the parser moves the
-// half-read token each time.
+// counted. A > that ends nothing and a < that starts no tag do not end the step, because the
+// parser moves the half-read token each time.
 func (m *meter) step(size int) int {
 	rest := m.page[m.at:]
 	rest = rest[:min(size, len(rest))]
@@ -188,12 +188,27 @@ func (m *meter) step(size int) int {
 	if end == 0 {
 		return len(rest)
 	}
-	// No other tag can start or end before the next <.
+	// No other tag can start or end before the next < that starts one. A < at the end of
+	// text is not in the step, whatever follows it, because no > comes after it.
 	text := rest[end:]
-	if next := strings.IndexByte(text, '<'); next >= 0 {
-		text = text[:next]
+	for i := 0; i+1 < len(text); i++ {
+		next := strings.IndexByte(text[i:len(text)-1], '<')
+		if next < 0 {
+			break
+		}
+		i += next
+		if startsTag(text[i+1]) {
+			text = text[:i]
+			break
+		}
 	}
 	return end + strings.LastIndexByte(text, '>') + 1
+}
+
+// startsTag is true when the parser reads a < before c as the start of a tag, a comment or a
+// declaration. Any other < is text.
+func startsTag(c byte) bool {
+	return c == '/' || c == '!' || c == '?' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
 // hasTag is true when s has a tag that starts with one of names, or ends inside the name.
