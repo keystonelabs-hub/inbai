@@ -159,7 +159,7 @@ The `--public` check for ports 25, 80, and 443 is a different case. See [Init sa
 init: the recovery port 8080 is not free: listen tcp 127.0.0.1:8080: bind: address already in use. ...
 ```
 
-Another program on this host uses the port that init sets up Stalwart through. Init did not sign in there. On a first run, Stalwart was not started. On a rerun, init stops Stalwart to try the port and then starts it again as it was; the end of the message says which of the two happened. Stop that program, or choose a free port and run init again:
+Another program on this host uses the port that init sets up Stalwart through. Init did not sign in there. On a first run, Stalwart was not started. On a rerun, init stops Stalwart to try the port and then starts it again; the end of the message says which of the two happened. Stop that program, or choose a free port and run init again:
 
 ```sh
 inbai init --domain example.com --recovery-port 18080

@@ -217,7 +217,7 @@ func TestInitChecksWhoHasTheRecoveryPort(t *testing.T) {
 			}
 			outcome := "Stalwart was not started"
 			if tc.other {
-				outcome = "Stalwart was stopped for this check and runs again as before"
+				outcome = "Stalwart was stopped for this check and runs again"
 			}
 			if tc.want == notFree && !strings.Contains(stderr.String(), "run init again with --recovery-port and a free port. "+outcome) {
 				t.Errorf("the message does not say what to do: %s", stderr.String())
@@ -409,6 +409,35 @@ func TestInRecoveryStartsAStoppedStalwartAgain(t *testing.T) {
 				t.Errorf("the last call does not make Stalwart run again: %+v", last)
 			}
 		})
+	}
+}
+
+// Docker goes on with a stop when init is cancelled during it. A start before the end of that
+// stop does nothing, so init must wait for the end first.
+func TestCheckRecoveryPortWaitsForAStopThatWasCutShort(t *testing.T) {
+	fakeStalwart(t, "unix:///var/run/docker.sock", runningStalwart("8080"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	running, stopping := true, false
+	recordCompose(t, func(ctx context.Context, _, args []string) error {
+		switch {
+		case slices.Equal(args, stopStalwart) && !stopping && running:
+			stopping = true
+			cancel()
+			return ctx.Err()
+		case slices.Equal(args, stopStalwart):
+			running, stopping = false, false
+		case slices.Equal(args, startStalwart) && !stopping:
+			running = true
+		}
+		return nil
+	})
+	_, err := (dockerStack{dir: t.TempDir(), recoveryPort: 8080}).checkRecoveryPort(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error %v, want that init was cancelled", err)
+	}
+	if !running || stopping {
+		t.Errorf("Stalwart runs %v and a stop goes on %v", running, stopping)
 	}
 }
 

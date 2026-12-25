@@ -399,7 +399,7 @@ func (s dockerStack) checkRecoveryPort(ctx context.Context) (stopped bool, err e
 		if startErr := s.startAgain(ctx); startErr != nil {
 			return false, errors.Join(err, startErr)
 		}
-		return false, fmt.Errorf("%w. Stalwart was stopped for this check and runs again as before", err)
+		return false, fmt.Errorf("%w. Stalwart was stopped for this check and runs again", err)
 	}
 	return true, nil
 }
@@ -416,11 +416,17 @@ func (s dockerStack) tryRecoveryPort() error {
 	return l.Close()
 }
 
-// startAgain starts the Stalwart container that checkRecoveryPort stopped, as it
-// was. Like leaveRecovery it runs to the end when ctx is cancelled.
+// startAgain starts the Stalwart container that checkRecoveryPort stopped. Like
+// leaveRecovery it runs to the end when ctx is cancelled.
+//
+// It stops the container first. When ctx was cancelled during the first stop, Docker
+// goes on with that stop. A start before its end does nothing, and Stalwart would be
+// down a moment later. The second stop waits for that end. Its error does not matter
+// here: the start tells whether Stalwart runs.
 func (s dockerStack) startAgain(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveRecoveryTimeout)
 	defer cancel()
+	_, _ = runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "stop", "stalwart")
 	out, err := runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "start", "stalwart")
 	if err != nil {
 		return fmt.Errorf("start Stalwart again: %w\n%s\nStalwart may be stopped. Start it with: docker compose -f %q start stalwart", err, trimTail(string(out), 2000), filepath.Join(s.dir, "compose.yaml"))
