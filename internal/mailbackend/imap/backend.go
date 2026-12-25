@@ -79,6 +79,7 @@ type Backend struct {
 	trying  map[loginKey]*loginTry // the login that other calls wait for
 	stuck   map[string]int         // by account, the last UID the server failed on; the next clean-up begins after it
 	unread  map[string]error       // by account, why ListBefore last left out a page
+	listed  map[string][2][]string // by account, the ids of the last two pages of ListBefore
 }
 
 // refusedWait is how long a refused login is answered from memory. Many mail servers ban
@@ -336,10 +337,11 @@ var _ mailbackend.OldLister = (*Backend)(nil)
 // must compare ReceivedAt itself.
 //
 // One message the server fails on must not hold back the others for ever. The next list
-// begins with the messages after the last one that Delete or the read of a page failed on,
-// and ends with that one. A page that cannot be read is empty and the list goes on. The
-// error comes at the end, after one more empty page: a caller may read a page before it
-// deletes the mail of the one before. When two pages in a row fail, the list ends there.
+// begins with the messages after the last one that the read of a page or the Delete of a
+// listed message failed on, and ends with that one. A page that cannot be read is empty
+// and the list goes on. The error comes at the end, after one more empty page: a caller
+// may read a page before it deletes the mail of the one before. When two pages in a row
+// fail, the list ends there.
 func (b *Backend) ListBefore(ctx context.Context, account string, before time.Time, page mailbackend.Page) ([]mailbackend.Message, string, error) {
 	at, err := parseOldCursor(page.After)
 	if err != nil {
@@ -376,7 +378,9 @@ func (b *Backend) ListBefore(ctx context.Context, account string, before time.Ti
 		}
 		next.failed = last
 		return []mailbackend.Message{}, next.String(), nil
-	case more == "" && at.failed == 0:
+	}
+	b.keepListed(account, page.After == "", messages)
+	if more == "" && at.failed == 0 {
 		return messages, "", nil
 	}
 	return messages, next.String(), nil
@@ -394,6 +398,39 @@ func (b *Backend) failedOn(account string, uid int, unread error) {
 	if unread != nil {
 		b.unread[account] = unread
 	}
+}
+
+// keepListed remembers the ids of a page of old mail for wasListed. A caller may read a page
+// before it deletes the mail of the one before, so the ids of two pages are kept.
+func (b *Backend) keepListed(account string, first bool, messages []mailbackend.Message) {
+	ids := make([]string, len(messages))
+	for i, message := range messages {
+		ids[i] = message.ID
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.listed == nil {
+		b.listed = map[string][2][]string{}
+	}
+	pages := [2][]string{b.listed[account][1], ids}
+	if first {
+		pages[0] = nil
+	}
+	b.listed[account] = pages
+}
+
+// wasListed reports whether a list of old mail gave the id, and forgets the ids. The clean-up
+// of an account ends with the first message it cannot delete. So a delete that fails later is
+// from another caller, and must not choose where the next clean-up begins.
+func (b *Backend) wasListed(account, id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	pages := b.listed[account]
+	if !slices.Contains(pages[0], id) && !slices.Contains(pages[1], id) {
+		return false
+	}
+	delete(b.listed, account)
+	return true
 }
 
 // oldCursor is the place in a list of old mail. It carries the start, because the order of
@@ -562,10 +599,11 @@ func capText(body []byte) (string, bool) {
 }
 
 // Delete marks one UID deleted and expunges it. A UID the mailbox does not have is no
-// error. An id that is not written as List writes it is mailbackend.ErrNotFound.
+// error. An id that is not written as List writes it is mailbackend.ErrNotFound. So is a
+// number that does not fit in 32 bits, because no UID is that large.
 func (b *Backend) Delete(ctx context.Context, account, messageID string) error {
-	uid, err := strconv.Atoi(messageID)
-	if err != nil || uid < 1 || strconv.Itoa(uid) != messageID {
+	uid, err := strconv.ParseUint(messageID, 10, 32)
+	if err != nil || uid < 1 || strconv.FormatUint(uid, 10) != messageID {
 		return fmt.Errorf("%w: %s", mailbackend.ErrNotFound, messageID)
 	}
 	selected := false
@@ -580,8 +618,8 @@ func (b *Backend) Delete(ctx context.Context, account, messageID string) error {
 		_, err := s.command("UID", "EXPUNGE", messageID)
 		return err
 	})
-	if err != nil && selected && !ended(ctx, err) {
-		b.failedOn(account, uid, nil)
+	if err != nil && selected && !ended(ctx, err) && b.wasListed(account, messageID) {
+		b.failedOn(account, int(uid), nil)
 	}
 	return err
 }

@@ -407,6 +407,7 @@ func TestListBeforeBeginsWithTheOldestAfterOtherErrors(t *testing.T) {
 			var fail atomic.Bool
 			inbox.answer = func(cmd string) (string, bool) { return "", fail.Load() && strings.HasPrefix(cmd, step) }
 			backend := inbox.serve(t)
+			first(t, backend)
 			fail.Store(true)
 			if err := backend.Delete(context.Background(), "alice", "2"); err == nil {
 				t.Fatal("no error")
@@ -435,6 +436,7 @@ func TestListBeforeBeginsWithTheOldestAfterOtherErrors(t *testing.T) {
 			if step == "UID FETCH" {
 				_, _, err = backend.ListBefore(ctx, "alice", limit, mailbackend.Page{Limit: 2})
 			} else {
+				first(t, backend)
 				err = backend.Delete(ctx, "alice", "2")
 			}
 			if !errors.Is(err, context.Canceled) {
@@ -571,12 +573,45 @@ func TestListBeforeKeepsItsOrderToTheEnd(t *testing.T) {
 			}
 		}
 	}
-	if pages := all(refused("8")); !slices.Equal(pages, []string{"1,2,3", "4,5,6", "7,8,9"}) {
+	if pages := all(func() {}); !slices.Equal(pages, []string{"1,2,3", "4,5,6", "7,8,9"}) {
 		t.Fatalf("pages %q", pages)
 	}
+	refused("8")()
 	if pages := all(refused("4")); !slices.Equal(pages, []string{"9", "1,2,3", "4,5,6", "7,8"}) {
 		t.Fatalf("pages after message 8 %q", pages)
 	}
+}
+
+func TestSweepBeginsWithTheOldestAfterAFailedDeleteOfAnotherCaller(t *testing.T) {
+	inbox := oldInbox(250)
+	inbox.mail[400] = time.Now()
+	inbox.refuse = []int{130, 400}
+	backend := inbox.serve(t)
+	svc := service.New(backend)
+	other := func(ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if err := backend.Delete(context.Background(), "alice", id); err == nil {
+				t.Fatalf("id %s: no error", id)
+			}
+		}
+	}
+	sweep := func(want int) {
+		t.Helper()
+		if _, err := svc.Sweep(context.Background(), service.Caller{Operator: true}, 30); err == nil || !strings.Contains(err.Error(), "not this one") {
+			t.Fatalf("err %v", err)
+		}
+		if left := len(inbox.left()); left != want {
+			t.Fatalf("%d messages left, want %d", left, want)
+		}
+	}
+	// Before the first clean-up, message 400 is not one that the list of old mail gave.
+	other("400", "4294967296")
+	sweep(122)
+	// The clean-up ended with message 130, so the next one begins after it. Another delete of
+	// that message or of message 400 does not change this.
+	other("130", "400", "4294967296")
+	sweep(2)
 }
 
 func TestDeleteTakesOnlyAnIDWrittenAsListWritesIt(t *testing.T) {
@@ -584,7 +619,7 @@ func TestDeleteTakesOnlyAnIDWrittenAsListWritesIt(t *testing.T) {
 		t.Error("asked the server")
 		return nil, errors.New("offline")
 	}}
-	for _, id := range []string{"+105", "0105", "0", "-105", "-0", "", " 105", "105 ", "105,106", "1:*", "*", "abc", "1e3", "99999999999999999999"} {
+	for _, id := range []string{"+105", "0105", "0", "-105", "-0", "", " 105", "105 ", "105,106", "1:*", "*", "abc", "1e3", "4294967296", "99999999999999999999"} {
 		if err := offline.Delete(context.Background(), "ada", id); !errors.Is(err, mailbackend.ErrNotFound) || err.Error() != "message was not found: "+id {
 			t.Errorf("id %q: err %v", id, err)
 		}
