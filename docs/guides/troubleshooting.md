@@ -210,10 +210,10 @@ You ran the command as root, for example with `sudo`, on the config of another u
 If the file already belongs to root, a command that you run as yourself says `permission denied`, and `inbaid` does not start. Give the file back to the user that runs `inbaid`:
 
 ```sh
-sudo chown <user> <config-dir>/config.json
+sudo chown -h <user> <config-dir>/config.json
 ```
 
-When root also made the folder, run `sudo chown <user> <config-dir>` too. Do the same for `<config-dir>/config.json.lock` when that file is there: a lock file that belongs to root stops `inbai service install` and `inbai backup --full` with `permission denied`.
+When root also made the folder, run `sudo chown -h <user> <config-dir>` too. Do the same for `<config-dir>/config.json.lock` when that file is there: a lock file that belongs to root stops `inbai service install`, `inbai backup --full` and `inbai restore --full` with `permission denied`.
 
 If `inbai init` ran with `sudo`, the files in the `stack` folder belong to root too. Run `sudo chown -R <user>` on that folder. If `inbai service install` ran with `sudo`, the service runs as root: run `inbai service install` again as that user.
 
