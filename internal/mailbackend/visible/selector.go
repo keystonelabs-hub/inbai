@@ -461,6 +461,7 @@ func nth(s string) (a, b int, ok bool) {
 // matcher matches selectors against elements and counts the work it does.
 type matcher struct {
 	steps int  // work left
+	rows  int  // work left for roomInRow
 	spent bool // the work budget ran out
 	loose bool // the last match needed a class, id or value that differs in case only
 }

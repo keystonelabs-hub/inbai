@@ -562,3 +562,76 @@ func (c *computed) leaves(clips bool) bool {
 	return v < 0 || (c.own[pTransform] != "" && c.own[pTransform] != "none") ||
 		(c.own[pTranslate] != "" && c.own[pTranslate] != "none")
 }
+
+const capitals = "capitals"
+
+// widerDecl says that a declaration is of a property that is not read here and can make a word
+// wider, or put something before or after what is in an element. For one that only turns small
+// letters into large ones it is capitals.
+func widerDecl(name, val string) string {
+	val, _, _ = strings.Cut(asciiLower(val), "!")
+	switch val = cssTrim(val); name {
+	case "text-transform", "font-variant", "font-variant-caps":
+		if val != "none" && val != "normal" && val != "lowercase" {
+			return capitals
+		}
+	case "content":
+		if val != "none" && val != "normal" {
+			return "wider"
+		}
+	case "word-spacing", "font-size-adjust", "font-stretch", "font-width", "font-variation-settings":
+		if val != "normal" && val != "none" && val != "0" && val != "0px" && val != "100%" {
+			return "wider"
+		}
+	case "border-spacing":
+		if strings.Trim(val, "0px ") != "" {
+			return "wider"
+		}
+	case "text-indent":
+		if val != "0" && val != "0px" && !strings.HasPrefix(val, "-") {
+			return "wider"
+		}
+	case "list-style", "list-style-position":
+		if strings.Contains(val, "inside") {
+			return "wider"
+		}
+	}
+	return ""
+}
+
+// flexDecl reads flex, flex-grow, flex-shrink or flex-basis, and returns the values of the
+// last three. One that is not understood is not known.
+func flexDecl(name string, f []string) (v [3]string) {
+	var factors []string
+	basis := ""
+	for _, w := range f {
+		switch l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); {
+		case ok && l.unitless && l.v >= 0 && !strings.Contains(w, "(") && len(factors) < 2 && name != "flex-basis":
+			factors = append(factors, w)
+		case basis == "" && (w == "content" || sizeWords[w] || validLength(w) && w[0] != '-'):
+			basis = w
+		default:
+			return [3]string{opaqueValue, opaqueValue, opaqueValue}
+		}
+	}
+	switch {
+	case name != "flex":
+		if len(factors)+min(len(basis), 1) != 1 || (basis == "") == (name == "flex-basis") {
+			return [3]string{opaqueValue, opaqueValue, opaqueValue}
+		}
+		v[2] = basis
+		if name == "flex-basis" {
+			return v
+		}
+		return [3]string{factors[0], factors[0], ""}
+	case len(factors) == 0 && basis == "none":
+		return [3]string{"0", "0", "auto"}
+	case len(f) == 1 && basis != "":
+		return [3]string{"1", "1", basis}
+	case basis == "":
+		basis = "0px"
+	}
+	v = [3]string{"1", "1", basis}
+	copy(v[:2], factors)
+	return v
+}

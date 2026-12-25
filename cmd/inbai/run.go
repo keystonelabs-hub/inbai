@@ -73,7 +73,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	hostname := fs.String("hostname", "", "mail hostname (default: keep the stored one, else mail.<domain>)")
 	apiURLFlag := fs.String("api-url", "", "inbaid API URL to store for later commands (default: keep the stored one, else http://127.0.0.1:8787)")
 	stalwartURL := fs.String("stalwart-url", "", "Stalwart URL to store for later commands")
-	configPath := fs.String("config", "", "config file to write (default inbai/config.json in the user config directory)")
+	configPath := fs.String("config", "", "config file to write (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	stackDir := fs.String("stack-dir", "", "directory for local Docker Compose files (default <config-dir>/stack)")
 	public := fs.Bool("public", false, "in Docker mode, publish SMTP (25) on all interfaces and serve the API with Caddy on 80 and 443 (Linux host)")
 	apiHostFlag := fs.String("api-host", "", "host name Caddy serves the API on with --public (default: keep the one init --public stored, else api.<domain>)")
@@ -161,7 +161,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	path := *configPath
 	if path == "" {
 		var err error
-		path, err = configFilePath("")
+		path, err = configFilePath("", stderr, getenv)
 		if err != nil {
 			writef(stderr, "config directory: %s\n", err)
 			return 1
@@ -694,15 +694,36 @@ func checkAPIURL(raw string) (string, bool) {
 	return strings.TrimRight(raw, "/"), true
 }
 
-func configFilePath(explicit string) (string, error) {
+// configEnv names the config file when --config is not given.
+const configEnv = "INBAI_CONFIG"
+
+// configFilePath is the config file a command works on: --config, else the file
+// INBAI_CONFIG names, else the one in the user config directory.
+func configFilePath(explicit string, stderr io.Writer, getenv func(string) string) (string, error) {
 	if explicit != "" {
 		return explicit, nil
+	}
+	if path := envConfigPath(stderr, getenv); path != "" {
+		return path, nil
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, "inbai", "config.json"), nil
+}
+
+// envConfigPath is the value of INBAI_CONFIG, or empty. It says on stderr which
+// file that is, because a command can write to it or delete what it names.
+func envConfigPath(stderr io.Writer, getenv func(string) string) string {
+	if getenv == nil {
+		return ""
+	}
+	path := getenv(configEnv)
+	if path != "" {
+		writef(stderr, "Using the config file in %s: %s\n", configEnv, path)
+	}
+	return path
 }
 
 // storedConfig is config.json as inbai writes it. The operator password lives

@@ -227,3 +227,17 @@ func TestDeployComposeRunsInbaidAsItsOwnUser(t *testing.T) {
 		t.Errorf("the entrypoint starts inbaid %d times as root, want one start through setpriv", n)
 	}
 }
+
+// On an empty volume the postgres image first runs a set-up server that listens on the Unix
+// socket only, before the inbai database exists. The health check asks over TCP, so it passes
+// only for the server that stays.
+func TestComposeStacksCheckPostgresOverTCP(t *testing.T) {
+	for file, svc := range map[string]string{
+		"cmd/inbai/stack/compose.yaml": deployService(t, string(stackCompose), "postgres"),
+		"deploy/compose/compose.yaml":  deployService(t, readDeployCompose(t, "compose.yaml"), "postgres"),
+	} {
+		if !strings.Contains(svc, `test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U stalwart -d stalwart"]`) {
+			t.Errorf("%s does not check PostgreSQL over TCP:\n%s", file, svc)
+		}
+	}
+}

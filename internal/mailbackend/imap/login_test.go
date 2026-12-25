@@ -172,7 +172,7 @@ func TestARefusedLoginIsRememberedForAShortTime(t *testing.T) {
 	if wait := time.Until(last.until); wait <= 0 || wait > refusedWait {
 		t.Fatalf("remembered for %s", wait)
 	}
-	last.until = time.Now()
+	last.until = time.Now().Add(-refusedWait) // nothing was sent, so reads wait twice as long
 	backend.refused["alice"] = last
 	check("after the wait", true, 3)
 
@@ -182,7 +182,7 @@ func TestARefusedLoginIsRememberedForAShortTime(t *testing.T) {
 }
 
 // A mail server counts the refused logins of all accounts together. A common rule is a ban
-// at 5 in 10 minutes, or at 100 in a day.
+// at 5 in 10 minutes, or at 100 in a day. Every second try here is a send.
 func TestRefusedLoginsStayBelowACommonBan(t *testing.T) {
 	for _, tc := range []struct {
 		accounts, atMost int
@@ -200,13 +200,17 @@ func TestRefusedLoginsStayBelowACommonBan(t *testing.T) {
 				for i := range tc.accounts {
 					// The accounts do not start at the same time.
 					account := strconv.Itoa(i)
-					if time.Since(start) < time.Duration(i)*7*time.Minute || backend.refusedBefore(account, Login{User: account}) != nil {
+					proto := reading
+					if len(tries)%2 == 1 {
+						proto = sending
+					}
+					if time.Since(start) < time.Duration(i)*7*time.Minute || backend.refusedBefore(proto, account, Login{User: account}) != nil {
 						continue
 					}
 					tries = append(tries, time.Now())
-					backend.noteLogin(account, Login{User: account}, refused)
+					backend.noteLogin(proto, account, Login{User: account}, refused)
 				}
-				if err := backend.refusedBefore("works", Login{User: "works"}); err != nil {
+				if err := backend.refusedBefore(reading, "works", Login{User: "works"}); err != nil {
 					t.Fatalf("an account that was not refused waits: %v", err)
 				}
 				time.Sleep(10 * time.Second)

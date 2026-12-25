@@ -77,6 +77,9 @@ const (
 	pEdge    // set to edgeLine by a border above the box: see edgeDecl
 	pEdgeLow // the same for the border below it
 	pVAlign
+	pGrow // flex-grow, flex-shrink and flex-basis
+	pShrink
+	pBasis
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -122,7 +125,8 @@ var aliases = map[string]string{
 	"-webkit-box-sizing": "box-sizing", "-moz-box-sizing": "box-sizing", "-webkit-line-clamp": "line-clamp",
 	"-webkit-flex-direction": "flex-direction", "-webkit-flex-flow": "flex-flow", "text-wrap-mode": "text-wrap",
 	"-webkit-align-content": "align-content", "-webkit-align-self": "align-self", "-webkit-order": "order",
-	"-webkit-flex-wrap": "flex-wrap", "supported-color-schemes": "color-scheme",
+	"-webkit-flex-wrap": "flex-wrap", "-webkit-flex": "flex", "-webkit-flex-grow": "flex-grow",
+	"-webkit-flex-shrink": "flex-shrink", "-webkit-flex-basis": "flex-basis", "supported-color-schemes": "color-scheme",
 	"-webkit-backface-visibility": "backface-visibility", "-moz-backface-visibility": "backface-visibility",
 }
 
@@ -150,6 +154,7 @@ var longhands = map[string][]prop{
 	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
 	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
+	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
 	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme},
@@ -307,6 +312,9 @@ func appendDecl(out []decl, chunk string) []decl {
 		if v := oddDecl(name, chunk[colon+1:]); v != "" {
 			out = append(out, decl{p: pOdd, v: v})
 		}
+		if v := widerDecl(name, chunk[colon+1:]); v != "" {
+			out = append(out, decl{p: pWider, v: v})
+		}
 		above, below := edgeDecl(name, chunk[colon+1:])
 		if above != "" {
 			out = append(out, decl{p: pEdge, v: above})
@@ -343,6 +351,9 @@ func appendDecl(out []decl, chunk string) []decl {
 			return w + "px", true
 		}
 		return "", false
+	}
+	if name == "vertical-align" && (val == "initial" || val == "unset" || validLength(val)) {
+		val = "baseline" // or as many px above it
 	}
 	if isOpaque(val) || globalWords[val] {
 		if isOpaque(val) {
@@ -432,6 +443,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		for _, p := range props {
 			add(p, val)
+		}
+	case "flex", "flex-grow", "flex-shrink", "flex-basis":
+		flex := flexDecl(name, f)
+		for i, p := range []prop{pGrow, pShrink, pBasis} {
+			if slices.Contains(props, p) {
+				add(p, flex[i])
+			}
 		}
 	case "order":
 		if _, ok := evalLength(val, lenCtx{16, 100, 16, nil}); ok {

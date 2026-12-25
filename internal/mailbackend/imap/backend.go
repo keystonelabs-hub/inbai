@@ -16,6 +16,8 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
+	"net/smtp"
+	"net/textproto"
 	"os"
 	"slices"
 	"sort"
@@ -71,7 +73,9 @@ type Backend struct {
 	authservID string
 
 	mu      sync.Mutex
-	refused map[string]refusal // by account
+	refused map[string]refusal     // by account
+	good    map[loginKey]goodLogin // the last good login
+	trying  map[loginKey]*loginTry // the login that other calls wait for
 }
 
 // refusedWait is how long a refused login is answered from memory. Many mail servers ban
@@ -81,37 +85,88 @@ type Backend struct {
 // hold back an account that was not tried yet and has the right password.
 const refusedWait = 15 * time.Minute
 
-// refusal is a login the mail server refused.
+// refusal is a login the IMAP or the SMTP server refused. It holds back the protocol it was
+// for, or both.
 type refusal struct {
 	login Login
+	proto protocol
+	both  bool
 	until time.Time
 	err   error
 }
 
-// refusedBefore returns the error of a login that was refused a short time ago, or nil.
-// Another user or password in the account file is a new login.
-func (b *Backend) refusedBefore(account string, login Login) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	last, ok := b.refused[account]
-	if !ok || last.login != login || !time.Now().Before(last.until) {
-		return nil
+// heldUntil returns when proto may log in again. When both are held back, the one that was
+// not refused goes first. Otherwise an account that may read but not send would never read
+// while an agent keeps sending: each send would be refused and hold back the reads again.
+// The refused one goes when the other has had an answer, or after a second refusedWait.
+func (r refusal) heldUntil(proto protocol) time.Time {
+	switch {
+	case r.both && proto == r.proto:
+		return r.until.Add(refusedWait)
+	case r.both || proto == r.proto:
+		return r.until
 	}
-	return fmt.Errorf("%w (login not tried again before %s)", last.err, last.until.UTC().Format(time.TimeOnly+" UTC"))
+	return time.Time{}
 }
 
-// noteLogin remembers a refused login. Any other result ends what was remembered.
-func (b *Backend) noteLogin(account string, login Login, err error) {
+// refusedBefore returns the error of a login that was refused a short time ago, or nil.
+// Another user or password in the account file is a new login.
+func (b *Backend) refusedBefore(proto protocol, account string, login Login) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !errors.Is(err, mailbackend.ErrLoginRefused) {
-		delete(b.refused, account)
-		return
+	return b.remembered(proto, account, login)
+}
+
+// remembered is refusedBefore for a caller that holds mu.
+func (b *Backend) remembered(proto protocol, account string, login Login) error {
+	last, ok := b.refused[account]
+	until := last.heldUntil(proto)
+	if !ok || last.login != login || !time.Now().Before(until) {
+		return nil
 	}
-	if b.refused == nil {
-		b.refused = map[string]refusal{}
+	when := until.UTC().Format(time.TimeOnly + " UTC")
+	if until.After(last.until) {
+		when += fmt.Sprintf(", or the next answer to an %s login", proto.other())
 	}
-	b.refused[account] = refusal{login: login, until: time.Now().Add(refusedWait), err: err}
+	return fmt.Errorf("%w (login not tried again before %s)", last.err, when)
+}
+
+// noteLogin remembers a refused and a good login. Another failure changes nothing, because
+// the server did not check the login.
+//
+// A refusal holds back both protocols, because they share one password. But when the same
+// login was good for the other protocol within refusedWait, the password is right, and the
+// account may only not use this one. Then only this one is held back. If the password was
+// changed on the server in that time, this costs one more try: a send is refused and holds
+// back sends, then a read is refused and holds back both.
+func (b *Backend) noteLogin(proto protocol, account string, login Login, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case errors.Is(err, mailbackend.ErrLoginRefused):
+		last := refusal{login: login, proto: proto, both: true, until: time.Now().Add(refusedWait), err: err}
+		delete(b.good, loginKey{account, proto})
+		other := loginKey{account, proto.other()}
+		if good, ok := b.good[other]; ok && good.login == login && time.Since(good.at) < refusedWait {
+			last.both = false
+			// The next login of the other one goes alone, in case the password was changed.
+			good.checkAgain = true
+			b.good[other] = good
+		}
+		if b.refused == nil {
+			b.refused = map[string]refusal{}
+		}
+		b.refused[account] = last
+	// A good login that began before a refusal does not end it.
+	case err == nil && b.remembered(proto, account, login) == nil:
+		if last := b.refused[account]; last.both || last.proto == proto {
+			delete(b.refused, account)
+		}
+		if b.good == nil {
+			b.good = map[loginKey]goodLogin{}
+		}
+		b.good[loginKey{account, proto}] = goodLogin{login: login, at: time.Now()}
+	}
 }
 
 // Open reads the account file and returns a backend. It does not connect yet.
@@ -203,7 +258,8 @@ func (b *Backend) Download(context.Context, string, string) ([]byte, error) {
 
 // Deliver submits one message over SMTP using the account password. When ctx ends
 // before the end of the message is sent, the message is not sent. After that
-// Deliver waits for the server's reply, also when ctx ends.
+// Deliver waits for the server's reply, also when ctx ends. A send whose login was refused,
+// now or a short time ago, is mailbackend.ErrLoginRefused, and the message is not sent.
 func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	for _, file := range msg.Attachments {
 		if err := noLineBreaks("attachment type", file.Type); err != nil {
@@ -217,14 +273,22 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	if err != nil {
 		return err
 	}
-	client, conn, host, err := b.openSMTP(ctx)
+	var client *smtp.Client
+	var conn *boundConn
+	var host string
+	err = b.logIn(ctx, sending, msg.AccountID, login, func(ctx context.Context) (_ *boundConn, _ io.Closer, err error) {
+		client, conn, host, err = b.openSMTP(ctx)
+		return conn, client, err
+	}, func() error {
+		if err := client.Auth(b.smtpAuth(login, host)); err != nil {
+			return authError(msg.AccountID, login, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = client.Close() }()
-	if err := client.Auth(b.smtpAuth(login, host)); err != nil {
-		return err
-	}
 	from := msg.From
 	if from == "" {
 		from = login.User
@@ -539,14 +603,6 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 	if err != nil {
 		return err
 	}
-	if err := b.refusedBefore(account, login); err != nil {
-		return err
-	}
-	conn, s, err := b.openIMAP(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
 	user, err := quote(login.User)
 	if err != nil {
 		return err
@@ -555,12 +611,23 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 	if err != nil {
 		return err
 	}
-	if _, err := s.command("LOGIN", user, password); err != nil {
-		err = loginError(account, err)
-		b.noteLogin(account, login, err)
+	var conn net.Conn
+	var s *session
+	err = b.logIn(ctx, reading, account, login, func(ctx context.Context) (_ *boundConn, _ io.Closer, err error) {
+		if conn, s, err = b.openIMAP(ctx); err != nil {
+			return nil, nil, err
+		}
+		return boundUnder(conn), conn, nil
+	}, func() error {
+		if _, err := s.command("LOGIN", user, password); err != nil {
+			return loginError(account, login, err)
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	b.noteLogin(account, login, nil)
+	defer func() { _ = conn.Close() }()
 	defer func() { _, _ = s.command("LOGOUT") }()
 	return fn(s)
 }
@@ -569,20 +636,70 @@ func (b *Backend) with(ctx context.Context, account string, fn func(*session) er
 // log and is not shown to the API caller. It never includes the password. A NO
 // is mailbackend.ErrLoginRefused, unless its code says the server has a problem of
 // its own. A BAD is not: the server did not check the login.
-func loginError(account string, err error) error {
+func loginError(account string, login Login, err error) error {
 	var closed *closedError
 	var status *statusError
 	switch {
 	case errors.As(err, &closed):
 		return fmt.Errorf("imap: server closed the connection during LOGIN for account %q (check that this mailbox user may log in over IMAP)", account)
 	case errors.As(err, &status) && status.no && !status.temporary():
-		return fmt.Errorf("imap: LOGIN for account %q: %w: %s", account, mailbackend.ErrLoginRefused, strings.TrimSpace(status.text))
+		return fmt.Errorf("imap: LOGIN for account %q: %w: %s", account, mailbackend.ErrLoginRefused, login.safe("NO", status.text))
 	case errors.As(err, &status) && status.no:
-		return fmt.Errorf("imap: server cannot check the LOGIN for account %q now: %s", account, strings.TrimSpace(status.text))
+		return fmt.Errorf("imap: server cannot check the LOGIN for account %q now: %s", account, login.safe("NO", status.text))
 	case errors.As(err, &status):
-		return fmt.Errorf("imap: server rejected the LOGIN command for account %q: %s", account, strings.TrimSpace(status.text))
+		return fmt.Errorf("imap: server rejected the LOGIN command for account %q: %s", account, login.safe("BAD", status.text))
 	}
 	return fmt.Errorf("imap: LOGIN for account %q: %w", account, err)
+}
+
+// authError is loginError for the AUTH command of SMTP. The codes of a refused login are
+// 535, for a wrong user or password, 534, with which a server that knows the account does
+// not let it in this way, for example because it wants an app password, and 525, for an
+// account that is turned off. These answers stay the same until somebody changes the
+// account. The others say nothing of the login: 530 and 538 ask for TLS, 504 is a login
+// method the server does not have, and a code below 500, such as 454 and 421, is a problem
+// that can pass.
+func authError(account string, login Login, err error) error {
+	var reply *textproto.Error
+	var malformed textproto.ProtocolError
+	switch {
+	case connectionEnded(err):
+		return fmt.Errorf("smtp: server closed the connection during AUTH for account %q: %w", account, err)
+	case errors.As(err, &reply) && (reply.Code == 535 || reply.Code == 534 || reply.Code == 525):
+		return fmt.Errorf("smtp: AUTH for account %q: %w: %s", account, mailbackend.ErrLoginRefused, login.safe(strconv.Itoa(reply.Code), fmt.Sprintf("%d %s", reply.Code, reply.Msg)))
+	case errors.As(err, &reply):
+		return fmt.Errorf("smtp: server did not check the AUTH for account %q: %s", account, login.safe(strconv.Itoa(reply.Code), fmt.Sprintf("%d %s", reply.Code, reply.Msg)))
+	case errors.As(err, &malformed):
+		return fmt.Errorf("smtp: AUTH for account %q: %s", account, login.safe("the reply has no code", malformed.Error()))
+	}
+	return fmt.Errorf("smtp: AUTH for account %q: %w", account, err)
+}
+
+// safe returns the server's reply, or only its code when the reply repeats a part of the
+// password. A server may repeat it as it got it, which is in quotes or in base64, in another
+// case, or cut off.
+func (l Login) safe(code, reply string) string {
+	if l.Password == "" {
+		return strings.TrimSpace(reply)
+	}
+	// The two kinds of base64 differ in two characters.
+	fold := func(text string) string {
+		return strings.NewReplacer("-", "+", "_", "/").Replace(strings.ToLower(text))
+	}
+	folded := fold(reply)
+	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(l.Password)
+	alone := base64.RawStdEncoding.EncodeToString([]byte(l.Password))
+	sent := base64.RawStdEncoding.EncodeToString([]byte("\x00" + l.User + "\x00" + l.Password))
+	for _, secret := range []string{l.Password, quoted, alone, sent} {
+		secret = fold(secret)
+		size := min(len(secret), 8)
+		for at := range len(secret) - size + 1 {
+			if strings.Contains(folded, secret[at:at+size]) {
+				return code + " (the rest of the reply repeats a part of the login)"
+			}
+		}
+	}
+	return strings.TrimSpace(reply)
 }
 
 // fieldValue returns the value of the first field called name, or "".

@@ -15,6 +15,10 @@ const opaqueMore = "var(0)"
 // pName is no property: it marks a custom property that can be below 0. See sheet.define.
 const pName = nProps
 
+// pWider is no property either: it marks a declaration that can make text wider in a way that
+// is not worked out here. See widerDecl.
+const pWider = nProps + 1
+
 // plainMore is true for 0, and for a number of 0 or more with a unit.
 func plainMore(v string) bool {
 	return v != "" && (v[0] == '.' || (v[0] >= '0' && v[0] <= '9')) && !strings.ContainsAny(v, "(%") && validLength(v)
@@ -42,14 +46,21 @@ func varMargin(val string) string {
 	return "var(" + cssTrim(names) + ")"
 }
 
-// define notes the custom properties in decls that can be below 0, and takes them out.
+// define notes the custom properties in decls that can be below 0, and what is said of the
+// letters in the message, and takes both out.
 func (sh *sheet) define(decls []decl) []decl {
 	return slices.DeleteFunc(decls, func(d decl) bool {
-		if d.p == pName {
+		switch d.p {
+		case pName:
 			sh.below[d.v] = true
 			sh.work += 1 + len(d.v)/8
+		case pWider:
+			sh.capitals = sh.capitals || d.v == capitals
+			sh.widens = sh.widens || d.v != capitals
+		default:
+			return false
 		}
-		return d.p == pName
+		return true
 	})
 }
 
@@ -72,4 +83,5 @@ func (sh *sheet) settle(decls []decl) (work int) {
 // skip notes that css is not read. It may set custom properties.
 func (sh *sheet) skip(css string) {
 	sh.unread = sh.unread || strings.Contains(css, "--") || strings.Contains(css, `\`)
+	sh.widens = sh.widens || strings.Contains(strings.ReplaceAll(asciiLower(css), "text-size-adjust", ""), "size-adjust")
 }
