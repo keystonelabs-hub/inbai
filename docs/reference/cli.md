@@ -1565,7 +1565,7 @@ Print or set how many days mail is kept.
 inbai retention [--days n] [--inbox id] [--config path] [--json]
 ```
 
---days 0 keeps mail. With --inbox, only that inbox changes. inbaid deletes older mail about once an hour.
+--days takes up to 36500 days, and 0 keeps mail. With --inbox, only that inbox changes. inbaid deletes older mail about once an hour.
 
 Flags:
 
@@ -1573,7 +1573,7 @@ Flags:
   -config string
     	config file
   -days int
-    	days to keep mail, or 0 to keep it (default -1)
+    	days to keep mail, up to 36500, or 0 to keep it (default -1)
   -inbox string
     	inbox id, or empty for the server default
   -json
@@ -1866,9 +1866,9 @@ Environment:
 | `INBAI_OAUTH_REDIRECT_HOSTS` | Sign-in: hosts, comma-separated, a sign-in may return to | any host |
 | `INBAI_WEBHOOK_WORKERS` | Webhooks: concurrent posts, 1 to 256 | 16 |
 | `INBAI_WEBHOOK_ALLOW_PRIVATE` | Webhooks: true allows http and private addresses |  |
-| `INBAI_EVENT_RETENTION_DAYS` | Retention: days to keep events, 0 keeps | 30 |
-| `INBAI_DELIVERY_RETENTION_DAYS` | Retention: days to keep deliveries, 0 keeps | 7 |
-| `INBAI_RETENTION_DAYS` | Retention: IMAP mode days to keep mail, 0 keeps | 0 |
+| `INBAI_EVENT_RETENTION_DAYS` | Retention: days to keep events, up to 36500, 0 keeps | 30 |
+| `INBAI_DELIVERY_RETENTION_DAYS` | Retention: days to keep deliveries, up to 36500, 0 keeps | 7 |
+| `INBAI_RETENTION_DAYS` | Retention: IMAP mode days to keep mail, up to 36500, 0 keeps | 0 |
 
 Examples:
 

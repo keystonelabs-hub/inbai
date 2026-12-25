@@ -627,7 +627,7 @@ var commands = []cli.Command{
 		Name:        "retention",
 		Summary:     "Print or set how many days mail is kept",
 		Usage:       []string{"inbai retention [--days n] [--inbox id] [--config path] [--json]"},
-		Description: "--days 0 keeps mail. With --inbox, only that inbox changes. inbaid deletes older mail about once an hour.",
+		Description: "--days takes up to 36500 days, and 0 keeps mail. With --inbox, only that inbox changes. inbaid deletes older mail about once an hour.",
 		Examples:    []string{"inbai retention", "inbai retention --days 14", "inbai retention --inbox <inbox-id> --days 7"},
 		Run:         retentionCmd,
 	},

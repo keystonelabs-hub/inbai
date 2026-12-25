@@ -373,6 +373,8 @@ For a limit, `0` means zero: it allows nothing. The word `unlimited` means no li
 | Mail retention of the server or one inbox: `inbai retention --days <n>` | Keeps mail. | Not a limit: `0` keeps all mail. |
 | `INBAI_EVENT_RETENTION_DAYS`, `INBAI_DELIVERY_RETENTION_DAYS` | Keeps every event, or every webhook delivery. | Not a limit: `0` keeps them all. |
 
+The longest retention period is 36500 days, about 100 years. `inbaid` does not start with a larger number in one of these three variables, and `inbai retention --days` refuses it.
+
 `inbaid help serve` gives the same meaning next to each variable.
 
 ## Limits on mail from the internet

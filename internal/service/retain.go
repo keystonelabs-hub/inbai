@@ -16,15 +16,20 @@ import (
 
 const retentionServer = "server"
 
+// MaxRetentionDays is the longest period, about 100 years. Without a maximum, a very large
+// number of days gives a date that does not fit, and new mail would count as old.
+const MaxRetentionDays = 36500
+
 // SetRetention stores how many days an inbox keeps mail.
-// An empty inbox sets the server default. Zero keeps mail. Only an operator may do this.
+// An empty inbox sets the server default. Zero keeps mail, and days above MaxRetentionDays are
+// ErrInvalid. Only an operator may do this.
 // A named inbox the mail server does not have is ErrNotFound.
 func (s *Service) SetRetention(ctx context.Context, caller Caller, inbox string, days int) error {
 	if !caller.Operator {
 		return ErrForbidden
 	}
-	if days < 0 {
-		return fmt.Errorf("%w: retention days must be zero or greater", ErrInvalid)
+	if days < 0 || days > MaxRetentionDays {
+		return fmt.Errorf("%w: retention days must be from 0 to %d", ErrInvalid, MaxRetentionDays)
 	}
 	if inbox != "" {
 		if err := s.inboxExists(ctx, inbox); err != nil {
@@ -58,7 +63,8 @@ func (s *Service) RetentionDays(caller Caller, inbox string) (int, bool, error) 
 }
 
 // Sweep deletes mail older than the retention period. fallback is the server period when none is stored.
-// Zero keeps mail. A message with no received time is kept. An inbox deleted during the sweep is skipped.
+// Zero keeps mail, and a longer period than MaxRetentionDays, from a config file or an earlier
+// version, counts as MaxRetentionDays. A message with no received time is kept. An inbox deleted during the sweep is skipped.
 // A failure on one inbox does not stop the others. Sweep returns every failure, each naming its
 // inbox, with the number of messages it deleted. The number and the audit rows cover an inbox
 // that failed halfway too. When the inbox list cannot be read to its end, it sweeps the inboxes
@@ -111,7 +117,7 @@ func (s *Service) Sweep(ctx context.Context, caller Caller, fallback int) (int, 
 		if days <= 0 {
 			continue
 		}
-		n, err := s.expire(ctx, inbox, s.now().UTC().AddDate(0, 0, -days))
+		n, err := s.expire(ctx, inbox, s.now().UTC().AddDate(0, 0, -min(days, MaxRetentionDays)))
 		deleted += n
 		if errors.Is(err, mailbackend.ErrNoInbox) {
 			// The inbox was deleted after the list was read. Nothing is left to sweep there.

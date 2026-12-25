@@ -67,9 +67,9 @@ var commands = []cli.Command{
 			{Group: "Sign-in", Name: "INBAI_OAUTH_REDIRECT_HOSTS", Text: "hosts, comma-separated, a sign-in may return to", Default: "any host"},
 			{Group: "Webhooks", Name: "INBAI_WEBHOOK_WORKERS", Text: "concurrent posts, 1 to 256", Default: "16"},
 			{Group: "Webhooks", Name: "INBAI_WEBHOOK_ALLOW_PRIVATE", Text: "true allows http and private addresses"},
-			{Group: "Retention", Name: "INBAI_EVENT_RETENTION_DAYS", Text: "days to keep events, 0 keeps", Default: "30"},
-			{Group: "Retention", Name: "INBAI_DELIVERY_RETENTION_DAYS", Text: "days to keep deliveries, 0 keeps", Default: "7"},
-			{Group: "Retention", Name: "INBAI_RETENTION_DAYS", Text: "IMAP mode days to keep mail, 0 keeps", Default: "0"},
+			{Group: "Retention", Name: "INBAI_EVENT_RETENTION_DAYS", Text: "days to keep events, up to 36500, 0 keeps", Default: "30"},
+			{Group: "Retention", Name: "INBAI_DELIVERY_RETENTION_DAYS", Text: "days to keep deliveries, up to 36500, 0 keeps", Default: "7"},
+			{Group: "Retention", Name: "INBAI_RETENTION_DAYS", Text: "IMAP mode days to keep mail, up to 36500, 0 keeps", Default: "0"},
 		},
 		Examples: []string{
 			"inbaid serve",

@@ -42,11 +42,11 @@ func pruneRetention(getenv func(string) string) (store.Retention, error) {
 	if getenv == nil {
 		return keep, nil
 	}
-	events, err := parseLimit(getenv, "INBAI_EVENT_RETENTION_DAYS", defaultEventRetainDays)
+	events, err := parseDays(getenv, "INBAI_EVENT_RETENTION_DAYS", defaultEventRetainDays)
 	if err != nil {
 		return store.Retention{}, err
 	}
-	deliveries, err := parseLimit(getenv, "INBAI_DELIVERY_RETENTION_DAYS", defaultDeliveryRetainDays)
+	deliveries, err := parseDays(getenv, "INBAI_DELIVERY_RETENTION_DAYS", defaultDeliveryRetainDays)
 	if err != nil {
 		return store.Retention{}, err
 	}

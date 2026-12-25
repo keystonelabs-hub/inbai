@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -64,5 +65,15 @@ func TestPruneRetentionComesFromTheEnvironment(t *testing.T) {
 	}
 	if _, err := pruneRetention(only("INBAI_EVENT_RETENTION_DAYS", "-3")); err == nil {
 		t.Fatal("a negative period was accepted")
+	}
+	for _, name := range []string{"INBAI_EVENT_RETENTION_DAYS", "INBAI_DELIVERY_RETENTION_DAYS"} {
+		if keep, err = pruneRetention(only(name, "36500")); err != nil || keep.Events <= 0 || keep.Deliveries <= 0 {
+			t.Fatalf("%s=36500 %+v err %v", name, keep, err)
+		}
+		for _, days := range []string{"36501", "106752", "9223372036854775807"} {
+			if _, err := pruneRetention(only(name, days)); err == nil || !strings.Contains(err.Error(), name+" must be a whole number of days from 0 to 36500") {
+				t.Fatalf("%s=%s: %v", name, days, err)
+			}
+		}
 	}
 }

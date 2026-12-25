@@ -99,6 +99,23 @@ func TestMissingRequiredField(t *testing.T) {
 	}
 }
 
+// A period above the longest one is refused, and the one in force stays.
+func TestRetentionAboveTheLongestPeriod(t *testing.T) {
+	handler := bodyServer(t)
+	if rec := serveOnce(t, handler, http.MethodPut, "/v1/retention", `{"days":36500}`, "longest"); rec.Code != http.StatusOK {
+		t.Fatalf("36500 days: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, days := range []string{"36501", "2147483648", "9223372036854775807"} {
+		rec := serveOnce(t, handler, http.MethodPut, "/v1/retention", `{"days":`+days+`}`, "above-"+days)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(problemDetail(t, rec), "retention days must be from 0 to 36500") {
+			t.Errorf("%s days: %d %s", days, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := serveOnce(t, handler, http.MethodGet, "/v1/retention", "", ""); !strings.Contains(rec.Body.String(), `"days":36500`) {
+		t.Errorf("after the refusals: %s", rec.Body.String())
+	}
+}
+
 // Stalwart's ingest body may gain fields, so ingest ignores ones it does not know.
 func TestIngestIgnoresUnknownFields(t *testing.T) {
 	svc := service.New(&fakeMail{id: "alice-id"})

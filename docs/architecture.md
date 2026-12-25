@@ -290,7 +290,7 @@ A caller may send `X-Request-Id`. The response repeats that ID when it is a shor
 
 Message retention defaults to 30 days. In IMAP mode it defaults to zero, because those mailboxes already hold mail, and `INBAI_RETENTION_DAYS` turns it on. [What 0 means for each limit](guides/install.md#what-0-means-for-each-limit) lists what zero does for each setting.
 
-`inbai retention` reads or changes that period for the server or one inbox. Zero keeps mail.
+`inbai retention` reads or changes that period for the server or one inbox. Zero keeps mail, and the longest period is 36500 days.
 
 `inbaid` deletes a message once it is older than the period. A message with no received time is kept.
 

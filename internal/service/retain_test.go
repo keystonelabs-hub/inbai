@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -46,6 +47,47 @@ func TestSweepDeletesMailOlderThanRetention(t *testing.T) {
 	days, set, err := svc.RetentionDays(Caller{Operator: true}, "")
 	if err != nil || set || days != 0 {
 		t.Fatalf("server days %d set %v err %v", days, set, err)
+	}
+}
+
+func TestTheLongestRetentionPeriod(t *testing.T) {
+	ctx, operator := context.Background(), Caller{Operator: true}
+	svc := New(&fakeMail{})
+	if err := svc.SetRetention(ctx, operator, "", MaxRetentionDays); err != nil {
+		t.Fatal(err)
+	}
+	for _, days := range []int{-1, MaxRetentionDays + 1, math.MaxInt} {
+		err := svc.SetRetention(ctx, operator, "", days)
+		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "from 0 to 36500") {
+			t.Fatalf("%d days: %v", days, err)
+		}
+		if got, set, err := svc.RetentionDays(operator, ""); err != nil || !set || got != MaxRetentionDays {
+			t.Fatalf("after %d: %d days, set %v, err %v", days, got, set, err)
+		}
+	}
+}
+
+// A config file or a database from an earlier version can hold a longer period.
+func TestSweepKeepsMailWithAPeriodAboveTheLongest(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	for _, days := range []int{MaxRetentionDays + 1, math.MaxInt32, math.MaxInt - 1, math.MaxInt} {
+		for _, stored := range []bool{false, true} {
+			mail := &fakeMail{messages: []mailbackend.Message{
+				{ID: "ancient", ReceivedAt: now.AddDate(0, 0, -MaxRetentionDays-1)},
+				{ID: "old", ReceivedAt: now.AddDate(-50, 0, 0)},
+				{ID: "new", ReceivedAt: now},
+			}}
+			svc := New(mail)
+			svc.now = func() time.Time { return now }
+			fallback := days
+			if stored {
+				svc.keep, fallback = map[string]int{retentionServer: days}, 0
+			}
+			n, err := svc.Sweep(context.Background(), Caller{Operator: true}, fallback)
+			if err != nil || n != 1 || !slices.Equal(mail.removed, []string{"ancient"}) {
+				t.Errorf("%d days, stored %v: deleted %d %v, err %v", days, stored, n, mail.removed, err)
+			}
+		}
 	}
 }
 

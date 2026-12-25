@@ -91,6 +91,16 @@ func parseLimit(getenv func(string) string, name string, fallback int) (int, err
 	return n, nil
 }
 
+// parseDays reads how many days something is kept: a whole number from 0 up to
+// service.MaxRetentionDays. Empty is fallback.
+func parseDays(getenv func(string) string, name string, fallback int) (int, error) {
+	n, err := parseLimit(getenv, name, fallback)
+	if err != nil || n > service.MaxRetentionDays {
+		return 0, fmt.Errorf("%s must be a whole number of days from 0 to %d", name, service.MaxRetentionDays)
+	}
+	return n, nil
+}
+
 // parseStorageLimit reads a storage cap in bytes: a whole number from 1 up, or the word
 // unlimited for no cap. Empty is fallback. 0 is refused: it meant no cap before, and the mail
 // server cannot hold a cap of 0 bytes.

@@ -35,7 +35,7 @@ A waiting call looks at the feed twice a second, so it answers within about half
 
 ### Retention
 
-`inbaid` keeps an event for 30 days after it is logged, then deletes it. `INBAI_EVENT_RETENTION_DAYS` changes that period, and `0` keeps every event. An event a webhook delivery still names stays until that delivery row is deleted.
+`inbaid` keeps an event for 30 days after it is logged, then deletes it. `INBAI_EVENT_RETENTION_DAYS` changes that period, to at most 36500 days, and `0` keeps every event. An event a webhook delivery still names stays until that delivery row is deleted.
 
 A cursor older than every event still kept is not an error. The call returns the oldest events still kept, so a consumer that was away longer than the period misses the deleted ones without a `resync` event. List the inbox to catch up when the first `id` returned is far past your cursor.
 
@@ -108,7 +108,7 @@ A network error, a timeout, or a non-2xx response is retried 30 seconds, 2 minut
 
 A delivery waiting for a retry does not hold back later events for the same webhook, so after a failure events can arrive out of `id` order. Order them by `id`, or read the feed, which is always in order.
 
-A delivered or stopped delivery is deleted 7 days later. `INBAI_DELIVERY_RETENTION_DAYS` changes that period, and `0` keeps them.
+A delivered or stopped delivery is deleted 7 days later. `INBAI_DELIVERY_RETENTION_DAYS` changes that period, to at most 36500 days, and `0` keeps them.
 
 ### Access is checked before each delivery
 
