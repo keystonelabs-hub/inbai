@@ -113,5 +113,8 @@ func TestSignInPageLinksOnlyToWebAddresses(t *testing.T) {
 		if got := pageLink(raw); got != "#" {
 			t.Errorf("%q: link %q, want #", raw, got)
 		}
+		if page := (signInPage{Continue: raw}).render(); bytes.Contains(page, []byte("http-equiv")) {
+			t.Errorf("%q: the page sends the browser on by itself", raw)
+		}
 	}
 }

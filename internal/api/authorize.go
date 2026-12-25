@@ -116,7 +116,7 @@ func (p signInPage) render() []byte {
 		}
 	}
 	write(signInHead)
-	if p.Continue != "" {
+	if isWebAddress(p.Continue) {
 		write("\n", `<meta http-equiv="refresh" content="0;url=`, pageText(p.Continue), `">`)
 	}
 	write(signInBody)
@@ -154,8 +154,7 @@ func pageText(s string) string { return pageReplacer.Replace(s) }
 // pageLink escapes an absolute http or https URL for an attribute value in quotes. A character
 // that does not belong in a URL is percent-encoded first. Any other address becomes "#".
 func pageLink(raw string) string {
-	scheme, _, ok := strings.Cut(raw, "://")
-	if !ok || !strings.EqualFold(scheme, "https") && !strings.EqualFold(scheme, "http") {
+	if !isWebAddress(raw) {
 		return "#"
 	}
 	var b strings.Builder
@@ -171,6 +170,13 @@ func pageLink(raw string) string {
 		}
 	}
 	return pageText(b.String())
+}
+
+// isWebAddress reports whether raw is an absolute http or https URL. The page sends nobody to
+// any other address.
+func isWebAddress(raw string) bool {
+	scheme, _, ok := strings.Cut(raw, "://")
+	return ok && (strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "http"))
 }
 
 func isHexDigit(c byte) bool {
