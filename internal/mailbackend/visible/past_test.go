@@ -108,6 +108,7 @@ func TestHTMLHasNoTextWhenOtherTagsNestTooDeep(t *testing.T) {
 	names := strings.Repeat("<name>", maxOpen-2)
 	for name, page := range map[string]string{
 		"List<Object>, a known name":  strings.Repeat("List<Object> x\n", 600),
+		"camera, a known name":        strings.Repeat("<name> x\n", 520) + strings.Repeat("<camera> x\n", 5),
 		"a known element":             names + "one<b>two",
 		"a known element, later":      names + "one<t>two<t>three<b>four</b>",
 		"an end tag":                  names + "one<t>two<t>three</t>four",
