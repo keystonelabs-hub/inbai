@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -316,8 +317,9 @@ func (s dockerStack) admin() *stalwart.Client {
 // recovery API, calls fn, and restarts Stalwart in normal mode. It leaves
 // recovery mode when a step fails or ctx is cancelled, too.
 //
-// fn sends the recovery password, so it runs only when the recovery port belongs
-// to this stack's Stalwart.
+// fn sends the recovery password. It runs only when no other program had the
+// recovery port just before the start and Docker says that this stack's Stalwart
+// runs with it now.
 //
 // The recovery container has no restart policy. If init dies before it leaves
 // recovery mode, as with kill -9 or a power cut, the container stays stopped
@@ -335,13 +337,15 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 		}
 		return err
 	}
-	if err := s.checkRecoveryPort(ctx); err != nil {
+	stopped, err := s.checkRecoveryPort(ctx)
+	if err != nil {
 		return err
 	}
 	if out, err := runCompose(ctx, s.dir, recoveryEnv, nil, append([]string{"-f", "compose.yaml"}, upArgs...)...); err != nil {
 		err = fmt.Errorf("docker compose up: %w\n%s\nSee why with: docker compose -f %q logs postgres stalwart", err, trimTail(string(out), 2000), filepath.Join(s.dir, "compose.yaml"))
-		// Cut short, Compose may have created Stalwart in recovery mode.
-		if ctx.Err() != nil {
+		// Cut short, Compose may have created Stalwart in recovery mode. After the
+		// check stopped a Stalwart that ran, it must run again.
+		if ctx.Err() != nil || stopped {
 			return fail(err)
 		}
 		return err
@@ -350,7 +354,7 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 	if err := s.wait(ctx, "Stalwart recovery API", s.recoveryURL+"/jmap/", false); err != nil {
 		return fail(err)
 	}
-	ours, err := s.stalwartHasPort(ctx)
+	ours, err := s.stalwartHasPort(ctx, "running")
 	if err != nil {
 		return fail(err)
 	}
@@ -367,26 +371,66 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 	return s.wait(ctx, "Stalwart HTTPS API", s.httpsURL+"/jmap/", true)
 }
 
-// checkRecoveryPort returns an error when another program holds the recovery
-// port. On a rerun this stack's own Stalwart can hold it, and that is fine.
-func (s dockerStack) checkRecoveryPort(ctx context.Context) error {
-	ours, err := s.stalwartHasPort(ctx)
-	if err != nil || ours || dockerElsewhere(ctx, s.dir) {
-		return err
+// checkRecoveryPort returns an error when another program holds the recovery port.
+//
+// On a rerun this stack's own Stalwart can hold it. Docker's answer does not show
+// that no other program has the port too: OrbStack starts a container beside a
+// program that listens there, and requests from this host go to that program. So
+// Stalwart is stopped first and then the port is tried. stopped reports that. The
+// start in recovery mode replaces the container anyway. When the check fails,
+// Stalwart is started again.
+func (s dockerStack) checkRecoveryPort(ctx context.Context) (stopped bool, err error) {
+	ours, err := s.stalwartHasPort(ctx, "running", "paused")
+	if err != nil || dockerElsewhere(ctx, s.dir) {
+		return false, err
 	}
+	if !ours {
+		if err := s.tryRecoveryPort(); err != nil {
+			return false, fmt.Errorf("%w. Stalwart was not started", err)
+		}
+		return false, nil
+	}
+	out, err := runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "stop", "stalwart")
+	if err != nil {
+		err = fmt.Errorf("stop Stalwart to check the recovery port: %w\n%s", err, trimTail(string(out), 2000))
+		return false, errors.Join(err, s.startAgain(ctx))
+	}
+	if err := s.tryRecoveryPort(); err != nil {
+		if startErr := s.startAgain(ctx); startErr != nil {
+			return false, errors.Join(err, startErr)
+		}
+		return false, fmt.Errorf("%w. Stalwart was stopped for this check and runs again as before", err)
+	}
+	return true, nil
+}
+
+// tryRecoveryPort returns an error when a program holds the recovery port.
+func (s dockerStack) tryRecoveryPort() error {
 	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.recoveryPort)))
 	if errors.Is(err, os.ErrPermission) {
 		return nil // A low port. Docker can publish it, but this user cannot try it.
 	}
 	if err != nil {
-		return fmt.Errorf("the recovery port %d is not free: %w. Stop the program that uses it, or run init again with --recovery-port and a free port. Stalwart was not started", s.recoveryPort, err)
+		return fmt.Errorf("the recovery port %d is not free: %w. Stop the program that uses it, or run init again with --recovery-port and a free port", s.recoveryPort, err)
 	}
 	return l.Close()
 }
 
-// stalwartHasPort asks Compose whether this stack's Stalwart runs and has the
-// recovery port. It returns an error when it cannot tell.
-func (s dockerStack) stalwartHasPort(ctx context.Context) (bool, error) {
+// startAgain starts the Stalwart container that checkRecoveryPort stopped, as it
+// was. Like leaveRecovery it runs to the end when ctx is cancelled.
+func (s dockerStack) startAgain(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveRecoveryTimeout)
+	defer cancel()
+	out, err := runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "start", "stalwart")
+	if err != nil {
+		return fmt.Errorf("start Stalwart again: %w\n%s\nStalwart may be stopped. Start it with: docker compose -f %q start stalwart", err, trimTail(string(out), 2000), filepath.Join(s.dir, "compose.yaml"))
+	}
+	return nil
+}
+
+// stalwartHasPort asks Compose whether this stack's Stalwart is in one of states and
+// has the recovery port. It returns an error when it cannot tell.
+func (s dockerStack) stalwartHasPort(ctx context.Context, states ...string) (bool, error) {
 	out, err := askDocker(ctx, s.dir, "compose", "-f", "compose.yaml", "ps", "--format", "json", "stalwart")
 	if err != nil {
 		return false, fmt.Errorf("could not ask Docker whether Stalwart runs: docker compose ps: %w", err)
@@ -400,7 +444,7 @@ func (s dockerStack) stalwartHasPort(ctx context.Context) (bool, error) {
 			return false, errors.New("could not tell whether Stalwart runs: docker compose ps gave no state for its container")
 		}
 		for _, p := range e.Publishers {
-			if e.State == "running" && p.PublishedPort == s.recoveryPort {
+			if slices.Contains(states, e.State) && p.PublishedPort == s.recoveryPort {
 				return true, nil
 			}
 		}

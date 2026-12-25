@@ -16,8 +16,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
 )
@@ -33,8 +35,13 @@ func runningStalwart(port string) string {
 }
 
 // answerRunningStalwart answers whether the Stalwart of the stack in dir runs. It does, with the
-// recovery port in .env. It reports false for another question.
+// recovery port in .env. It says that Docker is on another machine, because the server of the
+// test has the port all the time, so init must not try it. It reports false for another question.
 func answerRunningStalwart(dir string, out io.Writer, args []string) bool {
+	if slices.Equal(args, askEndpoint) {
+		writef(out, "%s\n", "tcp://build.example.com:2376")
+		return true
+	}
 	if !slices.Equal(args, askStalwart) {
 		return false
 	}
@@ -72,6 +79,53 @@ func fakeStalwart(t *testing.T, endpoint string, ps ...string) {
 	}
 }
 
+// publishedPort is the recovery port of a stack on this host. It serves srv's requests while
+// Stalwart runs. After stop the port is free, unless another program has it too.
+type publishedPort struct {
+	srv   *httptest.Server
+	other bool // another program has the port
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// compose is what docker compose does to the port. recordCompose takes it as fail.
+func (p *publishedPort) compose(t *testing.T, args []string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch {
+	case slices.Equal(args, stopStalwart) && !p.other && !p.closed:
+		p.closed = true
+		return p.srv.Listener.Close()
+	case p.closed && (slices.Contains(args, "up") || slices.Contains(args, "start")):
+		l, err := net.Listen("tcp", p.srv.Listener.Addr().String())
+		if err != nil {
+			return err
+		}
+		p.closed = false
+		again := &http.Server{Handler: p.srv.Config.Handler, ReadHeaderTimeout: time.Minute}
+		t.Cleanup(func() { _ = again.Close() })
+		go func() { _ = again.Serve(l) }()
+	}
+	return nil
+}
+
+var (
+	stopStalwart  = []string{"-f", "compose.yaml", "stop", "stalwart"}
+	startStalwart = []string{"-f", "compose.yaml", "start", "stalwart"}
+)
+
+// timesCalled returns how many of calls have these args.
+func timesCalled(calls []liveCall, args []string) int {
+	n := 0
+	for _, c := range calls {
+		if slices.Equal(c.args, args) {
+			n++
+		}
+	}
+	return n
+}
+
 func TestInitChecksWhoHasTheRecoveryPort(t *testing.T) {
 	const (
 		local    = "unix:///var/run/docker.sock"
@@ -81,30 +135,38 @@ func TestInitChecksWhoHasTheRecoveryPort(t *testing.T) {
 		noAnswer = "init: could not ask Docker whether Stalwart runs: docker compose ps: cannot connect to the Docker daemon"
 	)
 	running := runningStalwart("PORT")
+	paused := strings.Replace(running, "running", "paused", 1)
 	cases := []struct {
 		name     string
 		endpoint string
 		ps       []string
 		want     string // the message init stops with
 		started  bool   // init started Stalwart in recovery mode
+		other    bool   // another program has the port beside Stalwart
+		stopped  bool   // init stopped the Stalwart that ran
 	}{
-		{"no container", local, []string{""}, notFree, false},
-		{"no container, as an array", local, []string{"[]\n"}, notFree, false},
-		{"no container, Docker on Windows", "npipe:////./pipe/docker_engine", []string{""}, notFree, false},
-		{"Docker does not say where it is", "", []string{""}, notFree, false},
-		{"stopped", local, []string{`{"State":"exited","ExitCode":0,"Publishers":null}`}, notFree, false},
-		{"runs with another recovery port", local, []string{runningStalwart("1")}, notFree, false},
-		{"not JSON", local, []string{"no such option"}, cannot + "an answer that inbai cannot read: ", false},
-		{"cut off", local, []string{running[:40]}, cannot + "an answer that inbai cannot read: ", false},
-		{"no state", local, []string{`{"Publishers":[{"PublishedPort":PORT}]}`}, cannot + "no state for its container", false},
-		{"no answer", local, []string{"fails"}, noAnswer, false},
-		{"does not run after the start", local, []string{running, ""}, notOurs, true},
-		{"starts again and again", local, []string{running, `{"State":"restarting","Publishers":[{"PublishedPort":PORT}]}`}, notOurs, true},
-		{"no answer after the start", local, []string{running, "fails"}, noAnswer, true},
-		{"not JSON after the start", local, []string{running, "no such option"}, cannot + "an answer that inbai cannot read: ", true},
-		{"runs", local, []string{running}, "", true},
-		{"runs, as an array", local, []string{"[" + running + "]"}, "", true},
-		{"Docker on another machine", "ssh://docker@build.example.com", []string{"", running}, "", true},
+		{"no container", local, []string{""}, notFree, false, false, false},
+		{"no container, as an array", local, []string{"[]\n"}, notFree, false, false, false},
+		{"no container, Docker on Windows", "npipe:////./pipe/docker_engine", []string{""}, notFree, false, false, false},
+		{"Docker does not say where it is", "", []string{""}, notFree, false, false, false},
+		{"stopped", local, []string{`{"State":"exited","ExitCode":0,"Publishers":null}`}, notFree, false, false, false},
+		{"runs with another recovery port", local, []string{runningStalwart("1")}, notFree, false, false, false},
+		{"not JSON", local, []string{"no such option"}, cannot + "an answer that inbai cannot read: ", false, false, false},
+		{"cut off", local, []string{running[:40]}, cannot + "an answer that inbai cannot read: ", false, false, false},
+		{"no state", local, []string{`{"Publishers":[{"PublishedPort":PORT}]}`}, cannot + "no state for its container", false, false, false},
+		{"no answer", local, []string{"fails"}, noAnswer, false, false, false},
+		{"does not run after the start", local, []string{running, ""}, notOurs, true, false, true},
+		{"starts again and again", local, []string{running, `{"State":"restarting","Publishers":[{"PublishedPort":PORT}]}`}, notOurs, true, false, true},
+		{"no answer after the start", local, []string{running, "fails"}, noAnswer, true, false, true},
+		{"not JSON after the start", local, []string{running, "no such option"}, cannot + "an answer that inbai cannot read: ", true, false, true},
+		{"runs", local, []string{running}, "", true, false, true},
+		{"runs, as an array", local, []string{"[" + running + "]"}, "", true, false, true},
+		{"paused", local, []string{paused, running}, "", true, false, true},
+		{"paused after the start", local, []string{running, paused}, notOurs, true, false, true},
+		{"runs, and another program has the port too", local, []string{running}, notFree, false, true, true},
+		{"paused, and another program has the port too", local, []string{paused}, notFree, false, true, true},
+		{"Docker on another machine", "ssh://docker@build.example.com", []string{"", running}, "", true, false, false},
+		{"Docker on another machine, runs", "ssh://docker@build.example.com", []string{running}, "", true, false, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,7 +181,8 @@ func TestInitChecksWhoHasTheRecoveryPort(t *testing.T) {
 			}))
 			t.Cleanup(recovery.Close)
 			https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
-			calls := recordCompose(t, nil)
+			published := &publishedPort{srv: recovery, other: tc.other}
+			calls := recordCompose(t, func(_ context.Context, _, args []string) error { return published.compose(t, args) })
 			port := portOf(recovery.URL)
 			var ps []string
 			for _, p := range tc.ps {
@@ -138,6 +201,10 @@ func TestInitChecksWhoHasTheRecoveryPort(t *testing.T) {
 			if started != tc.started || left != tc.started {
 				t.Errorf("started recovery mode %v and left it %v, want %v", started, left, tc.started)
 			}
+			stops, starts := timesCalled(calls(), stopStalwart), timesCalled(calls(), startStalwart)
+			if (stops > 0) != tc.stopped || (starts > 0) != (tc.stopped && !tc.started) {
+				t.Errorf("init stopped Stalwart %d times and started it again %d times", stops, starts)
+			}
 			if tc.want == "" {
 				if code != 0 || signedIn.Load() == 0 {
 					t.Fatalf("exit %d after %d signed-in requests: %s", code, signedIn.Load(), stderr.String())
@@ -148,7 +215,11 @@ func TestInitChecksWhoHasTheRecoveryPort(t *testing.T) {
 			if code != 1 || !strings.Contains(stderr.String(), want) {
 				t.Errorf("exit %d, want 1 and %q:\n%s", code, want, stderr.String())
 			}
-			if tc.want == notFree && !strings.Contains(stderr.String(), "run init again with --recovery-port and a free port. Stalwart was not started") {
+			outcome := "Stalwart was not started"
+			if tc.other {
+				outcome = "Stalwart was stopped for this check and runs again as before"
+			}
+			if tc.want == notFree && !strings.Contains(stderr.String(), "run init again with --recovery-port and a free port. "+outcome) {
 				t.Errorf("the message does not say what to do: %s", stderr.String())
 			}
 			if n := signedIn.Load(); n != 0 {
@@ -253,8 +324,8 @@ func TestCheckRecoveryPortLeavesAFreePortFree(t *testing.T) {
 	}
 	addr := l.Addr().(*net.TCPAddr)
 	_ = l.Close()
-	if err := (dockerStack{dir: t.TempDir(), recoveryPort: addr.Port}).checkRecoveryPort(context.Background()); err != nil {
-		t.Fatal(err)
+	if stopped, err := (dockerStack{dir: t.TempDir(), recoveryPort: addr.Port}).checkRecoveryPort(context.Background()); err != nil || stopped {
+		t.Fatal(stopped, err)
 	}
 	if l, err = net.Listen("tcp", addr.String()); err != nil {
 		t.Fatalf("the check kept the port: %v", err)
@@ -273,7 +344,92 @@ func TestCheckRecoveryPortLetsAPortPassThatTheUserCannotTry(t *testing.T) {
 		t.Skipf("this user may listen on port %d: %v", port, err)
 	}
 	fakeStalwart(t, "unix:///var/run/docker.sock", "")
-	if err := (dockerStack{dir: t.TempDir(), recoveryPort: port}).checkRecoveryPort(context.Background()); err != nil {
+	if stopped, err := (dockerStack{dir: t.TempDir(), recoveryPort: port}).checkRecoveryPort(context.Background()); err != nil || stopped {
+		t.Fatal(stopped, err)
+	}
+}
+
+// Once init stopped the Stalwart that ran, every way out of init makes it run again, also when
+// init is cancelled.
+func TestInRecoveryStartsAStoppedStalwartAgain(t *testing.T) {
+	broken := errors.New("exit status 1")
+	recovery := []string{"-f", "compose.yaml", "up", "-d"}
+	cases := []struct {
+		name   string
+		at     []string // the call that goes wrong
+		cancel bool     // init is cancelled during that call
+		fails  bool     // the call fails
+		want   string
+		leave  bool // Stalwart comes back in normal mode, and not with start
+	}{
+		{"stop fails", stopStalwart, false, true, "stop Stalwart to check the recovery port: exit status 1", false},
+		{"cancelled during stop", stopStalwart, true, true, "stop Stalwart to check the recovery port: exit status 1", false},
+		{"cancelled after stop", stopStalwart, true, false, "docker compose up: context canceled", true},
+		{"up fails", recovery, false, true, "docker compose up: exit status 1", true},
+		{"cancelled during up", recovery, true, true, "docker compose up: exit status 1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.NotFoundHandler())
+			t.Cleanup(srv.Close)
+			port := portOf(srv.URL)
+			fakeStalwart(t, "unix:///var/run/docker.sock", runningStalwart(port))
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			published := &publishedPort{srv: srv}
+			calls := recordCompose(t, func(ctx context.Context, _, args []string) error {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if slices.Equal(args, tc.at) {
+					if tc.cancel {
+						cancel()
+					}
+					if tc.fails {
+						return broken
+					}
+				}
+				return published.compose(t, args)
+			})
+			number, err := strconv.Atoi(port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stack := dockerStack{dir: t.TempDir(), recoveryPort: number, recoveryURL: srv.URL, httpsURL: "https://normal", recoveryPassword: "pw"}
+			err = stack.inRecovery(ctx, []string{"up", "-d"}, func() error {
+				t.Error("init signed in")
+				return nil
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %v, want %q", err, tc.want)
+			}
+			got := calls()
+			last := got[len(got)-1]
+			if back := isLeave(last); back != tc.leave || !back && !slices.Equal(last.args, startStalwart) || !last.live {
+				t.Errorf("the last call does not make Stalwart run again: %+v", last)
+			}
+		})
+	}
+}
+
+func TestCheckRecoveryPortSaysWhenStalwartStaysStopped(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	number, err := strconv.Atoi(portOf(srv.URL))
+	if err != nil {
 		t.Fatal(err)
+	}
+	fakeStalwart(t, "unix:///var/run/docker.sock", runningStalwart(portOf(srv.URL)))
+	recordCompose(t, func(_ context.Context, _, args []string) error {
+		if slices.Equal(args, startStalwart) {
+			return errors.New("exit status 1")
+		}
+		return nil
+	})
+	dir := t.TempDir()
+	_, err = (dockerStack{dir: dir, recoveryPort: number}).checkRecoveryPort(context.Background())
+	want := "Start it with: docker compose -f " + strconv.Quote(filepath.Join(dir, "compose.yaml")) + " start stalwart"
+	if err == nil || !strings.Contains(err.Error(), "is not free") || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "runs again") {
+		t.Fatalf("error %v, want %q", err, want)
 	}
 }

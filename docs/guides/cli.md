@@ -59,7 +59,7 @@ Loopback-only ports (`8443`, `2525`, `5433`, `8080`) are used by default. To cha
 
 On a host with other users, a program of any of them can take a loopback port while the stack is stopped, so run inbAI on a host that you do not share.
 
-Before init starts Stalwart, it checks that no other program holds the recovery port (`8080`). Before it signs in there, it checks that the stack's Stalwart runs with that port. If not, init stops. When Docker runs on another machine, init skips the first check. See [Init says the recovery port is not free](troubleshooting.md#init-says-the-recovery-port-is-not-free).
+Before init starts Stalwart, it checks that no other program holds the recovery port (`8080`). On a rerun it stops the stack's Stalwart for this check. Before it signs in there, it asks Docker whether the stack's Stalwart runs with that port. If a check fails, init stops. On a Mac with OrbStack, Docker can say yes while another program has the port, so do not start a program on that port while init runs. When Docker runs on another machine, init skips the first check. See [Init says the recovery port is not free](troubleshooting.md#init-says-the-recovery-port-is-not-free).
 
 The stack publishes no SMTP submission port, because agents send through the API. `--submission-port` is deprecated and ignored. Init prints a notice when it is given.
 
