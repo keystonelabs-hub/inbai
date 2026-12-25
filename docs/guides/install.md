@@ -192,7 +192,7 @@ rm -f ~/.config/inbai/config.json ~/.config/inbai/config.json.lock
 
 Keep the `stack` folder in `<config-dir>`: the config still points to it. From now on, pass `--config /etc/inbai/config.json` to `inbai`, or set `INBAI_CONFIG` to that path in your shell. Run `inbai` as your user, not with `sudo`. A command that changes the config, or installs the service, stops when root runs it and the config belongs to another user. It exits 2, changes nothing and says `/etc/inbai/config.json belongs to <user>. Run this command as <user>, without sudo.` See [troubleshooting](troubleshooting.md#a-command-says-the-config-belongs-to-another-user).
 
-Do not run `inbai init --domain` without `--config /etc/inbai/config.json` or `INBAI_CONFIG`. It finds no config in `<config-dir>`, writes a second one beside the same `stack` folder, and replaces the API key and the operator password of the install that runs.
+`inbai init` needs `--config /etc/inbai/config.json` or `INBAI_CONFIG` too. Without them it finds no config in `<config-dir>`, sees that the `stack` folder belongs to a finished install, and stops before it changes anything. Do not answer with `--new-install`: that replaces the API key and the operator password of the install that runs, and `inbaid` can then delete mail that is older than 30 days. See [When init does not find the config](cli.md#when-init-does-not-find-the-config).
 
 Keep the password and certificate files of a PostgreSQL of your own, and `inbaid` itself, outside the home folders too.
 
@@ -445,6 +445,6 @@ This leaves the containers, their volumes, and `config.json`. To remove those, s
 
 `inbai` and `inbaid serve` read the same file. `--config` chooses another path. Without `--config`, the environment variable `INBAI_CONFIG` does, when it is set and not empty. `sudo` normally drops the variable, so pass `--config` with `sudo`. The file mode is `0600`, and a folder that `init` creates gets mode `0700`. The file holds the service API key, the operator token, and, in Docker mode, the operator password and the database URL. Do not commit it and do not give it to an agent.
 
-In Docker mode, `init` also writes the Compose files into `<config-dir>/stack`. `inbai init` overwrites `compose.yaml`, `entrypoint.sh`, `initdb/01-inbai.sql`, `.env` and, with `--public`, `Caddyfile` in that folder on every run, so do not edit them. `--stack-dir` chooses another folder.
+In Docker mode, `init` also writes the Compose files into `<config-dir>/stack`. `inbai init` overwrites `compose.yaml`, `entrypoint.sh`, `initdb/01-inbai.sql`, `.env` and, with `--public`, `Caddyfile` in that folder on every run, so do not edit them. `--stack-dir` chooses another folder. During a first run the folder also has a file `first-init`, which `init` removes when it is done.
 
 The operator token and the other settings in the file are explained where they are used. The operator token rules are in [CLI](cli.md) and [Agent credentials](agents.md).

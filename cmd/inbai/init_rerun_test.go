@@ -1100,8 +1100,9 @@ func TestInitRerunKeepsTheStackPorts(t *testing.T) {
 }
 
 // A first run has no config, so it uses the default ports even when a stack
-// directory from somewhere else already holds a .env.
+// directory whose volumes are gone still holds a .env.
 func TestInitFirstRunUsesTheDefaultPorts(t *testing.T) {
+	fakeVolumes(t, nil)
 	recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
 	https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
 	fakeCompose(t, "")

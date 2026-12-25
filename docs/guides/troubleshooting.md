@@ -219,6 +219,24 @@ If `inbai init` ran with `sudo`, the files in the `stack` folder belong to root 
 
 A backup folder that `sudo inbai backup --full` made belongs to root, so `inbai restore --full` as that user refuses it. Run `sudo chown -R <user>` on the backup folder first. The folders above it must belong to that user or to root.
 
+## Init says the stack belongs to an install
+
+```text
+init: the stack in <config-dir>/stack belongs to an install that <config-dir>/config.json does not describe.
+```
+
+Init found a finished install but not its config, so it stopped and changed nothing. This happens when the config is in another place, such as `/etc/inbai/config.json`, and init looks in the default one. Give the right file with `--config` or `INBAI_CONFIG`. When the inbaid service uses another config file, the message names it.
+
+If the config is lost, or you want to start over, use `--new-install`. Read first what it replaces and how to keep mail older than 30 days, in [When init does not find the config](cli.md#when-init-does-not-find-the-config).
+
+## Init says Docker already has data of the project
+
+```text
+init: Docker already has data of the project inbai, but <config-dir>/stack has no stack of that project.
+```
+
+This host has an install, but its stack is in another folder, so init stopped and changed nothing. This happens when you run init as another user, or with another `--config`, `INBAI_CONFIG` or `--stack-dir`. Give the config file of that install with `--config` or `INBAI_CONFIG`. For a second install on the same host, set `COMPOSE_PROJECT_NAME` to another name and choose ports that are free. `--new-install` does not change this.
+
 ## Everything stopped after a reboot
 
 The stack that `inbai init` writes sets `restart: unless-stopped`, so Docker starts its containers again after a reboot. A stack from an older `inbai` has no policy; run `inbai init` again with the same domain to add it.
