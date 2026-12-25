@@ -220,6 +220,8 @@ func TestPartsReadsLargeOrdinaryMail(t *testing.T) {
 		"unequal signs":                fillTo(1<<20, "<pre>", "a <> b\n"),
 		"template tags":                fillTo(1<<20, "<pre>", "<% if x > 1 %>\n"),
 		"shifts":                       fillTo(1<<20, "<pre>", "x = y << 2 >> 1\n"),
+		"words in angle brackets":      fillTo(1<<20, "<pre>", "Dear <name>\n"),
+		"program code":                 fillTo(1<<20, "<div><font size=2>", "List<String> x = new ArrayList<String>();<br>\n"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if text, removed := timed(t, page+"MARKER-END"); !strings.Contains(text, "MARKER-END") || removed {

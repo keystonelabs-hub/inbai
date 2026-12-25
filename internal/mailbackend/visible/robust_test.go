@@ -157,6 +157,7 @@ func FuzzHTML(f *testing.F) {
 	for _, row := range hiddenRows {
 		f.Add(row.src)
 	}
+	f.Add("<style>t~t{color:red}</style><p>" + strings.Repeat("<name>", 520) + "x<t>y<br>z<t>v</p>w")
 	f.Fuzz(func(t *testing.T, src string) {
 		text, _ := HTML(src)
 		if !utf8.ValidString(text) {
