@@ -30,6 +30,10 @@ func inboxGenerate(args []string, stdout, stderr io.Writer, getenv func(string) 
 	if code != 0 {
 		return code
 	}
+	if problem := configOwnerProblem(path); problem != "" {
+		writef(stderr, "inbox generate: %s\n", problem)
+		return 2
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	var last int

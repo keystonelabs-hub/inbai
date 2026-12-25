@@ -38,6 +38,10 @@ func inboxCreate(args []string, stdout, stderr io.Writer, getenv func(string) st
 	if code != 0 {
 		return code
 	}
+	if problem := configOwnerProblem(path); problem != "" {
+		writef(stderr, "inbox create: %s\n", problem)
+		return 2
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	created, err := client.createInbox(ctx, local, strings.ToLower(strings.TrimSpace(*domain)), *quotaBytes)
@@ -117,6 +121,10 @@ func inboxDelete(args []string, stdout, stderr io.Writer, getenv func(string) st
 	cfg, path, client, code := openAPI(configPath, stderr, getenv)
 	if code != 0 {
 		return code
+	}
+	if problem := configOwnerProblem(path); problem != "" {
+		writef(stderr, "inbox delete: %s\n", problem)
+		return 2
 	}
 	address, id, ok := resolveInbox(cfg, fs.Arg(0))
 	if !ok {

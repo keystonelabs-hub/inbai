@@ -199,6 +199,24 @@ When init is killed outright, with `kill -9` or a power cut, it cannot switch ba
 
 In every case, run `inbai init` again with the same domain and flags. It starts Stalwart in recovery mode with a new password, finishes the setup, and switches it back to normal mode.
 
+## A command says the config belongs to another user
+
+```text
+login: <config-dir>/config.json belongs to <user>. Run this command as <user>, without sudo.
+```
+
+You ran the command as root, for example with `sudo`, on the config of another user. A new `config.json` would belong to root, and `inbaid`, which runs as that user, could not read it. So these commands stop with exit code 2 and change nothing: `init`, `upgrade`, `restore --full`, `login`, `inbox create`, `inbox delete`, `inbox generate`, `retention --days` without `--inbox`, and `service install`. Run the command again as that user, without `sudo`. A number instead of a name means that the host has no account with that user id. When the file is not there yet, the message names the folder it would be written to, or the nearest folder that exists.
+
+If the file already belongs to root, a command that you run as yourself says `permission denied`, and `inbaid` does not start. Give the file back to the user that runs `inbaid`:
+
+```sh
+sudo chown <user> <config-dir>/config.json
+```
+
+When root also made the folder, run `sudo chown <user> <config-dir>` too.
+
+If `inbai init` ran with `sudo`, the files in the `stack` folder belong to root too. Run `sudo chown -R <user>` on that folder. If `inbai service install` ran with `sudo`, the service runs as root: run `inbai service install` again as that user.
+
 ## Everything stopped after a reboot
 
 The stack that `inbai init` writes sets `restart: unless-stopped`, so Docker starts its containers again after a reboot. A stack from an older `inbai` has no policy; run `inbai init` again with the same domain to add it.

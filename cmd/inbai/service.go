@@ -992,6 +992,13 @@ var serviceUsage = map[string]string{
 }
 
 func serviceInstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, stdout, stderr io.Writer) int {
+	// The unit would be set to run as root, not as the user that owns the config.
+	if path, err := configFilePath(opts.ConfigPath, nil, nil); err == nil && !opts.DryRun {
+		if problem := configOwnerProblem(path); problem != "" {
+			writef(stderr, "service install: %s\n", problem)
+			return 2
+		}
+	}
 	rep, err := installService(ctx, opts, stderr)
 	if err != nil {
 		writef(stderr, "service install: %s\n", err)

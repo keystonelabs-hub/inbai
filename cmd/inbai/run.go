@@ -167,6 +167,10 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			return 1
 		}
 	}
+	if problem := configOwnerProblem(path); problem != "" {
+		writef(stderr, "init: %s\n", problem)
+		return 2
+	}
 	existing, err := readStoredConfig(path)
 	if err != nil {
 		writef(stderr, "read config: %s\n", err)
