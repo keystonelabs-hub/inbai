@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,11 +32,18 @@ type datedInbox struct {
 	removed  []int
 	refuse   []int // the messages it does not delete
 	onRemove func()
+	// answer replaces the answer to a command it returns true for. "" closes the connection.
+	answer func(cmd string) (string, bool)
 }
 
 func (in *datedInbox) serve(t *testing.T) *Backend {
 	t.Helper()
-	return loginServer(t, func(tag, cmd string) string {
+	return pipeServer(func(tag, cmd string) string {
+		if in.answer != nil {
+			if out, ok := in.answer(cmd); ok {
+				return strings.ReplaceAll(out, "TAG", tag)
+			}
+		}
 		in.mu.Lock()
 		defer in.mu.Unlock()
 		words := strings.Fields(cmd)
@@ -83,6 +93,21 @@ func (in *datedInbox) serve(t *testing.T) *Backend {
 		}
 		return out.String() + tag + " OK\r\n"
 	})
+}
+
+// pipeServer is loginServer over net.Pipe. Each delete is a connection of its own, and a TCP
+// connection keeps its port for a while after it is closed, so the tests here could use up
+// all ports of the machine.
+func pipeServer(reply func(tag, cmd string) string) *Backend {
+	return &Backend{
+		imap:     "imap.example.com:143",
+		accounts: map[string]Login{"alice": {User: "alice@example.com", Password: "secret"}},
+		dial: func(context.Context, string, string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go serveReplies(server, reply)
+			return client, nil
+		},
+	}
 }
 
 func messageUIDs(messages []mailbackend.Message) string {
@@ -176,7 +201,7 @@ func TestListBeforeIsOldestFirstAndPagesPastChanges(t *testing.T) {
 		}
 		return messageUIDs(messages), next
 	}
-	if ids, next := list(""); ids != "1,2" || next != "2" {
+	if ids, next := list(""); ids != "1,2" || next != "0:2:0" {
 		t.Fatalf("first page %s next %q", ids, next)
 	}
 	// The message the cursor names is deleted, and an old message is moved into the inbox.
@@ -186,14 +211,20 @@ func TestListBeforeIsOldestFirstAndPagesPastChanges(t *testing.T) {
 	inbox.mu.Lock()
 	inbox.mail[13] = old
 	inbox.mu.Unlock()
-	if ids, next := list("2"); ids != "9,10" || next != "10" {
+	if ids, next := list("0:2:0"); ids != "9,10" || next != "0:10:0" {
 		t.Fatalf("second page %s next %q", ids, next)
 	}
-	if ids, next := list("10"); ids != "11,13" || next != "" {
+	if ids, next := list("0:10:0"); ids != "11,13" || next != "" {
 		t.Fatalf("last page %s next %q", ids, next)
 	}
-	if _, _, err := backend.ListBefore(context.Background(), "alice", limit, mailbackend.Page{After: "junk"}); !errors.Is(err, mailbackend.ErrPage) {
-		t.Fatalf("junk cursor %v", err)
+	searches := len(inbox.searches)
+	for _, after := range []string{"junk", "2", "0:2", "0:2:", "0:2:0:", "0:2:0 ", " 0:2:0", "0:02:0", "+0:2:0", "0:0:0", "0:0:2", "0:-2:0", "-1:2:0", "0:2:-1", "0:99999999999999999999:0"} {
+		if _, _, err := backend.ListBefore(context.Background(), "alice", limit, mailbackend.Page{After: after}); !errors.Is(err, mailbackend.ErrPage) {
+			t.Errorf("cursor %q: err %v", after, err)
+		}
+	}
+	if len(inbox.searches) != searches {
+		t.Errorf("searched for a cursor that is not one")
 	}
 }
 
@@ -299,5 +330,277 @@ func TestSweepGoesOnAfterMailTheServerDoesNotDelete(t *testing.T) {
 	inbox.mu.Unlock()
 	if n, err := svc.Sweep(context.Background(), service.Caller{Operator: true}, 30); err != nil || n != 3 || len(inbox.mail) != 0 {
 		t.Fatalf("deleted %d, %d messages left, err %v", n, len(inbox.mail), err)
+	}
+}
+
+// oldInbox holds messages 1 to n, all older than 30 days.
+func oldInbox(n int) *datedInbox {
+	inbox := &datedInbox{mail: map[int]time.Time{}}
+	for uid := 1; uid <= n; uid++ {
+		inbox.mail[uid] = time.Now().AddDate(0, 0, -40)
+	}
+	return inbox
+}
+
+func (in *datedInbox) left() []int {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return slices.Sorted(maps.Keys(in.mail))
+}
+
+func sweep30(svc *service.Service) error {
+	_, err := svc.Sweep(context.Background(), service.Caller{Operator: true}, 30)
+	return err
+}
+
+func TestSweepGoesOnAfterADeleteWithoutAnAnswer(t *testing.T) {
+	setIdleLimit(t, 2*time.Second)
+	done := make(chan struct{})
+	defer close(done)
+	for _, tt := range []struct {
+		name, cmd, err string
+		wait           bool
+	}{
+		{"store closed", "UID STORE 1 ", "closed the connection", false},
+		{"expunge closed", "UID EXPUNGE 1", "closed the connection", false},
+		{"store silent", "UID STORE 1 ", "sent nothing for", true},
+		{"expunge silent", "UID EXPUNGE 1", "sent nothing for", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			inbox := oldInbox(350)
+			inbox.answer = func(cmd string) (string, bool) {
+				if cmd != tt.cmd && (!strings.HasSuffix(tt.cmd, " ") || !strings.HasPrefix(cmd, tt.cmd)) {
+					return "", false
+				}
+				if tt.wait {
+					<-done
+				}
+				return "", true
+			}
+			svc := service.New(inbox.serve(t))
+			for range 2 {
+				if err := sweep30(svc); err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("err %v, want %q", err, tt.err)
+				}
+			}
+			if left := inbox.left(); !slices.Equal(left, []int{1}) {
+				t.Fatalf("%d messages left after two sweeps, want only message 1", len(left))
+			}
+		})
+	}
+}
+
+// Only a message the server failed on moves the start of the next list.
+func TestListBeforeBeginsWithTheOldestAfterOtherErrors(t *testing.T) {
+	limit := time.Now().AddDate(0, 0, -30)
+	first := func(t *testing.T, backend *Backend) string {
+		t.Helper()
+		messages, _, err := backend.ListBefore(context.Background(), "alice", limit, mailbackend.Page{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return messageUIDs(messages)
+	}
+	for _, step := range []string{"LOGIN", "SELECT"} {
+		t.Run(step, func(t *testing.T) {
+			inbox := oldInbox(3)
+			var fail atomic.Bool
+			inbox.answer = func(cmd string) (string, bool) { return "", fail.Load() && strings.HasPrefix(cmd, step) }
+			backend := inbox.serve(t)
+			fail.Store(true)
+			if err := backend.Delete(context.Background(), "alice", "2"); err == nil {
+				t.Fatal("no error")
+			}
+			fail.Store(false)
+			if ids := first(t, backend); ids != "1,2,3" {
+				t.Fatalf("list %s", ids)
+			}
+		})
+	}
+	for _, step := range []string{"UID STORE", "UID EXPUNGE", "UID FETCH"} {
+		t.Run("ended during "+step, func(t *testing.T) {
+			inbox := oldInbox(3)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var once sync.Once
+			inbox.answer = func(cmd string) (string, bool) {
+				ended := false
+				if strings.HasPrefix(cmd, step) {
+					once.Do(func() { cancel(); ended = true })
+				}
+				return "", ended
+			}
+			backend := inbox.serve(t)
+			var err error
+			if step == "UID FETCH" {
+				_, _, err = backend.ListBefore(ctx, "alice", limit, mailbackend.Page{Limit: 2})
+			} else {
+				err = backend.Delete(ctx, "alice", "2")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err %v", err)
+			}
+			if ids := first(t, backend); ids != "1,2,3" {
+				t.Fatalf("list %s", ids)
+			}
+		})
+	}
+}
+
+// failFetch lets every read of a page with one of the messages fail, until ok is set.
+func (in *datedInbox) failFetch(answer string, ok *atomic.Bool, uids ...string) {
+	in.answer = func(cmd string) (string, bool) {
+		words := strings.Fields(cmd)
+		if ok.Load() || len(words) < 3 || words[1] != "FETCH" {
+			return "", false
+		}
+		return answer, slices.ContainsFunc(strings.Split(words[2], ","), func(uid string) bool { return slices.Contains(uids, uid) })
+	}
+}
+
+func TestSweepGoesOnAfterAPageTheServerDoesNotRead(t *testing.T) {
+	for _, tt := range []struct {
+		name, answer, err string
+	}{
+		{"refused", "TAG NO not this page\r\n", "not this page"},
+		{"closed", "", "closed the connection"},
+	} {
+		for _, bad := range [][]string{{"50"}, {"150"}, {"450"}, {"50", "150"}, {"50", "250"}, {"50", "150", "250", "350"}, {"50", "150", "350"}} {
+			t.Run(tt.name+" "+strings.Join(bad, " "), func(t *testing.T) {
+				inbox := oldInbox(450)
+				var ok atomic.Bool
+				inbox.failFetch(tt.answer, &ok, bad...)
+				svc := service.New(inbox.serve(t))
+				// One sweep is enough unless two pages in a row fail.
+				sweeps := 3
+				if len(bad) == 1 || len(bad) == 2 && bad[1] == "250" {
+					sweeps = 1
+				}
+				for range sweeps {
+					if err := sweep30(svc); err == nil || !strings.Contains(err.Error(), tt.err) {
+						t.Fatalf("err %v, want %q", err, tt.err)
+					}
+				}
+				failing := func(uid int) bool {
+					return slices.ContainsFunc(bad, func(id string) bool {
+						n, _ := strconv.Atoi(id)
+						return (n-1)/mailbackend.MaxLimit == (uid-1)/mailbackend.MaxLimit
+					})
+				}
+				for _, uid := range inbox.left() {
+					if !failing(uid) {
+						t.Fatalf("message %d is left, and its page did not fail", uid)
+					}
+				}
+				// Mail that gets old later does not wait for the pages that fail.
+				inbox.mu.Lock()
+				for uid := 1001; uid <= 1050; uid++ {
+					inbox.mail[uid] = time.Now().AddDate(0, 0, -40)
+				}
+				inbox.mu.Unlock()
+				for range 3 {
+					if err := sweep30(svc); err == nil || !strings.Contains(err.Error(), tt.err) {
+						t.Fatalf("err %v, want %q", err, tt.err)
+					}
+				}
+				left := inbox.left()
+				if len(left) == 0 || slices.Max(left) > 1000 {
+					t.Fatalf("messages left %v", left)
+				}
+				// The pages are tried again, so their mail goes when the server reads it.
+				ok.Store(true)
+				if err := sweep30(svc); err != nil || len(inbox.left()) != 0 {
+					t.Fatalf("%d messages left, err %v", len(inbox.left()), err)
+				}
+			})
+		}
+	}
+}
+
+// A server that reads no page at all is not asked for all of them in one run.
+func TestSweepStopsAfterTwoPagesInARowTheServerDoesNotRead(t *testing.T) {
+	inbox := oldInbox(500)
+	var firsts []string
+	inbox.answer = func(cmd string) (string, bool) {
+		list, ok := strings.CutPrefix(cmd, "UID FETCH ")
+		if ok {
+			first, _, _ := strings.Cut(list, ",")
+			firsts = append(firsts, first)
+		}
+		return "TAG NO not now\r\n", ok
+	}
+	svc := service.New(inbox.serve(t))
+	for _, want := range [][]string{{"1", "101"}, {"201", "301"}, {"401", "1"}} {
+		firsts = nil
+		if err := sweep30(svc); err == nil || !strings.Contains(err.Error(), "not now") {
+			t.Fatalf("err %v", err)
+		}
+		if !slices.Equal(firsts, want) {
+			t.Fatalf("asked for the pages that begin with %v, want %v", firsts, want)
+		}
+	}
+}
+
+func TestListBeforeKeepsItsOrderToTheEnd(t *testing.T) {
+	inbox := oldInbox(9)
+	inbox.refuse = []int{4, 8}
+	backend := inbox.serve(t)
+	list := func(after string) (string, string) {
+		t.Helper()
+		messages, next, err := backend.ListBefore(context.Background(), "alice", time.Now().AddDate(0, 0, -30), mailbackend.Page{After: after, Limit: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return messageUIDs(messages), next
+	}
+	all := func(between func()) (pages []string) {
+		for after := ""; ; {
+			ids, next := list(after)
+			pages = append(pages, ids)
+			if next == "" {
+				return pages
+			}
+			after = next
+			between()
+		}
+	}
+	refused := func(uid string) func() {
+		return func() {
+			if err := backend.Delete(context.Background(), "alice", uid); err == nil {
+				t.Fatal("no error")
+			}
+		}
+	}
+	if pages := all(refused("8")); !slices.Equal(pages, []string{"1,2,3", "4,5,6", "7,8,9"}) {
+		t.Fatalf("pages %q", pages)
+	}
+	if pages := all(refused("4")); !slices.Equal(pages, []string{"9", "1,2,3", "4,5,6", "7,8"}) {
+		t.Fatalf("pages after message 8 %q", pages)
+	}
+}
+
+func TestDeleteTakesOnlyAnIDWrittenAsListWritesIt(t *testing.T) {
+	offline := &Backend{accounts: ada, dial: func(context.Context, string, string) (net.Conn, error) {
+		t.Error("asked the server")
+		return nil, errors.New("offline")
+	}}
+	for _, id := range []string{"+105", "0105", "0", "-105", "-0", "", " 105", "105 ", "105,106", "1:*", "*", "abc", "1e3", "99999999999999999999"} {
+		if err := offline.Delete(context.Background(), "ada", id); !errors.Is(err, mailbackend.ErrNotFound) || err.Error() != "message was not found: "+id {
+			t.Errorf("id %q: err %v", id, err)
+		}
+	}
+	inbox := &datedInbox{mail: map[int]time.Time{1: time.Now(), 105: time.Now(), 4294967295: time.Now()}}
+	backend := inbox.serve(t)
+	messages, _, err := backend.List(context.Background(), "alice", mailbackend.Page{})
+	if err != nil || len(messages) != 3 {
+		t.Fatalf("messages %+v err %v", messages, err)
+	}
+	for _, message := range messages {
+		if err := backend.Delete(context.Background(), "alice", message.ID); err != nil {
+			t.Errorf("id %q: err %v", message.ID, err)
+		}
+	}
+	if left := inbox.left(); len(left) != 0 {
+		t.Errorf("messages left %v", left)
 	}
 }

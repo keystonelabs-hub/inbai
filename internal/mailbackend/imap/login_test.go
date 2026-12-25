@@ -23,24 +23,26 @@ import (
 // hangs up without answering.
 func loginServer(t *testing.T, reply func(tag, cmd string) string) *Backend {
 	t.Helper()
-	addr := listen(t, func(conn net.Conn) {
-		defer func() { _ = conn.Close() }()
-		read := bufio.NewReader(conn)
-		say(conn, "* OK ready\r\n")
-		for {
-			line, err := read.ReadString('\n')
-			if err != nil {
-				return
-			}
-			tag, cmd, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
-			out := reply(tag, cmd)
-			if out == "" {
-				return
-			}
-			say(conn, "%s", out)
-		}
-	})
+	addr := listen(t, func(conn net.Conn) { serveReplies(conn, reply) })
 	return &Backend{imap: addr, accounts: map[string]Login{"alice": {User: "alice@example.com", Password: "hunter2-secret"}}}
+}
+
+func serveReplies(conn net.Conn, reply func(tag, cmd string) string) {
+	defer func() { _ = conn.Close() }()
+	read := bufio.NewReader(conn)
+	say(conn, "* OK ready\r\n")
+	for {
+		line, err := read.ReadString('\n')
+		if err != nil {
+			return
+		}
+		tag, cmd, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
+		out := reply(tag, cmd)
+		if out == "" {
+			return
+		}
+		say(conn, "%s", out)
+	}
 }
 
 func checkLoginError(t *testing.T, err error, want ...string) {

@@ -77,7 +77,8 @@ type Backend struct {
 	refused map[string]refusal     // by account
 	good    map[loginKey]goodLogin // the last good login
 	trying  map[loginKey]*loginTry // the login that other calls wait for
-	stuck   map[string]int         // by account, the last UID the server refused to delete
+	stuck   map[string]int         // by account, the last UID the server failed on; the next clean-up begins after it
+	unread  map[string]error       // by account, why ListBefore last left out a page
 }
 
 // refusedWait is how long a refused login is answered from memory. Many mail servers ban
@@ -324,7 +325,7 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 
 // List returns the inbox messages with their subjects, newest first.
 func (b *Backend) List(ctx context.Context, account string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
-	return b.fetchSearch(ctx, account, "ALL", newestFirst, page)
+	return b.fetchSearch(ctx, account, "ALL", newestPage(page))
 }
 
 var _ mailbackend.OldLister = (*Backend)(nil)
@@ -334,13 +335,107 @@ var _ mailbackend.OldLister = (*Backend)(nil)
 // from the first days after that time, and mail without a received time, so the caller
 // must compare ReceivedAt itself.
 //
-// A caller may stop at a message the server refuses to delete. The next list begins with
-// the messages after that one, so it does not hold back the others for ever.
+// One message the server fails on must not hold back the others for ever. The next list
+// begins with the messages after the last one that Delete or the read of a page failed on,
+// and ends with that one. A page that cannot be read is empty and the list goes on. The
+// error comes at the end, after one more empty page: a caller may read a page before it
+// deletes the mail of the one before. When two pages in a row fail, the list ends there.
 func (b *Backend) ListBefore(ctx context.Context, account string, before time.Time, page mailbackend.Page) ([]mailbackend.Message, string, error) {
+	at, err := parseOldCursor(page.After)
+	if err != nil {
+		return nil, "", err
+	}
 	b.mu.Lock()
-	order := oldestAfter(b.stuck[account])
+	unread := b.unread[account]
+	if page.After == "" {
+		at.start = b.stuck[account]
+	}
 	b.mu.Unlock()
-	return b.fetchSearch(ctx, account, "BEFORE "+dayAfter(before), order, page)
+	if page.After != "" && at.after == 0 {
+		if unread == nil {
+			return nil, "", mailbackend.ErrPage
+		}
+		return nil, "", fmt.Errorf("imap: some old mail was not read: %w", unread)
+	}
+	last := 0 // the last UID of the page, when the server is asked for one
+	messages, more, err := b.fetchSearch(ctx, account, "BEFORE "+dayAfter(before), func(uids []int) ([]string, string, error) {
+		kept, next, err := at.pageOf(uids, page.Limit)
+		if len(kept) > 0 {
+			last, _ = strconv.Atoi(kept[len(kept)-1])
+		}
+		return kept, next, err
+	})
+	next := oldCursor{start: at.start, after: last, failed: at.failed}
+	switch {
+	case err != nil && (last == 0 || ended(ctx, err)):
+		return nil, "", err
+	case err != nil:
+		b.failedOn(account, last, err)
+		if at.failed > 0 && at.failed == at.after {
+			return nil, "", err
+		}
+		next.failed = last
+		return []mailbackend.Message{}, next.String(), nil
+	case more == "" && at.failed == 0:
+		return messages, "", nil
+	}
+	return messages, next.String(), nil
+}
+
+// failedOn remembers the message after which the next list of old mail begins. unread is
+// the error when a page that ends with it could not be read.
+func (b *Backend) failedOn(account string, uid int, unread error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.stuck == nil {
+		b.stuck, b.unread = map[string]int{}, map[string]error{}
+	}
+	b.stuck[account] = uid
+	if unread != nil {
+		b.unread[account] = unread
+	}
+}
+
+// oldCursor is the place in a list of old mail. It carries the start, because the order of
+// a list must stay the same to its end.
+type oldCursor struct {
+	start  int // the list begins after this UID
+	after  int // the last UID of the page before, or 0 at the end, where only the error is left
+	failed int // the last UID of the last page that could not be read, or 0
+}
+
+func (c oldCursor) String() string { return fmt.Sprintf("%d:%d:%d", c.start, c.after, c.failed) }
+
+// parseOldCursor reads what String wrote. An empty text is the beginning of a list.
+func parseOldCursor(text string) (oldCursor, error) {
+	var c oldCursor
+	if text == "" {
+		return c, nil
+	}
+	_, err := fmt.Sscanf(text, "%d:%d:%d", &c.start, &c.after, &c.failed)
+	if err != nil || c.String() != text || c.start < 0 || c.after < 0 || c.failed < 0 || c.after == 0 && c.failed == 0 {
+		return oldCursor{}, mailbackend.ErrPage
+	}
+	return c, nil
+}
+
+// pageOf returns the page that follows the cursor. Messages after the start and messages
+// before it are never on one page. The page that failed is among the last ones, so mail
+// that came after it does not fail with it.
+func (c oldCursor) pageOf(uids []int, limit int) ([]string, string, error) {
+	page := mailbackend.Page{Limit: limit}
+	if c.after > 0 {
+		page.After = strconv.Itoa(c.after)
+	}
+	kept, next, err := pageOf(uids, oldestAfter(c.start), page)
+	for i := 1; i < len(kept); i++ {
+		before, _ := strconv.Atoi(kept[i-1])
+		uid, _ := strconv.Atoi(kept[i])
+		if uid < before {
+			return kept[:i], kept[i-1], nil
+		}
+	}
+	return kept, next, err
 }
 
 // dayAfter returns the day for a search that must find every message received before a
@@ -362,7 +457,7 @@ func (b *Backend) Search(ctx context.Context, account, query string, page mailba
 	if err != nil {
 		return nil, "", fmt.Errorf("search query: %w", err)
 	}
-	return b.fetchSearch(ctx, account, "TEXT "+quoted, newestFirst, page)
+	return b.fetchSearch(ctx, account, "TEXT "+quoted, newestPage(page))
 }
 
 // Get reads one message and returns the text a person sees in a mail app. From
@@ -466,30 +561,27 @@ func capText(body []byte) (string, bool) {
 	return string(body[:end]), true
 }
 
-// Delete marks one UID deleted and expunges it.
+// Delete marks one UID deleted and expunges it. A UID the mailbox does not have is no
+// error. An id that is not written as List writes it is mailbackend.ErrNotFound.
 func (b *Backend) Delete(ctx context.Context, account, messageID string) error {
 	uid, err := strconv.Atoi(messageID)
-	if err != nil {
-		return fmt.Errorf("imap: message id is a uid")
+	if err != nil || uid < 1 || strconv.Itoa(uid) != messageID {
+		return fmt.Errorf("%w: %s", mailbackend.ErrNotFound, messageID)
 	}
+	selected := false
 	err = b.with(ctx, account, func(s *session) error {
 		if _, err := s.command("SELECT", "INBOX"); err != nil {
 			return err
 		}
+		selected = true
 		if _, err := s.command("UID", "STORE", messageID, "+FLAGS.SILENT", `(\Deleted)`); err != nil {
 			return err
 		}
 		_, err := s.command("UID", "EXPUNGE", messageID)
 		return err
 	})
-	var refused *statusError
-	if errors.As(err, &refused) {
-		b.mu.Lock()
-		if b.stuck == nil {
-			b.stuck = map[string]int{}
-		}
-		b.stuck[account] = uid
-		b.mu.Unlock()
+	if err != nil && selected && !ended(ctx, err) {
+		b.failedOn(account, uid, nil)
 	}
 	return err
 }
@@ -552,7 +644,9 @@ func (b *Backend) MailChanges(ctx context.Context, account, since string) (mailb
 	return delta, err
 }
 
-func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, order func(a, b int) int, page mailbackend.Page) ([]mailbackend.Message, string, error) {
+// fetchSearch reads the messages that choose picks from the UIDs the search finds. choose
+// also returns the next cursor.
+func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, choose func(uids []int) ([]string, string, error)) ([]mailbackend.Message, string, error) {
 	var messages []mailbackend.Message
 	var next string
 	err := b.with(ctx, account, func(s *session) error {
@@ -563,7 +657,7 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, ord
 		if err != nil {
 			return err
 		}
-		kept, cursor, err := pageOf(searchUIDs(items), order, page)
+		kept, cursor, err := choose(searchUIDs(items))
 		if err != nil {
 			return err
 		}
@@ -599,6 +693,11 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, ord
 // newestFirst compares two UIDs. A UID is higher than the UIDs of all messages that came
 // into the mailbox before it.
 func newestFirst(a, b int) int { return cmp.Compare(b, a) }
+
+// newestPage chooses a page of a list that begins with the newest message.
+func newestPage(page mailbackend.Page) func(uids []int) ([]string, string, error) {
+	return func(uids []int) ([]string, string, error) { return pageOf(uids, newestFirst, page) }
+}
 
 // oldestAfter compares two UIDs for a list that begins with the oldest message after uid
 // and ends with uid. After 0 that is the oldest of all.
