@@ -98,11 +98,14 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 }
 
 // inColumns starts table n, or a cell, which stands at p. A cell over all the columns is as
-// wide as the table.
+// wide as the table. Its lines are as wide too when the table leaves no room around its cells.
 func (w *walker) inColumns(n *html.Node, cell bool, p *place) {
 	if cell {
 		if w.flow.tight && w.columns > 0 && w.span(n, "colspan") >= w.columns {
 			w.flow.tight = p.before.tight
+			if px, ok := w.betweenCells(n, 1); ok && px == 0 {
+				w.flow.guess = p.before.guess
+			}
 		}
 		w.columns = 0
 		return

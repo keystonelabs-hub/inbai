@@ -5,6 +5,7 @@ package visible
 
 import (
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,6 +96,10 @@ const (
 	pTurned // set by a writing-mode with lines from top to bottom
 	pLineHeight
 	pLetterSpacing
+	pFontFamily
+	pFontWeight
+	pFontStyle
+	pTextTransform
 	pSecurity
 	pScheme
 	nProps
@@ -149,13 +154,15 @@ var longhands = map[string][]prop{
 	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
 	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
 	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
-	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight},
+	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
+	"font-family": {pFontFamily}, "font-weight": {pFontWeight}, "font-style": {pFontStyle}, "text-transform": {pTextTransform},
 	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
 	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat}, "clear": {pClear},
 	"columns": {pColumns}, "column-count": {pColumns}, "column-width": {pColumns},
+	"-webkit-columns": {pColumns}, "-webkit-column-count": {pColumns}, "-webkit-column-width": {pColumns},
 	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
 	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
@@ -339,6 +346,9 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return out
 	}
+	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns) {
+		out = append(out, decl{p: pWider, v: v})
+	}
 	important := false
 	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
 		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
@@ -349,11 +359,14 @@ func appendDecl(out []decl, chunk string) []decl {
 	}
 	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
-	if val == "" || strings.ContainsRune(val, '\uFFFD') {
-		return out
-	}
 	quirk := false
 	add := func(p prop, v string) { out = append(out, decl{p, v, important, quirk}) }
+	if val == "" || strings.ContainsRune(val, '\uFFFD') {
+		if val != "" && (name == "font-family" || name == "font") {
+			add(pFontFamily, opaqueValue) // the name of a font can be written with any escape
+		}
+		return out
+	}
 	// sized takes a length. A number without a unit is a length in px only in a mail app
 	// that reads the message the way old pages are read, so it is marked as a quirk.
 	sized := func(w string) (string, bool) {
@@ -424,7 +437,8 @@ func appendDecl(out []decl, chunk string) []decl {
 		if overflowWords[val] {
 			add(props[0], val)
 		}
-	case "columns", "column-count", "column-width", "grid", "grid-template", "grid-template-columns":
+	case "columns", "column-count", "column-width", "-webkit-columns", "-webkit-column-count", "-webkit-column-width",
+		"grid", "grid-template", "grid-template-columns":
 		// A value that is not read closely counts as several columns.
 		switch p := props[0]; {
 		case val == "auto", val == "none", val == "initial", val == "unset", val == "auto auto" && p != pGridColumns:
@@ -625,9 +639,57 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "font":
 		// A browser takes "12px / 0" and "12px/0" as the same.
 		val = strings.ReplaceAll(strings.ReplaceAll(val, " /", "/"), "/ ", "/")
-		if size, line, ok := fontShorthand(splitTop(val, cssSpace)); ok {
+		f = splitTop(val, cssSpace)
+		if size, line, at, ok := fontShorthand(f); ok {
+			// The words before the size say how heavy and how slanted the letters are, and
+			// the ones after it name the fonts. Which font a system font is, is not known.
+			family, weight, style := opaqueValue, "normal", "normal"
+			if at >= 0 {
+				if family = strings.Join(f[at+1:], " "); !validFontFamily(family) {
+					return out
+				}
+			}
+			var said [4]int // how often it says a slant, a weight, small capitals and a width
+			lead := max(at, 0)
+			for i, w := range f[:max(at, 0)] {
+				switch leans, sure := slant(w); {
+				case w == "normal":
+				case i > 0 && f[i-1] == "oblique" && leans:
+					if lead--; !sure {
+						size, line, family = opaqueValue, opaqueValue, opaqueValue
+					}
+				case w == "italic" || w == "oblique":
+					style, said[0] = w, said[0]+1
+				case validFontWeight(w):
+					weight, said[1] = w, said[1]+1
+				case w == "small-caps":
+					family, said[2] = opaqueValue, said[2]+1
+				default:
+					family, said[3] = opaqueValue, said[3]+1 // narrower or wider letters
+				}
+			}
+			if lead > 4 || slices.Max(said[:]) > 1 {
+				return out // a browser takes each of them once
+			}
 			add(pFontSize, size)
 			add(pLineHeight, line)
+			add(pFontFamily, family)
+			add(pFontWeight, weight)
+			add(pFontStyle, style)
+		}
+	case "font-family":
+		if validFontFamily(val) {
+			add(pFontFamily, val)
+		}
+	case "text-transform":
+		add(pTextTransform, val)
+	case "font-weight":
+		if validFontWeight(val) {
+			add(pFontWeight, val)
+		}
+	case "font-style":
+		if val == "normal" || val == "italic" || f[0] == "oblique" {
+			add(pFontStyle, f[0])
 		}
 	case "line-height":
 		if validLineHeight(val) {
@@ -827,18 +889,83 @@ func validLineHeight(v string) bool {
 	return ok && (l.v >= 0 || strings.Contains(v, "("))
 }
 
+// validFontWeight is true for a font-weight: a word, a number from 1 to 1000, or math.
+func validFontWeight(v string) bool {
+	n, ok := fontWeight(v)
+	return v == "normal" || v == "bold" || v == "bolder" || v == "lighter" || (ok && (n >= 1 && n <= 1000 || strings.Contains(v, "(")))
+}
+
+// fontWeight is the number that the font-weight v is, when it is one.
+func fontWeight(v string) (float64, bool) {
+	l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
+	return l.v, ok && l.unitless
+}
+
+// validFontFamily is true for a font-family: names with commas between them, each one a
+// string in quotes, or words that can be names in CSS and are not a word for any property.
+func validFontFamily(v string) bool {
+	names := splitTop(v, isComma)
+	size := len(names) - 1 // the commas
+	for _, name := range names {
+		size += len(name)
+		if name = cssTrim(name); name == "" || globalWords[name] || name == "default" {
+			return false
+		}
+		if name[0] == '"' || name[0] == '\'' {
+			if skipString(name, 0) != len(name) {
+				return false
+			}
+			continue
+		}
+		for _, w := range cssFields(name) {
+			if !validName(w) {
+				return false
+			}
+		}
+	}
+	return size == len(v) // and a name between each two commas
+}
+
+// validName is true for a word that can be a name in CSS: letters, digits, - and _, with no
+// digit at the start.
+func validName(w string) bool {
+	if start := strings.TrimPrefix(w, "-"); start == "" || (start[0] >= '0' && start[0] <= '9') {
+		return false
+	}
+	for i := 0; i < len(w); i++ {
+		if !nameChar(w[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// slant reads how far oblique letters lean: an angle of a quarter turn at most. One
+// browser looks at the number and not at its unit, so 100grad is too much for it and 2rad
+// is not. sure is false when the number and the angle do not agree.
+func slant(w string) (ok, sure bool) {
+	in := func(v float64) bool { return v >= -90 && v <= 90 }
+	for unit, degrees := range map[string]float64{"deg": 1, "grad": 0.9, "rad": 180 / math.Pi, "turn": 360} {
+		number, found := strings.CutSuffix(w, unit)
+		if n, plain := fontWeight(number); found && plain && !strings.Contains(w, "(") {
+			return in(n) || in(n*degrees), in(n) == in(n*degrees)
+		}
+	}
+	return false, false
+}
+
 // fontShorthand finds the size and the line height in the words of a font shorthand, as
-// in "bold 0/0 a".
-func fontShorthand(f []string) (size, line string, ok bool) {
+// in "bold 0/0 a". at is where the size is in them, or -1 for a font of the system.
+func fontShorthand(f []string) (size, line string, at int, ok bool) {
 	if len(f) == 1 && systemFonts[f[0]] {
-		return "13px", "normal", true
+		return "13px", "normal", -1, true
 	}
 	for i, w := range f {
 		if fontLeadWords[w] {
 			continue
 		}
-		if l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); ok && l.unitless && l.v != 0 {
-			continue // a weight such as 400
+		if leans, _ := slant(w); validFontWeight(w) || (i > 0 && f[i-1] == "oblique" && leans) {
+			continue // a weight such as 400, or how far the letters lean
 		}
 		size, line, hasLine := strings.Cut(w, "/")
 		if !hasLine {
@@ -846,9 +973,9 @@ func fontShorthand(f []string) (size, line string, ok bool) {
 		}
 		// A size must be followed by a family.
 		if !validFontSize(size) || !validLineHeight(line) || i == len(f)-1 {
-			return "", "", false
+			return "", "", 0, false
 		}
-		return size, line, true
+		return size, line, i, true
 	}
-	return "", "", false
+	return "", "", 0, false
 }

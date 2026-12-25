@@ -64,6 +64,7 @@ type sheet struct {
 
 	capitals bool // a style turns small letters into large ones
 	widens   bool // a style can make text wider, or add something, in a way that is not worked out here
+	reflows  bool // a style can change how wide the letters of a font are, or where a line of them breaks
 }
 
 func newSheet() *sheet {
@@ -159,6 +160,7 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 	defer func() {
 		if !ok {
 			sh.skip(pre + body)
+			sh.reflows = sh.reflows || renames(pre, body)
 		}
 	}()
 	name, rest := ident(pre[1:])
@@ -176,7 +178,8 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 	sels, loose, ok := parseSelectors(pre)
 	// The first letter or line can have larger letters than the element says.
-	sh.widens = sh.widens || loose && strings.Contains(asciiLower(unescape(pre)), "first-l")
+	first := strings.Contains(asciiLower(unescape(pre)), "first-l")
+	sh.widens, sh.reflows = sh.widens || loose && first, sh.reflows || first
 	if !ok {
 		// A selector this package cannot read. With a namespace or a nesting mark it may be
 		// valid in a browser, so it is taken to match everything and may only hide.

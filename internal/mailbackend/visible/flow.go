@@ -67,6 +67,7 @@ type flow struct {
 	loose  bool    // what is in the box can be wider than far says
 	tight  bool    // the box around the text can be narrower than it is taken to be
 	snug   bool    // the box around the text has the room beside others in a row: see inRow
+	guess  bool    // how wide the line is comes from a box that can be narrower than it is taken to be
 	shared bool    // a row in the box around the text is taken as it is without inRow
 	taken  beside  // the room that floats take from the line
 	floats []float // the boxes that float in the box around the text
@@ -109,7 +110,18 @@ type flow struct {
 
 	// rough is true after a float and after something that is left out but takes up room. What
 	// comes next is then not as near to where it is taken to be as after plain text.
-	rough  bool
+	rough bool
+	// Where the line here would be in each font that its text can be in: see along.
+	wide         [nFonts]ahead
+	fonts        families // the fonts that wide is kept for
+	named        string   // the font-family that names them
+	ahead        float64  // how far down the lowest of them is, which is part of yBy
+	higher       float64  // how many times as high those lines can be as they are taken to be
+	wideX, wideY float64  // where the line here was when they were last brought up to date
+	wideBy       float64  // and how much lower it could be
+	gap          bool     // a space stands before the next word
+	run          float64  // how wide the words before the next one can be that no line ends after
+
 	more   float64 // how much further the line can reach than x, because of the letters on it
 	lead   float64 // the space at the start of the inline elements around the next text
 	trail  float64 // the same at the end, which the last word needs room for
@@ -288,28 +300,41 @@ func (c *computed) scale() float64 {
 }
 
 // put places something w wide and h high on the current line and returns its corner. It can
-// be as wide as most. by and src are for grow.
-func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte) (x, y float64) {
+// be as wide as most. by and src are for grow. exact is true for a word in a font whose
+// letters are of known widths: w is the least it can be then, and most the most.
+func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte, exact bool) (x, y float64) {
 	if f.cells { // cells without a table around them have a line of their own
 		f.newline()
 	}
 	first := f.line == 0 // nothing on the line yet, so it cannot wrap here
-	if src != nil {
+	if src != nil && !exact {
 		most = max(most, w*wideLetters)
 	}
 	if first {
+		f.fonts, f.ahead = 0, 0
 		f.settle()
 		in := max(0, f.x-f.from()) // of what is around it in the line
 		f.fit(w+in, most+in+f.trail, 0, h, h)
 	}
-	if wraps && !first && f.x > f.from() && f.x+w > f.from()+f.space()*wrapRoom {
-		more := f.more
+	if wraps && !first && f.x > f.from() && f.x+w > f.from()+f.room(exact) {
+		more, live, y := f.more, f.live(), f.y
 		if f.snug {
 			more += max(0, f.x-f.from()-f.space())
 		}
 		f.newline()
 		f.loose, f.more = true, more
+		// The lines in the other fonts are where they were, so nearer to this one.
+		if live {
+			f.caught(f.y-y, 0)
+		}
+		y = f.y
 		f.fit(w+f.lead, most+f.lead+f.trail, 0, h, h)
+		if live {
+			f.caught(f.y-y, h)
+			f.wideX, f.wideY, f.wideBy = f.x, f.y, f.yBy[2].hi
+		} else {
+			f.fonts, f.ahead = 0, 0
+		}
 		f.x += f.lead
 	}
 	f.lead = 0
@@ -318,7 +343,7 @@ func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte) (x, y fl
 	x = f.x
 	f.x += w
 	f.far = max(f.far, f.x)
-	if wraps && !first {
+	if wraps && !first && !exact {
 		// It is on this line or at the start of the next one, so never past the end of a line.
 		x = min(x, max(f.from(), f.from()+f.space()-w))
 	}
@@ -1162,6 +1187,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		_, state := c.px(pWidth, 0)
 		f.tight = state != lenKnown && (narrow || f.tight)
 	}
+	f.guess = f.guess || f.tight
 	// Beside a float too, the room can be less.
 	f.shared = f.shared || p.shares(c, tag) || p.holds && len(p.before.floats) > 0
 	f.lineBy, f.lined, f.lineSrc = rates{}, false, nil
@@ -1435,66 +1461,27 @@ func (f *flow) follows(c *computed) bool {
 // text lays out s and calls emit with each piece of it and whether it can be seen. emit is
 // nil for text that is left out.
 func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) {
-	h, by := c.lineHeight(), c.lineBy()
+	// A word in the fonts of the style, when their letters are of known widths, and one in a
+	// font that is not known.
+	var word, other extent
+	if !f.guess { // the widths of the letters say nothing in a line of another width
+		word.set = c.fonts()
+	}
+	h, high, by := c.line(word.set)
+	if c.scaled { // how large the letters are is not worked out
+		by, f.xBy = by.plus(unknownMore), f.xBy.plus(unknownMore)
+	}
 	// The letters and the space between them get wider with the font.
 	spaceBy, slackBy := c.spacingBy.or(rates{}), c.fontBy.times(0.15, 0.15)
 	fluid := c.fontBy != (rates{}) || spaceBy != (rates{})
-	from, shown := 0, true
+	from, shown, slack := 0, true, f.slack(c, h)
 	var top tall // the middle of the first word of the piece
 	at := f.left + (f.end-f.left)*f.push
-	for i := 0; i < len(s); {
-		r, n := utf8.DecodeRuneInString(s[i:])
-		if unicode.IsSpace(r) {
-			switch {
-			case r == '\n' && c.space != spaceNormal:
-				f.br(h, by, c.lineSrc)
-			case c.space == spacePre || (f.line > 0 && i > 0 && !cssSpace(s[i-1])):
-				f.x, f.xBy = f.x+c.font/4, f.xBy.plus(c.fontBy.times(0.25, 0.25))
-			}
-			i += n
-			continue
-		}
-		start, width, ems, wide, letters, slack := i, 0.0, 0.0, 0.0, 0.0, f.slack(c, h)
-		for i < len(s) {
-			r, n = utf8.DecodeRuneInString(s[i:])
-			w := runeWidth(r)
-			if unicode.IsSpace(r) || (w == wideRune && i > start) {
-				break
-			}
-			width, ems, letters = width+w*c.font+max(0, c.spacing), ems+w, letters+1
-			wide += mostWidth(r, w)
-			i += n
-			if w == wideRune {
-				break // a line can end after it
-			}
-		}
-		var wordBy rates
-		if fluid {
-			wordBy = c.fontBy.times(ems, ems).plus(spaceBy.times(letters, letters))
-		}
-		first, xBy := f.line == 0, f.xBy
-		x, y := f.put(width, width+(wide-ems)*c.font, h, !c.nowrap, by, c.lineSrc)
-		// A word that can wrap is on its line, whose start is what moves with the window.
-		middle := x + width/2
-		if !c.nowrap && !first {
-			middle, xBy = f.from(), f.leftBy.plus(f.taken.leftBy)
-		} else {
-			xBy = xBy.plus(wordBy.times(0.5, 0.5))
-		}
-		f.xBy = f.xBy.plus(wordBy)
-		if beside := f.taken.left > 0 || f.taken.right > 0; f.snug && !beside && !c.nowrap {
-			f.widen(width, c.font, h)
-		} else if (emit == nil || beside) && !c.nowrap {
-			if f.more += width * (wideLetters - 1); f.x+f.more > f.from()+f.space() {
-				f.more = max(0, f.more-f.space())
-				f.yBy[2].hi += h // it can take one more line
-			}
-		}
-		if emit == nil {
-			continue
-		}
+	// see ends a piece before the word at start, which is at x and y, when that word can be
+	// seen and the words before it cannot, or the other way round.
+	see := func(start int, x, y, width, middle float64, odd bool, xBy rates) {
 		midBy := f.yBy.plus(f.mid(by, c.lineSrc))
-		unsure := f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
+		unsure := odd || f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
 		pushed := f.push > 0 && (mid > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
 		seen := !pushed && !unsure && !f.cut.off(x, y, width, h, slack)
@@ -1511,10 +1498,355 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			from, shown, top = start, seen, here
 		}
 	}
+	gap := 0.0
+	if word.set != 0 {
+		word.list, gap = c.typeface.list, c.gaps(word.set, &word)
+	}
+	other.set, other.gap[otherFont], other.whole = 1<<otherFont, c.font/4*wideLetters, c.nowrap
+	if c.typeface.mono { // a space is as wide as a letter
+		other.gap[otherFont] = max(other.gap[otherFont], monoWidth*c.font)
+	}
+	// The word here ends at end. Up to past it is not measured again: a sign before past is not
+	// in the table, so the rest of the word is measured only from there on.
+	end, past := 0, 0
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		// A space that no line ends at is a letter of the word, when its width is known.
+		if unicode.IsSpace(r) && (word.set == 0 || r != 0xA0) {
+			known := word.set != 0 && r < utf8.RuneSelf
+			switch {
+			case r == '\n' && c.space != spaceNormal:
+				f.br(h, by, c.lineSrc)
+			case known && f.line > 0 && !f.gap:
+				f.x, f.wideX, f.xBy = f.x+gap, f.wideX+gap, f.xBy.plus(c.fontBy.times(0.24, 0.36))
+			case known || word.set != 0:
+			case c.space == spacePre || (f.line > 0 && i > 0 && !cssSpace(s[i-1])):
+				f.x, f.xBy = f.x+c.font/4, f.xBy.plus(c.fontBy.times(0.25, 0.25))
+				// along adds the widest space before a word, and all that stands between
+				// two words as it is here.
+				if f.gap || r >= utf8.RuneSelf {
+					f.wideX -= c.font / 4 * (wideLetters - 1)
+				} else {
+					f.wideX += c.font / 4
+				}
+			}
+			if r >= utf8.RuneSelf {
+				f.wideX -= c.font // some spaces are as wide as the font is high
+			}
+			f.gap = true
+			i += n
+			continue
+		}
+		if word.set != 0 && i >= past {
+			if end <= i {
+				if end = strings.IndexFunc(s[i:], func(r rune) bool { return r < utf8.RuneSelf && cssSpace(byte(r)) }); end < 0 {
+					end = len(s) - i
+				}
+				end += i
+			}
+			word.lo, word.hi = 0, [nFonts]float64{}
+			_, known := c.widths(s[i:end], 0, true, word.set, &word)
+			if past = i + known + 1; known == end-i {
+				// A line can end inside the word, after a hyphen for one. Here it does so
+				// wherever it might, and in along nowhere, so the word is never lower than
+				// along says.
+				for prev, k := rune(0), 0; i < end; k++ {
+					var part extent
+					j := i + pieceLen(s[i:end])
+					prev, _ = c.widths(s[i:j], prev, j == end, word.set, &part)
+					lo := max(0, part.lo)
+					most := max(lo, part.most())
+					first, xBy := f.line == 0, f.xBy
+					x, y := f.put(lo, lo, h, true, by, c.lineSrc, true)
+					if k == 0 {
+						f.along(&word, lo, h, high)
+					}
+					f.wideX = f.x
+					middle := x + lo/2
+					if !first {
+						middle, xBy = f.from(), f.leftBy.plus(f.taken.leftBy)
+					}
+					if fluid {
+						ems, letters := most/max(c.font, 1), float64(utf8.RuneCountInString(s[i:j]))
+						wordBy := c.fontBy.times(ems, ems).plus(spaceBy.times(letters, letters))
+						if first {
+							xBy = xBy.plus(wordBy.times(0.5, 0.5))
+						}
+						f.xBy = f.xBy.plus(wordBy)
+					}
+					if emit != nil {
+						see(i, x, y, lo, middle, false, xBy)
+					}
+					i = j
+				}
+				continue
+			}
+		}
+		start, width, ems, wide, letters, odd := i, 0.0, 0.0, 0.0, 0.0, c.scaled
+		for i < len(s) {
+			r, n = utf8.DecodeRuneInString(s[i:])
+			w := runeWidth(r)
+			if (unicode.IsSpace(r) || w == wideRune) && i > start {
+				break
+			}
+			width, ems, letters = width+w*c.font+max(0, c.spacing), ems+w, letters+1
+			wide += c.typeface.most(r, w)
+			if shifts(s[:i], r) {
+				wide += signWidth
+			}
+			if veryWide(r) { // how wide it is is not known, and so nor is where the next words are
+				odd, by, f.xBy = true, by.plus(unknownMore), f.xBy.plus(unknownMore)
+			}
+			i += n
+			if w == wideRune {
+				break // a line can end after it
+			}
+		}
+		var wordBy rates
+		if fluid {
+			wordBy = c.fontBy.times(ems, ems).plus(spaceBy.times(letters, letters))
+		}
+		first, xBy := f.line == 0, f.xBy
+		most := width + (wide-ems)*c.font
+		other.hi[otherFont] = max(most, width*wideLetters)
+		if c.nowrap && first {
+			most = c.oneLine(s[start:], i-start, most) // the whole line goes where its first word goes
+		}
+		x, y := f.put(width, most, h, !c.nowrap, by, c.lineSrc, false)
+		// A word that can wrap is on its line, whose start is what moves with the window.
+		middle := x + width/2
+		if !c.nowrap && !first {
+			middle, xBy = f.from(), f.leftBy.plus(f.taken.leftBy)
+		} else {
+			xBy = xBy.plus(wordBy.times(0.5, 0.5))
+		}
+		f.xBy = f.xBy.plus(wordBy)
+		switch beside := f.taken.left > 0 || f.taken.right > 0; {
+		case c.nowrap:
+			f.along(&other, width, h, high)
+		case f.snug && !beside:
+			f.reserve(width)
+			f.widen(width, c.font, h)
+		case emit == nil || beside:
+			f.reserve(width)
+			if c.typeface.mono { // the space before it, which is as wide as a letter
+				f.more += monoWidth*c.font - c.font/4
+			}
+			if f.more += other.hi[otherFont] - width; f.x+f.more > f.from()+f.space() {
+				f.more = max(0, f.more-f.space())
+				f.yBy[2].hi += high // it can take one more line
+			}
+		default:
+			f.along(&other, width, h, high)
+		}
+		if emit != nil {
+			see(start, x, y, width, middle, odd, xBy)
+		}
+	}
 	if emit != nil {
 		f.piece = top
 		emit(s[from:], shown)
 	}
+}
+
+// pieceLen is how long the first piece of the word s is that a line may end after: its letters
+// and digits up to the next other sign, or that sign.
+func pieceLen(s string) int {
+	for i, r := range s {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '\'' && r != '’' && r != 0xA0 {
+			if i == 0 {
+				return utf8.RuneLen(r)
+			}
+			return i
+		}
+	}
+	return len(s)
+}
+
+// ahead is the line that a word is on when the letters before it are as wide as they can be
+// in one font: end is how much of that line is full, and down how far below the line here
+// it is.
+type ahead struct{ end, down float64 }
+
+// live is true when f.wide still holds for the line here.
+func (f *flow) live() bool {
+	return f.fonts != 0 && f.line > 0 && f.y == f.wideY && f.yBy[2].hi == f.wideBy
+}
+
+// caught brings the lines in f.wide d closer: the line here went that far down. h is 0 when it
+// did so because a word did not fit on it, and then that is how much less the text here can be
+// below its place. Otherwise the word went below a float, and a line for it is h high.
+func (f *flow) caught(d, h float64) {
+	was := f.ahead
+	f.ahead = 0
+	for i := range f.wide {
+		if c := &f.wide[i]; f.fonts&(1<<i) != 0 {
+			switch {
+			case c.down == 0 && h == 0:
+				c.end = 0 // the word that does not fit here does not fit there
+			case c.down < d && h > 0:
+				// Its line is beside the float, where the word does not fit either. With words
+				// on it, the next line is the first that the word can be on.
+				if c.end > 0 {
+					c.down += h
+				}
+				c.end = 0
+			}
+			c.down = max(0, c.down-d)
+			f.ahead = max(f.ahead, c.down*f.higher)
+		}
+	}
+	if h == 0 || f.ahead > was {
+		f.yBy[2].hi = max(0, f.yBy[2].hi-(was-f.ahead))
+	}
+}
+
+// along notes what has just been put on the line, w wide. The text is laid out here with the
+// narrowest letters it can have, so with the fewest lines. along lays it out with the letters
+// of each font that it can be in as well, and a word can be as far down as the lowest of those
+// lines is: that goes into f.yBy. e is how wide a word is in those fonts, and nil for a
+// picture. A line is h high, and high when its font makes it as high as it can.
+func (f *flow) along(e *extent, w, h, high float64) {
+	at, spaced := f.x-w-f.from(), f.gap
+	joined := e != nil && e.whole && e.begun // no line ends before the word
+	f.gap = false
+	live := f.live()
+	if !live {
+		f.wide, f.fonts, f.ahead, f.run, f.higher = [nFonts]ahead{}, 0, 0, 0, 1
+	}
+	if h > 0 {
+		f.higher = max(f.higher, high/h)
+	}
+	if d := f.x - w - f.wideX; live && d > 0 {
+		for i := range f.wide {
+			f.wide[i].end += d // something else stands between the words
+		}
+		if f.run += d; !joined {
+			f.run = 0
+		}
+	}
+	switch {
+	case e == nil && f.fonts == 0:
+		return
+	case e == nil:
+	case e.set != f.fonts || e.list != f.named || e.list == "":
+		// Text in another style: which font a reader sees it in says nothing of the font
+		// of the text before it, so all go on from the worst of them.
+		worst := ahead{end: max(0, at)}
+		if f.fonts == 0 {
+			worst.end, f.more = worst.end+max(0, f.more), min(0, f.more)
+		}
+		for i, c := range f.wide {
+			if f.fonts&(1<<i) != 0 && (c.down > worst.down || (c.down == worst.down && c.end > worst.end)) {
+				worst = c
+			}
+		}
+		for i := range f.wide {
+			f.wide[i] = worst
+		}
+		f.fonts, f.named = e.set, e.list
+	}
+	glued, down, widest := joined || !spaced, 0.0, 0.0
+	for i := range f.wide {
+		if f.fonts&(1<<i) == 0 {
+			continue
+		}
+		c, hi, gap, snap := &f.wide[i], w, 0.0, 0.0
+		if e != nil {
+			// A browser rounds the text of one style on a line up to a 64th of a pixel.
+			hi, gap, snap = e.hi[i], e.gap[i], 1.0/64
+		}
+		if c.down == 0 {
+			c.end = max(c.end, at)
+		}
+		if !spaced || c.end == 0 {
+			gap = 0
+		}
+		room, _ := f.roomAt(c.down, h)
+		if !joined && c.end+gap+hi+snap > room {
+			if c.end > 0 {
+				c.down, c.end, gap = c.down+max(h, f.line), 0, 0
+			}
+			// What does not fit beside a float goes below it.
+			for range len(f.floats) + 1 {
+				var next float64
+				if room, next = f.roomAt(c.down, h); next == infinite || hi+snap <= room {
+					break
+				}
+				c.down = next - f.y
+			}
+		}
+		if glued { // the words before it are on its line
+			c.end = max(c.end, min(f.run, room))
+		}
+		if e != nil && (c.end == 0 || !e.begun) {
+			hi += snap
+		}
+		if c.end += gap + hi; e != nil && !e.whole && c.end > room {
+			// A word that is longer than the line may be broken anywhere.
+			step := max(room-h, h)
+			n := math.Floor(c.end / step)
+			c.down, c.end = c.down+n*h, c.end-n*step
+		}
+		down, widest = max(down, c.down), max(widest, gap+hi)
+		if i < int(nFamilies) {
+			f.far = max(f.far, f.from()+c.end/wideLetters)
+		}
+	}
+	if !glued {
+		f.run = 0
+	}
+	f.run += widest
+	if e != nil {
+		e.begun = true
+	}
+	down *= f.higher
+	f.yBy[2].hi = max(0, f.yBy[2].hi+down-f.ahead)
+	f.ahead, f.wideX, f.wideY, f.wideBy = down, f.x, f.y, f.yBy[2].hi
+}
+
+// reserve hands what along knows of the line over to f.more, for a word w wide that has just
+// been put on it and is counted in that way.
+func (f *flow) reserve(w float64) {
+	for i, c := range f.wide {
+		if f.live() && f.fonts&(1<<i) != 0 {
+			f.more = max(f.more, c.end-(f.x-w-f.from()))
+		}
+	}
+	f.fonts, f.ahead = 0, 0
+}
+
+// roomAt is how wide the line is that is down below the line here, when the floats are as wide
+// and as far down as they can be, and where the first of them ends. The line is somewhere
+// between down and f.higher times that.
+func (f *flow) roomAt(down, h float64) (room, next float64) {
+	b, next, _ := f.at(f.y+down, h+down*(f.higher-1), true)
+	if room = f.width - b.left - b.right; down == 0 {
+		room = min(room, f.width-f.taken.left-f.taken.right)
+	}
+	return room, next
+}
+
+// veryWide is true for a sign that is several times as wide as the font is high, and so fits
+// nowhere.
+func veryWide(r rune) bool {
+	return r == 0xFDFD || r == 0xFDFA || r == 0xFDFB || r == 0x2E3A || r == 0x2E3B || (r >= 0x12000 && r <= 0x1254F)
+}
+
+// shifts is true for a mark with which a mail app can take the sign before it, the last of
+// before, from another font: an accent that is not of one alphabet, and the mark that asks for
+// a picture of a sign that is not as wide as one. The two are then at most signWidth wider than
+// typeface.most has for the sign alone: in Chromium on macOS they stay 0.8 below that.
+func shifts(before string, r rune) bool {
+	switch r {
+	case 0xFE0F:
+		prev, n := utf8.DecodeLastRuneInString(before)
+		return n == 0 || prev < 0x2000
+	case 0x34F:
+		return false
+	}
+	return (r >= 0x300 && r <= 0x36F) || (r >= 0x483 && r <= 0x489) || (r >= 0x1AB0 && r <= 0x1AFF) ||
+		(r >= 0x1DC0 && r <= 0x1DFF) || (r >= 0x20D0 && r <= 0x20FF) || (r >= 0xFE20 && r <= 0xFE2F)
 }
 
 // widen notes that the last word, w wide on a line h high, can have wide letters, and so can all
@@ -1555,12 +1887,26 @@ const wideLetter = 0.9
 
 // mostWidth is how wide a character can be that runeWidth takes to be w wide, times the font
 // size. Only a wide letter and one of another script count as wider than w: with more room for
-// every letter, an ordinary word that fits beside a box would be taken to go below it.
+// every letter, an ordinary word that fits beside a box would be taken to go below it. A sign
+// from U+0100 on that is not in the table of fonts.go is as wide as the widest sign of its
+// part of Unicode is in the fonts that come with macOS.
 func mostWidth(r rune, w float64) float64 {
 	switch {
-	case r >= 0x300:
+	case r >= 0x100 && w > 0 && signOf(r) < 0:
+		switch wide := (r >= 0xA490 && r < 0xAC00) || (r >= 0x1F700 && r < 0x1F780) || r == 0x302E || r == 0x302F; {
+		case w == wideRune && !wide:
+			return 1
+		case r < 0xB00 || (r >= 0x1E00 && r < 0x2100):
+			return 1.55
+		case r >= 0x2190 && r < 0x2A00:
+			return 1.35
+		}
+		return 2.6
+	case r >= 0x2000 && r <= 0x2E7F && w > 0:
+		return max(w, 1)
+	case r >= 0x100:
 		return min(w*wideLetters, 1)
-	case strings.ContainsRune("mwMW@%&æœÆŒ©®", r):
+	case strings.ContainsRune("mwMW@%&æœÆŒ©®¼½¾", r):
 		return wideLetter
 	}
 	return w
@@ -1635,7 +1981,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		hBy = hBy.or(unknownMore) // what comes next can be on the line below
 	}
 	w, wBy = w*c.scale(), wBy.times(c.scale(), c.scale())
-	x, y := f.put(w, w, h, true, hBy, nil)
+	x, y := f.put(w, w, h, true, hBy, nil, false)
+	f.gap = true // a line can end on each side of a picture
+	f.along(nil, w, h, h)
 	if !at.boxed && min(c.pad(pMarginTop), c.pad(pMarginBottom)) < 0 {
 		f.lineBy[2].hi += max(0, c.lineHeight()-f.line) // the line can still be as high as one of text
 	}
