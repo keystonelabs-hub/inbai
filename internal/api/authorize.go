@@ -6,7 +6,7 @@ package api
 import (
 	"bytes"
 	"errors"
-	"html/template"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -50,7 +50,7 @@ type pageField struct {
 	Value string
 }
 
-// signInPage is what the sign-in template shows. ClientHost is empty for a registered client.
+// signInPage is what the sign-in page shows. ClientHost is empty for a registered client.
 // The page never shows a name the client chose.
 type signInPage struct {
 	Message      string
@@ -64,15 +64,15 @@ type signInPage struct {
 	Continue string
 }
 
-var signInTemplate = template.Must(template.New("signin").Parse(`<!DOCTYPE html>
+const (
+	signInHead = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-{{- if .Continue}}
-<meta http-equiv="refresh" content="0;url={{.Continue}}">
-{{- end}}
+<meta name="referrer" content="no-referrer">`
+
+	signInBody = `
 <title>Connect to inbAI</title>
 <style>
 body { font-family: system-ui, sans-serif; margin: 0; background: #f6f6f4; color: #1d1d1b; }
@@ -87,42 +87,99 @@ button { margin-top: 1rem; padding: .6rem 1.2rem; font-size: 1rem; }
 </head>
 <body>
 <main>
-<h1>Connect to inbAI</h1>
-{{- if .Message}}
-<p class="message" role="alert">{{.Message}}</p>
-{{- end}}
-{{- if .Form}}
-<p>{{if .ClientHost}}An app from <strong>{{.ClientHost}}</strong>{{else}}An app that registered with this server{{end}} asks to connect to the inbAI server at <strong>{{.ServerHost}}</strong>. With the connect code, the connection gets an agent of its own, with no access to any other agent's inboxes. With a reconnect code, it gets back the agent the code was made for.</p>
-<p>When you connect, you are sent back to <strong>{{.RedirectHost}}</strong>.</p>
-<form method="post" action="{{.Action}}">
-{{- range .Fields}}
-<input type="hidden" name="{{.Name}}" value="{{.Value}}">
-{{- end}}
+<h1>Connect to inbAI</h1>`
+
+	signInCode = `
 <label for="code">Connect code or reconnect code</label>
 <input id="code" name="code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="64" required autofocus>
 <button type="submit">Connect</button>
 </form>
-<p class="note">The person who runs this server gives out both codes. Enter one only if you started this connection yourself.</p>
-{{- end}}
-{{- if .Continue}}
-<p>You are being sent back to <strong>{{.RedirectHost}}</strong>.</p>
-<p><a href="{{.Continue}}">Continue</a> if nothing happens.</p>
-{{- end}}
+<p class="note">The person who runs this server gives out both codes. Enter one only if you started this connection yourself.</p>`
+
+	signInEnd = `
 </main>
 </body>
 </html>
-`))
+`
+)
+
+// render returns the page as HTML. It does not use html/template: that package can call any
+// method by its name, so the linker keeps every exported method in the program, and inbaid is
+// 2.4 MB larger.
+//
+// Every value goes through pageText or pageLink, and every attribute has double quotes.
+func (p signInPage) render() []byte {
+	var b bytes.Buffer
+	write := func(parts ...string) {
+		for _, part := range parts {
+			b.WriteString(part)
+		}
+	}
+	write(signInHead)
+	if p.Continue != "" {
+		write("\n", `<meta http-equiv="refresh" content="0;url=`, pageText(p.Continue), `">`)
+	}
+	write(signInBody)
+	if p.Message != "" {
+		write("\n", `<p class="message" role="alert">`, pageText(p.Message), `</p>`)
+	}
+	if p.Form {
+		write("\n<p>")
+		if p.ClientHost != "" {
+			write("An app from <strong>", pageText(p.ClientHost), "</strong>")
+		} else {
+			write("An app that registered with this server")
+		}
+		write(" asks to connect to the inbAI server at <strong>", pageText(p.ServerHost), "</strong>. With the connect code, the connection gets an agent of its own, with no access to any other agent's inboxes. With a reconnect code, it gets back the agent the code was made for.</p>")
+		write("\n<p>When you connect, you are sent back to <strong>", pageText(p.RedirectHost), "</strong>.</p>")
+		write("\n", `<form method="post" action="`, pageLink(p.Action), `">`)
+		for _, f := range p.Fields {
+			write("\n", `<input type="hidden" name="`, pageText(f.Name), `" value="`, pageText(f.Value), `">`)
+		}
+		write(signInCode)
+	}
+	if p.Continue != "" {
+		write("\n<p>You are being sent back to <strong>", pageText(p.RedirectHost), "</strong>.</p>")
+		write("\n", `<p><a href="`, pageLink(p.Continue), `">Continue</a> if nothing happens.</p>`)
+	}
+	write(signInEnd)
+	return b.Bytes()
+}
+
+var pageReplacer = strings.NewReplacer("\x00", "\uFFFD", `"`, "&#34;", "&", "&amp;", "'", "&#39;", "+", "&#43;", "<", "&lt;", ">", "&gt;")
+
+// pageText escapes s for the text of the page and for an attribute value in quotes.
+func pageText(s string) string { return pageReplacer.Replace(s) }
+
+// pageLink escapes an absolute http or https URL for an attribute value in quotes. A character
+// that does not belong in a URL is percent-encoded first. Any other address becomes "#".
+func pageLink(raw string) string {
+	scheme, _, ok := strings.Cut(raw, "://")
+	if !ok || !strings.EqualFold(scheme, "https") && !strings.EqualFold(scheme, "http") {
+		return "#"
+	}
+	var b strings.Builder
+	for i := range len(raw) {
+		c := raw[i]
+		switch {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9',
+			strings.IndexByte("-._~!#$&*+,/:;=?@[]", c) >= 0,
+			c == '%' && i+2 < len(raw) && isHexDigit(raw[i+1]) && isHexDigit(raw[i+2]):
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02x", c)
+		}
+	}
+	return pageText(b.String())
+}
+
+func isHexDigit(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
 
 // writeSignInPage writes the page with the headers that keep it from being framed, cached, or
 // sent as a referrer, and lets its form post only here.
 func (s *Server) writeSignInPage(w http.ResponseWriter, status int, page signInPage) {
-	var buf bytes.Buffer
-	if err := signInTemplate.Execute(&buf, page); err != nil {
-		logError(w, err)
-		status = http.StatusInternalServerError
-		buf.Reset()
-		buf.WriteString("sign-in page failed\n")
-	}
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
@@ -131,7 +188,7 @@ func (s *Server) writeSignInPage(w http.ResponseWriter, status int, page signInP
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(page.render())
 }
 
 // signInError shows a page with message and no form. It is the answer whenever the client or
