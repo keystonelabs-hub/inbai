@@ -98,9 +98,7 @@ func domainRelay(args []string, stdout, stderr io.Writer, getenv func(string) st
 		BaseURL:  cfg.StalwartURL,
 		User:     "operator@" + cfg.Domain,
 		Password: password,
-	}
-	if *tlsInsecure || loopback(cfg.StalwartURL) {
-		client.HTTP = insecureHTTP()
+		HTTP:     stalwart.HTTPClient(cfg.StalwartURL, cfg.StalwartCertSha256, *tlsInsecure),
 	}
 	if *off {
 		if err := stalwart.DirectDelivery(ctx, client); err != nil {

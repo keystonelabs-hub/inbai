@@ -202,6 +202,7 @@ It also brings the Stalwart side up to date:
 
 - A role missing a permission inbAI needs gets it. Permissions added by hand are kept.
 - Stalwart is set to write its own `Authentication-Results` header on every message it accepts.
+- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. When an existing `config.json` has no value there, init replaces the certificate an earlier run made. See [Other secrets](leaked-secrets.md#other-secrets). Stalwart holds the private key, and init does not write it to a file.
 
 A config without an operator password gets a new one, and Docker mode sets it on `operator@<domain>`.
 
@@ -378,7 +379,7 @@ Environment variables (`INBAI_OPERATOR_TOKEN`, `INBAI_CLIENT_ID`/`INBAI_CLIENT_S
 | `--dns-zone` | Sets the DNS zone that `HOST` is relative to, instead of the NS lookup. It must be the domain or a parent of it. |
 | `--format` | `table` (the default) or `zone`. `zone` prints the zone file and one status line per MX and TXT record, as earlier versions did. |
 | `--json` | Prints the zone, the DNS zone, and each check with its host, value, and whether it is required. It does not depend on `--format`. |
-| `--tls-insecure` | Skips certificate verification for a Stalwart URL that is not on localhost. `domain relay` and `doctor` take the same flag. |
+| `--tls-insecure` | Skips certificate verification for a Stalwart URL that is not on localhost. `domain relay` and `doctor` take the same flag. What happens on localhost is in [domain setup](domain-setup.md#print-and-check-the-records). |
 
 ### Add another mail domain
 
@@ -459,6 +460,7 @@ If Stalwart refuses the change, run `inbai init` again: a rerun adds any permiss
 - port 25
 - TLS on port 443
 - the Spamhaus ZEN and SpamCop blocklists
+- whether `inbaid` can check that it talks to the mail server it set up. When it cannot, a `Mail server: warning` line says so and never changes the exit code
 - whether agents can register with the connect code, in a `Registration` line that never changes the exit code
 
 | Flag | What it does |

@@ -31,12 +31,14 @@ const (
 // Input is the operator's choice for the first boot.
 // ResetOperatorPassword sets OperatorPassword on an operator that already exists.
 // Without it, a rerun leaves that operator's password alone.
+// RenewCertificate replaces the certificate an earlier run created.
 type Input struct {
 	Domain                string
 	Hostname              string
 	OperatorPassword      string
 	ResetOperatorPassword bool
 	CreateAPIKey          bool
+	RenewCertificate      bool
 }
 
 // ErrAPIKeyRejected means Stalwart answered and refused the API key.
@@ -51,6 +53,8 @@ type Result struct {
 	ServiceAccountID  string
 	OperatorAccountID string
 	APIKey            string
+	// CertSHA256 is what HTTPClient needs to know this server again.
+	CertSHA256 string
 }
 
 var inboxPermissions = []string{
@@ -109,8 +113,9 @@ var operatorPermissions = append(append([]string{}, servicePermissions...),
 	"sysMtaOutboundStrategyUpdate",
 )
 
-// Bootstrap creates the domain, the inbox and service roles, the operator,
-// and the service account. It is safe to run again.
+// Bootstrap creates the domain, the inbox and service roles, the operator, the
+// service account, and the certificate inbaid knows the server by. It is safe to
+// run again.
 func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 	if client == nil {
 		return Result{}, fmt.Errorf("missing stalwart client")
@@ -172,6 +177,10 @@ func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	certSHA256, err := ensureCertificate(ctx, client, hostname, in.RenewCertificate)
+	if err != nil {
+		return Result{}, fmt.Errorf("mail server certificate: %w", err)
+	}
 	result := Result{
 		DomainID:          domainID,
 		Hostname:          hostname,
@@ -179,6 +188,7 @@ func Bootstrap(ctx context.Context, client *Client, in Input) (Result, error) {
 		ServiceRoleID:     serviceRole,
 		OperatorAccountID: operatorID,
 		ServiceAccountID:  serviceID,
+		CertSHA256:        certSHA256,
 	}
 	if !in.CreateAPIKey {
 		return result, nil

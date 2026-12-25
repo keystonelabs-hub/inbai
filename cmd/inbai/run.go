@@ -309,6 +309,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			Hostname:         mailHostname,
 			OperatorPassword: password,
 			CreateAPIKey:     existing.APIKey == "",
+			RenewCertificate: renewCertificate(existing.File),
 		})
 		if err != nil {
 			writef(stderr, "init: %s\n", err)
@@ -428,6 +429,8 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		PublicURL:         existing.PublicURL,
 		StackDir:          finalStackDir,
 		RetentionDays:     config.DefaultRetentionDays,
+
+		StalwartCertSha256: result.CertSHA256,
 	}
 	// A config with a domain came from an earlier init. Keep its retention,
 	// including 0, which inbai retention --days 0 writes to keep mail.
@@ -603,6 +606,14 @@ const (
 	initMailRecordsGap      = 6 * time.Second
 )
 
+// renewCertificate reports whether init gives Stalwart a new certificate instead
+// of keeping the one an earlier run created. That is so on a rerun whose config
+// has no value for it, as when the operator removed it because the old
+// certificate leaked. A first run keeps one it finds.
+func renewCertificate(existing config.File) bool {
+	return existing.Domain != "" && existing.StalwartCertSha256 == ""
+}
+
 // readInitMailRecords reads the mail DNS records for a public init. Stalwart may still be
 // restarting out of recovery mode, so it tries a few times over about 20 seconds. It never
 // fails init: ok is false when the records could not be read.
@@ -610,10 +621,7 @@ func readInitMailRecords(cfg config.File) (mailRecords, bool) {
 	if cfg.APIKey == "" || cfg.StalwartURL == "" {
 		return mailRecords{}, false
 	}
-	client := &stalwart.Client{BaseURL: cfg.StalwartURL, APIKey: cfg.APIKey}
-	if loopback(cfg.StalwartURL) {
-		client.HTTP = insecureHTTP()
-	}
+	client := stalwartClient(cfg, false)
 	for attempt := 1; attempt <= initMailRecordsAttempts; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		report, err := initMailRecordsRead(ctx, client, cfg.Domain)

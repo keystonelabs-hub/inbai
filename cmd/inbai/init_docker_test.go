@@ -90,6 +90,8 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 				t.Errorf("second init created another API key")
 			}
 			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": "shown-once"}}})
+		case "x:Certificate/query", "x:Certificate/get":
+			installed().answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -97,10 +99,9 @@ func TestInitDockerModeFullFlowAndIdempotency(t *testing.T) {
 	}))
 	defer recoverySrv.Close()
 
-	httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	httpsSrv := newMailServer(t, installed(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer httpsSrv.Close()
 
 	origRun := runCompose
 	t.Cleanup(func() { runCompose = origRun })
@@ -338,6 +339,8 @@ func TestInitDockerPublicBindsStandardPorts(t *testing.T) {
 				return
 			}
 			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": "shown-once"}}})
+		case "x:Certificate/query", "x:Certificate/get":
+			installed().answer(t, w, name, args)
 		}
 	}))
 	defer recoverySrv.Close()

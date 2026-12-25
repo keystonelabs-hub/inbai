@@ -6,14 +6,12 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,10 +115,14 @@ func serve(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		writef(stderr, "%s\n", err)
 		return 2
 	}
+	if cfg.StalwartCertSha256 != "" && getenv("INBAI_TLS_INSECURE") == "1" {
+		writef(stderr, "INBAI_TLS_INSECURE=1: the certificate of the mail server is not checked.\n")
+	}
 	cfg, insecure := serverMail(cfg, getenv)
-	client := &stalwart.Client{BaseURL: cfg.StalwartURL, APIKey: cfg.APIKey}
-	if insecure {
-		client.HTTP = insecureHTTP()
+	client := &stalwart.Client{
+		BaseURL: cfg.StalwartURL,
+		APIKey:  cfg.APIKey,
+		HTTP:    stalwart.HTTPClient(cfg.StalwartURL, cfg.StalwartCertSha256, insecure),
 	}
 	if cfg.DomainID == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -285,19 +287,20 @@ func resolveDatabaseURL(cfg config.File, getenv func(string) string) string {
 	return strings.TrimSpace(cfg.DatabaseURL)
 }
 
+// serverMail returns cfg with the Stalwart address from the environment, and
+// whether calls to it skip TLS verification. INBAI_TLS_INSECURE=1 skips it for
+// every address, so it also drops the value that localhost is checked against.
 func serverMail(cfg config.File, getenv func(string) string) (config.File, bool) {
 	if getenv != nil {
 		if raw := strings.TrimSpace(getenv("INBAI_STALWART_URL")); raw != "" {
 			cfg.StalwartURL = raw
 		}
 		if getenv("INBAI_TLS_INSECURE") == "1" {
+			cfg.StalwartCertSha256 = ""
 			return cfg, true
 		}
 	}
-	if strings.HasPrefix(cfg.StalwartURL, "http://") || loopback(cfg.StalwartURL) {
-		return cfg, true
-	}
-	return cfg, false
+	return cfg, strings.HasPrefix(cfg.StalwartURL, "http://")
 }
 
 // configEnv names the config file when --config is not given.
@@ -342,21 +345,6 @@ func readConfig(path string) (config.File, error) {
 		return config.File{}, err
 	}
 	return cfg, nil
-}
-
-func loopback(raw string) bool {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	host := parsed.Hostname()
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
-func insecureHTTP() *http.Client {
-	return &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // Stalwart's first certificate is self-signed.
-	}}
 }
 
 func randomKey() ([]byte, error) {

@@ -215,6 +215,7 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 			OperatorPassword:      opts.OperatorPassword,
 			ResetOperatorPassword: opts.ResetOperatorPassword,
 			CreateAPIKey:          opts.Existing.APIKey == "",
+			RenewCertificate:      renewCertificate(opts.Existing),
 		})
 		return err
 	})
@@ -226,7 +227,11 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 	// docker compose down -v that database is gone. Issue a new key only when
 	// Stalwart answers and refuses the old one.
 	if opts.Existing.APIKey != "" {
-		err := stalwart.CheckAPIKey(ctx, &stalwart.Client{BaseURL: stack.httpsURL, APIKey: opts.Existing.APIKey, HTTP: insecureHTTP()})
+		err := stalwart.CheckAPIKey(ctx, &stalwart.Client{
+			BaseURL: stack.httpsURL,
+			APIKey:  opts.Existing.APIKey,
+			HTTP:    stalwart.HTTPClient(stack.httpsURL, boot.CertSHA256, true),
+		})
 		switch {
 		case err == nil:
 		case errors.Is(err, stalwart.ErrAPIKeyRejected):

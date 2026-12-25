@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,8 @@ type recoveryState struct {
 	operatorUpdate map[string]any
 	// defaultHostname is the mail host name init last set in Stalwart's settings.
 	defaultHostname string
+	// certificate is the mail server's. Without one it has the shared one.
+	certificate *mailCertificate
 }
 
 // operatorSecret is the password the fake recovery API was last asked to set
@@ -139,6 +142,8 @@ func fakeRecovery(t *testing.T, st *recoveryState) *httptest.Server {
 				t.Errorf("api key for %v", args["accountId"])
 			}
 			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": st.keySecret}}})
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			cmp.Or(st.certificate, installed()).answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -152,7 +157,7 @@ func fakeRecovery(t *testing.T, st *recoveryState) *httptest.Server {
 // Basic auth is domain relay signing in as the operator.
 func fakeHTTPS(t *testing.T, keyStatus func(key string) int, onBasic func(user, pass string)) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newMailServer(t, installed(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -199,7 +204,6 @@ func fakeHTTPS(t *testing.T, keyStatus func(key string) int, onBasic func(user, 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"methodResponses": responses})
 	}))
-	t.Cleanup(srv.Close)
 	return srv
 }
 
@@ -910,6 +914,35 @@ func TestInitExternalRerunKeepsTheStoredMailHostName(t *testing.T) {
 	}
 	if cfg, _ := readConfig(cfgPath); cfg.Hostname != "mx.example.com" || cfg.Domain != "example.com" || cfg.StackDir != "" {
 		t.Fatalf("hostname %q domain %q stackDir %q", cfg.Hostname, cfg.Domain, cfg.StackDir)
+	}
+}
+
+// Without the stored value of the certificate, a rerun replaces it. With the
+// value, it stays.
+func TestInitExternalRerunReplacesTheMailServerCertificate(t *testing.T) {
+	cert := &mailCertificate{certPEM: installed().certPEM, keyPEM: installed().keyPEM}
+	old := cert.sha256(t)
+	recovery := fakeRecovery(t, &recoveryState{accountsExist: true, certificate: cert})
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	writeStored(t, cfgPath, storedConfig{File: config.File{Domain: "example.com", APIKey: "key"}})
+	for range 2 {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"init", "--url", recovery.URL, "--config", cfgPath}, &stdout, &stderr, func(key string) string {
+			if key == recoveryPasswordEnv {
+				return "recovery-secret"
+			}
+			return ""
+		})
+		if code != 0 {
+			t.Fatalf("exit %d stderr %s", code, stderr.String())
+		}
+		cfg, err := readConfig(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cert.created != 1 || cfg.StalwartCertSha256 != cert.sha256(t) || cfg.StalwartCertSha256 == old {
+			t.Fatalf("%d certificates created, stored %q", cert.created, cfg.StalwartCertSha256)
+		}
 	}
 }
 

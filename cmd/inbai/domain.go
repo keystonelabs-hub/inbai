@@ -5,13 +5,10 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -79,10 +76,7 @@ func domainAdd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	client := &stalwart.Client{BaseURL: cfg.StalwartURL, APIKey: cfg.APIKey}
-	if *tlsInsecure || loopback(cfg.StalwartURL) {
-		client.HTTP = insecureHTTP()
-	}
+	client := stalwartClient(cfg, *tlsInsecure)
 	report, created, err := loadMailRecords(ctx, client, name, true, stderr)
 	if err != nil {
 		writef(stderr, "domain add: %s\n", err)
@@ -512,17 +506,12 @@ func dnsName(name string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".")
 }
 
-func loopback(raw string) bool {
-	parsed, err := url.Parse(raw)
-	if err != nil {
-		return false
+// stalwartClient calls the Stalwart of cfg with the service API key. insecure
+// is --tls-insecure, which is about a server that is not on localhost.
+func stalwartClient(cfg config.File, insecure bool) *stalwart.Client {
+	return &stalwart.Client{
+		BaseURL: cfg.StalwartURL,
+		APIKey:  cfg.APIKey,
+		HTTP:    stalwart.HTTPClient(cfg.StalwartURL, cfg.StalwartCertSha256, insecure),
 	}
-	host := parsed.Hostname()
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
-func insecureHTTP() *http.Client {
-	return &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // Stalwart's first certificate is self-signed.
-	}}
 }

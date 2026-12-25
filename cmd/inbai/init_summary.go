@@ -8,6 +8,8 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend/stalwart"
 )
 
 // publicHostGuideURL is the guide for a mail server that other servers can reach.
@@ -116,7 +118,7 @@ func (s initSummary) server(out summaryWriter) {
 	out.line("Config: %s (operator token and password)", s.configPath)
 	out.line("Stack:  %s", s.stackDir)
 	out.line("        Stop with: docker compose -f \"%s\" down", filepath.Join(s.stackDir, "compose.yaml"))
-	if loopback(s.apiURL) {
+	if stalwart.Loopback(s.apiURL) {
 		out.line("Local API (this host only): %s", s.apiURL)
 	} else {
 		out.line("API: %s", s.apiURL)
