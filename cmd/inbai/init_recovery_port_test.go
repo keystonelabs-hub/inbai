@@ -441,6 +441,74 @@ func TestCheckRecoveryPortWaitsForAStopThatWasCutShort(t *testing.T) {
 	}
 }
 
+// shortPause shortens the pause between two tries.
+func shortPause(t *testing.T) {
+	orig := pollInterval
+	t.Cleanup(func() { pollInterval = orig })
+	pollInterval = time.Millisecond
+}
+
+// A second Ctrl-C reaches the Compose that waits for the end of that stop too.
+func TestCheckRecoveryPortWaitsWhenTheSecondStopIsCutShortToo(t *testing.T) {
+	fakeStalwart(t, "unix:///var/run/docker.sock", runningStalwart("8080"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	shortPause(t)
+	running, stops := true, 0
+	recordCompose(t, func(ctx context.Context, _, args []string) error {
+		switch {
+		case slices.Equal(args, stopStalwart):
+			stops++
+			if stops == 1 {
+				cancel()
+				return ctx.Err()
+			}
+			if stops == 2 {
+				return errors.New("signal: interrupt")
+			}
+			running = false
+		case slices.Equal(args, startStalwart) && !running:
+			running = true
+			stops = 0
+		}
+		return nil
+	})
+	var out strings.Builder
+	_, err := (dockerStack{dir: t.TempDir(), recoveryPort: 8080, progress: &out}).checkRecoveryPort(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error %v, want that init was cancelled", err)
+	}
+	if !running || stops != 0 {
+		t.Errorf("Stalwart runs %v after %d stops without a start", running, stops)
+	}
+	if !strings.Contains(out.String(), "Starting Stalwart again...") {
+		t.Errorf("progress %q does not say that Stalwart starts again", out.String())
+	}
+}
+
+// When Docker does not work, the start is still tried and its error is shown.
+func TestCheckRecoveryPortStopsTryingWhenDockerFails(t *testing.T) {
+	fakeStalwart(t, "unix:///var/run/docker.sock", runningStalwart("8080"))
+	shortPause(t)
+	stops, starts := 0, 0
+	recordCompose(t, func(_ context.Context, _, args []string) error {
+		switch {
+		case slices.Equal(args, stopStalwart):
+			stops++
+		case slices.Equal(args, startStalwart):
+			starts++
+		}
+		return errors.New("exit status 1")
+	})
+	_, err := (dockerStack{dir: t.TempDir(), recoveryPort: 8080}).checkRecoveryPort(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Stalwart may be stopped") {
+		t.Errorf("error %v does not say that Stalwart may be stopped", err)
+	}
+	if stops != 1+startAgainStops || starts != 1 {
+		t.Errorf("%d stops and %d starts, want %d and 1", stops, starts, 1+startAgainStops)
+	}
+}
+
 func TestCheckRecoveryPortSaysWhenStalwartStaysStopped(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)

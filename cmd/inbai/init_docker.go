@@ -416,17 +416,32 @@ func (s dockerStack) tryRecoveryPort() error {
 	return l.Close()
 }
 
+// startAgainStops is how often startAgain tries to stop Stalwart. It is small, so that
+// a Docker that does not work leaves time for the start.
+const startAgainStops = 5
+
 // startAgain starts the Stalwart container that checkRecoveryPort stopped. Like
 // leaveRecovery it runs to the end when ctx is cancelled.
 //
 // It stops the container first. When ctx was cancelled during the first stop, Docker
 // goes on with that stop. A start before its end does nothing, and Stalwart would be
-// down a moment later. The second stop waits for that end. Its error does not matter
-// here: the start tells whether Stalwart runs.
+// down a moment later. The second stop waits for that end. A second Ctrl-C can cut
+// that one short too, because the terminal sends it to Compose as well, so a stop
+// that fails is tried again. The last error does not matter here: the start tells
+// whether Stalwart runs.
 func (s dockerStack) startAgain(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveRecoveryTimeout)
 	defer cancel()
-	_, _ = runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "stop", "stalwart")
+	progress(s.progress, "Starting Stalwart again...\n")
+	for range startAgainStops {
+		if _, err := runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "stop", "stalwart"); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(pollInterval):
+		}
+	}
 	out, err := runCompose(ctx, s.dir, nil, nil, "-f", "compose.yaml", "start", "stalwart")
 	if err != nil {
 		return fmt.Errorf("start Stalwart again: %w\n%s\nStalwart may be stopped. Start it with: docker compose -f %q start stalwart", err, trimTail(string(out), 2000), filepath.Join(s.dir, "compose.yaml"))
