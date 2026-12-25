@@ -408,6 +408,8 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		PublicURL:         existing.PublicURL,
 		StackDir:          finalStackDir,
 		RetentionDays:     config.DefaultRetentionDays,
+
+		StalwartCertSha256: result.CertSHA256,
 	}
 	// A config with a domain came from an earlier init. Keep its retention,
 	// including 0, which inbai retention --days 0 writes to keep mail.
@@ -587,10 +589,7 @@ func readInitMailRecords(cfg config.File) (mailRecords, bool) {
 	if cfg.APIKey == "" || cfg.StalwartURL == "" {
 		return mailRecords{}, false
 	}
-	client := &stalwart.Client{BaseURL: cfg.StalwartURL, APIKey: cfg.APIKey}
-	if loopback(cfg.StalwartURL) {
-		client.HTTP = insecureHTTP()
-	}
+	client := stalwartClient(cfg, false)
 	for attempt := 1; attempt <= initMailRecordsAttempts; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		report, err := initMailRecordsRead(ctx, client, cfg.Domain)

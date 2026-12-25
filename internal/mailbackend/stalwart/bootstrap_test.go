@@ -19,6 +19,7 @@ import (
 func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 	var methods []string
 	var roleCreates []map[string]any
+	certificates := &certificateServer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/jmap/" || r.Method != http.MethodPost {
 			t.Errorf("request %s %s", r.Method, r.URL.Path)
@@ -111,6 +112,8 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 				t.Errorf("api key account %v", args["accountId"])
 			}
 			writeMethod(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": "key", "secret": "shown-once"}}})
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			certificates.answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -131,7 +134,7 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.DomainID != "dom" || result.ServiceAccountID != "svc-id" || result.OperatorAccountID != "op" || result.APIKey != "shown-once" {
+	if result.DomainID != "dom" || result.ServiceAccountID != "svc-id" || result.OperatorAccountID != "op" || result.APIKey != "shown-once" || len(result.CertSHA256) != 64 {
 		t.Fatalf("result %+v", result)
 	}
 	want := []string{
@@ -149,6 +152,8 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 		"x:Role/query",
 		"x:Role/set",
 		"x:Account/set",
+		"x:Certificate/query",
+		"x:Certificate/set",
 		"x:ApiKey/set",
 		"x:ApiKey/query",
 	}
@@ -195,6 +200,7 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 
 func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
 	var methods []string
+	certificates := &certificateServer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, args := oneCall(t, r.Body)
 		methods = append(methods, name)
@@ -238,6 +244,8 @@ func TestBootstrapReusesExistingDomainAndRoles(t *testing.T) {
 			})
 		case "x:ApiKey/set", "x:ApiKey/query":
 			t.Errorf("%s on a rerun that asked for no new key", name)
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			certificates.answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 		}
@@ -295,6 +303,7 @@ func TestRolesGrantDeletePermissions(t *testing.T) {
 
 func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 	updates := map[string]map[string]any{}
+	certificates := &certificateServer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, args := oneCall(t, r.Body)
 		switch name {
@@ -340,6 +349,8 @@ func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 				"operator": map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "op"}},
 				"svc":      map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "svc-id"}},
 			}})
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			certificates.answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 		}
@@ -384,6 +395,7 @@ func TestBootstrapGrantsMissingPermissionsToExistingRoles(t *testing.T) {
 func TestBootstrapGrantsTheLimitPermissionOnARerun(t *testing.T) {
 	limits := []string{"unlimitedRequests"}
 	updates := map[string]map[string]any{}
+	certificates := &certificateServer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, args := oneCall(t, r.Body)
 		switch name {
@@ -422,6 +434,8 @@ func TestBootstrapGrantsTheLimitPermissionOnARerun(t *testing.T) {
 				"operator": map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "op"}},
 				"svc":      map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "svc-id"}},
 			}})
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			certificates.answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 		}
@@ -491,6 +505,7 @@ func TestBootstrapReportsARefusedRoleUpdate(t *testing.T) {
 
 func TestBootstrapResetsAnExistingOperatorPassword(t *testing.T) {
 	var update map[string]any
+	certificates := &certificateServer{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, args := oneCall(t, r.Body)
 		switch name {
@@ -518,6 +533,8 @@ func TestBootstrapResetsAnExistingOperatorPassword(t *testing.T) {
 				"operator": map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "op"}},
 				"svc":      map[string]any{"type": "alreadyExists", "objectId": map[string]any{"id": "svc-id"}},
 			}})
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			certificates.answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 		}

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,8 @@ type recoveryState struct {
 	operatorUpdate map[string]any
 	// defaultHostname is the mail host name init last set in Stalwart's settings.
 	defaultHostname string
+	// certificate is the mail server's. Without one it has the shared one.
+	certificate *mailCertificate
 }
 
 // operatorSecret is the password the fake recovery API was last asked to set
@@ -139,6 +142,8 @@ func fakeRecovery(t *testing.T, st *recoveryState) *httptest.Server {
 				t.Errorf("api key for %v", args["accountId"])
 			}
 			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": st.keySecret}}})
+		case "x:Certificate/query", "x:Certificate/get", "x:Certificate/set":
+			cmp.Or(st.certificate, installed()).answer(t, w, name, args)
 		default:
 			t.Errorf("unexpected method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -152,7 +157,7 @@ func fakeRecovery(t *testing.T, st *recoveryState) *httptest.Server {
 // Basic auth is domain relay signing in as the operator.
 func fakeHTTPS(t *testing.T, keyStatus func(key string) int, onBasic func(user, pass string)) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newMailServer(t, installed(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -199,7 +204,6 @@ func fakeHTTPS(t *testing.T, keyStatus func(key string) int, onBasic func(user, 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"methodResponses": responses})
 	}))
-	t.Cleanup(srv.Close)
 	return srv
 }
 

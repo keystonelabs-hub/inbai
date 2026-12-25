@@ -31,4 +31,8 @@ type File struct {
 	StackDir          string            `json:"stackDir,omitempty"`
 	RetentionDays     int               `json:"retentionDays"`
 	Inboxes           map[string]string `json:"inboxes,omitempty"`
+
+	// StalwartCertSha256 is the SHA-256 of the public key in the certificate that
+	// init installed in Stalwart, in hex. A config from an older init has none.
+	StalwartCertSha256 string `json:"stalwartCertSha256,omitempty"`
 }

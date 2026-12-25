@@ -14,6 +14,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - `inbai` and `inbaid` now read the environment variable `INBAI_CONFIG` when `--config` is not given, and say on stderr which file that is. **Upgrade:** if you have the variable set, it was ignored before and is now used, also by commands that write or delete. Unset it to keep the default file. See [Config directory](docs/guides/install.md#config-directory).
 - The Compose stacks now report PostgreSQL as healthy only when it answers over the network. On a first start they did so before, while it was still being set up and the `inbai` database did not exist. A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
+- `inbaid` and `inbai` now check that they talk to the mail server that `inbai init` set up. `init` installs a certificate in Stalwart for this and saves `stalwartCertSha256` in `config.json`. **Upgrade:** `inbai upgrade` does it for you. If you upgrade another way, run `inbai init` again with the same domain and flags and restart `inbaid`; until then mail works as before and `inbai doctor` shows a warning. See [Troubleshooting](docs/guides/troubleshooting.md#this-is-not-the-mail-server-that-inbai-init-set-up).
 
 ### Fixed
 

@@ -103,7 +103,7 @@ The command exits 0 for every status, because the first run happens before the r
 | `--format` | `table`, the default, prints the tables above. `zone` prints the zone file as Stalwart computed it, then one `<name> <type>: <status>` line per MX and TXT record, as earlier versions did. Any other value exits 2. With `zone`, a zone without DKIM records also prints the `DKIM: not ready yet` line on standard error, so standard output stays as it was. |
 | `--json` | Prints JSON. It does not depend on `--format`. |
 | `--config` | Selects the config file. |
-| `--tls-insecure` | Skips certificate verification for a host that is not localhost. Localhost skips verification on its own, because the stack uses the certificate Stalwart generates. |
+| `--tls-insecure` | Skips certificate verification for a host that is not localhost. On localhost, the command instead checks the certificate `inbai init` installed in Stalwart, also with this flag. Until a rerun of `init` has stored `stalwartCertSha256` in `config.json`, localhost skips verification. |
 
 With `--json`, the output has `zone` (the zone file), `created`, `checks`, `dnsZone` (the zone `Host` is relative to), `dkimReady` (`true` when the zone has a DKIM record), and `domain` when `inbaid` listed the domain. Each item of `checks` has `name`, `type`, `status`, `host`, `value`, and `required`, and an MX item also has `priority` as a number.
 
@@ -164,6 +164,8 @@ The ports are listed in [Run inbAI on a public host](public-host.md#ports). In s
 Stalwart's own HTTPS listener stays on `127.0.0.1`. So the client and certificate records in the zone file, such as an MTA-STS policy host, name a host that does not serve them: port 443 there is Caddy, which has no certificate for that name.
 
 A sending server that cannot fetch an MTA-STS policy delivers with opportunistic TLS. The certificate Stalwart generates is not one public clients trust, so such a policy could not be fetched from it either. If you gave Stalwart a trusted certificate, a sender keeps a policy it cached until the policy's `max_age` runs out.
+
+`inbai init` installs one certificate of its own in Stalwart, for the name `stalwart.inbai.internal`. Only `inbaid` and `inbai` ask for that name, and they use it to know that they talk to the mail server `init` set up. Other clients keep the certificate you gave Stalwart, as long as it covers the mail host name or is the `defaultCertificateId` in Stalwart's system settings.
 
 ## Outbound mail
 

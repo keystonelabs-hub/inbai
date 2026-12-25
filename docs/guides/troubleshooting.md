@@ -12,6 +12,8 @@ inbai doctor
 
 Each check line is `ok` or `fix`, apart from the `not checked` lines and the `optional` DNS lines. A `not checked` line counts as passed: a `Blocklist` line for an IPv6 address, and an `Address` or `API address` line when `doctor` cannot know this server's address. The command exits 0 when no check line is a `fix`.
 
+A `Mail server: warning` line is not a `fix` either, and it does not change the exit code.
+
 The last line, `Registration`, is not a check: it is neither `ok` nor `fix`, and it does not change the exit code.
 
 After you publish DNS records, run `inbai doctor --wait 30m` to keep checking until no check line is a `fix`.
@@ -29,6 +31,7 @@ After you publish DNS records, run `inbai doctor --wait 30m` to keep checking un
 | `TLS`, without an `https` `publicUrl` | The check is on port 443 of the mail host, and the certificate Stalwart generates does not pass. A local trial keeps this line as a fix. |
 | `Blocklist` | The address is listed: request removal before sending mail. The list refused the query: check that list from a public resolver. `the lookup failed`: the DNS query to the list itself failed. It does not say the address is listed. |
 | `Inbox names` | An inbox has `+` in the part of its address before the `@`. It was created before `+` was refused in names, and it never gets its own mail: mail for `name+tag@` is delivered to `name`. Delete it with `inbai inbox delete <address>` and create it under another name. `doctor` deletes nothing. |
+| `Mail server` | Never a fix. The line is there when `config.json` was written before `init` stored `stalwartCertSha256`, so `inbaid` cannot check that it talks to the mail server it set up. Mail works as before. Run `inbai init` again with the same domain and flags, then restart `inbaid`. `inbai upgrade` does both on a server with the systemd service. |
 | `Registration` | Not a check: never a fix, and it does not change the exit code or what `--wait` waits for. It says whether anyone with the connect code can register an agent. Run `inbai connect-code off` once your agents are connected. `not checked` says why, for example no token, or no answer from `inbaid` at the API URL. |
 
 `doctor` checks Spamhaus ZEN and SpamCop. It does not send a message.
@@ -255,9 +258,17 @@ Mail between inboxes on this server counts only toward the limit per inbox, so o
 
 Raise the limit that you hit, or set it to `unlimited`, and restart `inbaid`. A limit of `0` refuses every send it counts, so check that nobody set it as a stop switch. The steps are in [Change the send limits](install.md#change-the-send-limits).
 
+## "This is not the mail server that inbai init set up"
+
+`inbaid` and `inbai` found another certificate at `stalwartUrl` than the one `inbai init` installed in Stalwart, so they stopped the call. The API answers with `internal error`, and the reason is in `inbaid`'s log. Look at what listens on the port in `stalwartUrl`:
+
+- Another program has the port: stop it, and start Stalwart with `docker compose -f "<config-dir>/stack/compose.yaml" up -d`.
+- It is your Stalwart, but its database was deleted or replaced: run `inbai init` again with the same domain and flags, then restart `inbaid`.
+- A proxy on this machine answers for a Stalwart you run yourself: set `stalwartUrl` to an address where Stalwart answers itself.
+
 ## Requests fail with 401 after `docker compose down -v`
 
-The service API key in `config.json` belonged to the deleted Stalwart database. Run `inbai init` again with the same domain. It sees that Stalwart refuses the key, issues a new one, and saves it. Init also removes the service account's earlier keys from Stalwart, so only the new key works. Then restart `inbaid`.
+The service API key in `config.json` belonged to the deleted Stalwart database. Run `inbai init` again with the same domain. It sees that Stalwart refuses the key, issues a new one, and saves it. Init also removes the service account's earlier keys from Stalwart, so only the new key works. Then restart `inbaid`. Until you do, its log can also say that this is not the mail server `inbai init` set up, because the new Stalwart has a new certificate.
 
 ## Secret too short on startup
 

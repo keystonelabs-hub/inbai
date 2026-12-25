@@ -107,10 +107,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		writef(stderr, "doctor needs --domain\n")
 		return 2
 	}
-	client := &stalwart.Client{BaseURL: cfg.StalwartURL, APIKey: cfg.APIKey}
-	if *tlsInsecure || loopback(cfg.StalwartURL) {
-		client.HTTP = insecureHTTP()
-	}
+	client := stalwartClient(cfg, *tlsInsecure)
 	api := doctorAPI{base: apiBaseURL(cfg.APIURL, stderr), configPath: path, getenv: getenv}
 	round := func(ctx context.Context) ([]doctor.Line, error) {
 		return doctorRound(ctx, client, cfg, name, doctorServer(given, cfg), api)
@@ -180,7 +177,21 @@ func doctorRound(ctx context.Context, client *stalwart.Client, cfg config.File, 
 	if err != nil {
 		return nil, err
 	}
+	if line, ok := mailServerLine(cfg); ok {
+		lines = append(lines, line)
+	}
 	return append(lines, registrationLine(ctx, cfg, api)), nil
+}
+
+// mailServerLine is a warning on an install whose config was written before init
+// stored stalwartCertSha256. It is ok, so it does not change the exit code or hold
+// doctor --wait: mail works, and inbaid talks to Stalwart as it did before.
+func mailServerLine(cfg config.File) (doctor.Line, bool) {
+	if cfg.StalwartCertSha256 != "" || !strings.HasPrefix(cfg.StalwartURL, "https://") || !stalwart.Loopback(cfg.StalwartURL) {
+		return doctor.Line{}, false
+	}
+	return doctor.Line{OK: true, Text: "Mail server: warning: inbaid cannot check that it talks to the mail server it set up. " +
+		"Run inbai init again with the same domain and flags, then restart inbaid"}, true
 }
 
 // doctorServer returns the addresses the A records must point to: the --address
@@ -193,7 +204,7 @@ func doctorServer(given net.IP, cfg config.File) doctor.Server {
 		return doctor.Server{IPs: []net.IP{given}}
 	}
 	const hint = "; name this server's public IPv4 address with --address"
-	if !loopback(cfg.StalwartURL) {
+	if !stalwart.Loopback(cfg.StalwartURL) {
 		return doctor.Server{Unknown: "doctor is not running on the server" + hint}
 	}
 	ips, err := preflightHostIPs()

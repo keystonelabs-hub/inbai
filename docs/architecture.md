@@ -380,6 +380,8 @@ With `inbai init --public`, only ports 25, 80, and 443 are public:
 
 `/metrics`, `/readyz`, and the ingest hook stay local. Agents send through the REST and MCP API, so no SMTP submission port is published.
 
+`inbaid` and `inbai` call Stalwart over HTTPS on `127.0.0.1`. `inbai init` installs a long-lived certificate in Stalwart and stores the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. Both programs check that the server has that key.
+
 Stalwart's HTTPS listener is bound to `127.0.0.1`, and its other client and admin listeners, including submission with implicit TLS on port 465, stay inside the container or on the internal network.
 
 The repository Compose file binds Stalwart's HTTPS port to loopback and has a Caddy proxy under the `public` profile.

@@ -95,7 +95,7 @@ inbai domain add
 
 Expected: a zone file, then one status line per record. Copy the records into DNS and run the command again until each says `published`. The records and statuses are in [Domain setup](../../docs/guides/domain-setup.md).
 
-The certificate on `127.0.0.1:8443` is the one Stalwart generates, so `domain add` skips certificate verification for the stored `127.0.0.1` URL.
+No public client trusts the certificate on `127.0.0.1:8443`. For the stored `127.0.0.1` URL, `domain add` checks that it is the one `inbai init` installed.
 
 ### 6. Create an inbox and send a message
 

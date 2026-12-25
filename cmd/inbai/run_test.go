@@ -91,6 +91,8 @@ func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 				t.Errorf("second init created another API key")
 			}
 			writeInit(w, name, "k", map[string]any{"created": map[string]any{"k1": map[string]any{"id": newAPIKeyID, "secret": "shown-once"}}})
+		case "x:Certificate/query", "x:Certificate/get":
+			installed().answer(t, w, name, args)
 		default:
 			t.Errorf("method %s", name)
 			http.Error(w, "unexpected", http.StatusBadRequest)
@@ -126,6 +128,9 @@ func TestInitWritesConfigAndPrintsRetention(t *testing.T) {
 	}
 	if cfg["domain"] != "example.com" || cfg["apiKey"] == "" || cfg["retentionDays"] != float64(30) {
 		t.Fatalf("config %s", raw)
+	}
+	if cfg["stalwartCertSha256"] != installed().sha256(t) {
+		t.Fatalf("stalwartCertSha256 %v", cfg["stalwartCertSha256"])
 	}
 	if strings.Join(destroyed, ",") != "key-old-1,key-old-2" {
 		t.Fatalf("destroyed keys %v, want the two earlier keys of the service account", destroyed)
