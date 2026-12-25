@@ -12,6 +12,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Changed
 
+- `inbaid` is about 2.4 MB smaller, 14 % on Linux. The sign-in page looks and works as before.
 - `inbai` and `inbaid` now read the environment variable `INBAI_CONFIG` when `--config` is not given, and say on stderr which file that is. **Upgrade:** if you have the variable set, it was ignored before and is now used, also by commands that write or delete. Unset it to keep the default file. See [Config directory](docs/guides/install.md#config-directory).
 - The Compose stacks now report PostgreSQL as healthy only when it answers over the network. On a first start they did so before, while it was still being set up and the `inbai` database did not exist. A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
 
