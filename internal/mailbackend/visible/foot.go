@@ -152,7 +152,7 @@ func (c *computed) adrift() bool {
 func (w *walker) size(n *html.Node, c *computed, item bool, p place) {
 	r := &w.reread
 	if r.boxes != nil {
-		w.flow.cover += c.tableRoom(n)
+		w.flow.cover += w.tableRoom(n, c)
 	}
 	if !r.sizes || w.blank || w.sizing || !p.boxed {
 		return
@@ -173,31 +173,20 @@ func (w *walker) size(n *html.Node, c *computed, item bool, p place) {
 
 // tableRoom is how much higher a table or a cell is because of the room that is in and between cells
 // without a style that says so.
-func (c *computed) tableRoom(n *html.Node) (px float64) {
-	table := n
+func (w *walker) tableRoom(n *html.Node, c *computed) (px float64) {
 	if n.Data != "table" && n.Data != "td" && n.Data != "th" {
 		return 0
 	}
-	for table != nil && table.Data != "table" {
-		table = table.Parent
-	}
-	if table == nil {
+	t := w.table(n)
+	if t == nil {
 		return 0
 	}
-	size := func(name string, usual float64) float64 {
-		if v, set := attrOf(table, name); set {
-			d, _ := dimension(v)
-			l, _ := evalLength(d, lenCtx{})
-			return l.v
-		}
-		return usual
-	}
 	if !c.collapses {
-		px = size("cellspacing", 2)
+		px = t.spacing.or(2)
 	}
 	for _, p := range []prop{pPadTop, pPadBottom} {
-		if n != table && c.own[p] == "" {
-			px += size("cellpadding", 1)
+		if n.Data != "table" && c.own[p] == "" {
+			px += t.padding.or(1)
 		}
 	}
 	return px

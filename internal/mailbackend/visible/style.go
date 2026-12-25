@@ -315,7 +315,7 @@ var fontSizes = [...]string{"10px", "13px", "16px", "18px", "24px", "32px", "48p
 
 // hints sets the style that HTML attributes and the element itself ask for. Any CSS rule
 // wins over it.
-func hints(n *html.Node, p *props) {
+func (w *walker) hints(n *html.Node, p *props) {
 	set := func(pr prop, v string) { p[pr] = pval{v: v, set: true} }
 	colour := func(pr prop, attr string) {
 		if v, ok := attrOf(n, attr); ok {
@@ -324,7 +324,7 @@ func hints(n *html.Node, p *props) {
 			}
 		}
 	}
-	if v, style := lineHint(n); v != "" {
+	if v, style := w.lineHint(n); v != "" {
 		for _, line := range lineProps {
 			set(line[0], v)
 			set(line[1], style)

@@ -263,26 +263,16 @@ func (w *walker) plainCell(n *html.Node, c *computed) bool {
 // it, in a row with that many of them, and what is in them.
 // ok is false when that is more than a browser takes for a table that does not say it.
 func (w *walker) betweenCells(n *html.Node, cells int) (px float64, ok bool) {
-	for n != nil && n.Data != "table" {
-		n = n.Parent
-	}
-	if n == nil {
+	t := w.table(n)
+	if t == nil {
 		return 0, false
 	}
-	size := func(name string, usual float64) float64 {
-		v, set := attrOf(n, name)
-		if !set {
-			return usual
-		}
-		d, _ := dimension(v)
-		l, known := evalLength(d, lenCtx{})
-		if !known || strings.Contains(d, "%") || l.v > usual {
-			ok = false
-		}
-		return l.v
-	}
 	ok = true
-	px = size("cellspacing", 2)*float64(cells+1) + size("cellpadding", 1)*float64(2*cells) + size("border", 0)
+	size := func(h sizeHint, usual float64) float64 {
+		ok = ok && (!h.set || !h.unknown && h.px <= usual)
+		return h.or(usual)
+	}
+	px = size(t.spacing, 2)*float64(cells+1) + size(t.padding, 1)*float64(2*cells) + size(t.border, 0)
 	return px, ok
 }
 

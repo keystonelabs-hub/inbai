@@ -126,6 +126,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	}
 	blocks, named := make([][]styleBlock, len(srcs)), titles{}
 	for i, doc := range docs {
+		sortAttrs(doc)
 		if blocks[i] = styleBlocks(doc, &css, &named); css < 0 {
 			return texts, true, 0
 		}
@@ -182,6 +183,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	if len(views) > 1 {
 		seen = map[*html.Node]*matched{}
 	}
+	tables := map[*html.Node]*tableHints{}
 	letters := slices.ContainsFunc(valid, lettersRTL)
 	pages := make([]*page, len(docs))
 	styles := new([maxDepth + 1]*computed)
@@ -200,7 +202,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, styles: styles}
+			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, styles: styles}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -247,23 +249,24 @@ type walker struct {
 	m       matcher
 	out     writer
 	removed bool
-	doubt   bool                // the room of the element being read, or of one in it, is not known for sure
-	link    *link               // the link being read, or nil
-	gone    map[*html.Node]bool // table cells in a collapsed column
-	rows    *rows               // the table being read, when where its cells end matters
-	inRow   inRow               // the box that gets the room that is left in the row being read
-	columns int                 // how many columns the table being read has, or 0 when that is not known
-	marks   []mark              // the pieces of text in the cells around what is being read
-	flow    flow                // where the next text goes in a box that clips
-	cuts    int                 // how many pieces of text such a box cut off
-	blank   bool                // what is being read is not shown, and only takes up room
-	sizing  bool                // see measure
-	reread  reread              // see foot.go
-	ordered bool                // the same because of a style of one of them
-	moved   bool                // the box being read has them in an order that is not known here
-	floated bool                // there can be a float beside what is being read
-	led     bool                // the same for one that a line starts after
-	pulled  bool                // a margin below 0 may have pulled what is being read up
+	doubt   bool                       // the room of the element being read, or of one in it, is not known for sure
+	link    *link                      // the link being read, or nil
+	gone    map[*html.Node]bool        // table cells in a collapsed column
+	tables  map[*html.Node]*tableHints // what each table asks for with attributes: see table
+	rows    *rows                      // the table being read, when where its cells end matters
+	inRow   inRow                      // the box that gets the room that is left in the row being read
+	columns int                        // how many columns the table being read has, or 0 when that is not known
+	marks   []mark                     // the pieces of text in the cells around what is being read
+	flow    flow                       // where the next text goes in a box that clips
+	cuts    int                        // how many pieces of text such a box cut off
+	blank   bool                       // what is being read is not shown, and only takes up room
+	sizing  bool                       // see measure
+	reread  reread                     // see foot.go
+	ordered bool                       // the same because of a style of one of them
+	moved   bool                       // the box being read has them in an order that is not known here
+	floated bool                       // there can be a float beside what is being read
+	led     bool                       // the same for one that a line starts after
+	pulled  bool                       // a margin below 0 may have pulled what is being read up
 
 	// The style of the element being read, and of each one around it, by depth. The place
 	// is used again for the next element, because a style is large.
@@ -630,7 +633,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	// p[0] is the style as the standard has it. p[1] also has the declarations that are
 	// valid only as a quirk: a mail app may read a message the way old pages are read.
 	var p [2]props
-	hints(n, &p[0])
+	w.hints(n, &p[0])
 	p[1] = p[0]
 	quirky := false
 	var unsure []ruleSel
