@@ -77,7 +77,8 @@ func (p *props) cost(parent *computed) int {
 	words, funcs := len(parent.align), 0
 	for i := range p {
 		pr, v := prop(i), p[i].v
-		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v {
+		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
+			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v {
 			continue // read once
 		}
 		if v == "inherit" && pr < firstInherited {
@@ -308,6 +309,10 @@ func hints(n *html.Node, p *props) {
 			set(pDirection, "rtl")
 		case "auto": // the text in it says which
 			set(pDirection, "auto")
+		default:
+			if n.Data == "body" {
+				set(pDirection, badDir)
+			}
 		}
 	}
 	if v, ok := attrOf(n, "align"); ok {
@@ -859,7 +864,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 	if out || pos == "relative" {
 		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
 			far := c.movesOff(p, clips, inClip)
-			if far && (!c.placed || p == pTop || p == pBottom) {
+			if far && (!c.placed || p == pTop || p == pBottom || c.cutOff(p)) {
 				return true
 			}
 			c.kept = c.kept || far

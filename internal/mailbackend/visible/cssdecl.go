@@ -33,6 +33,8 @@ const (
 	pBottom
 	pLeftRTL // the same as pLeft in an element whose text goes from right to left
 	pRightRTL
+	pBlockStart // the same as pTop and pBottom when set by a name that follows the text
+	pBlockEnd
 	pTextIndent
 	pMarginLeft
 	pMarginTop
@@ -123,7 +125,6 @@ var aliases = map[string]string{
 	"-webkit-transform": "transform", "-ms-transform": "transform", "-moz-transform": "transform",
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
 	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
-	"inset-block-start": "top", "inset-block-end": "bottom",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
 	"margin-inline-end": "margin-right", "-webkit-margin-end": "margin-right", "min-inline-size": "min-width",
@@ -147,7 +148,8 @@ var longhands = map[string][]prop{
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
 	"position": {pPosition}, "left": {pLeft, pLeftRTL}, "top": {pTop}, "right": {pRight, pRightRTL}, "bottom": {pBottom},
 	"inset-inline-start": {pLeft, pRightRTL}, "inset-inline-end": {pRight, pLeftRTL},
-	"inset": {pTop, pRight, pBottom, pLeft, pRightRTL, pLeftRTL}, "inset-inline": {pLeft, pRight, pRightRTL, pLeftRTL}, "inset-block": {pTop, pBottom},
+	"inset": {pTop, pRight, pBottom, pLeft, pRightRTL, pLeftRTL, pBlockStart, pBlockEnd}, "inset-inline": {pLeft, pRight, pRightRTL, pLeftRTL}, "inset-block": {pTop, pBottom, pBlockStart, pBlockEnd},
+	"inset-block-start": {pTop, pBlockStart}, "inset-block-end": {pBottom, pBlockEnd},
 	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
 	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
 	"transform": {pTransform}, "scale": {pScale}, "translate": {pTranslate},
@@ -517,7 +519,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		if v, ok := sized(val); ok && val[0] != '-' {
 			add(props[0], v)
 		}
-	case "left", "top", "right", "bottom", "inset-inline-start", "inset-inline-end", "margin-left", "margin-right", "margin-top", "margin-bottom":
+	case "left", "top", "right", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "margin-left", "margin-right", "margin-top", "margin-bottom":
 		v, ok := val, val == "auto"
 		if !ok {
 			v, ok = sized(val)
@@ -563,6 +565,8 @@ func appendDecl(out []decl, chunk string) []decl {
 		if name == "inset" { // these two are right and left
 			add(pRightRTL, side[1])
 			add(pLeftRTL, side[3])
+			add(pBlockStart, "auto") // left and right say it all
+			add(pBlockEnd, "auto")
 		}
 	case "inset-inline", "inset-block", "margin-inline", "margin-block", "padding-inline", "padding-block":
 		if len(f) < 1 || len(f) > 2 {
