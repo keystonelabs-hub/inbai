@@ -109,7 +109,7 @@ func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) 
 		if folder != "" {
 			what := fmt.Sprintf("the project %s in Docker belongs to the stack in %s, not to the one in %s.", project, folder, n.stackDir)
 			if _, err := os.Stat(folder); errors.Is(err, os.ErrNotExist) {
-				what += fmt.Sprintf("\nThat folder does not exist any more. If you moved it to %s, remove the old containers with docker compose -p %s down, which keeps the data, and run init again.", n.stackDir, project)
+				what += fmt.Sprintf("\nThat folder does not exist any more. If you moved it to %s, remove the old containers with docker compose -p %s down, which keeps the data, and run init again. If you deleted it, do not do that: its database has another password, and the old containers can hold the last copy of it.", n.stackDir, project)
 			}
 			return false, n.otherStack(ctx, what)
 		}

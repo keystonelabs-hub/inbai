@@ -698,7 +698,7 @@ func TestInitStopsWhenAnotherFolderHasTheProject(t *testing.T) {
 			if strings.Contains(errOut, "give --new-install") || !strings.HasSuffix(errOut, "Nothing was written or changed.\n") {
 				t.Errorf("stderr %s", errOut)
 			}
-			moved := "If you moved it to " + stack + ", remove the old containers with docker compose -p inbai down, which keeps the data, and run init again.\n"
+			moved := "If you moved it to " + stack + ", remove the old containers with docker compose -p inbai down, which keeps the data, and run init again. If you deleted it, do not do that: its database has another password, and the old containers can hold the last copy of it.\n"
 			if gone := tc.name == "a folder that is not there"; strings.Contains(errOut, moved) != gone {
 				t.Errorf("stderr has %q: %v, want %v:\n%s", moved, !gone, gone, errOut)
 			}

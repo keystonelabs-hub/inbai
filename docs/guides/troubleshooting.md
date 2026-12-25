@@ -246,7 +246,7 @@ When the first `inbai init` of a folder stopped halfway and the project was then
 init: the project inbai in Docker belongs to the stack in <other-folder>, not to the one in <config-dir>/stack.
 ```
 
-If `<other-folder>` does not exist any more because you moved it, the message also says how to go on.
+If `<other-folder>` does not exist any more, the message also says what to do when you moved it, and what not to do when you deleted it.
 
 ## Everything stopped after a reboot
 
