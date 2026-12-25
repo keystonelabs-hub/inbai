@@ -917,6 +917,35 @@ func TestInitExternalRerunKeepsTheStoredMailHostName(t *testing.T) {
 	}
 }
 
+// Without the stored value of the certificate, a rerun replaces it. With the
+// value, it stays.
+func TestInitExternalRerunReplacesTheMailServerCertificate(t *testing.T) {
+	cert := &mailCertificate{certPEM: installed().certPEM, keyPEM: installed().keyPEM}
+	old := cert.sha256(t)
+	recovery := fakeRecovery(t, &recoveryState{accountsExist: true, certificate: cert})
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	writeStored(t, cfgPath, storedConfig{File: config.File{Domain: "example.com", APIKey: "key"}})
+	for range 2 {
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"init", "--url", recovery.URL, "--config", cfgPath}, &stdout, &stderr, func(key string) string {
+			if key == recoveryPasswordEnv {
+				return "recovery-secret"
+			}
+			return ""
+		})
+		if code != 0 {
+			t.Fatalf("exit %d stderr %s", code, stderr.String())
+		}
+		cfg, err := readConfig(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cert.created != 1 || cfg.StalwartCertSha256 != cert.sha256(t) || cfg.StalwartCertSha256 == old {
+			t.Fatalf("%d certificates created, stored %q", cert.created, cfg.StalwartCertSha256)
+		}
+	}
+}
+
 // A server with its own Stalwart has its own PostgreSQL too. A rerun keeps the
 // address as it is.
 func TestInitExternalRerunKeepsTheDatabaseURL(t *testing.T) {

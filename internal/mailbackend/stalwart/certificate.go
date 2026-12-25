@@ -79,8 +79,8 @@ func ensureCertificate(ctx context.Context, client *Client, hostname string, ren
 	if len(own) == 1 && !renew {
 		return own[0].keySHA256, nil
 	}
-	// The old one goes first, so a run that stops here leaves none and not two.
-	// With two, nothing says which one Stalwart serves.
+	// The old one goes first, so a run that stops here does not leave two. With
+	// two, nothing says which one Stalwart serves.
 	for _, one := range own {
 		raw, err := client.invoke(ctx, "cx", "x:Certificate/set", map[string]any{"destroy": []string{one.id}})
 		if err != nil {

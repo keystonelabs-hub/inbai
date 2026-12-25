@@ -99,7 +99,7 @@ func TestLoopback(t *testing.T) {
 		"https://localhost":               true,
 		"https://[::1]:8443":              true,
 		"https://LOCALHOST:8443":          true,
-		"https://localhost.:8443":         true,
+		"https://localhost.:8443":         false,
 		"https://127.0.0.2":               true,
 		"https://[::ffff:127.0.0.1]:8443": true,
 		"https://mail.example.com":        false,

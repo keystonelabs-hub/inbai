@@ -209,6 +209,24 @@ func TestEnsureCertificateReplacesItsOwn(t *testing.T) {
 	}
 }
 
+// The certificate that a renewal deletes expires last, and still does not become
+// the default.
+func TestEnsureCertificateRenewalMakesTheOperatorsTheDefault(t *testing.T) {
+	server := &certificateServer{}
+	server.add("operator", certificateFor(t, time.Now().AddDate(1, 0, 0), "www.example.com"))
+	certPEM, _, _, err := newCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.add("own", certPEM)
+	if _, err := ensureCertificate(context.Background(), server.start(t), "mail.example.com", true); err != nil {
+		t.Fatal(err)
+	}
+	if server.defaultID != "operator" || server.created != 1 {
+		t.Fatalf("default certificate %v, %d created", server.defaultID, server.created)
+	}
+}
+
 func TestEnsureCertificateReportsACertificateItCannotReplace(t *testing.T) {
 	server := &certificateServer{refuse: true}
 	certPEM, _, _, err := newCertificate()

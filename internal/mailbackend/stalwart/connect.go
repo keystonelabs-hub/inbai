@@ -58,7 +58,8 @@ func Loopback(raw string) bool {
 	if err != nil {
 		return false
 	}
-	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	// "localhost." is not this machine for certain: Go can ask DNS for it.
+	host := strings.ToLower(parsed.Hostname())
 	return host == "localhost" || net.ParseIP(host).IsLoopback()
 }
 
