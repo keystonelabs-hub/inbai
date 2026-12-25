@@ -18,9 +18,9 @@ var ErrInvalid = errors.New("invalid mail backend input")
 // create asked for. The backend did not create or return that account.
 var ErrExists = errors.New("mail account already exists")
 
-// ErrNotFound means the account has no message with the id a read asked for,
-// including an id that no message on that mail server can have. A transport
-// may show its text: it names the message id and not the account.
+// ErrNotFound means the account has no message with the id a read or a delete
+// asked for, including an id that no message on that mail server can have. A
+// transport may show its text: it names the message id and not the account.
 var ErrNotFound = errors.New("message was not found")
 
 // ErrNoInbox means the mail server has no account for the inbox id a call

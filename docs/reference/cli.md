@@ -86,7 +86,7 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 Set up Stalwart, PostgreSQL, the domain, and config.json.
 
 ```text
-inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]
+inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--new-install] [--config path] [--json]
 ```
 
 With Docker Compose, init writes a stack into &lt;config-dir&gt;/stack, starts PostgreSQL and Stalwart, bootstraps the domain, and writes config.json with mode 0600. Ports bind to loopback unless --public is given. A first run needs --domain. A rerun keeps the domain, the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. A flag you give changes it, and init prints one line that says what changes.
@@ -96,6 +96,8 @@ With Docker Compose, init writes a stack into &lt;config-dir&gt;/stack, starts P
 On a host that is a public install, init without --public keeps the host public, as if --public was given, and prints one line that says so. When only config.json says public and the stack does not publish its ports, init stops before it changes anything and asks for --public or --local. Give --local to switch it back to a local trial: SMTP returns to loopback, the Caddy container is removed, and the publicUrl --public wrote is cleared (a publicUrl set by hand stays). The inbaid service stays installed; inbai service uninstall removes it. --local on a host that is not public changes nothing.
 
 With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. A rerun needs the same: without them, init stops before it changes anything. Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.
+
+When the stack belongs to a finished install and init does not find its config, init stops before it changes anything. Give the config with --config or INBAI_CONFIG. In external mode, and with --public unless --no-service is given, init stops when the inbaid service of this host uses another config. --new-install sets up a new install anyway: in the same Stalwart it replaces the API key and the operator password, so the earlier config stops working. The new config keeps mail for 30 days, and inbaid deletes older mail as soon as it starts with it. To keep older mail, stop the inbaid service and its socket if this host has them, give --no-service too, and change retentionDays in the new config before you start inbaid. 0 keeps all mail. When Docker already has data of the same Compose project but the stack folder has no stack of it, init stops, also with --new-install. A first run that did not finish needs no flag.
 
 Flags:
 
@@ -116,6 +118,8 @@ Flags:
     	print JSON
   -local
     	in Docker mode, switch a public install back to a local trial: SMTP on loopback, Caddy removed, the publicUrl --public wrote cleared
+  -new-install
+    	set up a new install when this host already has one and its config is not found; no effect when the config is found
   -no-docker
     	connect to an already-running Stalwart instead of starting Docker Compose
   -no-service
