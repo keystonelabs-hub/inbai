@@ -676,7 +676,7 @@ A secret is not written in the log. An actor or target with a control character 
 
 `inbaid` also deletes mail older than the period about once an hour. A message with no received time is kept. When one inbox fails, the others are still done, and the server log names the inbox. `inbai retention run` then ends with an error, also when it deleted mail in other inboxes. One hourly run takes at most 10 minutes. The next one begins with the inbox where it stopped. When that inbox alone takes the whole run, the one after that begins with the inbox after it, so one large inbox does not hold back the others. What was deleted before the stop stays deleted.
 
-In IMAP mode, `inbaid` reads the list of an inbox from the newest message to the oldest. If the list of the newer mail alone takes longer than 10 minutes, the hourly run never reaches the old mail in that inbox. With Stalwart, `inbaid` asks only for the old mail.
+`inbaid` asks the mail server only for the old mail, so a large number of newer messages does not hold it up. An IMAP search compares whole days. In IMAP mode, `inbaid` therefore asks for a few days more, checks the exact time of each message, and keeps what is too new. There it begins with the messages that came into the inbox first. When the mail server does not delete one, the run ends with an error for that inbox, and the next one begins with the messages after it. When the mail server does not list a group of up to 100 old messages, that group stays, the run goes on with the others and ends with an error, and the next one tries the group again last. When two such groups follow each other, the run ends there, and the next one begins after them.
 
 `--json` prints the API response. The commands use the operator token.
 
