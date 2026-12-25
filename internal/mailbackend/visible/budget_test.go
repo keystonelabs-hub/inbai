@@ -42,3 +42,18 @@ func TestBudgetCountsTheWork(t *testing.T) {
 		}
 	}
 }
+
+// A mail with an offset is read in more windows than one, and that is far from all the work a
+// message can take.
+func TestBudgetIsEnoughForManyOffsets(t *testing.T) {
+	row := func(style string) string {
+		return `<table width="600" align="center" cellpadding="0" cellspacing="0"><tr><td width="300" style="padding:10px">` +
+			`<span style="` + style + `">New</span> <b>Shoes</b><br>Now in all sizes and colours.</td>` +
+			`<td width="300" style="padding:10px"><a href="https://example.com/shoes">See them all</a></td></tr></table>`
+	}
+	plain, _, less := parts([]string{strings.Repeat(row("color:#b00"), 400)})
+	texts, removed, work := parts([]string{strings.Repeat(row("position:relative;left:4px"), 400)})
+	if removed || !slices.Equal(texts, plain) || work <= less || work > maxSteps/10 {
+		t.Errorf("removed %v, %d of %d letters, %d steps and %d without the offsets", removed, len(texts[0]), len(plain[0]), work, less)
+	}
+}

@@ -3,7 +3,10 @@
 
 package visible
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 type offsetRow struct{ name, src string }
 
@@ -45,7 +48,7 @@ func TestOffsetsKeepTextOnThePage(t *testing.T) {
 		{"pulled back into a cutting box", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px">one</p></div>`},
 		{"pulled back into a cutting box by a part", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-50%">one</p></div>`},
 		{"pulled back from a mail width in a cutting box", `<div style="overflow:hidden;width:600px"><p style="position:relative;left:600px;margin-left:-160px">one</p></div>`},
-		{"near the end of a cutting box, pulled back a little", `<div style="overflow:hidden"><p style="position:relative;left:550px;margin-left:-20px">one</p></div>`},
+		{"near the end of a cutting box, pulled back a little", `<div style="overflow:hidden;width:600px"><p style="position:relative;left:550px;margin-left:-20px">one</p></div>`},
 		{"a fixed box from the left", `<div style="position:fixed;left:300px;top:500px">one</div>`},
 		{"a fixed box in the middle", `<div style="position:fixed;left:50%;top:50%">one</div>`},
 		{"a factor in math", `<p style="position:relative;left:calc(2 * 3 * 2px);right:900px">one</p>`},
@@ -114,6 +117,155 @@ func TestOffsetsLeaveOutTextOffThePage(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			if text, removed := HTML("<p>two</p>" + row.src); text != "two" || !removed {
 				t.Errorf("HTML = %q, %v; want \"two\", true", text, removed)
+			}
+		})
+	}
+}
+
+// How far an offset can move a box and leave its text on the page depends on where the box stands,
+// and on how wide the window is.
+func TestOffsetsCountFromWhereTheBoxStands(t *testing.T) {
+	const box, placed = `<div style="position:relative;width:200px;height:50px">`, `<div style="position:absolute;`
+	const right, narrow = `<div style="margin-left:400px;width:200px">`, `<div style="margin-left:200px">`
+	for _, row := range []offsetRow{
+		{"right of a box in the right column", right + box + placed + `right:300px">one</div></div></div>`},
+		{"more right of a box in the right column", right + box + placed + `right:500px">one</div></div></div>`},
+		{"right in percent in the right column", right + `<div style="position:relative;right:60%">one</div></div>`},
+		{"a full width back in the right column", right + `<div style="position:relative;right:99%">one</div></div>`},
+		{"left in percent in the right column", right + `<div style="position:relative;left:-80%">one</div></div>`},
+		{"right after a margin", narrow + `<div style="position:relative;right:99px">one</div></div>`},
+		{"left after a margin", narrow + `<div style="position:relative;left:-99px">one</div></div>`},
+		{"a word after a margin", narrow + `<b style="position:relative;left:-99px">one</b></div>`},
+		{"a word at the end of a line", `<div>two and three and four <b style="position:relative;left:-80px">one</b></div>`},
+		{"a word in the second of two columns", `<div style="width:640px;font-size:0"><div style="display:inline-block;width:440px;font-size:16px">two</div>` +
+			`<div style="display:inline-block;width:200px;font-size:16px"><b style="position:relative;left:-60px">one</b></div></div>`},
+		{"a word on a centred line", `<div style="text-align:center"><b style="position:relative;left:-80px">one</b></div>`},
+		{"a badge past the corner of a card", `<div style="max-width:600px;margin:0 auto;position:relative"><p>two</p><b style="position:absolute;top:-8px;right:-12px">one</b></div>`},
+		{"a label a little to the left", `<div style="position:relative;left:-12px">one</div>`},
+		{"a label over the full width", `<div style="max-width:600px;margin:0 auto;position:relative;height:50px">` + placed + `right:0;width:100%">one</div></div>`},
+		{"a label over a picture that cuts", `<div style="position:relative;height:200px;overflow:hidden">` + placed + `left:20px;right:20px;bottom:20px">one</div></div>`},
+		{"a column in the middle of a box that cuts", `<div style="position:relative;height:200px;overflow:hidden">` + placed + `left:50%;width:200px;margin-left:-100px;text-align:center">one</div></div>`},
+		{"past the edge of a page that can be scrolled", `<div style="position:relative;height:50px">` + placed + `left:500px">one</div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || len(text) < 3 || text[len(text)-3:] != "one" {
+				t.Errorf("HTML = %q, %v; want the text in full", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"right of a box in the left column", box + placed + `right:300px">one</div></div>`},
+		{"more right of a box in the left column", box + placed + `right:500px">one</div></div>`},
+		{"right in percent", `<div style="position:relative;right:60%">one</div>`},
+		{"a full width back", `<div style="position:relative;right:99%">one</div>`},
+		{"left in percent", `<div style="position:relative;left:-80%">one</div>`},
+		{"right", `<div style="position:relative;right:99px">one</div>`},
+		{"left", `<div style="position:relative;left:-99px">one</div>`},
+		{"a word at the start of a line", `<div><b style="position:relative;left:-80px">one</b></div>`},
+		{"a word after a line break", `<div><br> <!-- a note --><b style="position:relative;left:-80px">one</b></div>`},
+		{"three boxes, each a little to the left", `<div style="position:relative;right:90px"><div style="position:relative;right:90px"><div style="position:relative;right:90px">one</div></div></div>`},
+		{"past the edge of a box that cuts in a narrow window", `<div style="position:relative;height:50px;overflow:hidden">` + placed + `left:500px">one</div></div>`},
+		{"before the start of a box that cuts", right + `<div style="height:50px;overflow:hidden"><div style="position:relative;right:80px">one</div></div></div>`},
+		{"between two sides with no room left", box + placed + `left:-90px;right:260px">one</div></div>`},
+		{"an offset for a class", `<style>.a{position:relative}</style><div class="a" style="left : -80px">one</div>`},
+		{"all four offsets for a class", `<style>.a{position:relative}</style><div class="a" style="inset:0 auto 0 -80px">one</div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML("<p>two</p>" + row.src); text != "two" || !removed {
+				t.Errorf("HTML = %q, %v; want \"two\", true", text, removed)
+			}
+		})
+	}
+}
+
+// A box that an offset moves past an edge can still hold text that is on the page.
+func TestOffsetsJudgeTheLinesInAMovedBox(t *testing.T) {
+	const back, cut, on = `<div style="position:relative;left:-60px">`, `<div style="overflow:hidden;height:60px">`, `<div style="position:relative;left:50%">`
+	const card, aside = `<div style="max-width:600px;margin:0 auto;overflow:hidden">`, `<div style="position:relative;left:15%">`
+	const long = "one two three four five six seven eight nine ten "
+	for _, row := range []offsetRow{
+		{"beside a picture on the left", `<img align="left" width="200" height="100"><p style="position:relative;left:-80px">one</p>`},
+		{"beside a column on the left", `<div style="float:left;width:200px;height:100px">two</div><p style="position:relative;left:-80px">one</p>`},
+		{"beside a column with a class", `<style>.f{float:left;width:200px;height:90px}</style><div class="f">two</div><p style="position:relative;left:-60px">one</p>`},
+		{"beside a table on the left", `<table align="left" width="200"><tr><td>two<br>two<br>two</td></tr></table><p style="position:relative;left:-80px">one</p>`},
+		{"after a margin", back + `<p style="margin-left:80px">one</p></div>`},
+		{"after padding", back + `<p style="padding-left:80px">one</p></div>`},
+		{"after a picture on the line", back + `<img src="x" width="100" height="20" alt=""> one</div>`},
+		{"beside a drawing on the left", `<svg style="float:left" width="200" height="100"></svg><p style="position:relative;left:-80px">one</p>`},
+		{"after a column that floats", back + `<div style="float:left;width:100px;height:20px"></div><span style="display:table-cell">one</span></div>`},
+		{"in the second cell", back + `<table><tr><td width="100"></td><td>one</td></tr></table></div>`},
+		{"in a table in the middle", back + `<table align="center"><tr><td>one</td></tr></table></div>`},
+		{"in the middle", back + `<p align="center">one</p></div>`},
+		{"on the right", back + `<p style="text-align:right">one</p></div>`},
+		{"floating to the right", back + `<p style="float:right">one</p></div>`},
+		{"in a box in the middle", back + `<p style="width:100px;margin:0 auto">one</p></div>`},
+		{"moved the other way", back + `<p style="position:relative;left:60px">one</p></div>`},
+		{"placed in it", back + `<p style="position:absolute;left:100px">one</p></div>`},
+		{"in a box that scrolls", `<div style="position:relative;width:200px;height:60px;overflow:auto"><div style="position:absolute;left:400px">one</div></div>`},
+		{"in a box that scrolls sideways", `<div style="position:relative;width:200px;height:60px;overflow-x:scroll"><div style="position:absolute;left:400px">one</div></div>`},
+		{"at the start, past the end of a box that cuts", cut + on + `<p>one</p></div></div>`},
+		{"in a table, a little past the end", card + aside + `<table><tr><td><img src="x" width="20" height="20" alt=""> two</td><td>one</td></tr></table></div></div>`},
+		{"in the middle, a little past the end", card + aside + `<center>one</center></div></div>`},
+		{"in a paragraph in the middle, a little past the end", card + aside + `<p style="text-align:center">one</p></div></div>`},
+		{"after a small picture, a little past the end", card + aside + `<p><img src="x" width="20" height="20" alt=""> one</p></div></div>`},
+		{"in the second column, a little past the end", card + aside + `<div style="float:left;width:80px">two</div><div style="float:left;width:80px">one</div></div></div>`},
+		{"in the second box on a line, a little past the end", card + aside + `<div style="display:flex"><p>two</p><p>one</p></div></div></div>`},
+		{"first in a row, past the end of a box that cuts", cut + on + `<div style="display:flex"><p>one</p></div></div></div>`},
+		{"after a small margin, in a box that cuts", cut + on + `<p style="margin-left:20px;width:90px">one</p></div></div>`},
+		{"a paragraph in a low box that stays in place", `<div style="position:relative;left:0;max-width:600px;height:44px;overflow:hidden">` + strings.Repeat(long, 2) + `one</div>`},
+		{"a paragraph after one that stays in place", `<p style="position:relative;left:0">` + strings.Repeat(long, 4) + `</p><div style="max-width:600px;height:40px;overflow:hidden">one</div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || len(text) < 3 || text[len(text)-3:] != "one" {
+				t.Errorf("HTML = %q, %v; want the text in full", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"in a paragraph", back + `<p>one</p></div>`},
+		{"in a word in bold", back + `<b>one</b></div>`},
+		{"in a word on a line, before the start of a box that cuts", `<div style="overflow:hidden;width:200px"><b style="position:relative;left:-60px">one</b></div>`},
+		{"in a box that scrolls, before its start", `<div style="overflow:auto;width:200px">` + back + `one</div></div>`},
+		{"in an element with a name of its own", `<div style="position:relative;left:-80px"><my-word>one</my-word></div>`},
+		{"after a line break", back + `<br>one</div>`},
+		{"in a link", back + `<a href="#">one</a></div>`},
+		{"after a little padding", back + `<p style="padding-left:2px">one</p></div>`},
+		{"in the first cell", `<div style="position:relative;left:-99px"><table><tr><td>one</td></tr></table></div>`},
+		{"first in a row", `<div style="position:relative;left:-99px"><div style="display:flex"><p>one</p></div></div>`},
+		{"floating to the left in it", `<div style="position:relative;left:-99px"><div style="float:left">one</div></div>`},
+		{"beside a picture that the box does not go by", `<div style="position:relative"><img align="left" width="200" height="100" alt=""><p style="position:absolute;left:-99px">one</p></div>`},
+		{"on the right, past the end", cut + on + `<p style="text-align:right">one</p></div></div>`},
+		{"in the right cell, past the end", cut + on + `<table width="100%"><tr><td align="right">one</td></tr></table></div></div>`},
+		{"after a margin, past the end", cut + on + `<p style="margin-left:60%">one</p></div></div>`},
+		{"at the end of a row, past the end", cut + on + `<div style="display:flex;justify-content:flex-end">one</div></div></div>`},
+		{"at the end of a grid, past the end", cut + on + `<div style="display:grid;justify-items:end">one</div></div></div>`},
+		{"after a wide picture, past the end", cut + on + `<img src="x" width="900" height="20" alt=""> one</div></div>`},
+		{"in the second column, past the end", cut + `<div style="position:relative;left:50%;columns:2;height:50px"><p style="margin:0;height:50px"></p><p style="margin:0">one</p></div></div>`},
+		{"a line in the second column, past the end", cut + `<div style="position:relative;left:50%;columns:2;height:50px"><img src="x" width="1" height="50" alt="" style="display:block">one</div></div>`},
+		{"a line after a paragraph in columns, past the end", `<div style="overflow:hidden"><div style="position:relative;left:50%;columns:2;height:50px"><p style="margin:0;height:50px"></p>one</div></div>`},
+		{"beside a wide column, past the end", cut + on + `<p style="float:left;width:90%;height:20px"></p>one</div></div>`},
+		{"floating to the right, past the end", cut + on + `<p style="float:right">one</p></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML("<p>two</p>" + row.src); text != "two" || !removed {
+				t.Errorf("HTML = %q, %v; want \"two\", true", text, removed)
+			}
+		})
+	}
+}
+
+// In a box that cuts, a block that starts a little before it loses only the words that are cut off.
+func TestOffsetsKeepTheWordsThatAreNotCutOff(t *testing.T) {
+	const cut = `<div style="overflow:hidden;width:200px">`
+	for _, row := range []offsetRow{
+		{"moved to the left", cut + `<div style="position:relative;left:-60px">Order confirmed today</div></div>`},
+		{"moved from the right", cut + `<div style="position:relative;right:60px">Order confirmed today</div></div>`},
+		{"in the middle of the page", `<div style="margin:0 auto;overflow:hidden;width:400px"><p style="position:relative;left:-60px">Order confirmed today</p></div>`},
+		{"in a box that scrolls in it", cut + `<div style="overflow:auto"><div style="position:relative;left:-60px">Order confirmed today</div></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); text != "confirmed today" || !removed {
+				t.Errorf("HTML = %q, %v; want %q, true", text, removed, "confirmed today")
 			}
 		})
 	}

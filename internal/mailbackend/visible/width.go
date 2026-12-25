@@ -7,6 +7,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/html"
 )
 
 // This file says where a box is from side to side, when that can be known. A margin or an
@@ -36,6 +38,10 @@ const (
 	// left to the end of it.
 	startRoom = 24
 	endRoom   = 40
+	// maxLeads is how many nodes before an element are looked at to see if it starts a line.
+	maxLeads = 16
+	// maxPlainStyle is how long a style attribute can be to be looked at for that.
+	maxPlainStyle = 1000
 )
 
 // span is where the text of a box is from side to side: wide is its width and at its start,
@@ -49,6 +55,24 @@ type span struct {
 }
 
 var nowhere = span{slack: infinite, err: infinite, midErr: infinite}
+
+// sight is what a box that clips shows from side to side, in px from the start of the window. err
+// is how far that can be from there. cuts is true when nothing can be scrolled to before from.
+type sight struct {
+	from, to, err float64
+	cuts          bool
+}
+
+var allShown = sight{from: -infinite, to: infinite}
+
+// off is how far a place can be from where it is taken to be, next to what is shown, when it is
+// err off on the page. What the box that clips is off by, a box in it is off by too.
+func (s sight) off(err float64) float64 {
+	if err < s.err {
+		return err + s.err
+	}
+	return err - s.err
+}
 
 // pageSpan is the span of a page in win. known is false when the message is read in one window
 // though a page has another width in others.
@@ -319,10 +343,18 @@ func (c *computed) isOdd() bool { return c.oddly() || c.own[pOddLine] != "" }
 // true when the parent sets its children beside each other or in a grid, and floated when
 // there can be a float beside the box. pulled is true when a box before it may have pulled it
 // up. measure has set the width.
-func (c *computed) known(tag string, parent *computed, item, floated, pulled bool) {
+func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled bool) {
+	tag := n.Data
 	in, pos := parent.box, parent.pos
 	c.box, c.placed, c.off, c.mixed = nowhere, false, false, false
+	rides := (parent.aside || parent.over) && c.rides(n, parent, item)
+	c.aside, c.over = parent.aside && rides, parent.over && rides
+	fits := rides || !parent.over
+	defer func() { c.off = c.off || !fits }()
 	c.strays = parent.inClip
+	if c.boxed(tag) {
+		c.starts = n
+	}
 	c.odd = c.odd || c.oddly() || c.fontUnknown || c.remUnknown || ratio(c.own[pZoom], 1) != 1 || c.rtl ||
 		(!plainTags[tag] && !tableTags[tag] && tag != "td" && tag != "th")
 	if v, state := c.px(pTextIndent, 100); state == lenOpaque || v != 0 {
@@ -333,8 +365,11 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale, pFilter, pContain, pContentVisibility} {
 		placing = placing || (c.own[p] != "" && c.own[p] != "none")
 	}
+	if position == "absolute" || position == "fixed" {
+		c.shows = c.posShows
+	}
 	if placing {
-		c.pos = nowhere
+		c.pos, c.posShows = nowhere, c.shows
 	}
 	if parent.mixed || c.odd {
 		c.pos = nowhere
@@ -383,8 +418,10 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 		plus(c.rimBy(pPadLeft)).plus(c.rimBy(pPadRight))
 	set := func(p prop) bool { return c.own[p] != "" && c.own[p] != "auto" }
 	switch {
-	case out && !set(pLeft) && !set(pRight), out && !set(pLeft) && math.IsInf(slack, 1),
-		out && (c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"):
+	case out && !set(pLeft) && !set(pRight), out && (c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"):
+		return
+	case out && !set(pLeft) && math.IsInf(slack, 1):
+		c.fromRight(&in)
 		return
 	case out && !set(pLeft): // it is placed from the other side
 		s = shift{v: in.wide - full, pct: [2]float64{1, 1}, by: rates{}.minus(fullBy)}
@@ -416,7 +453,9 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 		if inline || math.IsInf(slack, 1) {
 			room = in.wide
 		}
-		free = max(0, room) + in.slack
+		if free = max(0, room) + in.slack; !centring(parent.align) && leads(n) {
+			free = 0
+		}
 	case c.own[pMarginLeft] == "auto":
 		if c.own[pMarginRight] != "auto" || strings.ContainsAny(c.own[pPadLeft]+c.own[pPadRight], "%(") || math.IsInf(slack, 1) {
 			return
@@ -445,7 +484,17 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 		b.midBy, b.midErr = in.midBy, in.midErr+thinBorder // the same as of the box around it
 	}
 
+	far := b.at + free + err
+	if centring(c.align) {
+		far += b.wide
+	}
+	fits = fits || (far <= c.shows.to-endRoom && parent.own[pColumns] == "")
 	c.place(&b, &in, &s, free, parent, pulled)
+	if out && set(pLeft) && set(pRight) {
+		// There can be too little room for it between the two, and an alignment can move it.
+		right, _ := c.px(pRight, in.wide)
+		c.placed = c.placed && c.pulled(pRight) == pullNone && (set(pWidth) || in.wide-s.v-right >= endRoom)
+	}
 	if inline {
 		// Its margin and padding move the start of its first line only. A later line, and a
 		// box in it, lie where its offset puts them.
@@ -471,7 +520,17 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 		b.by, b.midBy = b.by.or(b.by.plus(in.wideBy)), b.midBy.or(b.midBy.plus(in.wideBy))
 	}
 	c.box = b
+	if x, y := c.own[pOverflowX], c.own[pOverflowY]; tag != "body" && tag != "html" &&
+		(clipping(x) || clipping(y) && y != "clip" || c.containsPaint()) && b.err < infinite {
+		from, to := b.at-pl+c.rims.left, b.at-pl+full-c.rims.right+b.slack
+		if !c.hard(pOverflowX) { // it can be scrolled to what is past the end
+			to = infinite
+		}
+		cuts := c.hard(pOverflowX) || (c.shows.cuts && from <= c.shows.from)
+		c.shows = sight{max(from, c.shows.from), min(to, c.shows.to), max(b.err, c.shows.err), cuts}
+	}
 	if placing {
+		c.posShows = c.shows
 		c.pos = b
 		c.pos.at, c.pos.wide = b.at-pl+c.rims.left, full-c.rims.left-c.rims.right
 		if strings.ContainsAny(c.own[pPadLeft]+c.own[pPadRight], "%(vem") {
@@ -488,6 +547,167 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 			c.pos.midBy, c.pos.midErr = c.pos.by.plus(fullBy.times(0.5, 0.5)), c.pos.err+c.pos.slack/2
 		}
 	}
+}
+
+// leads is true when nothing stands before n on its line.
+func leads(n *html.Node) bool {
+	for range maxLeads {
+		switch prev := n.PrevSibling; {
+		case prev != nil && (prev.Type == html.CommentNode || prev.Type == html.TextNode && cssTrim(prev.Data) == ""):
+			n = prev
+		case prev != nil:
+			return prev.Type == html.ElementNode && (prev.Data == "br" || endsLine(prev))
+		case n.Parent == nil || n.Parent.Type != html.ElementNode:
+			return false
+		case layoutOf(n.Parent.Data, "") != layoutInline:
+			return true
+		default:
+			n = n.Parent
+		}
+	}
+	return false
+}
+
+// endsLine is true when what follows n starts a line. A style can put two blocks on one line, so it
+// is false for a block with a class, or with a display or a float of its own.
+func endsLine(n *html.Node) bool {
+	if !blockTags[n.Data] && !paraTags[n.Data] {
+		return false
+	}
+	_, class := attrOf(n, "class")
+	style, _ := attrOf(n, "style")
+	style = asciiLower(style)
+	return !class && !strings.Contains(style, "display") && !strings.Contains(style, "float")
+}
+
+// rides is true when the lines in the box start no further to the right than those in the box
+// around it.
+func (c *computed) rides(n *html.Node, parent *computed, item bool) bool {
+	tag, kind := n.Data, layoutOf(n.Data, c.own[pDisplay])
+	left, state := c.px(pLeft, c.room)
+	right, other := c.px(pRight, c.room)
+	switch pos := c.own[pPosition]; {
+	case pos == "", pos == "static":
+	case state == lenNone && other == lenNone: // it stays where it is
+	case state == lenOpaque, other == lenOpaque, left > 0, pos != "relative" && pos != "absolute",
+		state == lenNone && (pos != "relative" || right < 0):
+		return false
+	}
+	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale} {
+		if c.own[p] != "" && c.own[p] != "none" {
+			return false
+		}
+	}
+	room := float64(thinBorder)
+	switch {
+	case item && (!first(n) || !parent.flex() || parent.push() != 0 || parent.moves() || c.moved()),
+		c.floats() && (!first(n) || c.own[pFloat] != "left"), parent.own[pColumns] != "", !plainTags[tag] && !tableTags[tag] && kind != layoutCell && !unnamed(n),
+		centring(c.align) && !centring(parent.align), c.indent > startRoom, c.own[pMarginLeft] == "auto":
+		return false
+	case kind == layoutCell && !leads(n), kind == layoutBox && pushed(n, parent.starts):
+		return false
+	case kind == layoutInline:
+		room = startRoom
+	}
+	room -= c.rims.left
+	for _, p := range []prop{pMarginLeft, pPadLeft} {
+		v, state := c.px(p, c.room)
+		if room -= max(v, 0); state == lenOpaque {
+			return false
+		}
+	}
+	return room >= 0
+}
+
+// unnamed is true for an element with a name that HTML does not have. A browser lays it out as a span.
+func unnamed(n *html.Node) bool { return n.DataAtom == 0 && n.Namespace == "" }
+
+// first is true when nothing stands before n in the element around it.
+func first(n *html.Node) bool {
+	for range maxLeads {
+		if n = n.PrevSibling; n == nil {
+			return true
+		}
+		if n.Type != html.CommentNode && (n.Type != html.TextNode || cssTrim(n.Data) != "") {
+			return false
+		}
+	}
+	return false
+}
+
+// strews is true when text in the box, or some of it, can stand away from the start of it.
+func (c *computed) strews() bool {
+	return c.own[pColumns] != "" || strings.Contains(c.own[pDisplay], "grid") || (c.flex() && c.push() != 0)
+}
+
+// pushed is true when n, a text or a box on a line, can have more than text before it on that
+// line. box is the box the line is in.
+func pushed(n, box *html.Node) bool {
+	for range maxLeads {
+		switch prev := n.PrevSibling; {
+		case prev == nil && (n.Parent == nil || n.Parent == box):
+			return false
+		case prev == nil:
+			n = n.Parent
+		case prev.Type != html.ElementNode:
+			n = prev
+		case prev.Data == "br" || endsLine(prev):
+			return false
+		case widens(prev):
+			return true
+		default:
+			n = prev
+		}
+	}
+	return false
+}
+
+// widens is true when n can take more room on a line than the text in it.
+func widens(n *html.Node) bool {
+	left := maxLeads
+	for c := range n.Descendants() {
+		if left--; left < 0 {
+			break
+		}
+		if c.Type == html.ElementNode && roomy(c) {
+			return true
+		}
+	}
+	return roomy(n)
+}
+
+// roomy is true for an element that is not only as wide as the text in it, as far as its tag and
+// its style attribute say.
+func roomy(n *html.Node) bool {
+	if _, class := attrOf(n, "class"); class || !plainTags[n.Data] {
+		return !tinyImage(n)
+	}
+	style, _ := attrOf(n, "style")
+	if len(style) > maxPlainStyle {
+		return true
+	}
+	style = asciiLower(style)
+	for _, name := range [...]string{"display", "float", "width", "margin", "padding"} {
+		if strings.Contains(style, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// fromRight sets off for a box that is placed from the right and has no width of its own. Where such
+// a box starts is not known, but its text ends where its offset puts it.
+func (c *computed) fromRight(in *span) {
+	s := shift{v: in.wide - c.rims.right, pct: [2]float64{1, 1}}
+	for _, p := range []prop{pRight, pMarginRight, pPadRight} {
+		s.add(c, p, -1, in.wide)
+	}
+	if s.vague {
+		return
+	}
+	_, err := in.moved(&s, c.win)
+	end := in.at + s.v
+	c.off = end+err <= 0 || end+c.shows.off(err) <= c.shows.from
 }
 
 // place sets placed and strays. b is the span of the box, which lies s from the start of in
@@ -508,15 +728,29 @@ func (c *computed) place(b, in *span, s *shift, free float64, parent *computed, 
 	}
 	c.strays = parent.inClip && (parent.strays || !inside)
 	c.past = parent.inClip && (parent.past || (centring(c.align) && !inside))
-	last := b.at + free + b.err // where the text can start at the latest
+	last := b.at + free // where the text can start at the latest
 	if centring(c.align) {
 		last += b.wide + b.slack
 	}
 	for _, p := range []prop{pLeft, pRight, pMarginLeft} {
 		if v := c.own[p]; mathPart(v) || asksWindow(v) {
-			c.off = c.off || last <= -endRoom
+			c.off = c.off || last+b.err <= -endRoom
 		}
 	}
+	moved := parent.aside
+	if pos := c.own[pPosition]; pos != "" && pos != "static" && (offsets(c.own[pLeft]) || offsets(c.own[pRight])) {
+		c.off = c.off || (in.at < c.shows.to && b.at-c.shows.off(b.err) >= c.shows.to)
+		// Where only a little of the box is cut off, what is in it mostly stays in view.
+		c.over = b.at+b.wide-b.slack > c.shows.to+max(endRoom, 0.4*b.wide)
+		moved = true
+	}
+	out, past := last+b.err <= -endRoom, float64(endRoom)
+	if c.shows.cuts && !c.outOfFlow() && c.starts != parent.starts {
+		// Each word in a block is judged by itself against that edge: see flow. The block as a
+		// whole is out of sight only when a good part of it is.
+		out, past = out && c.shows.from < -thinBorder, max(endRoom, 0.4*b.wide)
+	}
+	c.aside = c.aside || (moved && (out || last+c.shows.off(b.err) <= c.shows.from-past))
 	if c.strays || pulled || c.up > startRoom || c.spacing < 0 {
 		return
 	}
@@ -629,6 +863,12 @@ func (c *computed) real(p prop) (v, off float64, ok bool) {
 		return 0, 0, false
 	}
 	return s.v, c.win.dip(s.by.plus(in.wideBy.times(s.pct[0], s.pct[1]))) + s.steep(0)*in.slack, true
+}
+
+// offsets is true for an offset that is not zero.
+func offsets(v string) bool {
+	l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
+	return ok && l.v != 0
 }
 
 // mathPart is true for math with a percentage.
