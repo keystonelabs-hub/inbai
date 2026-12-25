@@ -126,7 +126,7 @@ Install Docker Engine with the Compose plugin, then run `inbai init` again. Chec
 
 ## Init says a port is already allocated
 
-On a local trial, `inbai init` does not check ports before it starts the stack. The stack takes four ports. When another program holds one of them, `docker compose up` fails. Init prints this line and then Docker's own output:
+On a local trial, `inbai init` checks only the recovery port before it starts the stack. See [Init says the recovery port is not free](#init-says-the-recovery-port-is-not-free). The stack takes four ports. When another program holds one of them, `docker compose up` fails. Init prints this line and then Docker's own output:
 
 ```text
 init: docker compose up: exit status 1
@@ -152,6 +152,26 @@ inbai init --domain inbai.test --pg-port 5434
 Port `8787` is not part of the stack. `inbaid` takes it on the host, so a taken `8787` does not stop `init`. It stops `inbaid serve` later, when it starts. Start `inbaid` with another address, for example `inbaid serve --addr 127.0.0.1:8788`, and run `init` again with `--api-url http://127.0.0.1:8788` so that later commands find it.
 
 The `--public` check for ports 25, 80, and 443 is a different case. See [Init says port 25, 80, or 443 is in use](#init-says-port-25-80-or-443-is-in-use). The port table is in [Ports](public-host.md#ports).
+
+## Init says the recovery port is not free
+
+```text
+init: the recovery port 8080 is not free: listen tcp 127.0.0.1:8080: bind: address already in use. ...
+```
+
+Another program on this host uses the port that init sets up Stalwart through. Stalwart was not started. Stop that program, or choose a free port and run init again:
+
+```sh
+inbai init --domain example.com --recovery-port 18080
+```
+
+Init says `something answers on 127.0.0.1:8080, but the Stalwart container of this stack does not run with that port` when Stalwart did not start as it should. Init did not sign in there. Read the log of Stalwart with the command in the message.
+
+Init also stops when it cannot tell whether Stalwart runs, because `docker compose ps` failed or gave an answer that inbai cannot read. Run this in the stack folder to see what it prints:
+
+```sh
+docker compose ps --format json stalwart
+```
 
 ## Init stops because of too little memory
 

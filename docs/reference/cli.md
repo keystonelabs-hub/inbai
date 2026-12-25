@@ -141,7 +141,7 @@ Flags:
   -submission-port int
     	deprecated and ignored: inbAI does not publish SMTP submission
   -url string
-    	Stalwart recovery API, reachable on the host (skips local Docker setup) (default "http://127.0.0.1:8080")
+    	Stalwart recovery API, reachable on the host (skips local Docker setup). Init sends the recovery password to this address (default "http://127.0.0.1:8080")
 ```
 
 Environment:

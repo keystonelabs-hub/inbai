@@ -32,8 +32,12 @@ func TestMain(m *testing.M) {
 	runCompose = func(_ context.Context, _ string, _ []string, _ io.Writer, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("a test ran docker compose %v without fakeCompose", args)
 	}
-	// Init asks which volumes and containers exist. Without fakeVolumes there are none.
-	runDocker = func(_ context.Context, _ string, _ io.Reader, _ io.Writer, args ...string) error {
+	// Init asks which volumes and containers exist. Without fakeVolumes there are none. The
+	// Stalwart that init starts runs. A test that checks that uses fakeStalwart.
+	runDocker = func(_ context.Context, dir string, _ io.Reader, out io.Writer, args ...string) error {
+		if answerRunningStalwart(dir, out, args) {
+			return nil
+		}
 		if slices.Equal(args, []string{"volume", "ls", "--quiet"}) || slices.Equal(args, askContainers("inbai")) {
 			return nil
 		}

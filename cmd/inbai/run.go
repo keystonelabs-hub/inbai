@@ -68,7 +68,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		writef(stderr, "usage: inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--new-install] [--config path] [--json]\n")
 		fs.PrintDefaults()
 	}
-	url := fs.String("url", "http://127.0.0.1:8080", "Stalwart recovery API, reachable on the host (skips local Docker setup)")
+	url := fs.String("url", "http://127.0.0.1:8080", "Stalwart recovery API, reachable on the host (skips local Docker setup). Init sends the recovery password to this address")
 	domain := fs.String("domain", "", "DNS domain to create (required on a first run; default on a rerun: keep the stored one)")
 	hostname := fs.String("hostname", "", "mail hostname (default: keep the stored one, else mail.<domain>)")
 	apiURLFlag := fs.String("api-url", "", "inbaid API URL to store for later commands (default: keep the stored one, else http://127.0.0.1:8787)")
@@ -459,6 +459,10 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	}
 	if usedDockerMode {
 		clearFirstInitMark(finalStackDir, stderr)
+	}
+	// The line has no value, so it cannot show anything that was put there by mistake.
+	if existing.StalwartCertSha256 != "" && existing.StalwartCertSha256 != cfg.StalwartCertSha256 {
+		writef(stderr, "init: Stalwart has another certificate than after the last init, so stalwartCertSha256 in %s was changed. This is normal when the data of Stalwart was removed, for example with docker compose down -v. Otherwise check which mail server init reached.\n", path)
 	}
 	registerBase := cfg.APIURL
 	if cfg.PublicURL != "" {

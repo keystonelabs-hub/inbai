@@ -195,6 +195,7 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 	stack := dockerStack{
 		dir:              opts.StackDir,
 		project:          project,
+		recoveryPort:     opts.RecoveryPort,
 		recoveryURL:      fmt.Sprintf("http://127.0.0.1:%d", opts.RecoveryPort),
 		httpsURL:         strings.TrimRight(opts.StalwartURL, "/"),
 		recoveryPassword: recoveryPassword,
@@ -300,6 +301,7 @@ func stopCaddy(ctx context.Context, dir string, out io.Writer) string {
 type dockerStack struct {
 	dir              string
 	project          string
+	recoveryPort     int
 	recoveryURL      string
 	httpsURL         string
 	recoveryPassword string
@@ -313,6 +315,9 @@ func (s dockerStack) admin() *stalwart.Client {
 // inRecovery runs docker compose with upArgs in recovery mode, waits for the
 // recovery API, calls fn, and restarts Stalwart in normal mode. It leaves
 // recovery mode when a step fails or ctx is cancelled, too.
+//
+// fn sends the recovery password, so it runs only when the recovery port belongs
+// to this stack's Stalwart.
 //
 // The recovery container has no restart policy. If init dies before it leaves
 // recovery mode, as with kill -9 or a power cut, the container stays stopped
@@ -330,6 +335,9 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 		}
 		return err
 	}
+	if err := s.checkRecoveryPort(ctx); err != nil {
+		return err
+	}
 	if out, err := runCompose(ctx, s.dir, recoveryEnv, nil, append([]string{"-f", "compose.yaml"}, upArgs...)...); err != nil {
 		err = fmt.Errorf("docker compose up: %w\n%s\nSee why with: docker compose -f %q logs postgres stalwart", err, trimTail(string(out), 2000), filepath.Join(s.dir, "compose.yaml"))
 		// Cut short, Compose may have created Stalwart in recovery mode.
@@ -342,6 +350,13 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 	if err := s.wait(ctx, "Stalwart recovery API", s.recoveryURL+"/jmap/", false); err != nil {
 		return fail(err)
 	}
+	ours, err := s.stalwartHasPort(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if !ours {
+		return fail(fmt.Errorf("something answers on 127.0.0.1:%d, but the Stalwart container of this stack does not run with that port. Init did not sign in there. See why with: docker compose -f %q logs stalwart", s.recoveryPort, filepath.Join(s.dir, "compose.yaml")))
+	}
 	if err := fn(); err != nil {
 		return fail(err)
 	}
@@ -350,6 +365,56 @@ func (s dockerStack) inRecovery(ctx context.Context, upArgs []string, fn func() 
 		return err
 	}
 	return s.wait(ctx, "Stalwart HTTPS API", s.httpsURL+"/jmap/", true)
+}
+
+// checkRecoveryPort returns an error when another program holds the recovery
+// port. On a rerun this stack's own Stalwart can hold it, and that is fine.
+func (s dockerStack) checkRecoveryPort(ctx context.Context) error {
+	ours, err := s.stalwartHasPort(ctx)
+	if err != nil || ours || dockerElsewhere(ctx, s.dir) {
+		return err
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.recoveryPort)))
+	if errors.Is(err, os.ErrPermission) {
+		return nil // A low port. Docker can publish it, but this user cannot try it.
+	}
+	if err != nil {
+		return fmt.Errorf("the recovery port %d is not free: %w. Stop the program that uses it, or run init again with --recovery-port and a free port. Stalwart was not started", s.recoveryPort, err)
+	}
+	return l.Close()
+}
+
+// stalwartHasPort asks Compose whether this stack's Stalwart runs and has the
+// recovery port. It returns an error when it cannot tell.
+func (s dockerStack) stalwartHasPort(ctx context.Context) (bool, error) {
+	out, err := askDocker(ctx, s.dir, "compose", "-f", "compose.yaml", "ps", "--format", "json", "stalwart")
+	if err != nil {
+		return false, fmt.Errorf("could not ask Docker whether Stalwart runs: docker compose ps: %w", err)
+	}
+	entries, err := decodePS([]byte(out))
+	if err != nil {
+		return false, fmt.Errorf("could not tell whether Stalwart runs: docker compose ps gave an answer that inbai cannot read: %w", err)
+	}
+	for _, e := range entries {
+		if e.State == "" {
+			return false, errors.New("could not tell whether Stalwart runs: docker compose ps gave no state for its container")
+		}
+		for _, p := range e.Publishers {
+			if e.State == "running" && p.PublishedPort == s.recoveryPort {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// dockerElsewhere reports whether docker talks to a Docker that may be on another
+// machine, whose ports are not the ones of this host. A socket file or a named pipe
+// is on this host. docker itself resolves DOCKER_HOST and the context in use.
+func dockerElsewhere(ctx context.Context, dir string) bool {
+	out, err := askDocker(ctx, dir, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}")
+	host := strings.TrimSpace(out)
+	return err == nil && host != "" && !strings.HasPrefix(host, "unix://") && !strings.HasPrefix(host, "npipe://")
 }
 
 // errStillInRecovery marks an error after which Stalwart may still run in
@@ -438,8 +503,32 @@ type serviceState struct {
 }
 
 type composePS struct {
-	State    string
-	ExitCode int
+	State      string
+	ExitCode   int
+	Publishers []struct{ PublishedPort int }
+}
+
+// decodePS reads docker compose ps --format json. Compose prints one object, one
+// object per line, or an array. It returns what it read before an error.
+func decodePS(out []byte) ([]composePS, error) {
+	var entries []composePS
+	trimmed := bytes.TrimSpace(out)
+	if bytes.HasPrefix(trimmed, []byte("[")) {
+		if err := json.Unmarshal(trimmed, &entries); err != nil {
+			return nil, err
+		}
+		return entries, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	for {
+		var e composePS
+		if err := dec.Decode(&e); errors.Is(err, io.EOF) {
+			return entries, nil
+		} else if err != nil {
+			return entries, err
+		}
+		entries = append(entries, e)
+	}
 }
 
 // stalwartState asks Compose for the Stalwart container's state. It returns
@@ -449,23 +538,7 @@ func (s dockerStack) stalwartState(ctx context.Context) serviceState {
 	if err != nil {
 		return serviceState{}
 	}
-	// Compose prints one object, one object per line, or an array.
-	var entries []composePS
-	trimmed := bytes.TrimSpace(out)
-	if bytes.HasPrefix(trimmed, []byte("[")) {
-		if json.Unmarshal(trimmed, &entries) != nil {
-			return serviceState{}
-		}
-	} else {
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		for dec.More() {
-			var e composePS
-			if dec.Decode(&e) != nil {
-				break
-			}
-			entries = append(entries, e)
-		}
-	}
+	entries, _ := decodePS(out)
 	if len(entries) == 0 || entries[0].State == "" {
 		return serviceState{}
 	}
