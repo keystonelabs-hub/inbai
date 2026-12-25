@@ -287,16 +287,15 @@ func (c *computed) scale() float64 {
 	return 1
 }
 
-// put places something w wide and h high on the current line and returns its corner. by
-// and src are for grow.
-func (f *flow) put(w, h float64, wraps bool, by rates, src *byte) (x, y float64) {
+// put places something w wide and h high on the current line and returns its corner. It can
+// be as wide as most. by and src are for grow.
+func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte) (x, y float64) {
 	if f.cells { // cells without a table around them have a line of their own
 		f.newline()
 	}
 	first := f.line == 0 // nothing on the line yet, so it cannot wrap here
-	most := w
 	if src != nil {
-		most *= wideLetters
+		most = max(most, w*wideLetters)
 	}
 	if first {
 		f.settle()
@@ -1455,7 +1454,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			i += n
 			continue
 		}
-		start, width, ems, letters, slack := i, 0.0, 0.0, 0.0, f.slack(c, h)
+		start, width, ems, wide, letters, slack := i, 0.0, 0.0, 0.0, 0.0, f.slack(c, h)
 		for i < len(s) {
 			r, n = utf8.DecodeRuneInString(s[i:])
 			w := runeWidth(r)
@@ -1463,6 +1462,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 				break
 			}
 			width, ems, letters = width+w*c.font+max(0, c.spacing), ems+w, letters+1
+			wide += mostWidth(r, w)
 			i += n
 			if w == wideRune {
 				break // a line can end after it
@@ -1473,7 +1473,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			wordBy = c.fontBy.times(ems, ems).plus(spaceBy.times(letters, letters))
 		}
 		first, xBy := f.line == 0, f.xBy
-		x, y := f.put(width, h, !c.nowrap, by, c.lineSrc)
+		x, y := f.put(width, width+(wide-ems)*c.font, h, !c.nowrap, by, c.lineSrc)
 		// A word that can wrap is on its line, whose start is what moves with the window.
 		middle := x + width/2
 		if !c.nowrap && !first {
@@ -1551,6 +1551,21 @@ func runeWidth(r rune) float64 {
 	return 0.4
 }
 
+const wideLetter = 0.9
+
+// mostWidth is how wide a character can be that runeWidth takes to be w wide, times the font
+// size. Only a wide letter and one of another script count as wider than w: with more room for
+// every letter, an ordinary word that fits beside a box would be taken to go below it.
+func mostWidth(r rune, w float64) float64 {
+	switch {
+	case r >= 0x300:
+		return min(w*wideLetters, 1)
+	case strings.ContainsRune("mwMW@%&æœÆŒ©®", r):
+		return wideLetter
+	}
+	return w
+}
+
 // image places an image and says whether it can be seen. item is as for enter, and hidden
 // is true when only the room it takes up counts. drawn is its height when that comes from its
 // width, or nil.
@@ -1620,7 +1635,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		hBy = hBy.or(unknownMore) // what comes next can be on the line below
 	}
 	w, wBy = w*c.scale(), wBy.times(c.scale(), c.scale())
-	x, y := f.put(w, h, true, hBy, nil)
+	x, y := f.put(w, w, h, true, hBy, nil)
 	if !at.boxed && min(c.pad(pMarginTop), c.pad(pMarginBottom)) < 0 {
 		f.lineBy[2].hi += max(0, c.lineHeight()-f.line) // the line can still be as high as one of text
 	}

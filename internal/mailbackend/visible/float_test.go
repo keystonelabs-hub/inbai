@@ -33,6 +33,44 @@ func TestHTMLKeepsTextBesideAFloat(t *testing.T) {
 	})
 }
 
+// A word stays beside a picture or a box when it has room there, also when the room is small.
+func TestHTMLKeepsAWordThatFitsBesideAFloat(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:240px;height:100px;font:16px Arial">`
+	const picture = `<img align="left" width="160" height="200">`
+	checkBoxes(t, true, []boxCase{
+		{"picture", box + picture + `MARKER</div>`},
+		{"picture on the right", box + `<img align="right" width="160" height="200">MARKER</div>`},
+		{"picture with a margin", box + `<img style="float:left;width:150px;height:200px;margin-right:10px"><p style="margin:0">MARKER</p></div>`},
+		{"box", box + `<div style="float:left;width:160px;height:200px"></div>MARKER</div>`},
+		{"heading", box + picture + `<h3 style="margin:0">Hello</h3>MARKER</div>`},
+		{"words before it", box + picture + `Thank you MARKER</div>`},
+		{"German", box + picture + `Rechnung für MARKER</div>`},
+		{"Danish", box + picture + `Din pakke MARKER</div>`},
+	})
+}
+
+// A word can be wider than the room beside a box only when its letters are wide.
+func TestMostWidth(t *testing.T) {
+	width := func(word string) (w, most float64) {
+		for _, r := range word {
+			w += runeWidth(r)
+			most += mostWidth(r, runeWidth(r))
+		}
+		return w, most
+	}
+	for _, word := range []string{"Thanks", "Lieferung", "pakken", "order-2041"} {
+		if w, most := width(word); most != w {
+			t.Errorf("%s can be %v wide, want %v", word, most, w)
+		}
+	}
+	// What the word takes in Arial, times the font size.
+	for word, real := range map[string]float64{"mmm": 2.49, "www": 2.16, "WM": 1.77, "мир": 1.8, "你好": 2} {
+		if w, most := width(word); most <= w || most < real {
+			t.Errorf("%s can be %v wide, want %v or more", word, most, real)
+		}
+	}
+}
+
 // A box beside a floating image is as wide as the room beside it, and so is what is in it.
 func TestHTMLKeepsTextInAColumnBesideAFloat(t *testing.T) {
 	const box = `<div style="max-width:600px;overflow:hidden"><img align="left" width="200" height="200">`
