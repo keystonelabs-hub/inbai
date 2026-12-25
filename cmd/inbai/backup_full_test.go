@@ -209,7 +209,7 @@ func (h *fullHost) runHost(ctx context.Context, out io.Writer, name string, args
 	switch call {
 	case "systemctl show --property=Environment inbaid":
 		writef(out, "Environment=INBAI_CONFIG=%s\n", h.unitConfig)
-		return nil
+		return h.fail[call]
 	case "systemctl show --property=ActiveState,Listen inbaid.socket":
 		if h.socket {
 			writef(out, "Listen=%s (Stream)\nActiveState=active\n", strings.TrimPrefix(h.api.URL, "http://"))
@@ -546,6 +546,30 @@ func TestFullBackupRefusesWhileAnotherCommandHoldsTheLock(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 	h.untouched()
+}
+
+// inbaid waits for the lock beside the config of the service. A lock at another place would not
+// keep it from starting in the middle of the backup.
+func TestFullBackupNeedsToKnowTheConfigOfTheService(t *testing.T) {
+	h := newFullHost(t)
+	h.fail = map[string]error{"systemctl show --property=Environment inbaid": errors.New("exit status 1")}
+	if code, _, stderr := h.backup(); code != 1 || !strings.Contains(stderr, "could not find out which config the inbaid service uses") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.untouched()
+
+	h = newFullHost(t)
+	h.unitConfig = filepath.Join(h.config, "config.json") // a path that no user can look at
+	if code, _, stderr := h.backup(); code != 1 || !strings.Contains(stderr, "the inbaid service uses "+h.unitConfig+", and this user cannot look at it") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.untouched()
+
+	h = newFullHost(t)
+	h.unitConfig = filepath.Join(t.TempDir(), "config.json") // nothing is there
+	if code, _, stderr := h.backup(); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
 }
 
 // A question to /healthz would start inbaid when systemd holds the port.
