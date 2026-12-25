@@ -77,6 +77,9 @@ func (p *props) cost(parent *computed) int {
 	words, funcs := len(parent.align), 0
 	for i := range p {
 		pr, v := prop(i), p[i].v
+		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v {
+			continue // read once
+		}
 		if v == "inherit" && pr < firstInherited {
 			v = parent.own[pr]
 		}
@@ -128,6 +131,7 @@ type computed struct {
 	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
 	nowrap            bool    // lines end only at a line break
 	rtl               bool    // lines go from right to left
+	facing            facing  // which way the offsets go: see offset.go
 	kids              kids    // how the elements in it are laid out
 	wide              float64 // the width of the text in the nearest box, in px
 	slim              float64 // how narrow that is in the narrowest window, when the message is read in one
@@ -191,7 +195,7 @@ const (
 	kidsStack             // below each other, as a grid or a flex column does
 )
 
-var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1,
+var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, facing: pageFacing,
 	lineTimes: normalLine, wide: screenWidth, maxH: infinite, clipH: infinite, clipW: infinite}
 
 // sameText is true when two styles hide and show the same text below them.
@@ -204,6 +208,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy = rates{}, rates{}
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
+		s.facing = facing{}
 		s.vague = false
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
@@ -292,8 +297,10 @@ func hints(n *html.Node, p *props) {
 		switch strings.ToLower(v) {
 		case "ltr":
 			set(pDirection, "ltr")
-		case "rtl", "auto":
+		case "rtl":
 			set(pDirection, "rtl")
+		case "auto": // the text in it says which
+			set(pDirection, "auto")
 		}
 	}
 	if v, ok := attrOf(n, "align"); ok {
@@ -554,12 +561,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	case !v.set && n.Data == "th" && c.align == "":
 		c.align = "center"
 	}
-	switch v := p[pDirection]; {
-	case v.set && !globalWords[v.v]:
-		c.rtl = v.v != "ltr"
-	case v.set && v.v == "initial":
-		c.rtl = false
-	}
+	c.face(n.Data, p)
 
 	paint := func(col rgba) {
 		switch {
@@ -611,6 +613,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.hides(clips, parent.inClip)
 	c.inClip = parent.inClip || clips
+	c.faces(n.Data)
 	return c, hide
 }
 
@@ -761,23 +764,6 @@ func (c *computed) when(p prop, test func(v float64) bool, pct float64) bool {
 	return state == lenKnown && either(v)
 }
 
-// turns is true for an offset that moves a box far to the right in a wide window. In a narrow
-// one it can move the box to the left.
-func (c *computed) turns(p prop) bool {
-	v := c.own[p]
-	if !asksWindow(v) && (!mathPart(v) || c.roomBy[0] == (rate{})) {
-		return false
-	}
-	for _, w := range windowWidths[len(windowWidths)-2:] {
-		win := desktopWindow
-		win.w = w
-		if l, ok := evalLength(v, lenCtx{c.font, w, c.rem, &win}); ok && l.v <= farBefore {
-			return true
-		}
-	}
-	return false
-}
-
 // ratio reads an opacity or a zoom: a number, or a percentage of 1.
 func ratio(v string, unset float64) float64 {
 	switch v {
@@ -843,18 +829,14 @@ func (c *computed) hides(clips, inClip bool) bool {
 	out := pos == "absolute" || pos == "fixed" || pos == opaqueValue
 	if out || pos == "relative" {
 		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
-			back := p == pRight && !out && !c.placed && c.auto(pLeft) && c.turns(p)
-			far := c.when(p, func(v float64) bool { return v <= farBefore || v >= farAfter || (back && v >= -farBefore) }, 100)
-			v, state := c.px(p, 100)
-			// An offset of 100% or more puts the box past the far edge of the box it is
-			// placed in.
-			if fixed, _ := c.px(p, 0); out && state == lenKnown && fixed >= 0 && v-fixed >= 100 {
-				far = true
-			}
+			far := c.movesOff(p, clips, inClip)
 			if far && (!c.placed || p == pTop || p == pBottom) {
 				return true
 			}
 			c.kept = c.kept || far
+		}
+		if o, ok := c.mirrored(); ok && (o.movesOff(pLeft, clips, inClip) || o.movesOff(pRight, clips, inClip)) {
+			return true
 		}
 	}
 	if out && clipRectHides(own[pClip]) {

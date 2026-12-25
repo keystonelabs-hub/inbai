@@ -30,6 +30,8 @@ const (
 	pTop
 	pRight
 	pBottom
+	pLeftRTL // the same as pLeft in an element whose text goes from right to left
+	pRightRTL
 	pTextIndent
 	pMarginLeft
 	pMarginTop
@@ -60,6 +62,7 @@ const (
 	pAlignItems
 	pAlignContent
 	pAlignSelf
+	pJustifySelf
 	pFlexWrap
 	pOrder
 	pPlace
@@ -89,6 +92,7 @@ const (
 	pTextWrap
 	pTextAlign
 	pDirection
+	pTurned // set by a writing-mode with lines from top to bottom
 	pLineHeight
 	pLetterSpacing
 	pSecurity
@@ -114,7 +118,7 @@ var aliases = map[string]string{
 	"-webkit-transform": "transform", "-ms-transform": "transform", "-moz-transform": "transform",
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
 	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
-	"inset-inline-start": "left", "inset-inline-end": "right", "inset-block-start": "top", "inset-block-end": "bottom",
+	"inset-block-start": "top", "inset-block-end": "bottom",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
 	"margin-inline-end": "margin-right", "-webkit-margin-end": "margin-right", "min-inline-size": "min-width",
@@ -136,8 +140,9 @@ var longhands = map[string][]prop{
 	"opacity": {pOpacity}, "filter": {pFilter}, "zoom": {pZoom},
 	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
-	"position": {pPosition}, "left": {pLeft}, "top": {pTop}, "right": {pRight}, "bottom": {pBottom},
-	"inset": {pTop, pRight, pBottom, pLeft}, "inset-inline": {pLeft, pRight}, "inset-block": {pTop, pBottom},
+	"position": {pPosition}, "left": {pLeft, pLeftRTL}, "top": {pTop}, "right": {pRight, pRightRTL}, "bottom": {pBottom},
+	"inset-inline-start": {pLeft, pRightRTL}, "inset-inline-end": {pRight, pLeftRTL},
+	"inset": {pTop, pRight, pBottom, pLeft, pRightRTL, pLeftRTL}, "inset-inline": {pLeft, pRight, pRightRTL, pLeftRTL}, "inset-block": {pTop, pBottom},
 	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
 	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
 	"transform": {pTransform}, "scale": {pScale}, "translate": {pTranslate},
@@ -159,7 +164,7 @@ var longhands = map[string][]prop{
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
 	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme},
 	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
-	"place-items": {pAlignItems}, "place-self": {pAlignSelf}, "order": {pOrder},
+	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
 	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
 	"grid-area": {pPlace}, "grid-row": {pPlace}, "grid-row-start": {pPlace}, "grid-row-end": {pPlace},
@@ -201,6 +206,7 @@ var plainWords = map[string]map[string]bool{
 	"place-content":   alignWords,
 	"place-items":     words("legacy " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
 	"place-self":      words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+	"justify-self":    words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
 }
 
 var (
@@ -311,6 +317,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	if !ok {
 		if v := oddDecl(name, chunk[colon+1:]); v != "" {
 			out = append(out, decl{p: pOdd, v: v})
+			if strings.HasSuffix(name, "writing-mode") {
+				out = append(out, decl{p: pTurned, v: v})
+			}
 		}
 		if v := widerDecl(name, chunk[colon+1:]); v != "" {
 			out = append(out, decl{p: pWider, v: v})
@@ -435,7 +444,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "clear", "-webkit-box-orient", "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
 		"direction", "text-align", "vertical-align", "justify-content", "align-items", "flex-wrap",
-		"align-content", "align-self", "place-content", "place-items", "place-self":
+		"align-content", "align-self", "place-content", "place-items", "place-self", "justify-self":
 		for _, w := range f {
 			if !plainWords[name][w] {
 				return out
@@ -489,11 +498,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		if v, ok := sized(val); ok && val[0] != '-' {
 			add(props[0], v)
 		}
-	case "left", "top", "right", "bottom", "margin-left", "margin-right", "margin-top", "margin-bottom":
-		if val == "auto" {
-			add(props[0], val)
-		} else if v, ok := sized(val); ok {
-			add(props[0], v)
+	case "left", "top", "right", "bottom", "inset-inline-start", "inset-inline-end", "margin-left", "margin-right", "margin-top", "margin-bottom":
+		v, ok := val, val == "auto"
+		if !ok {
+			v, ok = sized(val)
+		}
+		for i := 0; ok && i < len(props); i++ {
+			add(props[i], v)
 		}
 	case "inset", "margin", "padding":
 		if len(f) < 1 || len(f) > 4 {
@@ -527,8 +538,12 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pMarginBottom, side[2])
 			return out
 		}
-		for i, p := range props {
+		for i, p := range props[:4] {
 			add(p, side[i])
+		}
+		if name == "inset" { // these two are right and left
+			add(pRightRTL, side[1])
+			add(pLeftRTL, side[3])
 		}
 	case "inset-inline", "inset-block", "margin-inline", "margin-block", "padding-inline", "padding-block":
 		if len(f) < 1 || len(f) > 2 {
@@ -539,9 +554,8 @@ func appendDecl(out []decl, chunk string) []decl {
 				return out
 			}
 		}
-		add(props[0], f[0])
-		if len(props) > 1 {
-			add(props[1], f[len(f)-1])
+		for i, p := range props {
+			add(p, f[i%2*(len(f)-1)])
 		}
 	case "text-indent":
 		size := ""
