@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	runCompose = func(_ context.Context, _ string, _ []string, _ io.Writer, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("a test ran docker compose %v without fakeCompose", args)
 	}
+	runDocker = func(_ context.Context, _ string, _ io.Reader, _ io.Writer, args ...string) error {
+		return fmt.Errorf("a test ran docker %v without a fake", args)
+	}
 	installPreflightFakes()
 	// No test sleeps while it waits for DKIM keys. A test that checks the wait replaces
 	// dkimWaitPause itself.

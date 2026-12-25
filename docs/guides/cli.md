@@ -103,6 +103,7 @@ A rerun in external mode needs `--url` or `--no-docker`, and `INBAI_RECOVERY_PAS
 | `--stalwart-url` | The HTTPS URL stored for later commands: `https://127.0.0.1:8443` in Docker mode, with or without `--public`, and `https://127.0.0.1` in external mode. |
 | `--api-url` | The address of `inbaid` that every later command uses (`http://127.0.0.1:8787` when you do not set it). It must be an http or https URL with a host. A rerun keeps the stored address unless you pass the flag. |
 | `--config` | Sets the file path. |
+| `--new-install` | Sets up a new install when this host already has one and init does not find its config. See [When init does not find the config](#when-init-does-not-find-the-config). |
 | `--json` | Prints the domain, the operator login, the retention period, the API URL, and the config path. |
 
 A `--hostname` value you pass is trimmed, lowercased, and stripped of one trailing dot. It must be a DNS host name with at least two labels (`mx.example.com`), or init exits with an error before it writes anything.
@@ -210,6 +211,22 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 | --- | --- |
 | 401 or 403, as after `docker compose down -v` | Issues a new key, saves it, and removes the service account's earlier keys from Stalwart. |
 | The check fails any other way | Keeps the key and says so. |
+
+### When init does not find the config
+
+When the stack folder belongs to a finished install and the config file is not there, or has no domain in it, init stops (exit 2, nothing written). It names the stack folder and the config it looked for, and the config that the systemd service uses when that is another file. Then do one of these:
+
+- **Run init for the install that is there:** give its config file with `--config` or `INBAI_CONFIG`.
+- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it.
+
+These runs need no flag:
+
+- A first run that failed or was stopped halfway. Init leaves a file `first-init` in the stack folder until it is done, so it knows the next run belongs to the same setup. A first run that stopped halfway with an older version has no such file. If the config was never written, run init once with `--new-install`.
+- A run after `docker compose down -v` with the config deleted. Init asks Docker whether the volume `<project>_stalwart` or `<project>_postgres` still exists, and goes on when neither does. When Docker does not answer, init stops.
+
+In external mode there is no stack folder to look at. There init stops only when the systemd service of this host uses another config file that exists.
+
+`--new-install` has no effect when init finds the config.
 
 ## upgrade
 

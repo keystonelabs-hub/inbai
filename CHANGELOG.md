@@ -13,6 +13,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 ### Changed
 
 - `inbai` and `inbaid` now read the environment variable `INBAI_CONFIG` when `--config` is not given, and say on stderr which file that is. **Upgrade:** if you have the variable set, it was ignored before and is now used, also by commands that write or delete. Unset it to keep the default file. See [Config directory](docs/guides/install.md#config-directory).
+- `inbai init` now stops before it changes anything when the stack folder belongs to a finished install and its config is not found. It says so and asks for `--config` or `INBAI_CONFIG`. Before, it set up a new install in the same Stalwart and replaced the API key and the operator password of the one that ran. With `--url` or `--no-docker` it stops when the inbaid service uses another config file. **Upgrade:** a script that means to start over without the config needs the new flag `--new-install`. See [When init does not find the config](docs/guides/cli.md#when-init-does-not-find-the-config).
 - The Compose stacks now report PostgreSQL as healthy only when it answers over the network. On a first start they did so before, while it was still being set up and the `inbai` database did not exist. A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
 
 ### Fixed

@@ -39,7 +39,7 @@ var commands = []cli.Command{
 	{
 		Name:    "init",
 		Summary: "Set up Stalwart, PostgreSQL, the domain, and config.json",
-		Usage:   []string{"inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]"},
+		Usage:   []string{"inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--new-install] [--config path] [--json]"},
 		Description: "With Docker Compose, init writes a stack into <config-dir>/stack, starts PostgreSQL and Stalwart, " +
 			"bootstraps the domain, and writes config.json with mode 0600. Ports bind to loopback unless --public is given. " +
 			"A first run needs --domain. A rerun keeps the domain, the mail host name, the API host name and the ports it stored. A flag you leave out keeps its stored value. " +
@@ -60,7 +60,11 @@ var commands = []cli.Command{
 			"--local on a host that is not public changes nothing.\n\n" +
 			"With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. " +
 			"A rerun needs the same: without them, init stops before it changes anything. " +
-			"Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.",
+			"Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.\n\n" +
+			"When the stack belongs to a finished install and init does not find its config, init stops before it changes anything. " +
+			"Give the config with --config or INBAI_CONFIG. In external mode, init stops when the inbaid service of this host uses another config. " +
+			"--new-install sets up a new install anyway: in the same Stalwart it replaces the API key and the operator password, so the earlier config stops working. " +
+			"A first run that did not finish needs no flag.",
 		Env: []cli.EnvVar{
 			configEnvVar,
 			{Name: "INBAI_RECOVERY_PASSWORD", Text: "Stalwart recovery password; selects external mode"},

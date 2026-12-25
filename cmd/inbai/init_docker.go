@@ -65,6 +65,7 @@ type dockerInitOptions struct {
 	RecoveryPort int
 	StalwartURL  string
 	Existing     config.File
+	MarkFirst    bool // write firstInitMark before the stack files
 	Progress     io.Writer
 
 	// OperatorPassword is set on operator@<domain>. ResetOperatorPassword
@@ -168,6 +169,11 @@ func initDockerStack(ctx context.Context, opts dockerInitOptions) (dockerInitRes
 			restartCaddy = string(prev) != caddy
 		}
 		services = "PostgreSQL, Stalwart, and Caddy"
+	}
+	if opts.MarkFirst {
+		if err := markFirstInit(opts.StackDir); err != nil {
+			return dockerInitResult{}, fmt.Errorf("write stack files: %w", err)
+		}
 	}
 	if err := writeStackFiles(opts.StackDir, stackEnv(project, pgPassword, opts), caddy); err != nil {
 		return dockerInitResult{}, fmt.Errorf("write stack files: %w", err)

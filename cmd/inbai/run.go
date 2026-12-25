@@ -65,7 +65,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		writef(stderr, "usage: inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--config path] [--json]\n")
+		writef(stderr, "usage: inbai init [--domain name] [--public [--api-host name] [--skip-preflight] [--no-service] | --local] [--no-docker] [--url url] [--api-url url] [--hostname name] [--stalwart-url url] [--stack-dir dir] [--new-install] [--config path] [--json]\n")
 		fs.PrintDefaults()
 	}
 	url := fs.String("url", "http://127.0.0.1:8080", "Stalwart recovery API, reachable on the host (skips local Docker setup)")
@@ -87,6 +87,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	recoveryPort := fs.Int("recovery-port", 0, "Stalwart recovery port in Docker mode (default: keep the stored one, else 8080)")
 	skipPreflight := fs.Bool("skip-preflight", false, "with --public, do not check ports 25, 80 and 443, outbound port 25 and reverse DNS first")
 	noDocker := fs.Bool("no-docker", false, "connect to an already-running Stalwart instead of starting Docker Compose")
+	newInstallFlag := fs.Bool("new-install", false, "set up a new install when this host already has one and its config is not found; no effect when the config is found")
 	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -206,6 +207,19 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		return 2
 	}
 	stackPath := initStackDir(*stackDir, existing.File, path)
+	project := ""
+	if getenv != nil {
+		project = getenv("COMPOSE_PROJECT_NAME")
+	}
+	markFirst := false
+	if existing.Domain == "" {
+		run := newInstall{configPath: path, stackDir: stackPath, project: strings.TrimSpace(project), external: useExternal, allowed: *newInstallFlag}
+		var refusal string
+		if markFirst, refusal = run.check(context.Background()); refusal != "" {
+			writef(stderr, "%s", refusal)
+			return 2
+		}
+	}
 	if !useExternal && !*public && !*local {
 		keep, unclear := keepsPublic(existing.File, stackPath)
 		if unclear {
@@ -293,10 +307,6 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		}
 	} else {
 		dir := stackPath
-		project := ""
-		if getenv != nil {
-			project = getenv("COMPOSE_PROJECT_NAME")
-		}
 		var progressOut io.Writer
 		if !*asJSON {
 			progressOut = stderr
@@ -351,6 +361,7 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			RecoveryPort: *recoveryPort,
 			StalwartURL:  *stalwartURL,
 			Existing:     existing.File,
+			MarkFirst:    markFirst,
 			Progress:     progressOut,
 
 			OperatorPassword:      operatorPassword,
@@ -433,6 +444,9 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 			writef(stderr, "API key, shown once: %s\n", result.APIKey)
 		}
 		return 1
+	}
+	if usedDockerMode {
+		clearFirstInitMark(finalStackDir, stderr)
 	}
 	registerBase := cfg.APIURL
 	if cfg.PublicURL != "" {

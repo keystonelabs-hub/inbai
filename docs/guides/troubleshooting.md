@@ -199,6 +199,16 @@ When init is killed outright, with `kill -9` or a power cut, it cannot switch ba
 
 In every case, run `inbai init` again with the same domain and flags. It starts Stalwart in recovery mode with a new password, finishes the setup, and switches it back to normal mode.
 
+## Init says the stack belongs to an install
+
+```text
+init: the stack in <config-dir>/stack belongs to an install that <config-dir>/config.json does not describe.
+```
+
+Init found a finished install but not its config, so it stopped and changed nothing. This happens when the config is in another place, such as `/etc/inbai/config.json`, or when you run init as another user or with another `--config`. Give the right file with `--config` or `INBAI_CONFIG`. When the inbaid service uses another config file, the message names it.
+
+If the config is lost, or you want to start over, use `--new-install`. Read first what it replaces, in [When init does not find the config](cli.md#when-init-does-not-find-the-config).
+
 ## Everything stopped after a reboot
 
 The stack that `inbai init` writes sets `restart: unless-stopped`, so Docker starts its containers again after a reboot. A stack from an older `inbai` has no policy; run `inbai init` again with the same domain to add it.
