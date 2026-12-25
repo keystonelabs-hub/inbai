@@ -12,7 +12,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Fixed
 
-- The Compose stack in `deploy/compose` now builds `inbaid` without debug data, as the releases do. The program in the image is about 7.6 MB smaller, 30 %. To get it, run `docker compose up -d --build`.
+- The Compose stack in `deploy/compose` now builds `inbaid` without debug data, as the releases do. The program in the image is about 7.6 MB smaller, 30 %. To get it, update your clone of this repository and run `docker compose up -d --build`.
 - On a host with the systemd service, a command that uses another config file and an `http` address that systemd does not hold still sends nothing there, but it no longer tells you to reinstall or uninstall the service, unless you changed the `apiUrl` of the service. It says how to use another `inbaid`, and when the socket of the service is not active it names `inbai service status`. See [Run inbaid as a service](docs/guides/install.md#run-inbaid-as-a-service).
 - On a local install where `inbaid` runs as the systemd service, `Do next` of `inbai init` and `inbai upgrade` no longer says to stop `inbaid` and run `inbaid serve`. `inbai init` says to run `sudo systemctl restart inbaid` when it did not restart the service itself. `next` in the `--json` output says the same. See [Run init again](docs/guides/cli.md#run-init-again).
 
