@@ -33,6 +33,7 @@ type facing struct {
 	letters bool      // the message has letters that go from right to left
 	bounded bool      // the html or the body element can keep its direction from the page
 	late    bool      // what is in a box that cuts, see cut, can start further on than that box does
+	within  bool      // a box around it, or its own, cuts off what is outside it on some side
 
 	high float64 // the height of the box that goes with placed, or infinite when it is not known
 	cuts bool    // that box shows nothing above or below it
@@ -53,7 +54,7 @@ var pageFacing = facing{own: leftToRight, flow: leftToRight, placed: leftToRight
 // or is f where the element can also have the style of o.
 func (f facing) or(o facing) facing {
 	return facing{f.own | o.own, f.flow | o.flow, f.placed | o.placed, f.page | o.page, f.turned || o.turned, f.pinned || o.pinned,
-		f.stuck || o.stuck, f.letters || o.letters, f.bounded || o.bounded, f.late || o.late, min(f.high, o.high), f.cuts || o.cuts, f.cut || o.cut, f.whole || o.whole, min(f.wide, o.wide)}
+		f.stuck || o.stuck, f.letters || o.letters, f.bounded || o.bounded, f.late || o.late, f.within || o.within, min(f.high, o.high), f.cuts || o.cuts, f.cut || o.cut, f.whole || o.whole, min(f.wide, o.wide)}
 }
 
 // lettersRTL is true when an HTML text has a letter or a mark that goes from right to left. It
@@ -152,6 +153,7 @@ func (c *computed) faces(tag string) {
 		f.placed = f.own
 	}
 	c.cutsAcross(tag)
+	f.within = f.within || tag != "body" && tag != "html" && (clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint())
 	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" ||
 		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
 }

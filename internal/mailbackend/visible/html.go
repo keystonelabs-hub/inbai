@@ -45,7 +45,10 @@ var (
 	skipTags = words("head style script template title rp")
 	// dropTags show something other than their text, or nothing. Text in one is hidden text.
 	dropTags = words("iframe noembed noframes object svg math canvas audio video applet embed datalist " +
-		"progress meter")
+		"progress meter geolocation usermedia camera microphone install fencedframe")
+	// ownTags are the ones in dropTags that some browsers draw, in a size of their own, and
+	// others lay out as an element they do not know: see walker.unsure.
+	ownTags = words("geolocation usermedia camera microphone install fencedframe")
 	// unshownTags take up no room unless a style sheet says so.
 	unshownTags = words("head style script template title rp datalist noembed noframes area")
 	// Each kind of element below starts on a new line. A paragraph also has a blank line
@@ -161,10 +164,11 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		}
 	}
 	var scheme theme
+	unsure := false
 	inline := make([]int, len(docs)) // the condition of the style attributes in each part
 	for i, doc := range docs {
-		dark, light, barred := readAsks(doc, all, &ask)
-		scheme.dark, scheme.light = scheme.dark || dark, scheme.light || light
+		dark, light, barred, own := readAsks(doc, all, &ask)
+		scheme.dark, scheme.light, unsure = scheme.dark || dark, scheme.light || light, unsure || own
 		if barred {
 			inline[i] = all.when(always, axPolicy, 0)
 			all.inUse = append(all.inUse, &rule{cond: inline[i]}) // the views depend on it
@@ -202,7 +206,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, styles: styles}
+			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -268,6 +272,10 @@ type walker struct {
 	led     bool                       // the same for one that a line starts after
 	pulled  bool                       // a margin below 0 may have pulled what is being read up
 
+	// unsure is true when the message has one of the ownTags. How much room it takes up is not
+	// known, before it or after it, so in a box that cuts off its text no place is known.
+	unsure bool
+
 	// The style of the element being read, and of each one around it, by depth. The place
 	// is used again for the next element, because a style is large.
 	styles *[maxDepth + 1]*computed
@@ -282,8 +290,8 @@ type link struct {
 
 // readAsks notes what the style attributes and the meta elements of a part ask about, and
 // returns the themes that its meta elements allow. barred is true when a browser does not
-// use its style attributes: see policy.
-func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred bool) {
+// use its style attributes: see policy. own is true when the part has one of the ownTags.
+func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred, own bool) {
 	for n := range doc.Descendants() {
 		if n.Type != html.ElementNode {
 			continue
@@ -299,6 +307,7 @@ func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred bool) 
 				dark, light = dark || d, light || l
 			}
 		}
+		own = own || n.Namespace == "" && ownTags[n.Data]
 		style, ok := attrOf(n, "style")
 		if !ok || !mayAsk(style) {
 			continue
@@ -307,7 +316,7 @@ func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred bool) 
 			ask.add(d)
 		}
 	}
-	return dark, light, barred
+	return dark, light, barred, own
 }
 
 // policy reads a meta element with a content policy. blocks and attrs are true when a
@@ -968,7 +977,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			height, _ := attrOf(n, "height")
 			w.m.pay((len(width) + len(height)) / 8)
 		}
-		seen := !w.flow.on || w.flow.image(n, c, item, w.blank, nil)
+		seen := (!w.flow.on || w.flow.image(n, c, item, w.blank, nil)) && !w.unplaced(c)
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}
@@ -1147,6 +1156,11 @@ func hasShadow(n *html.Node) bool {
 	return false
 }
 
+// unplaced is true in a box that cuts off its text when no place in it is known: see unsure.
+func (w *walker) unplaced(c *computed) bool {
+	return w.unsure && (w.flow.on || c.facing.within)
+}
+
 func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 	if w.seen != nil {
 		size := len(n.Data) / 16
@@ -1155,9 +1169,9 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 		w.m.steps -= size * (1 + bits.OnesCount8(c.ways)) // see flow.anyWay
 	}
-	hidden, aside, over := w.blank || textHidden(c), c.aside, c.over
+	hidden, aside, over := w.blank || w.unplaced(c) || textHidden(c), c.aside, c.over
 	for i := range alts {
-		hidden, aside, over = hidden || textHidden(&alts[i]), aside || alts[i].aside, over || alts[i].over
+		hidden, aside, over = hidden || w.unplaced(&alts[i]) || textHidden(&alts[i]), aside || alts[i].aside, over || alts[i].over
 	}
 	if !hidden && (aside || over) {
 		further := pushed(n, c.starts)
