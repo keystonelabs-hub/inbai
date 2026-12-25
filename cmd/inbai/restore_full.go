@@ -80,6 +80,11 @@ func restoreFullCmd(opts fullRestoreOptions, stdout, stderr io.Writer, getenv fu
 		writef(stderr, "restore: %s\nNothing was changed.\n", err)
 		return 1
 	}
+	// inbai init, which the restore runs, writes the config.
+	if problem := configOwnerProblem(r.configPath); problem != "" {
+		writef(stderr, "restore: %s\nNothing was changed.\n", problem)
+		return 2
+	}
 	if !opts.Yes && !confirmTerminal() {
 		writef(stderr, "restore: standard input is not a terminal, so there is nobody to ask. Pass --yes to restore without a question.\nNothing was changed.\n")
 		return 2

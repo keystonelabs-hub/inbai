@@ -202,6 +202,44 @@ When init is killed outright, with `kill -9` or a power cut, it cannot switch ba
 
 In every case, run `inbai init` again with the same domain and flags. It starts Stalwart in recovery mode with a new password, finishes the setup, and switches it back to normal mode.
 
+## A command says the config belongs to another user
+
+```text
+login: <config-dir>/config.json belongs to <user>. Run this command as <user>, without sudo.
+```
+
+You ran the command as root, for example with `sudo`, on the config of another user. A new `config.json` would belong to root, and `inbaid`, which runs as that user, could not read it. So these commands stop with exit code 2 and change nothing: `init`, `upgrade`, `restore --full`, `login`, `inbox create`, `inbox delete`, `inbox generate`, `retention --days` without `--inbox`, and `service install`. Run the command again as that user, without `sudo`. A number instead of a name means that the host has no account with that user id. When the file is not there yet, the message names the folder it would be written to, or the nearest folder that exists.
+
+If the file already belongs to root, a command that you run as yourself says `permission denied`, and `inbaid` does not start. Give the file back to the user that runs `inbaid`:
+
+```sh
+sudo chown -h <user> <config-dir>/config.json
+```
+
+When root also made the folder, run `sudo chown -h <user> <config-dir>` too. Do the same for `<config-dir>/config.json.lock` when that file is there: a lock file that belongs to root stops `inbai service install`, `inbai backup --full` and `inbai restore --full` with `permission denied`.
+
+If `inbai init` ran with `sudo`, the files in the `stack` folder belong to root too. Run `sudo chown -R <user>` on that folder. If `inbai service install` ran with `sudo`, the service runs as root: run `inbai service install` again as that user.
+
+A backup folder that `sudo inbai backup --full` made belongs to root, so `inbai restore --full` as that user refuses it. Run `sudo chown -R <user>` on the backup folder first. The folders above it must belong to that user or to root.
+
+## Init says the stack belongs to an install
+
+```text
+init: the stack in <config-dir>/stack belongs to an install that <config-dir>/config.json does not describe.
+```
+
+Init found a finished install but not its config, so it stopped and changed nothing. This happens when the config is in another place, such as `/etc/inbai/config.json`, and init looks in the default one. Give the right file with `--config` or `INBAI_CONFIG`. When the inbaid service uses another config file, the message names it.
+
+If the config is lost, or you want to start over, use `--new-install`. Read first what it replaces and how to keep mail older than 30 days, in [When init does not find the config](cli.md#when-init-does-not-find-the-config).
+
+## Init says Docker already has data of the project
+
+```text
+init: Docker already has data of the project inbai, but <config-dir>/stack has no stack of that project.
+```
+
+This host has an install, but its stack is in another folder, so init stopped and changed nothing. This happens when you run init as another user, or with another `--config`, `INBAI_CONFIG` or `--stack-dir`. Give the config file of that install with `--config` or `INBAI_CONFIG`. For a second install on the same host, set `COMPOSE_PROJECT_NAME` to another name and choose ports that are free. `--new-install` does not change this.
+
 ## Everything stopped after a reboot
 
 The stack that `inbai init` writes sets `restart: unless-stopped`, so Docker starts its containers again after a reboot. A stack from an older `inbai` has no policy; run `inbai init` again with the same domain to add it.

@@ -32,6 +32,13 @@ func retentionCmd(args []string, stdout, stderr io.Writer, getenv func(string) s
 	if code != 0 {
 		return code
 	}
+	// Only the server default is stored in the config.
+	if *days >= 0 && *inbox == "" {
+		if problem := configOwnerProblem(path); problem != "" {
+			writef(stderr, "retention: %s\n", problem)
+			return 2
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if *days >= 0 {

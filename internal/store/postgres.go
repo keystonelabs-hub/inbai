@@ -13,6 +13,7 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -258,7 +259,7 @@ func Open(ctx context.Context, dsn string) (*Postgres, error) {
 		pool.Close()
 		return nil, err
 	}
-	if _, err := pool.Exec(ctx, schema); err != nil {
+	if err := runStep(ctx, pool, schema); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -271,6 +272,50 @@ func Open(ctx context.Context, dsn string) (*Postgres, error) {
 		return nil, err
 	}
 	return &Postgres{pool: pool, now: time.Now}, nil
+}
+
+// A step that clashes with another program is tried stepTries times, stepPause apart.
+const (
+	stepTries = 10
+	stepPause = 20 * time.Millisecond
+)
+
+// stepDB is the part of the pool that runStep uses.
+type stepDB interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// runStep runs one step that creates or changes tables. IF NOT EXISTS does not keep two programs
+// that start at the same moment from creating the same thing, and then one of them gets an error.
+// The next try finds what the other program made. So every step must be safe to run twice.
+func runStep(ctx context.Context, db stepDB, stmt string) error {
+	for try := 1; ; try++ {
+		_, err := db.Exec(ctx, stmt)
+		if err == nil || try == stepTries || !madeByAnother(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", ctx.Err(), err)
+		case <-time.After(stepPause):
+		}
+	}
+}
+
+// madeByAnother reports whether err says that another session just created the same table, type
+// or index. A duplicate key counts only in the catalog of PostgreSQL, not in the rows of inbAI.
+func madeByAnother(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	switch pgErr.Code {
+	case "23505": // unique_violation
+		return pgErr.SchemaName == "pg_catalog"
+	case "42P07", "42710": // duplicate_table, duplicate_object
+		return true
+	}
+	return false
 }
 
 var workspaceTables = []string{
@@ -308,7 +353,7 @@ func ensureWorkspace(ctx context.Context, pool *pgxpool.Pool) error {
 			`ALTER TABLE %s ADD COLUMN IF NOT EXISTS workspace_id text NOT NULL DEFAULT '%s'`,
 			table, WorkspaceID,
 		)
-		if _, err := pool.Exec(ctx, stmt); err != nil {
+		if err := runStep(ctx, pool, stmt); err != nil {
 			return err
 		}
 	}
@@ -360,7 +405,7 @@ var addedColumns = []string{
 
 func ensureColumns(ctx context.Context, pool *pgxpool.Pool) error {
 	for _, stmt := range addedColumns {
-		if _, err := pool.Exec(ctx, stmt); err != nil {
+		if err := runStep(ctx, pool, stmt); err != nil {
 			return err
 		}
 	}

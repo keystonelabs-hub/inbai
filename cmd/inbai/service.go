@@ -832,16 +832,28 @@ func socketAddr(apiURL string) string {
 // installedConfig returns the config file of the inbaid service, or nothing when there is no
 // service or this user cannot see that file.
 func (h serviceHost) installedConfig(ctx context.Context) string {
-	var env bytes.Buffer
-	if !h.isFile(serviceUnitPath) || h.run(ctx, &env, "systemctl", "show", "--property=Environment", serviceName) != nil {
-		return ""
-	}
-	for _, v := range strings.Fields(strings.TrimPrefix(env.String(), "Environment=")) {
-		if path, ok := strings.CutPrefix(v, "INBAI_CONFIG="); ok && h.isFile(path) {
-			return path
-		}
+	if path, err := h.unitConfig(ctx); err == nil && h.isFile(path) {
+		return path
 	}
 	return ""
+}
+
+// unitConfig returns the config path that the unit of the inbaid service names, also when this
+// user cannot see that file. It is empty when there is no service or its unit names none.
+func (h serviceHost) unitConfig(ctx context.Context) (string, error) {
+	if !h.isFile(serviceUnitPath) {
+		return "", nil
+	}
+	var out bytes.Buffer
+	if err := h.run(ctx, &out, "systemctl", "show", "--property=Environment", serviceName); err != nil {
+		return "", fmt.Errorf("systemctl show: %w: %s", err, strings.TrimSpace(out.String()))
+	}
+	for _, v := range strings.Fields(strings.TrimPrefix(out.String(), "Environment=")) {
+		if path, ok := strings.CutPrefix(v, "INBAI_CONFIG="); ok {
+			return path, nil
+		}
+	}
+	return "", nil
 }
 
 // usesConfig reports whether the inbaid service of this host runs with the config at path.
@@ -992,6 +1004,13 @@ var serviceUsage = map[string]string{
 }
 
 func serviceInstallCmd(ctx context.Context, opts serviceOptions, asJSON bool, stdout, stderr io.Writer) int {
+	// The unit would be set to run as root, not as the user that owns the config.
+	if path, err := configFilePath(opts.ConfigPath, nil, nil); err == nil && !opts.DryRun {
+		if problem := configOwnerProblem(path); problem != "" {
+			writef(stderr, "service install: %s\n", problem)
+			return 2
+		}
+	}
 	rep, err := installService(ctx, opts, stderr)
 	if err != nil {
 		writef(stderr, "service install: %s\n", err)
