@@ -108,6 +108,13 @@ func runUpgrade(opts upgradeOptions, stdout, stderr io.Writer, getenv func(strin
 		writef(stdout, "inbai %s is already installed. Nothing to do.\n", u.to)
 		return 0
 	}
+	// The new inbai init writes the config. A dry run writes nothing.
+	if !opts.DryRun {
+		if problem := configOwnerProblem(u.configPath); problem != "" {
+			writef(stderr, "upgrade: %s\nNothing was changed.\n", problem)
+			return 2
+		}
+	}
 	if !opts.DryRun && !opts.Yes && !confirmTerminal() {
 		writef(stderr, "upgrade: standard input is not a terminal, so there is nobody to ask. Pass --yes to upgrade without a question.\nNothing was changed.\n")
 		return 2

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -28,6 +29,15 @@ func serviceInit(t *testing.T, h serviceHost, stdout *bytes.Buffer, extra ...str
 	args := dockerInitArgs(filepath.Join(t.TempDir(), "config.json"), recovery, https, append([]string{"--api-url", health.URL}, extra...)...)
 	var stderr bytes.Buffer
 	return run(args, stdout, &stderr, noEnv), &stderr
+}
+
+// rootOwnsFiles makes the files of a test belong to root, as they do on a host where root
+// ran inbai init.
+func rootOwnsFiles(t *testing.T) {
+	t.Helper()
+	orig := fileOwner
+	t.Cleanup(func() { fileOwner = orig })
+	fileOwner = func(os.FileInfo) (int, bool) { return 0, true }
 }
 
 func countCalls(f *fakeRun, part string) int {
@@ -79,6 +89,7 @@ func TestInitPublicMakesTheConnectCodeAfterTheServiceStep(t *testing.T) {
 	}
 	h := fakeServiceHostValue("linux", f)
 	h.euid = func() int { return 0 }
+	rootOwnsFiles(t)
 	code, stderr := serviceInit(t, h, stdout, "--public")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
@@ -119,6 +130,7 @@ func TestInitPublicJSONMakesTheConnectCodeAfterTheServiceStep(t *testing.T) {
 	}
 	h := fakeServiceHostValue("linux", f)
 	h.euid = func() int { return 0 }
+	rootOwnsFiles(t)
 	stdout := &bytes.Buffer{}
 	code, stderr := serviceInit(t, h, stdout, "--public", "--json")
 	if code != 0 {
@@ -164,6 +176,7 @@ func TestInitPublicInterruptedInTheServiceStepMakesNoCode(t *testing.T) {
 	}}
 	h := fakeServiceHostValue("linux", f)
 	h.euid = func() int { return 0 }
+	rootOwnsFiles(t)
 	useServiceHost(t, h)
 	var stdout, stderr bytes.Buffer
 	func() {
@@ -307,6 +320,7 @@ func TestInitPublicJSONReportsTheService(t *testing.T) {
 		f := &fakeRun{}
 		h := fakeServiceHostValue("linux", f)
 		h.euid = func() int { return 0 }
+		rootOwnsFiles(t)
 		stdout := &bytes.Buffer{}
 		code, stderr := serviceInit(t, h, stdout, "--public", "--json")
 		if code != 0 {
