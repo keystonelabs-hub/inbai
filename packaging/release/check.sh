@@ -106,7 +106,9 @@ unreleased() {
   esac
   : "${GH_REPO:?GH_REPO must name the repository}"
   names=$(gh api --paginate "repos/${GH_REPO}/releases?per_page=100" --jq '.[] | .tag_name, .name')
-  if printf '%s\n' "$names" | grep -Fxq -- "$tag"; then
+  # Not through a pipe: grep -q stops at the first match, and with pipefail a printf that is
+  # still writing then turns the match into none.
+  if grep -Fxq -- "$tag" <<<"$names"; then
     fail "a GitHub Release named $tag already exists"
   fi
 }
