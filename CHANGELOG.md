@@ -14,6 +14,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - A long HTML message with many `<` signs that start no tag, such as pasted program code, keeps its text. Before, `text` could come with nothing from the HTML and `hiddenTextRemoved` set.
 - On a host with the systemd service, a command that uses another config file and an `http` address that systemd does not hold still sends nothing there, but it no longer tells you to reinstall or uninstall the service, unless you changed the `apiUrl` of the service. It says how to use another `inbaid`, and when the socket of the service is not active it names `inbai service status`. See [Run inbaid as a service](docs/guides/install.md#run-inbaid-as-a-service).
+- HTML mail: text beside a picture in a row now stays whole in most cards that cut off what is too wide. inbAI now gives such a text the room that is left beside the picture, as a browser does, in a flex row and in a table with one row. Before, it took the text to be as wide as the card, and words at the end of each line were missing. When inbAI cannot work out the room, for example with `min-width`, a very long word or a table with several rows, it reads the text as before. In a card with a fixed height, the text now takes more lines, so words near the bottom edge that were kept before can be left out.
 - On a local install where `inbaid` runs as the systemd service, `Do next` of `inbai init` and `inbai upgrade` no longer says to stop `inbaid` and run `inbaid serve`. `inbai init` says to run `sudo systemctl restart inbaid` when it did not restart the service itself. `next` in the `--json` output says the same. See [Run init again](docs/guides/cli.md#run-init-again).
 - IMAP mode: a refused login for sending is now remembered like one for reading. For 15 minutes after either, reads and sends of that account get the same error without a new login. When the password worked for the other one in the last 15 minutes, only the refused one is held back, so an account that may read but not send keeps its reads and events. When both are held back, the one that was not refused is tried first, and the refused one can wait up to 30 minutes. A send that is held back does not count toward the send limits. Calls that come at the same moment no longer each try a refused password. The error in the server log now names the account. See [IMAP and SMTP](examples/imap/README.md#transport-security).
 
@@ -23,7 +24,7 @@ Beta release. Changes since `v0.1.0-beta.6`. Read the **Upgrade** lines under Ch
 
 ### Known issues
 
-- HTML mail: when a picture floats beside the text in a box that has a `height` or a `max-height` and cuts off what does not fit, such as a card, most of the visible text in that box can be missing. This can also happen when the box is twice as high as its text needs. `hiddenTextRemoved` is then set. A box without them is not affected. A later release fixes this.
+- HTML mail: when a picture floats beside the text in a box that has a `height` or a `max-height` and cuts off what does not fit, such as a card, most of the visible text in that box can be missing. This can also happen when the box is twice as high as its text needs. `hiddenTextRemoved` is then set. A later release fixes this.
 
 ### Changed
 

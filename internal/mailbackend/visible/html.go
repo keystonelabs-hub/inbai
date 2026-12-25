@@ -113,8 +113,8 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		css += cssPerByte * len(src)
 		size += len(valid[i])
 	}
-	left, m := allow(size), matcher{steps: maxSteps}
-	defer func() { work = size/sizePerStep + left.steps(size) + maxSteps - m.steps }()
+	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps}
+	defer func() { work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows }()
 	docs, err := parseAll(left, valid)
 	if err != nil {
 		return texts, true, 0
@@ -234,6 +234,7 @@ type walker struct {
 	link    *link               // the link being read, or nil
 	gone    map[*html.Node]bool // table cells in a collapsed column
 	rows    *rows               // the table being read, when where its cells end matters
+	inRow   inRow               // the box that gets the room that is left in the row being read
 	columns int                 // how many columns the table being read has, or 0 when that is not known
 	marks   []mark              // the pieces of text in the cells around what is being read
 	flow    flow                // where the next text goes in a box that clips
@@ -293,7 +294,8 @@ func mayAsk(s string) bool {
 	if strings.Contains(s, "%") && (strings.Contains(s, "margin") || strings.Contains(s, "padding")) {
 		return true
 	}
-	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility"} {
+	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility",
+		"text-transform", "font-variant", "font-stretch", "font-size-adjust", "word-spacing"} {
 		if strings.Contains(s, name) {
 			return true
 		}
@@ -463,7 +465,7 @@ func (w *walker) match(n *html.Node) *matched {
 		f.inline = w.sheet.define(parseDecls(stripComments(style), nil))
 		w.m.pay(w.sheet.settle(f.inline))
 	}
-	if w.seen != nil {
+	if w.seen != nil && !w.m.spent {
 		w.seen[n] = f
 	}
 	return f
@@ -517,7 +519,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	defer func() {
 		parent.mixed = mixed
 		w.beside(&c)
-		c.mixed = several
+		c.mixed, c.vague = several, c.vague || several
 		for i := range own {
 			w.beside(&own[i])
 			own[i].mixed = true
@@ -659,6 +661,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 	var hide bool
 	*c, alts, hide = w.style(n, parent, alts)
+	if w.inRow.n == n {
+		w.inRow.give(c)
+	}
 	var was *flow // before an element that may take another room than it is given
 	collapsed := c.collapsed && ((parent.kids == kidsStack && parent.flex()) || partOf(n.Data, c.own[pDisplay]) == partRow || partOf(n.Data, c.own[pDisplay]) == partRows)
 	if w.flow.on && (c.maybe != nil || parent.maybe != nil || collapsed) {
@@ -806,6 +811,17 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.measure(n, c, open, depth)
 	}
 	at := w.flow.enter(c, n.Data, item)
+	if !at.before.on {
+		w.flow.root = n
+	}
+	inRow := w.inRow
+	if w.flow.on && inRow.n == n {
+		w.flow.snug = true
+	}
+	if w.flow.on && (c.kids == kidsRow || n.Data == "tr") {
+		w.inRow = w.roomInRow(n, c, alts, depth)
+		defer func() { w.inRow = inRow }()
+	}
 	leave := w.inTable(n, c, alts, at)
 	if w.flow.on {
 		defer w.whole(c, alts)()
@@ -813,6 +829,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			outer := w.columns
 			defer func() { w.columns = outer }()
 			w.inColumns(n, kind == layoutCell, &at)
+			if kind == layoutCell && !w.flow.tight && c.fillsRoom() { // it is as wide as the table
+				c.wideBy = c.restBy(pPadLeft, pPadRight).or(rates{})
+			}
 		}
 	}
 
@@ -872,6 +891,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.cuts++ // and any of it can be what does not fit
 	}
 	leave(w.flow.leave(c, n.Data, item, at))
+	if w.flow.on && inRow.n == n && !inRow.firm {
+		w.flow.mayRise(&at, c)
+	}
 	if lk != nil {
 		w.link = outer
 		w.closeLink(lk)

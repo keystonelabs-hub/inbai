@@ -60,6 +60,9 @@ type sheet struct {
 	missed bool            // a style sheet could not be read: see miss
 	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them
+
+	capitals bool // a style turns small letters into large ones
+	widens   bool // a style can make text wider, or add something, in a way that is not worked out here
 }
 
 func newSheet() *sheet {
@@ -170,6 +173,8 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 // unsure rule may only hide.
 func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 	sels, loose, ok := parseSelectors(pre)
+	// The first letter or line can have larger letters than the element says.
+	sh.widens = sh.widens || loose && strings.Contains(asciiLower(unescape(pre)), "first-l")
 	if !ok {
 		// A selector this package cannot read. With a namespace or a nesting mark it may be
 		// valid in a browser, so it is taken to match everything and may only hide.
