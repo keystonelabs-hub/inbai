@@ -72,7 +72,9 @@ const (
 	pPlace
 	pGapX
 	pGapY
-	pOdd // set by a property that is not read here and can change a width: see oddDecl and shapeOf
+	pOdd      // set by a property that is not read here and can change a width: see oddDecl and shapeOf
+	pOddLine  // the same for a border
+	pOddShape // the same for aspect-ratio
 	pClear
 	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
 	pClearLast   // the same for one from ::after
@@ -87,6 +89,16 @@ const (
 	pGrow // flex-grow, flex-shrink and flex-basis
 	pShrink
 	pBasis
+	pLineTop // the width of the border on each side, and its style: see border.go
+	pLineRight
+	pLineBottom
+	pLineLeft
+	pDrawTop
+	pDrawRight
+	pDrawBottom
+	pDrawLeft
+	pCollapse // border-collapse
+	pShape    // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -117,6 +129,7 @@ type decl struct {
 	important bool
 	quirk     bool // valid only in a mail app that reads the message the way old pages are read
 	old       bool // under a name only old browsers read, so the one beside it with the plain name wins
+	doubt     bool // a browser may drop it, and then an earlier one holds
 }
 
 // nestedRule is a style rule written inside another rule.
@@ -341,7 +354,13 @@ func appendDecl(out []decl, chunk string) []decl {
 	props, ok := longhands[name]
 	if !ok {
 		if v := oddDecl(name, val); v != "" {
-			out = append(out, decl{p: pOdd, v: v})
+			p := pOdd // each has its own, so that one does not take the place of another
+			if name == "aspect-ratio" {
+				p = pOddShape
+			} else if strings.Contains(name, "border") {
+				p = pOddLine
+			}
+			out = append(out, decl{p: p, v: v})
 			if strings.HasSuffix(name, "writing-mode") {
 				out = append(out, decl{p: pTurned, v: v})
 			}
@@ -356,7 +375,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		if below != "" {
 			out = append(out, decl{p: pEdgeLow, v: below})
 		}
-		return out
+		switch name {
+		case "aspect-ratio":
+			return shapeDecl(out, val)
+		case "all":
+			return resetDecls(out, val)
+		}
+		return lineDecls(out, name, val)
 	}
 	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns) {
 		out = append(out, decl{p: pWider, v: v})
@@ -372,7 +397,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
 	quirk := false
-	add := func(p prop, v string) { out = append(out, decl{p, v, important, quirk, old}) }
+	add := func(p prop, v string) {
+		out = append(out, decl{p: p, v: v, important: important, quirk: quirk, old: old})
+	}
 	if val == "" || strings.ContainsRune(val, '\uFFFD') {
 		if val != "" && (name == "font-family" || name == "font") {
 			add(pFontFamily, opaqueValue) // the name of a font can be written with any escape

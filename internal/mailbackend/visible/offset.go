@@ -152,7 +152,7 @@ func (c *computed) faces(tag string) {
 		f.placed = f.own
 	}
 	c.cutsAcross(tag)
-	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform] != "" || c.own[pTranslate] != "" ||
+	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" ||
 		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
 }
 
@@ -168,7 +168,7 @@ func (c *computed) bounds() bool {
 func (c *computed) inset(margin, pad prop) bool {
 	m, _ := c.px(margin, mailWidth)
 	p, _ := c.px(pad, mailWidth)
-	return m+p >= -farBefore
+	return m+p+c.rim(pad) >= -farBefore
 }
 
 // places keeps the height of the element for what it places.
@@ -176,7 +176,7 @@ func (c *computed) places(tag string) {
 	f := &c.facing
 	f.high, f.cuts = infinite, false
 	if c.minH == c.maxH && c.maxH < infinite {
-		f.high = c.maxH + c.win.dip(c.heightBy)
+		f.high = c.maxH - c.rims.top - c.rims.bottom + c.win.dip(c.heightBy)
 	}
 	if tag != "body" && tag != "html" {
 		x, y := c.own[pOverflowX], c.own[pOverflowY]
@@ -433,7 +433,7 @@ func (c *computed) beyond(p prop, pct float64) (more float64) {
 		if state == lenOpaque {
 			return farAfter
 		}
-		more += max(0, v+c.reach(q))
+		more += max(0, v+c.reach(q)) + c.rim(q)
 	}
 	return more
 }
@@ -509,7 +509,7 @@ func (c *computed) pullsBack(p prop) (px, pct float64) {
 		return 0, 0
 	}
 	if f.turned || f.late || f.flow != back || f.own != back || c.floats() || c.own[pJustifySelf] != "" || c.indent > 0 ||
-		c.own[pTransform] != "" || c.own[pTranslate] != "" {
+		c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" {
 		return 0, 0
 	}
 	// A turned or mirrored box, one with a wide border, and one that lays its content out in its
@@ -523,7 +523,7 @@ func (c *computed) pullsBack(p prop) (px, pct float64) {
 			return 0, 0
 		}
 		at100, _ := c.px(q, 100)
-		px, pct = px+at0+c.reach(q), pct+at100-at0
+		px, pct = px+at0+c.reach(q)+c.rim(q), pct+at100-at0
 	}
 	if px > 0 || pct > 0 {
 		return 0, 0

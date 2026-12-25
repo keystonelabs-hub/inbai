@@ -44,7 +44,7 @@ var (
 	dropTags = words("iframe noembed noframes object svg math canvas audio video applet embed datalist " +
 		"progress meter")
 	// unshownTags take up no room unless a style sheet says so.
-	unshownTags = words("head style script template title rp datalist noembed noframes")
+	unshownTags = words("head style script template title rp datalist noembed noframes area")
 	// Each kind of element below starts on a new line. A paragraph also has a blank line
 	// before and after it.
 	blockTags = words("address article aside body caption center dd details dialog dir div dt fieldset " +
@@ -191,7 +191,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		if root.slim = root.wide; !ask.width {
 			root.slim = min(root.wide, windowWidths[0])
 		}
-		root.box = pageSpan(root.win, ask.width)
+		root.box, root.spare = pageSpan(root.win, ask.width), infinite
 		root.pos = root.box
 		root.scheme, root.sheet = scheme, all
 		root.facing.letters = letters
@@ -815,7 +815,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		return
 	}
 	w.doubt = w.doubt || doubt
-	if w.blank {
+	if w.blank && (item || c.boxed(n.Data)) {
 		c.zoomed(n.Data)
 	} else if z := c.own[pZoom]; z != "" && ratio(z, 1) != 1 {
 		c.scaled = true
@@ -836,6 +836,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 // Nothing of it is written. When that is not known for sure, only its own box counts.
 func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 	c.zoomed(n.Data)
+	if !item && !c.boxed(n.Data) && c.zoom > 0 { // its lengths count in a line, as they are written
+		c.scaled = true
+	}
 	was, box := *w, *c
 	w.out, w.link, w.blank = writer{}, nil, true
 	w.inside(n, c, nil, item, open, depth)
@@ -945,7 +948,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.root = n
 	}
 	inRow := w.inRow
-	if w.flow.on && inRow.n == n {
+	switch {
+	case !w.flow.on || inRow.n != n:
+	case inRow.unsure:
+		w.flow.cut.right = -infinite
+	default:
 		w.flow.snug, w.flow.guess = true, at.before.guess
 	}
 	if w.flow.on && (c.kids == kidsRow || n.Data == "tr") {
@@ -1022,7 +1029,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.cuts++ // and any of it can be what does not fit
 	}
 	leave(w.flow.leave(c, n.Data, item, at))
-	if w.flow.on && inRow.n == n && !inRow.firm {
+	if w.flow.on && inRow.n == n && !inRow.firm && !inRow.unsure {
 		w.flow.mayRise(&at, c)
 	}
 	if lk != nil {
