@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"errors"
 	"strconv"
 
 	"golang.org/x/net/html"
@@ -136,7 +137,9 @@ func (w *walker) span(n *html.Node, name string) int {
 		end++
 	}
 	count, err := strconv.Atoi(v[:end])
-	if err != nil || count < 1 {
+	if errors.Is(err, strconv.ErrRange) {
+		count = maxColumns
+	} else if err != nil || count < 1 {
 		count = 1
 	}
 	count = min(count, maxColumns)

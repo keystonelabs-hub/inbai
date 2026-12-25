@@ -372,7 +372,7 @@ func (c *computed) drawnBy(d drawn, transform string) drawn {
 			d.by[1] += l.v * d.times[1]
 		}
 	}
-	if list := splitTop(c.own[pTranslate], cssSpace); len(list) > 1 {
+	if list := cssWords(c.own[pTranslate], ""); len(list) > 1 {
 		move(list[1])
 	}
 	list, _ := funcList(transform)

@@ -30,14 +30,14 @@ const pWider = nProps + 1
 
 // plainMore is true for 0, and for a number of 0 or more with a unit.
 func plainMore(v string) bool {
-	return v != "" && (v[0] == '.' || (v[0] >= '0' && v[0] <= '9')) && !strings.ContainsAny(v, "(%") && validLength(v)
+	return !strings.ContainsAny(v, "(%") && validLength(v) && !belowZero(v)
 }
 
 // varMargin reads a margin of lengths of 0 or more and plain var() values, and returns
 // var() with their names in it. For any other value it returns opaqueValue.
 func varMargin(val string) string {
 	names := ""
-	for _, w := range splitTop(val, cssSpace) {
+	for _, w := range cssWords(val, "") {
 		if in, ok := strings.CutPrefix(w, "var("); ok {
 			name, other, second := strings.Cut(strings.TrimSuffix(in, ")"), ",")
 			name, w = cssTrim(name), cssTrim(other)
