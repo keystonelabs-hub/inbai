@@ -44,6 +44,15 @@ func (f *flow) space() float64 {
 	return w
 }
 
+// room is how wide the line is taken to be for a word. Letters of a font that is not known can
+// be narrower than they are taken to be, so that is more than the line has.
+func (f *flow) room(exact bool) float64 {
+	if exact {
+		return f.width - f.taken.left - f.taken.right
+	}
+	return f.space() * wrapRoom
+}
+
 // at is the room that floats take at the place y, and next where the first of them ends.
 // When most is true the floats are as wide and as low down as they can be.
 func (f *flow) at(y, h float64, most bool) (b beside, next float64, nextBy rates) {

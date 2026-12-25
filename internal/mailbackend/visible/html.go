@@ -184,7 +184,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		}
 		root.box = pageSpan(root.win, ask.width)
 		root.pos = root.box
-		root.scheme = scheme
+		root.scheme, root.sheet = scheme, all
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
@@ -299,7 +299,9 @@ func mayAsk(s string) bool {
 		return true
 	}
 	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility",
-		"text-transform", "font-variant", "font-stretch", "font-size-adjust", "word-spacing"} {
+		"text-transform", "font-variant", "font-stretch", "font-size-adjust", "word-spacing",
+		"font-feature", "font-variation", "font-width", "word-break", "line-break", "hyphens", "initial-letter", "inside", "text-wrap-style",
+		"text-emphasis", "columns", "column-", "logical-width", "border-inline-end", "border-end"} {
 		if strings.Contains(s, name) {
 			return true
 		}
@@ -624,7 +626,10 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			return !w.flow.on
 		}
 		alt.quirk = quirks
-		c.odd, c.facing = c.odd || alt.odd, c.facing.or(alt.facing)
+		c.odd, c.facing, c.typeface = c.odd || alt.odd, c.facing.or(alt.facing), c.typeface.or(alt.typeface)
+		if alt.block != c.block || alt.lineSaid != c.lineSaid {
+			c.block.set = 0
+		}
 		if alt.own[pClear] != c.own[pClear] {
 			c.own[pClear] = opaqueValue
 		}
@@ -752,6 +757,8 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	w.doubt = w.doubt || doubt
 	if w.blank {
 		c.zoomed(n.Data)
+	} else if z := c.own[pZoom]; z != "" && ratio(z, 1) != 1 {
+		c.scaled = true
 	}
 
 	if w.flow.on && parent.kids != kidsFlow {
@@ -844,7 +851,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	case "br":
 		w.out.br()
 		if w.flow.on {
-			w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
+			h, _, by := c.line(c.fonts())
+			w.flow.br(h, by, c.lineSrc)
 			if side := c.clears(); side != "" {
 				w.flow.clear(side)
 			}
@@ -878,7 +886,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	inRow := w.inRow
 	if w.flow.on && inRow.n == n {
-		w.flow.snug = true
+		w.flow.snug, w.flow.guess = true, at.before.guess
 	}
 	if w.flow.on && (c.kids == kidsRow || n.Data == "tr") {
 		w.inRow = w.roomInRow(n, c, alts, depth)
@@ -927,7 +935,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	// A details element that is not open shows its first summary and nothing else.
 	closed, summary := n.Data == "details" && !open, false
 	if w.flow.on && n.Data == "details" && !hasSummary(n) { // a browser writes a line of its own there
-		w.flow.br(c.lineHeight(), c.lineBy(), c.lineSrc)
+		h, _, by := c.line(c.fonts())
+		w.flow.br(h, by, c.lineSrc)
 	}
 	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
 		if shadow {

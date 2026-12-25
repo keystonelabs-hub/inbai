@@ -547,12 +547,14 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 	return kind == layoutBox || b.end()
 }
 
-// text reads text in the box.
+// text reads text in the box. A letter of a font in the table is as wide as in the widest of
+// the fonts the text can be in.
 func (b *inBlock) text(s string, c *computed) bool {
-	extra := max(0, c.spacing)
+	extra, set, prev, sign := max(0, c.spacing), c.fonts(), rune(0), false
 	for _, r := range s {
-		if r < 0x80 && cssSpace(byte(r)) {
-			if !c.nowrap && c.space != spacePre {
+		after := sign // a sign that is counted as wide as a picture of it
+		if sign = false; r < 0x80 && cssSpace(byte(r)) {
+			if prev = 0; !c.nowrap && c.space != spacePre {
 				if !b.end() {
 					return false
 				}
@@ -560,14 +562,29 @@ func (b *inBlock) text(s string, c *computed) bool {
 			}
 			r = ' '
 		}
+		if set != 0 {
+			var e extent
+			if _, known := c.widths(string(r), prev, false, set, &e); known > 0 {
+				if prev == 0 {
+					b.run += 1.0 / 64 // a browser rounds a word up
+				}
+				b.run, prev = b.run+e.most()-min(0, c.spacing), r
+				continue
+			}
+		}
+		if prev = 0; r == 0xFE0F && after {
+			continue // it asks for the sign as a picture
+		}
 		most, ok := widest(r, b.w.sheet.capitals)
 		if !ok {
 			return false
 		}
-		b.run += most*c.font + extra
+		b.run, sign = b.run+most*c.font+extra, most == signWidth
 	}
 	return b.pads+b.run <= b.fits
 }
+
+const signWidth = 1.8
 
 // widest is how wide a character is at most in the common fonts, times the font size. ok is
 // false for one that is not known here. capitals is true when a style can turn small letters
@@ -595,19 +612,21 @@ func widest(r rune, capitals bool) (em float64, ok bool) {
 	case r >= 0x1E00 && r < 0x2000:
 		return 1.3, true
 	case r >= 0x2000 && r < 0x2070, r >= 0x20A0 && r < 0x20D0, r >= 0x2100 && r < 0x2800:
-		return 1.8, true // punctuation, money, arrows and signs
+		return signWidth, true // punctuation, money, arrows and signs
 	case runeWidth(r) == wideRune:
-		return 1.8, true
+		return signWidth, true
 	}
 	return 0, false
 }
 
-// takesNoRoom reports whether r has no width of its own in any font: the soft hyphen, the
-// accents that stand on the letter before them, and marks for joining and direction.
+// takesNoRoom reports whether r has no width in any font and leaves the letters beside it as
+// they are: the soft hyphen, and marks for joining and direction. An accent that stands on the
+// letter before it is not one, nor is the mark that asks for a letter as a picture: with them
+// a mail app can take that letter from another font.
 func takesNoRoom(r rune) bool {
 	switch {
-	case r == 0xAD, r == 0xFEFF, r >= 0x300 && r <= 0x36F, r >= 0x200B && r <= 0x200F,
-		r >= 0x202A && r <= 0x202E, r >= 0x2060 && r <= 0x2064, r >= 0xFE00 && r <= 0xFE0F:
+	case r == 0xAD, r == 0xFEFF, r == 0x34F, r >= 0x200B && r <= 0x200F,
+		r >= 0x202A && r <= 0x202E, r >= 0x2060 && r <= 0x2064, r >= 0xFE00 && r <= 0xFE0E:
 		return true
 	}
 	return false

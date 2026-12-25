@@ -266,12 +266,13 @@ func TestWidestLetter(t *testing.T) {
 	if large, _ := widest('a', true); small >= large {
 		t.Errorf("a small letter is at most %v wide, and %v when it can become a large one", small, large)
 	}
-	for _, r := range "\u00AD\u0301\u200B\u200D\u202A\u2060\uFE0F\uFEFF" {
+	for _, r := range "\u00AD\u034F\u200B\u200D\u202A\u2060\uFE00\uFEFF" {
 		if most, ok := widest(r, false); !ok || most != 0 {
 			t.Errorf("%U: %v %t, want no room", r, most, ok)
 		}
 	}
-	for _, r := range "\u0605\u06DD\u20DD\uFE24\u0E31" {
+	// A mark on a letter can move it to another font, and one can ask for a sign as a picture.
+	for _, r := range "\u0301\u0336\u1AB0\uFE0F\u0605\u06DD\u20DD\uFE24\u0E31" {
 		if _, ok := widest(r, false); ok {
 			t.Errorf("%U has a known width", r)
 		}

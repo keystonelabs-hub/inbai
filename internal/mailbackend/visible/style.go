@@ -119,7 +119,9 @@ type computed struct {
 	space        uint8
 	rem          float64 // the font size of the html element in px
 	remUnknown   bool
-	masked       bool    // the letters are drawn as dots
+	masked       bool // the letters are drawn as dots
+	typeface     typeface
+	sheet        *sheet  // the styles of the message: what they say of all letters can change as they are read
 	alpha        float64 // the opacity of this element times that of all around it
 	spacing      float64 // letter spacing in px
 	win          *window // the window the message is read in, or nil for the desktop
@@ -129,6 +131,9 @@ type computed struct {
 
 	// The fields below are for flow.go.
 	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
+	lineSaid          bool    // the style gives that height, so the font does not: see computed.line
+	block             strut   // the letters of the block the text is in
+	scaled            bool    // a zoom makes it or an element around it larger or smaller than its lengths say
 	nowrap            bool    // lines end only at a line break
 	rtl               bool    // lines go from right to left
 	facing            facing  // which way the offsets go: see offset.go
@@ -196,7 +201,9 @@ const (
 )
 
 var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, facing: pageFacing,
-	lineTimes: normalLine, wide: screenWidth, maxH: infinite, clipH: infinite, clipW: infinite}
+	lineTimes: normalLine, wide: screenWidth, maxH: infinite, clipH: infinite, clipW: infinite,
+	typeface: typeface{set: sansFonts | serifFonts, list: "-", weights: weightRegular},
+	block:    strut{sansFonts | serifFonts, "-", 16, 0}}
 
 // sameText is true when two styles hide and show the same text below them.
 func (c *computed) sameText(o *computed) bool {
@@ -208,7 +215,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy = rates{}, rates{}
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
-		s.facing = facing{}
+		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague = false
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
@@ -347,8 +354,18 @@ func hints(n *html.Node, p *props) {
 		}
 	case "center":
 		set(pTextAlign, "center")
+	case "nobr":
+		set(pWhiteSpace, "nowrap")
 	case "font":
 		colour(pColour, "color")
+		if v, ok := attrOf(n, "face"); ok {
+			// It is read as a font-family. With an escape or a comment the names are not worked out.
+			if v = asciiLower(strings.Join(cssFields(v), " ")); strings.ContainsAny(v, `\/`) {
+				set(pFontFamily, opaqueValue)
+			} else if validFontFamily(v) {
+				set(pFontFamily, v)
+			}
+		}
 		if v, ok := attrOf(n, "size"); ok {
 			v = strings.Trim(v, " \t\n\f\r")
 			relative := v != "" && (v[0] == '+' || v[0] == '-')
@@ -463,6 +480,12 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	default:
 		c.masked = v.v != "none" && v.v != "initial"
 	}
+	c.typeface.read(n.Data, p)
+	if layoutOf(n.Data, c.own[pDisplay]) != layoutInline || c.floats() || c.outOfFlow() {
+		if c.block = c.strut(); c.fontUnknown {
+			c.block.set = 0
+		}
+	}
 
 	c.alpha = parent.alpha * math.Max(0, math.Min(1, ratio(c.own[pOpacity], 1)))
 
@@ -473,9 +496,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	case v.v == opaqueValue:
 		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc, c.lineOff = true, 0, 0, unknownMore, nil, rate{}
+		c.lineSaid = true
 	default:
 		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineSrc, c.lineOff = false, normalLine, 0, rates{}, nil, rate{}
-		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
+		l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win})
+		if c.lineSaid = ok; ok {
 			l.v = max(l.v, 0) // math can give less
 			if c.lineTimes = 0; l.unitless {
 				c.lineTimes = l.v
@@ -551,6 +576,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	if v := p[pTextWrap]; v.set && !globalWords[v.v] {
 		c.nowrap = v.v == "nowrap"
+		c.typeface.odd = v.v != "nowrap" && v.v != "wrap" // the lines can be made as long as each other
+	}
+	if _, ok := attrOf(n, "nowrap"); ok && (n.Data == "td" || n.Data == "th") {
+		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
 	}
 
 	switch v := p[pTextAlign]; {

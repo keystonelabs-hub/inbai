@@ -563,37 +563,80 @@ func (c *computed) leaves(clips bool) bool {
 		(c.own[pTranslate] != "" && c.own[pTranslate] != "none")
 }
 
-const capitals = "capitals"
+const (
+	capitals = "capitals"
+	wider    = "wider"
+	reflows  = "reflows"
+)
 
 // widerDecl says that a declaration is of a property that is not read here and can make a word
 // wider, or put something before or after what is in an element. For one that only turns small
-// letters into large ones it is capitals.
+// letters into large ones it is capitals. It ends in reflows when the letters of a known font
+// can be of other widths with it, or the lines can break at other places.
 func widerDecl(name, val string) string {
 	val, _, _ = strings.Cut(asciiLower(val), "!")
 	switch val = cssTrim(val); name {
-	case "text-transform", "font-variant", "font-variant-caps":
+	case "text-transform":
 		if val != "none" && val != "normal" && val != "lowercase" {
 			return capitals
 		}
+	case "font-variant", "font-variant-caps":
+		if val != "none" && val != "normal" && val != "lowercase" {
+			return capitals + " " + reflows
+		}
 	case "content":
+		if strings.Trim(val, `"' `) == "" {
+			return wider
+		}
 		if val != "none" && val != "normal" {
-			return "wider"
+			return wider + " " + reflows
 		}
 	case "word-spacing", "font-size-adjust", "font-stretch", "font-width", "font-variation-settings":
 		if val != "normal" && val != "none" && val != "0" && val != "0px" && val != "100%" {
-			return "wider"
+			return wider + " " + reflows
+		}
+	case "text-wrap-style":
+		if val != "auto" && val != "stable" {
+			return reflows // the lines can be made as long as each other
+		}
+	case "font-feature-settings", "-webkit-font-feature-settings", "font-variant-numeric", "font-variant-ligatures", "font-variant-alternates",
+		"font-variant-position", "font-variant-east-asian", "initial-letter":
+		if val != "normal" && val != "none" {
+			return reflows
+		}
+	case "font-variant-emoji":
+		if val != "normal" && val != "text" {
+			return reflows // a sign can be a picture, which is wider
+		}
+	case "text-emphasis", "text-emphasis-style", "-webkit-text-emphasis", "-webkit-text-emphasis-style":
+		if val != "none" {
+			return reflows // the marks on the letters can make a line higher
+		}
+	case "columns", "column-count", "column-width", "-webkit-columns", "-webkit-column-count", "-webkit-column-width",
+		"-webkit-logical-width", "-webkit-max-logical-width":
+		if val != "auto" && val != "none" && val != "1" { // one column is as wide as the box
+			return reflows // the lines are shorter than the box is wide
+		}
+	case "border-inline-end", "border-inline-end-width", "border-inline-end-style",
+		"-webkit-border-end", "-webkit-border-end-width", "-webkit-border-end-style":
+		if val != "none" && val != "hidden" && val != "0" && val != "0px" {
+			return wider + " " + reflows // it stands after the last word in the element
+		}
+	case "word-break", "line-break", "hyphens", "-webkit-hyphens", "-ms-hyphens":
+		if val == "break-all" || val == "anywhere" || val == "auto" && name != "line-break" {
+			return reflows
 		}
 	case "border-spacing":
 		if strings.Trim(val, "0px ") != "" {
-			return "wider"
+			return wider
 		}
 	case "text-indent":
 		if val != "0" && val != "0px" && !strings.HasPrefix(val, "-") {
-			return "wider"
+			return wider
 		}
 	case "list-style", "list-style-position":
 		if strings.Contains(val, "inside") {
-			return "wider"
+			return wider + " " + reflows
 		}
 	}
 	return ""

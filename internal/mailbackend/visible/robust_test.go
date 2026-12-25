@@ -115,6 +115,34 @@ func TestHTMLHandlesHardInputFast(t *testing.T) {
 	}
 }
 
+// One long text in a box with a height takes time in step with its length, with a font whose
+// letter widths are known and with one whose widths are not.
+func TestHTMLReadsALongTextInABoxFast(t *testing.T) {
+	const mib = 1 << 20
+	fill := func(unit string) string { return strings.Repeat(unit, mib/len(unit)) }
+	texts := map[string]string{
+		"signs that each may end a line": fill("漢"),
+		"short words":                    fill("a "),
+		"words":                          fill("hello there friend "),
+		"one word":                       fill("a"),
+		"long words between signs":       fill(strings.Repeat("a", 50_000) + "漢"),
+		"hyphens":                        fill("a-"),
+		"spaces that do not break":       fill("a\u00A0") + "漢",
+		"letters and signs in turn":      fill("a漢"),
+	}
+	for _, font := range []string{"Arial", "Lato"} {
+		for name, text := range texts {
+			t.Run(font+", "+name, func(t *testing.T) {
+				box := `<div style="width:300px;height:100px;overflow:hidden;font:16px/20px ` + font + `,sans-serif">`
+				got, removed := timed(t, "<p>start</p>"+box+text+"</div><p>end</p>")
+				if !strings.HasPrefix(got, "start") || !strings.HasSuffix(got, "end") || len(got) > 400 || !removed {
+					t.Errorf("HTML = %.40q of %d bytes, %v; want the text around the box and its first lines at most, true", got, len(got), removed)
+				}
+			})
+		}
+	}
+}
+
 func TestHTMLReadsAFullSizeMessage(t *testing.T) {
 	row := `<tr><td class="cell" style="padding:8px;color:#333333"><p>Line with <b>bold</b> and a <a href="https://example.com/a">link</a>.</p></td></tr>` + "\n"
 	src := "<html><head><style>.cell{font-size:14px} td p{margin:0} .cell a{color:#1a73e8}</style></head><body><table>" +

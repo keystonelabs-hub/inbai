@@ -50,7 +50,7 @@ func (sh *sheet) perhaps(cond int) int {
 }
 
 // miss notes that a style sheet could not be read. What it hides is not known.
-func (sh *sheet) miss() { sh.missed, sh.unread = true, true }
+func (sh *sheet) miss() { sh.missed, sh.unread, sh.reflows = true, true, true }
 
 // load reads the style sheet at addr, for the screens in media. Only an address that holds
 // the sheet itself can be read. A sheet on a web server is left out without a note. Some

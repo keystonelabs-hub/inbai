@@ -55,8 +55,9 @@ func (sh *sheet) define(decls []decl) []decl {
 			sh.below[d.v] = true
 			sh.work += 1 + len(d.v)/8
 		case pWider:
-			sh.capitals = sh.capitals || d.v == capitals
-			sh.widens = sh.widens || d.v != capitals
+			sh.capitals = sh.capitals || strings.HasPrefix(d.v, capitals)
+			sh.widens = sh.widens || strings.HasPrefix(d.v, wider)
+			sh.reflows = sh.reflows || strings.HasSuffix(d.v, reflows)
 		default:
 			return false
 		}
