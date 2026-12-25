@@ -213,7 +213,12 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 	}
 	markFirst := false
 	if existing.Domain == "" {
-		run := newInstall{configPath: path, stackDir: stackPath, project: strings.TrimSpace(project), external: useExternal, allowed: *newInstallFlag}
+		keep, _ := keepsPublic(existing.File, stackPath)
+		run := newInstall{
+			configPath: path, stackDir: stackPath, project: strings.TrimSpace(project),
+			external: useExternal, service: !*noService && (*public || keep && !*local),
+			allowed: *newInstallFlag, progress: progressWriter(stderr, *asJSON),
+		}
 		var refusal string
 		if markFirst, refusal = run.check(context.Background()); refusal != "" {
 			writef(stderr, "%s", refusal)

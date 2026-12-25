@@ -11,9 +11,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/keystonelabs-hub/inbai/internal/config"
 )
 
 // firstInitMark is a file in the stack folder of a first install that is not finished. Init
@@ -33,93 +37,162 @@ type newInstall struct {
 	stackDir   string
 	project    string // COMPOSE_PROJECT_NAME of the environment, or nothing
 	external   bool   // the run does not use Docker mode
+	service    bool   // the run installs the inbaid service
 	allowed    bool   // --new-install
+	progress   io.Writer
 }
 
-// check runs before init writes anything. refusal is not empty when the host has an install
-// that the config does not describe: a second one in its place would take away the API key
-// and the operator password it runs with. mark is true when the stack is new or its first
-// init is not finished, so that it gets firstInitMark.
+const nothingChanged = "Nothing was written or changed.\n"
+
+// check runs before init writes anything. refusal is not empty when the host has, or may have,
+// an install that the config does not describe. A second one in its place would take away the
+// API key and the operator password it runs with, or its containers. mark is true when the
+// stack is new or its first init is not finished, so that it gets firstInitMark.
 func (n newInstall) check(ctx context.Context) (mark bool, refusal string) {
 	if n.external {
 		service := n.otherServiceConfig(ctx)
 		if n.allowed || service == "" {
 			return false, ""
 		}
-		return false, n.refusal("this host has an install", service, "")
+		return false, n.refusal("this host has an install", service)
 	}
+	mark, refusal = n.checkStack(ctx)
+	if refusal != "" || !n.service || n.allowed {
+		return mark, refusal
+	}
+	// A host has one inbaid service, so this install would take it from another one.
+	if service := n.otherServiceConfig(ctx); service != "" {
+		return false, "init: this public install would replace the inbaid service of this host.\n" + service +
+			"To run init for the install of that service, give its config file with --config or " + configEnv + ".\n" +
+			"To replace the service anyway, give --new-install. inbaid then no longer runs for the other install.\n" +
+			nothingChanged
+	}
+	return mark, ""
+}
+
+// checkStack is the part of check that looks at the stack folder and at Docker.
+func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) {
 	env := filepath.Join(n.stackDir, ".env")
-	_, envErr := os.ReadFile(env)
-	if errors.Is(envErr, os.ErrNotExist) {
-		return true, ""
+	_, err := os.ReadFile(env)
+	// Without the file init does not know the database password of the stack.
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Sprintf("init: could not read %s: %v.\nRun init as the user that made this stack, or give another folder with --stack-dir.\n", env, err) + nothingChanged
 	}
+	stack := err == nil
+	finished := stack
 	if _, err := os.Stat(filepath.Join(n.stackDir, firstInitMark)); err == nil {
-		return true, ""
+		finished = false
 	}
-	// No mark for --new-install here. If this run fails, the stack is still the earlier install.
-	if n.allowed {
-		return false, ""
+	made := readEnvValue(env, "COMPOSE_PROJECT_NAME")
+	for _, name := range []struct{ value, from string }{{n.project, "the environment"}, {made, env}} {
+		if name.value != "" && !composeProjectName.MatchString(name.value) {
+			return false, fmt.Sprintf("init: COMPOSE_PROJECT_NAME in %s is %s.\n%s.\n", name.from, name.value, composeProjectNameRule) + nothingChanged
+		}
 	}
-	doubt := ""
-	if envErr != nil {
-		doubt = fmt.Sprintf("Init could not read %s: %v.\n", env, envErr)
-	} else {
+	made = cmp.Or(made, "inbai")
+	project := composeProject(n.project, n.stackDir)
+	// Whether the folder has the stack of the project that this run would start.
+	own := stack && project == made
+	// No mark for --new-install on a finished stack. If this run fails, the stack is still the
+	// earlier install.
+	if own && (!finished || n.allowed) {
+		return !finished, ""
+	}
+	volumes, err := dockerVolumes(ctx)
+	if errors.Is(err, exec.ErrNotFound) {
+		return !finished, "" // Without Docker init stops before it writes, and says what to install.
+	}
+	if !own {
+		if err != nil {
+			return false, fmt.Sprintf("init: could not ask Docker whether it has data of the project %s: %v.\nRun init again when Docker answers.\n", project, err) + nothingChanged
+		}
+		if hasProject(volumes, project) {
+			return false, n.otherStack(ctx, project)
+		}
+		if !finished || n.allowed {
+			return !finished, ""
+		}
+	}
+	found := ""
+	if err != nil {
+		found = fmt.Sprintf("Init could not ask Docker whether the data of that install still exists: %v.\n", err)
+	}
+	service := n.otherServiceConfig(ctx)
+	if err == nil && !hasProject(volumes, made) {
 		// docker compose down -v removes an install but leaves its files.
-		exists, err := n.volumeExists(ctx, cmp.Or(readEnvValue(env, "COMPOSE_PROJECT_NAME"), "inbai"))
-		if err == nil && !exists {
+		if service == "" {
+			progress(n.progress, "Docker has no data of the earlier install in %s. Setting up a new one.\n", n.stackDir)
 			return true, ""
 		}
-		if err != nil {
-			doubt = fmt.Sprintf("Init could not ask Docker whether the data of that install still exists: %v.\n", err)
-		}
+		found = "Docker on this host has no data of that install.\n"
 	}
-	return false, n.refusal("the stack in "+n.stackDir+" belongs to an install", n.otherServiceConfig(ctx), doubt)
+	return false, n.refusal("the stack in "+n.stackDir+" belongs to an install", found+service)
 }
 
-// refusal is what init prints before it stops. service is the config file of the installed
-// inbaid service, or nothing. doubt says what init could not find out, or is empty.
-func (n newInstall) refusal(what, service, doubt string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "init: %s that %s does not describe.\n%s", what, n.configPath, doubt)
-	if service != "" {
-		fmt.Fprintf(&b, "The inbaid service of this host uses %s.\n", service)
-	}
-	fmt.Fprintf(&b, "To run init for that install, give its config file with --config or %s.\n", configEnv)
-	b.WriteString("To set up a new install anyway, give --new-install. A new install in the same Stalwart replaces the API key and the operator password, so the earlier config stops working.\n")
-	b.WriteString("Nothing was written or changed.\n")
-	return b.String()
+// refusal is what init prints before it stops when --new-install lets it go on. found is what
+// init knows about the install, in whole lines.
+func (n newInstall) refusal(what, found string) string {
+	return fmt.Sprintf("init: %s that %s does not describe.\n%s", what, n.configPath, found) +
+		"To run init for that install, give its config file with --config or " + configEnv + ".\n" +
+		"To set up a new install anyway, give --new-install. A new install in the same Stalwart replaces the API key and the operator password, so the earlier config stops working.\n" +
+		fmt.Sprintf("The new config keeps mail for %d days, and inbaid deletes older mail as soon as it starts with it. ", config.DefaultRetentionDays) +
+		"To keep older mail, stop the inbaid service and its socket if this host has them, give --no-service too, and change retentionDays in the new config before you start inbaid. 0 keeps all mail.\n" +
+		nothingChanged
 }
 
-// volumeExists reports whether Docker has the Stalwart or the PostgreSQL volume of the project
-// the stack was made with, or of the project this run would use. The mail is in PostgreSQL, so
-// an install that lost only its Stalwart volume still counts.
-func (n newInstall) volumeExists(ctx context.Context, made string) (bool, error) {
+// otherStack is what init prints when Docker has the volumes of the project, but not from the
+// stack in this folder. The database there has another password, so --new-install does not help.
+func (n newInstall) otherStack(ctx context.Context, project string) string {
+	return fmt.Sprintf("init: Docker already has data of the project %s, but %s has no stack of that project.\n%s", project, n.stackDir, n.otherServiceConfig(ctx)) +
+		"To run init for the install that has the data, give its config file with --config or " + configEnv + ", or its stack folder with --stack-dir.\n" +
+		"To set up a second install, set COMPOSE_PROJECT_NAME to another name and give it ports that are free.\n" +
+		nothingChanged
+}
+
+// dockerVolumes lists the names of the volumes that Docker has.
+func dockerVolumes(ctx context.Context) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, askDockerTimeout)
 	defer cancel()
 	var out bytes.Buffer
-	if err := runDocker(ctx, "", nil, &out, "volume", "ls", "--quiet"); err != nil {
-		return false, err
+	err := runDocker(ctx, "", nil, &out, "volume", "ls", "--quiet")
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("no answer in %s: %w", askDockerTimeout, err)
 	}
-	for name := range strings.FieldsSeq(out.String()) {
-		for _, project := range []string{made, cmp.Or(n.project, made)} {
-			if name == project+"_stalwart" || name == project+"_postgres" {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return strings.Fields(out.String()), err
 }
 
-// otherServiceConfig returns the config file of the installed inbaid service when that is
-// another file than the config of this run, or nothing.
+// hasProject reports whether volumes has the Stalwart or the PostgreSQL volume of the project.
+// The mail is in PostgreSQL, so an install that lost only its Stalwart volume still counts.
+func hasProject(volumes []string, project string) bool {
+	return slices.Contains(volumes, project+"_stalwart") || slices.Contains(volumes, project+"_postgres")
+}
+
+// otherServiceConfig returns a line about the inbaid service of this host when it uses another
+// config file than this run, or when init cannot tell. It is empty when there is no service, or
+// when the file its unit names does not exist.
 func (n newInstall) otherServiceConfig(ctx context.Context) string {
 	if serviceEnv.checkHost() != nil {
 		return ""
 	}
-	if uses, known := serviceEnv.usesConfig(ctx, n.configPath); uses || !known {
+	path, err := serviceEnv.unitConfig(ctx)
+	if err != nil {
+		return fmt.Sprintf("Init could not find out which config the inbaid service of this host uses: %v.\n", err)
+	}
+	if path == "" {
 		return ""
 	}
-	return serviceEnv.installedConfig(ctx)
+	service, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		return fmt.Sprintf("The inbaid service of this host uses %s, which init cannot look at: %v.\n", path, err)
+	}
+	// A path can have two names, so compare the files.
+	if this, err := os.Stat(n.configPath); err == nil && os.SameFile(service, this) {
+		return ""
+	}
+	return fmt.Sprintf("The inbaid service of this host uses %s.\n", path)
 }
 
 // markFirstInit writes firstInitMark before the stack has any other file.

@@ -97,7 +97,7 @@ On a host that is a public install, init without --public keeps the host public,
 
 With --url or --no-docker, init bootstraps a Stalwart that is already running, using INBAI_RECOVERY_PASSWORD. A rerun needs the same: without them, init stops before it changes anything. Running init again keeps the domain, accounts, passwords, tokens, and retention already saved.
 
-When the stack belongs to a finished install and init does not find its config, init stops before it changes anything. Give the config with --config or INBAI_CONFIG. In external mode, init stops when the inbaid service of this host uses another config. --new-install sets up a new install anyway: in the same Stalwart it replaces the API key and the operator password, so the earlier config stops working. A first run that did not finish needs no flag.
+When the stack belongs to a finished install and init does not find its config, init stops before it changes anything. Give the config with --config or INBAI_CONFIG. In external mode, and with --public unless --no-service is given, init stops when the inbaid service of this host uses another config. --new-install sets up a new install anyway: in the same Stalwart it replaces the API key and the operator password, so the earlier config stops working. The new config keeps mail for 30 days, and inbaid deletes older mail as soon as it starts with it. To keep older mail, stop the inbaid service and its socket if this host has them, give --no-service too, and change retentionDays in the new config before you start inbaid. 0 keeps all mail. When Docker already has data of the same Compose project but the stack folder has no stack of it, init stops, also with --new-install. A first run that did not finish needs no flag.
 
 Flags:
 

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +32,11 @@ func TestMain(m *testing.M) {
 	runCompose = func(_ context.Context, _ string, _ []string, _ io.Writer, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("a test ran docker compose %v without fakeCompose", args)
 	}
+	// Init asks which volumes exist. Without fakeVolumes there are none.
 	runDocker = func(_ context.Context, _ string, _ io.Reader, _ io.Writer, args ...string) error {
+		if slices.Equal(args, []string{"volume", "ls", "--quiet"}) {
+			return nil
+		}
 		return fmt.Errorf("a test ran docker %v without a fake", args)
 	}
 	installPreflightFakes()

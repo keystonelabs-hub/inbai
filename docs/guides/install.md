@@ -192,7 +192,7 @@ rm -f ~/.config/inbai/config.json ~/.config/inbai/config.json.lock
 
 Keep the `stack` folder in `<config-dir>`: the config still points to it. From now on, pass `--config /etc/inbai/config.json` to `inbai`, or set `INBAI_CONFIG` to that path in your shell. Run `inbai` as your user, not with `sudo`. With `sudo` a command that changes the config leaves a file that `inbaid` cannot read, and a command that installs the service sets it to run as root.
 
-`inbai init` needs `--config /etc/inbai/config.json` or `INBAI_CONFIG` too. Without them it finds no config in `<config-dir>`, sees that the `stack` folder belongs to a finished install, and stops before it changes anything. Do not answer with `--new-install`: that replaces the API key and the operator password of the install that runs. See [When init does not find the config](cli.md#when-init-does-not-find-the-config).
+`inbai init` needs `--config /etc/inbai/config.json` or `INBAI_CONFIG` too. Without them it finds no config in `<config-dir>`, sees that the `stack` folder belongs to a finished install, and stops before it changes anything. Do not answer with `--new-install`: that replaces the API key and the operator password of the install that runs, and `inbaid` can then delete mail that is older than 30 days. See [When init does not find the config](cli.md#when-init-does-not-find-the-config).
 
 Keep the password and certificate files of a PostgreSQL of your own, and `inbaid` itself, outside the home folders too.
 
