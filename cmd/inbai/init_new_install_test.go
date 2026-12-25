@@ -386,7 +386,7 @@ func TestInitInAFolderWithoutTheStackOfTheProject(t *testing.T) {
 		{name: "the mark but no .env", volumes: []string{"inbai_postgres"}, files: map[string]string{firstInitMark: ""}, code: 2, says: data + "inbai, but "},
 		{name: "the mark and the .env of another project", volumes: []string{"mail_postgres"}, project: "mail", files: map[string]string{firstInitMark: "", ".env": "COMPOSE_PROJECT_NAME=inbai\n"}, code: 2, says: data + "mail, but "},
 		{name: "the .env of another project and --new-install", volumes: []string{"mail_postgres"}, project: "mail", flags: []string{"--new-install"}, files: map[string]string{".env": "COMPOSE_PROJECT_NAME=inbai\n"}, code: 2, says: data + "mail, but "},
-		{name: "the .env of another project and --new-install, and this project is free", project: "mail", flags: []string{"--new-install"}, files: map[string]string{".env": "COMPOSE_PROJECT_NAME=inbai\n"}},
+		{name: "the .env of another project and --new-install, and this project is free", volumes: []string{"inbai_postgres"}, project: "mail", flags: []string{"--new-install"}, files: map[string]string{".env": "COMPOSE_PROJECT_NAME=inbai\n"}},
 		{name: "another project, which is in use", volumes: []string{"mail_postgres"}, project: "mail", code: 2, says: data + "mail, but "},
 		{name: "another project, which is free", volumes: []string{"inbai_postgres", "inbai_stalwart"}, project: "mail"},
 		{name: "a first run"},
@@ -697,6 +697,10 @@ func TestInitStopsWhenAnotherFolderHasTheProject(t *testing.T) {
 			}
 			if strings.Contains(errOut, "give --new-install") || !strings.HasSuffix(errOut, "Nothing was written or changed.\n") {
 				t.Errorf("stderr %s", errOut)
+			}
+			moved := "If you moved it to " + stack + ", remove the old containers with docker compose -p inbai down, which keeps the data, and run init again.\n"
+			if gone := tc.name == "a folder that is not there"; strings.Contains(errOut, moved) != gone {
+				t.Errorf("stderr has %q: %v, want %v:\n%s", moved, !gone, gone, errOut)
 			}
 		})
 	}
