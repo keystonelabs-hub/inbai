@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -728,12 +729,17 @@ func stackProject(in fullInstall) (string, error) {
 	if project == "" {
 		return "", fmt.Errorf("there is no COMPOSE_PROJECT_NAME in %s", filepath.Join(in.stack.dir, ".env"))
 	}
-	// The name becomes part of a docker argument. These are the names Compose allows.
-	if strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789_-") != "" || strings.ContainsAny(project[:1], "_-") {
-		return "", errors.New("COMPOSE_PROJECT_NAME may hold only lowercase letters, digits, - and _, and must start with a letter or a digit")
+	// The name becomes part of a docker argument.
+	if !composeProjectName.MatchString(project) {
+		return "", errors.New(composeProjectNameRule)
 	}
 	return project, nil
 }
+
+// composeProjectName matches the project names that Compose allows.
+var composeProjectName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+const composeProjectNameRule = "COMPOSE_PROJECT_NAME may hold only lowercase letters, digits, - and _, and must start with a letter or a digit"
 
 // archiveVolume copies the Stalwart volume to file when the volume holds files. Stalwart keeps
 // its data in PostgreSQL in this stack, so the volume is normally empty.

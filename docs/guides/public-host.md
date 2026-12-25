@@ -539,7 +539,7 @@ Stop `inbaid` first. Then stop the containers and keep their data:
 docker compose -f "<config-dir>/stack/compose.yaml" down
 ```
 
-Add `-v` to delete the `postgres`, `stalwart`, and `caddy` volumes too. That deletes all mail, inboxes, accounts, and inbAI state, and the stored certificate. After `down -v`, `inbai init` can be run again with the same domain: it sees that the new Stalwart refuses the saved API key and saves a new one. Restart `inbaid` afterwards.
+Add `-v` to delete the `postgres`, `stalwart`, and `caddy` volumes too. That deletes all mail, inboxes, accounts, and inbAI state, and the stored certificate. After `down -v`, `inbai init` can be run again with the same domain: it sees that the new Stalwart refuses the saved API key and saves a new one. With `config.json` deleted it can be run again too, as a first run. Restart `inbaid` afterwards.
 
 To decommission the host, also remove `<config-dir>/config.json`, and the service as described under [Uninstall](install.md#uninstall).
 

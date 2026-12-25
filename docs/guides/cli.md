@@ -103,6 +103,7 @@ A rerun in external mode needs `--url` or `--no-docker`, and `INBAI_RECOVERY_PAS
 | `--stalwart-url` | The HTTPS URL stored for later commands: `https://127.0.0.1:8443` in Docker mode, with or without `--public`, and `https://127.0.0.1` in external mode. |
 | `--api-url` | The address of `inbaid` that every later command uses (`http://127.0.0.1:8787` when you do not set it). It must be an http or https URL with a host. A rerun keeps the stored address unless you pass the flag. |
 | `--config` | Sets the file path. |
+| `--new-install` | Sets up a new install when this host already has one and init does not find its config. See [When init does not find the config](#when-init-does-not-find-the-config). |
 | `--json` | Prints the domain, the operator login, the retention period, the API URL, and the config path. |
 
 A `--hostname` value you pass is trimmed, lowercased, and stripped of one trailing dot. It must be a DNS host name with at least two labels (`mx.example.com`), or init exits with an error before it writes anything.
@@ -139,7 +140,7 @@ After writing `config.json`, init makes the server's first [connect code](agents
 
 With `--public` in Docker mode, init runs [`inbai service install`](#service) when the host is Linux with systemd. Then `inbaid` runs as a service and starts at boot.
 
-It does this before it prints its result, because `sudo` may prompt for a password and the health check may take 30 seconds. `--no-service` skips it.
+It does this before it prints its result, because `sudo` may prompt for a password and the health check may take 30 seconds. `--no-service` skips it. A first init stops before it changes anything when the service uses another config file: see [When init does not find the config](#when-init-does-not-find-the-config).
 
 If the service cannot be installed, init still succeeds. That covers no systemd, not Linux, `sudo` missing or refused, and `inbaid` not found. The `Server` group says why, and `Do next` has a step to run `inbai service install`, or `inbaid serve`.
 
@@ -210,6 +211,40 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 | --- | --- |
 | 401 or 403, as after `docker compose down -v` | Issues a new key, saves it, and removes the service account's earlier keys from Stalwart. |
 | The check fails any other way | Keeps the key and says so. |
+
+### When init does not find the config
+
+When the stack folder belongs to a finished install and the config file is not there, or has no domain in it, init stops (exit 2, nothing written). It names the stack folder and the config it looked for, and the config that the systemd service uses when that is another file. Then do one of these:
+
+- **Run init for the install that is there:** give its config file with `--config` or `INBAI_CONFIG`.
+- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
+
+In Docker mode, init also asks Docker for the volumes `<project>_stalwart` and `<project>_postgres`. The project is `COMPOSE_PROJECT_NAME` from the environment, else from `.env` in the stack folder, else `inbai`. When a volume exists but the stack folder has no stack of that project, another install has the data. Init then stops, also with `--new-install`, because a new stack does not have the password of that database. Do one of these:
+
+- **Run init for the install that has the data:** give its config file with `--config` or `INBAI_CONFIG`, or its stack folder with `--stack-dir`.
+- **Set up a second install:** set `COMPOSE_PROJECT_NAME` to another name, and choose ports that are free.
+
+A public init installs the systemd service, and a host has only one. When that service uses another config file, or init cannot find out which one it uses, `init --public` stops before it takes the service from the other install. A config file that does not exist any more does not count. Give that config file with `--config` or `INBAI_CONFIG`, or give `--new-install` to replace the service. With `--no-service`, and in a local init, init leaves the service alone and goes on.
+
+Init also stops when it cannot tell: when Docker does not answer, when it cannot read `.env`, or when `COMPOSE_PROJECT_NAME` is not a name that Compose allows. The message says what is wrong. If the name has quotes around it in `.env`, remove them.
+
+These runs need no flag:
+
+- A first run that failed or was stopped halfway. Init leaves a file `first-init` in the stack folder until it is done, so it knows the next run belongs to the same setup. A first run that stopped halfway with an older version has no such file. If the config was never written, run init once with `--new-install`.
+- A run after `docker compose down -v` with the config deleted. When Docker has neither volume any more, init says so and goes on. It stops when the systemd service of this host uses another config file.
+
+In external mode there is no stack folder to look at. There init stops only when the systemd service of this host uses another config file, or when init cannot find out which one it uses. Here too, a config file that does not exist any more does not count.
+
+`--new-install` has no effect when init finds the config.
+
+#### Keep older mail in a new install
+
+A new config keeps mail for 30 days. `inbaid` deletes older mail as soon as it starts with that config, and `init --public` starts it. A period that you set earlier with `inbai retention --days` is in the inbAI database, so it still applies when that database is the same. If you never set one, or are not sure, do this:
+
+1. If this host has the `inbaid` service, stop it: `sudo systemctl stop inbaid.socket inbaid`. A service whose config is missing tries again every few seconds, and would start as soon as init writes the file.
+2. Run init with `--new-install --no-service` and the flags you need.
+3. Change `retentionDays` in the new config file. `0` keeps all mail. `inbai retention --days` cannot do this yet, because it needs a running `inbaid`.
+4. Start `inbaid`. For the service, run `inbai service install`, with `--config` if the file is not in the default place.
 
 ## upgrade
 
