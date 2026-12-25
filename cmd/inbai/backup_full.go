@@ -567,10 +567,24 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 
 // takeLock takes the lock that inbaid waits for, so a connection to the socket cannot start
 // it in the middle of the work. The lock file is next to the config path of the service, which
-// can be another name for the same file.
+// can be another name for the same file. When this user cannot see where that is, inbaid would
+// not wait for the lock, so that is an error.
 func takeLock(ctx context.Context, configPath string) (*config.Lock, error) {
-	if path := serviceEnv.installedConfig(ctx); path != "" {
-		configPath = path
+	var path string
+	var err error
+	if serviceEnv.checkHost() == nil { // otherwise no service can start inbaid
+		path, err = serviceEnv.unitConfig(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not find out which config the inbaid service uses, so nothing would keep it stopped: %w", err)
+	}
+	if path != "" {
+		switch _, err := os.Stat(path); {
+		case err == nil:
+			configPath = path
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, fmt.Errorf("the inbaid service uses %s, and this user cannot look at it, so nothing would keep the service stopped: %w. Run this command as the user that the config belongs to", path, err)
+		}
 	}
 	lock, err := config.TakeLock(configPath)
 	if errors.Is(err, config.ErrLocked) {
