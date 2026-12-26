@@ -193,7 +193,11 @@ type computed struct {
 	most        float64       // how wide the text in it can be on one line, or 0 when that is not known
 	clamps      bool          // it shows no more lines than line-clamp says
 	indent      float64       // how far to the right the first line in it starts, in px
+	shows       sight         // what the boxes that clip it show of it
+	posShows    sight         // the same for the box that places what is in it and out of the flow
 	strays      bool          // it is not known to be in the boxes that clip it
+	aside       bool          // lines in it start off the page, or outside what clips it, because of an offset
+	over        bool          // an offset has put it where the end of it is past the end of what clips it
 	past        bool          // the end of it is not, and lines in it do not start at the start
 	placed      bool          // its place is known, and on the screen
 	off         bool          // its place is known to be off the screen in some window
@@ -204,6 +208,8 @@ type computed struct {
 	lines       [2][2]float64 // how wide the borders are that such a table has itself
 	rise        rise          // where what is in a cell of a table stands in a row that is higher
 	maybe       *leeway       // what a rule that may or may not apply can change, or nil
+
+	starts *html.Node // the box that the lines in it are in
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -225,7 +231,7 @@ const (
 )
 
 var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, facing: pageFacing,
-	lineTimes: normalLine, wide: screenWidth, maxH: infinite, clipH: infinite, clipW: infinite,
+	lineTimes: normalLine, wide: screenWidth, shows: allShown, posShows: allShown, maxH: infinite, clipH: infinite, clipW: infinite,
 	typeface: typeface{set: sansFonts | serifFonts, list: "-", weights: weightRegular},
 	block:    strut{sansFonts | serifFonts, "-", 16, 0}}
 
@@ -241,6 +247,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lines, s.ends, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, false, 0, 0
+		s.shows, s.posShows = sight{}, sight{}
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
@@ -683,7 +690,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.indent, _ = c.px(pTextIndent, c.wide)
 	}
 	c.around, c.out = &parent.box, &parent.pos
-	c.known(n.Data, parent, parent.kids != kidsFlow, floated, pulled)
+	c.known(n, parent, parent.kids != kidsFlow, floated, pulled)
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
 		c.box, c.pos = nowhere, nowhere
 	}

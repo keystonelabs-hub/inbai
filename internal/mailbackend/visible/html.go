@@ -258,6 +258,7 @@ type walker struct {
 	ordered bool                // the same because of a style of one of them
 	moved   bool                // the box being read has them in an order that is not known here
 	floated bool                // there can be a float beside what is being read
+	led     bool                // the same for one that a line starts after
 	pulled  bool                // a margin below 0 may have pulled what is being read up
 
 	// The style of the element being read, and of each one around it, by depth. The place
@@ -342,7 +343,7 @@ func mayAsk(s string) bool {
 	if strings.Contains(s, "%") && (strings.Contains(s, "margin") || strings.Contains(s, "padding")) {
 		return true
 	}
-	for _, name := range [...]string{"color-scheme", "overflow", "contain", "content-visibility",
+	for _, name := range [...]string{"color-scheme", "inset", "overflow", "contain", "content-visibility",
 		"text-transform", "font-variant", "font-stretch", "font-size-adjust", "word-spacing",
 		"font-feature", "font-variation", "font-width", "word-break", "line-break", "hyphens", "initial-letter", "inside", "text-wrap-style",
 		"text-emphasis", "columns", "column-", "logical-width", "border-inline-end", "border-end"} {
@@ -350,7 +351,26 @@ func mayAsk(s string) bool {
 			return true
 		}
 	}
-	return asksWindow(s)
+	return hasSide(s) || asksWindow(s)
+}
+
+// hasSide is true for a style with left or right in it. The position they go with can stand in a
+// style sheet.
+func hasSide(s string) bool {
+	for _, side := range [...]string{"left", "right"} {
+		for at, end := 0, 0; ; at = end {
+			i := strings.Index(s[at:], side)
+			if i < 0 {
+				break
+			}
+			end = at + i + len(side)
+			rest := strings.TrimLeft(s[end:], cssSpaces)
+			if (at+i == 0 || s[at+i-1] != '-') && rest != "" && (rest[0] == ':' || rest[0] == '/') {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // styleBlock is the text of one style element and its media query list, or the address of
@@ -543,6 +563,7 @@ func unshown(c, root *html.Node) bool {
 // beside notes what an element with style c can do to the place of what comes after it.
 func (w *walker) beside(c *computed) {
 	w.floated = w.floated || c.floats()
+	w.led = w.led || c.own[pFloat] == "left"
 	for _, p := range []prop{pMarginTop, pMarginBottom} {
 		if c.own[p] != "" && !w.pulled {
 			v, _ := c.px(p, c.room)
@@ -774,6 +795,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		if !skip {
 			w.drop(n)
 			w.floated = true
+			w.led = w.led || n.Namespace != "" || dropTags[n.Data]
 		}
 		return
 	}
@@ -787,7 +809,12 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		w.styles[depth] = c
 	}
 	var hide bool
+	led := w.led
 	*c, alts, hide = w.style(n, parent, alts)
+	if w.led != led { // what is in it does not stand after it
+		w.led = led
+		defer func() { w.led = true }()
+	}
 	if w.inRow.n == n {
 		w.inRow.give(c)
 	}
@@ -938,6 +965,10 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.cuts++
 		}
 		return
+	}
+	if led := w.led; c.outOfFlow() {
+		w.led = false
+		defer func() { w.led = led }()
 	}
 	c.most = 0
 	if w.flow.on && !item && w.flow.crowded(c, n.Data) {
@@ -1107,9 +1138,13 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 		w.m.steps -= size * (1 + bits.OnesCount8(c.ways)) // see flow.anyWay
 	}
-	hidden := w.blank || textHidden(c)
+	hidden, aside, over := w.blank || textHidden(c), c.aside, c.over
 	for i := range alts {
-		hidden = hidden || textHidden(&alts[i])
+		hidden, aside, over = hidden || textHidden(&alts[i]), aside || alts[i].aside, over || alts[i].over
+	}
+	if !hidden && (aside || over) {
+		further := pushed(n, c.starts)
+		hidden = (aside && !w.led && !further) || (over && (further || c.strews()))
 	}
 	if hidden {
 		w.removed = w.removed || visibleText(n.Data)

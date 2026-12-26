@@ -189,6 +189,9 @@ func (a *asks) add(d decl) {
 		a.joins = a.joins || clipping(d.v)
 	case pContain, pContentVisibility:
 		a.joins = true
+	case pLeft, pRight, pLeftRTL, pRightRTL:
+		// Where it puts a box on the page depends on how wide the window is.
+		a.width = a.width || d.v == opaqueValue || offsets(d.v)
 	}
 	if asksWindow(d.v) {
 		width, height := strings.Contains(d.v, "%"), false
