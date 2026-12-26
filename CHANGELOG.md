@@ -4,7 +4,9 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
-## Unreleased
+## v0.1.0-beta.8 (2026-12-27)
+
+Beta release. Changes since `v0.1.0-beta.7`. Read the **Upgrade** lines under Changed before upgrading.
 
 ### Added
 
@@ -38,7 +40,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - On a local install where `inbaid` runs as the systemd service, `Do next` of `inbai init` and `inbai upgrade` no longer says to stop `inbaid` and run `inbaid serve`. `inbai init` says to run `sudo systemctl restart inbaid` when it did not restart the service itself. `next` in the `--json` output says the same. See [Run init again](docs/guides/cli.md#run-init-again).
 - Two inbAI programs that start at the same moment on a new database, such as `inbaid` and `inbai init`, both work now. Before, one of them could stop with a `duplicate key` error, and a new start fixed it.
 - IMAP mode: a refused login for sending is now remembered like one for reading. For 15 minutes after either, reads and sends of that account get the same error without a new login. When the password worked for the other one in the last 15 minutes, only the refused one is held back, so an account that may read but not send keeps its reads and events. When both are held back, the one that was not refused is tried first, and the refused one can wait up to 30 minutes. A send that is held back does not count toward the send limits. Calls that come at the same moment no longer each try a refused password. The error in the server log now names the account. See [IMAP and SMTP](examples/imap/README.md#transport-security).
-- `inbai backup --full` and `inbai restore --full` now stop before they change anything when they cannot see which config file the inbaid service uses. Before, they went on, and the service could start in the middle of the work. Run them as the user that the config belongs to.
+- `inbai backup --full` and `inbai restore --full` now stop before they change anything when they cannot see which config file the inbaid service uses. Before, they went on, and the service could start in the middle of the work. `inbai upgrade` makes the same backup first, so it stops there too, before it replaces anything. Run them as the user that the config belongs to.
 - IMAP mode: the hourly deletion of old mail now asks the mail server only for the old mail and begins with the oldest. Before, it read the list of an inbox from the newest message down, so in a very large inbox its 10 minutes could end before it reached any old mail. A message that the server fails on no longer holds back the rest: the run goes on, or the next one begins after it. Deleting a message with an id that is not written as inbAI gives it now returns `404` in IMAP mode. See [Retention](docs/guides/cli.md#retention).
 
 ## v0.1.0-beta.7 (2026-12-25)
