@@ -149,6 +149,99 @@ func shapeOf(v string) string {
 	return "odd"
 }
 
+// pictures are the elements that are drawn in the shape they have.
+var pictures = words("img svg canvas video iframe object embed audio")
+
+// shapeDecl adds what aspect-ratio says about the height of a box: "auto", a number as for
+// shapeOf, both of them with a space between them, or "odd" for a value that is not read here.
+func shapeDecl(out []decl, val string) []decl {
+	v, important, ok := plainValue(val)
+	if !ok {
+		return out
+	}
+	v, first := strings.CutPrefix(v, "auto ")
+	if !first {
+		v, first = strings.CutSuffix(v, " auto")
+	}
+	shape := shapeOf(v)
+	switch v {
+	case "auto", "initial", "unset", "revert", "revert-layer", "inherit":
+		if first {
+			return out
+		}
+		if shape = "auto"; v == "inherit" {
+			shape = v
+		}
+	default:
+		if shape == "odd" && !strings.Contains(v, "(") {
+			// Numbers that give no shape are the same as auto, and the rest has no effect.
+			for _, part := range strings.SplitN(v, "/", 2) {
+				if n, err := strconv.ParseFloat(cssTrim(part), 64); err != nil || n < 0 {
+					return out
+				}
+			}
+			shape = "auto"
+		} else if shape == "" {
+			return out
+		} else if first && shape != "odd" {
+			shape = "auto " + shape
+		}
+	}
+	return append(out, decl{p: pShape, v: shape, important: important})
+}
+
+// shape is the height of a box divided by its width when a style says that, or 0. sure is
+// false when a style says something that is not read here.
+func (c *computed) shape() (v float64, sure bool) {
+	v, _ = strconv.ParseFloat(c.own[pShape], 64)
+	return v, c.own[pShape] != "odd" && !strings.HasPrefix(c.own[pShape], "auto ")
+}
+
+// shaped is the height of a box without one of its own, with its padding, when aspect-ratio
+// says how high it is. from is the box before it was measured. The height is not known when
+// the width comes from what is in the box or beside it.
+func (c *computed) shaped(from *computed, tag string, item bool) (h height, ok bool) {
+	shape, _ := c.shape()
+	_, state := c.px(pWidth, c.room)
+	set := state == lenKnown
+	if shape == 0 || (!set && !c.auto(pWidth)) || ratio(c.own[pZoom], 1) != 1 || !c.auto(pHeight) {
+		return h, false
+	}
+	if kind := layoutOf(tag, c.own[pDisplay]); !set && (item || c.floats() || c.outOfFlow() || kind == layoutBox || kind == layoutInline) {
+		return h, false
+	}
+	if item && (c.own[pGrow] != "" || c.own[pBasis] != "") {
+		return h, false
+	}
+	for _, p := range []prop{pMinWidth, pMaxWidth} {
+		if _, state := c.px(p, c.room); state != lenKnown && c.own[p] != "none" && !c.auto(p) {
+			return h, false
+		}
+	}
+	box := *from
+	box.own[pShape] = ""
+	box.measure(tag, item)
+	wide, by := box.wide, box.wideBy
+	padBy := c.rate(pPadTop, false).plus(c.rate(pPadBottom, false))
+	if c.own[pBoxSizing] == "border-box" {
+		wide += c.pad(pPadLeft) + c.pad(pPadRight)
+		by = by.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))
+	}
+	h = height{px: wide * shape, by: by.times(shape, shape)}
+	if !set || item || box.slim != box.wide {
+		// It is a part of the room there is, which can be less than that, and more in a wider window.
+		if h.by[2].lo -= h.px; c.win.still() && box.slim < box.wide && !box.capped {
+			h.by[2].hi += h.px * (windowWidths[len(windowWidths)-1]/screenWidth - 1)
+		}
+	}
+	if c.own[pBoxSizing] == "border-box" {
+		h.px, h.by = max(h.px, c.pad(pPadTop)+c.pad(pPadBottom)), h.by.or(padBy)
+	} else {
+		h.px, h.by = h.px+c.pad(pPadTop)+c.pad(pPadBottom), h.by.plus(padBy)
+	}
+	return h, true
+}
+
 // shift is the sum of some lengths to the side. pct is the least and the most of what a
 // percentage in them is a part of that they add up to, and by the rate of the rest of them.
 type shift struct {
@@ -213,6 +306,15 @@ func (in *span) moved(s *shift, win *window) (by rates, err float64) {
 	return by, err
 }
 
+// oddly is true when a property that is not read here can change the width of the box. A
+// border is read: see border.go.
+func (c *computed) oddly() bool {
+	return c.own[pOdd] != "" || c.own[pOddShape] != "" || c.own[pOddLine] == "odd"
+}
+
+// isOdd is true when there is one, or a border that is not thin.
+func (c *computed) isOdd() bool { return c.oddly() || c.own[pOddLine] != "" }
+
 // known works out where the box is and what is in it. It is called after measure. item is
 // true when the parent sets its children beside each other or in a grid, and floated when
 // there can be a float beside the box. pulled is true when a box before it may have pulled it
@@ -221,7 +323,7 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 	in, pos := parent.box, parent.pos
 	c.box, c.placed, c.off, c.mixed = nowhere, false, false, false
 	c.strays = parent.inClip
-	c.odd = c.odd || c.own[pOdd] != "" || c.fontUnknown || c.remUnknown || ratio(c.own[pZoom], 1) != 1 || c.rtl ||
+	c.odd = c.odd || c.oddly() || c.fontUnknown || c.remUnknown || ratio(c.own[pZoom], 1) != 1 || c.rtl ||
 		(!plainTags[tag] && !tableTags[tag] && tag != "td" && tag != "th")
 	if v, state := c.px(pTextIndent, 100); state == lenOpaque || v != 0 {
 		c.odd = true
@@ -277,7 +379,8 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 		slack = c.boxSlack(kind, out, &in)
 	}
 	pl, pr := c.pad(pPadLeft), c.pad(pPadRight)
-	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateOf(c.own[pPadLeft], in.wideBy, true, true)).plus(c.rateOf(c.own[pPadRight], in.wideBy, true, true))
+	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateOf(c.own[pPadLeft], in.wideBy, true, true)).plus(c.rateOf(c.own[pPadRight], in.wideBy, true, true)).
+		plus(c.rimBy(pPadLeft)).plus(c.rimBy(pPadRight))
 	set := func(p prop) bool { return c.own[p] != "" && c.own[p] != "auto" }
 	switch {
 	case out && !set(pLeft) && !set(pRight), out && !set(pLeft) && math.IsInf(slack, 1),
@@ -296,7 +399,9 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 		}
 	}
 	s.add(c, pPadLeft, 1, in.wide)
-	if s.vague {
+	rim := c.rimBy(pPadLeft)
+	s.v, s.by = s.v+c.rims.left, s.by.plus(rim)
+	if s.vague || rim.unknown() {
 		return
 	}
 	by, err := in.moved(&s, c.win)
@@ -368,7 +473,7 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 	c.box = b
 	if placing {
 		c.pos = b
-		c.pos.at, c.pos.wide = b.at-pl, full
+		c.pos.at, c.pos.wide = b.at-pl+c.rims.left, full-c.rims.left-c.rims.right
 		if strings.ContainsAny(c.own[pPadLeft]+c.own[pPadRight], "%(vem") {
 			var l, r shift
 			l.add(c, pPadLeft, 1, in.wide)

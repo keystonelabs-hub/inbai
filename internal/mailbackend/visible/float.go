@@ -309,6 +309,102 @@ func (f *flow) drop(c *computed, w, most float64) {
 	}
 }
 
+// pullRight moves a box that stands at the right end of its room as far to the right as a
+// margin below 0 on that side pulls it. line is true when others can stand after it on the
+// line, and fits when it is as wide as what is in it.
+func (f *flow) pullRight(c *computed, line, side, fits bool) {
+	out, ends := -c.pad(pMarginRight), c.own[pMarginLeft] == "auto" && (line || !side)
+	if c.own[pFloat] == "right" {
+		ends = true
+	} else if f.push == 1 && side { // the line stands at the right side
+		ends = ends || out > edgeRoom
+	}
+	switch {
+	case f.rtl || !ends:
+		return
+	case c.opaque(pMarginRight):
+		f.xBy = f.xBy.plus(unknownMore)
+		return
+	case out <= 0:
+		return
+	}
+	more := f.left + f.width - f.taken.right + out - f.x
+	if fits {
+		if out-c.pad(pPadRight) > 2*edgeRoom { // it is not known where it starts
+			f.xBy[2].hi += max(0, more)
+		}
+		return
+	}
+	more -= c.wide + c.pad(pPadLeft) + c.pad(pPadRight)
+	gone := f.x+more >= f.cut.right // nothing of it is in the box around it
+	switch {
+	case more <= 0:
+	case line || c.own[pFloat] == "" && side: // what comes after it can keep it further to the left
+		if f.xBy[2].hi += more; gone {
+			f.xBy[2].hi += 2 * edgeRoom
+		}
+	default:
+		if f.x += more; gone {
+			f.x += edgeRoom
+		}
+		f.xBy = f.leftBy.plus(c.roomBy).minus(c.wideBy)
+		for _, p := range []prop{pPadLeft, pPadRight, pMarginRight} {
+			f.xBy = f.xBy.minus(c.rate(p, false))
+		}
+	}
+}
+
+// spareRoom works out how far the room in the box ends from the right edge of the nearest box
+// that cuts off what is outside it, or infinite when that is not known. It is called after
+// measure.
+func (c *computed) spareRoom(tag string, parent *computed) float64 {
+	set := func(p prop) bool { return strings.ContainsAny(c.own[p], "%(v") || c.opaque(p) }
+	kind := layoutOf(tag, c.own[pDisplay])
+	switch {
+	case c.hard(pOverflowX) && c.boxed(tag):
+		if set(pPadRight) {
+			return infinite
+		}
+		return c.pad(pPadRight) - c.rims.right
+	case !c.boxed(tag):
+		return parent.spare
+	case !c.fillsRoom() || c.floats() || c.outOfFlow() || c.rtl || parent.kids != kidsFlow,
+		(kind != layoutBlock && kind != layoutPara) || tableTags[tag] || strings.Contains(c.own[pDisplay], "table"),
+		set(pPadRight), set(pMarginRight), c.own[pPosition] == "relative", c.own[pTransform]+c.own[pTransformMoz] != "", c.own[pTranslate] != "":
+		return infinite
+	}
+	return parent.spare + c.pad(pMarginRight) + c.pad(pPadRight)
+}
+
+// pulledOut is true for a box at the right end of its room that a margin below 0 pulls out of
+// the box that cuts it, also when that box has no width of its own.
+func (c *computed) pulledOut(tag string, parent *computed) bool {
+	if !(-c.pad(pMarginRight) > parent.spare) || c.rtl || c.outOfFlow() || parent.kids != kidsFlow || !c.boxed(tag) ||
+		(c.own[pPosition] == "relative" && c.own[pLeft]+c.own[pRight] != "") {
+		return false
+	}
+	_, state := c.px(pWidth, c.room)
+	if c.own[pFloat] != "right" && (c.floats() || c.own[pMarginLeft] != "auto" || state != lenKnown) {
+		return false
+	}
+	for _, room := range []float64{c.roomSlim, c.room, 4 * c.room} {
+		out, _ := c.px(pMarginRight, room)
+		out = -out - parent.spare - c.pad(pPadRight)
+		if state != lenKnown { // it is not known where it starts
+			if out <= 2*edgeRoom {
+				return false
+			}
+			continue
+		}
+		w, _ := c.px(pWidth, room)
+		least, _ := c.px(pMinWidth, room)
+		if out < max(w, least)+c.pad(pPadLeft) {
+			return false
+		}
+	}
+	return true
+}
+
 // floated notes a floating box, w wide with its margins, which ends at the place fl says. It
 // can be as wide as most.
 func (f *flow) floated(c *computed, fl float, w, most float64) {
@@ -341,9 +437,6 @@ func (f *flow) floated(c *computed, fl float, w, most float64) {
 // no float is beside it.
 func (f *flow) avoid(c *computed, tag string) float64 {
 	pads := c.pad(pPadLeft) + c.pad(pPadRight)
-	if tag == "hr" {
-		pads += 2
-	}
 	w, most := pads, pads
 	if _, state := c.px(pWidth, 0); state == lenKnown {
 		w, most = w+c.wide, most+c.wide
@@ -369,9 +462,8 @@ func (f *flow) avoid(c *computed, tag string) float64 {
 	return max(1, f.width-room.left-room.right-pads)
 }
 
-// floatImage places an image that floats and says whether it can be seen. It can have a
-// border.
-func (f *flow) floatImage(c *computed, w, border float64, wBy rates, h float64, hBy rates, hidden bool) bool {
+// floatImage places an image that floats and says whether it can be seen.
+func (f *flow) floatImage(c *computed, w float64, wBy rates, h float64, hBy rates, hidden bool) bool {
 	h, hBy = f.imageHeight(c, h, hBy, hidden)
 	if c.maybe != nil {
 		hBy[2] = hBy[2].plus(c.maybe.high)
@@ -404,7 +496,8 @@ func (f *flow) floatImage(c *computed, w, border float64, wBy rates, h float64, 
 		f.settle()
 	}
 	at := *f
-	at.drop(c, c.outer(), c.outer()+2*border)
+	at.drop(c, c.outer(), c.outer())
+	at.pullRight(c, false, true, false)
 	fl := float{image: true, top: at.y, topBy: at.yBy, bottom: at.y + h, edBy: wBy, bottomBy: at.yBy.plus(hBy)}
 	for _, p := range []prop{pPadTop, pPadBottom, pMarginTop, pMarginBottom} {
 		fl.bottom, fl.bottomBy = fl.bottom+c.pad(p), fl.bottomBy.plus(c.rate(p, false))
@@ -416,9 +509,8 @@ func (f *flow) floatImage(c *computed, w, border float64, wBy rates, h float64, 
 	}
 	seen := !f.unsure(c.win, x+w/2, y+h/2, 0, at.xBy.plus(wBy.times(0.5, 0.5)), at.yBy.plus(hBy.times(0.5, 0.5)), rates{}) &&
 		!f.cut.off(x, y, w, tall, 0)
-	wBy[2].hi += 2 * border
-	fl.edBy, fl.bottomBy[2].hi = wBy, fl.bottomBy[2].hi+2*border
-	f.floated(c, fl, c.outer(), c.outer()+2*border)
+	fl.edBy = wBy
+	f.floated(c, fl, c.outer(), c.outer())
 	if wBy.unknown() {
 		f.grow(unknownMore, nil)
 	}

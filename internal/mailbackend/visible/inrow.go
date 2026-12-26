@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -18,7 +19,9 @@ import (
 // That room is used only when a browser is sure to make the box that narrow: when all the
 // others in the row have a known width, nothing in the row has more than one style or a value
 // that is not known, and what is in the box can wrap in that room in the narrowest window
-// too. In every other case the box is taken to be as wide as the row.
+// too. In most other cases the box is taken to be as wide as the row. When it is a border, a
+// margin or an aspect-ratio in the box that makes it wider than that room, no text in it is
+// sure to be shown.
 
 // inRow is the box in a row that gets the room beside the others, and that room.
 type inRow struct {
@@ -26,6 +29,7 @@ type inRow struct {
 	wide, slim float64    // as computed.wide and computed.slim
 	wideBy     rates
 	firm       bool // the others keep their width
+	unsure     bool // the box is wider than the room, and how wide is not known
 }
 
 // lineSlack is how much wider each box can be than its lengths say: a thin border on each
@@ -42,7 +46,11 @@ const rowSteps = maxSteps / 10
 const farOff = knownPx / 2
 
 // give makes the box as wide as its room.
-func (r *inRow) give(c *computed) { c.wide, c.slim, c.wideBy = r.wide, r.slim, r.wideBy }
+func (r *inRow) give(c *computed) {
+	if !r.unsure {
+		c.wide, c.slim, c.wideBy = r.wide, r.slim, r.wideBy
+	}
+}
 
 // roomInRow finds the box in the row n that gets the room beside the others. c and alts are
 // the styles of n, and what is in it starts at the place in w.flow.
@@ -81,6 +89,8 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 		}
 		in, state := w.plain(ch, c)
 		switch {
+		case state == boxOdd && in.widened(ch):
+			return inRow{n: ch, unsure: true}
 		case state == boxOdd || cells && !w.plainCell(ch, &in):
 			return inRow{}
 		case state == boxNone || in.outOfFlow():
@@ -126,10 +136,13 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 	}
 	r = inRow{n: box, wide: left.px, slim: min(left.slim, left.px), wideBy: c.wideBy.times(left.part, left.part).minus(left.rest), firm: firm}
 	words := inBlock{w: w, fits: r.slim - 2*pageMargin - float64(boxes)*lineSlack}
-	if r.slim <= 0 || !words.read(box, &own, depth+1) || !words.end() || w.sheet.widens {
-		return inRow{}
+	switch {
+	case r.slim > 0 && words.read(box, &own, depth+1) && words.end() && !w.sheet.widens:
+		return r
+	case words.wider:
+		return inRow{n: box, unsure: true}
 	}
-	return r
+	return inRow{}
 }
 
 // frames is true when there is only a picture with a known width in the box n without a width,
@@ -160,8 +173,23 @@ func (w *walker) frames(n *html.Node, c *computed, depth int) bool {
 				width, _ = dimension(v)
 			}
 			in.own[pWidth] = width
-			if v, known := in.size(pWidth); !known || v <= 0 {
+			v, known := in.size(pWidth)
+			if !known || v <= 0 {
 				return false
+			}
+			side, still := 0.0, !strings.ContainsAny(width, "(v")
+			for _, p := range []prop{pPadLeft, pPadRight, pMarginLeft, pMarginRight} {
+				if strings.Contains(in.own[p], "%") {
+					return false
+				}
+				side += in.pad(p)
+				still = still && in.rate(p, false) == rates{}
+			}
+			if side != 0 {
+				if !still || in.own[pBoxSizing] == "border-box" {
+					return false
+				}
+				width = strconv.FormatFloat(v+side, 'f', -1, 64) + "px"
 			}
 			c.own[pWidth] = width
 			return true
@@ -280,6 +308,7 @@ type share struct {
 // what a percentage is a part of. It is false for a length below 0 or not known.
 func (s *share) length(in *computed, p prop, row *computed, times float64) bool {
 	v := in.own[p]
+	s.line(in, p, times)
 	if v == "" || v == "auto" || v == "normal" {
 		return true
 	}
@@ -299,6 +328,13 @@ func (s *share) length(in *computed, p prop, row *computed, times float64) bool 
 	}
 	s.px, s.slim = s.px-px*times, s.slim-thin*times
 	return true
+}
+
+// line takes the border beside the padding p.
+func (s *share) line(in *computed, p prop, times float64) {
+	if px := in.rim(p) * times; px != 0 {
+		s.px, s.slim, s.rest = s.px-px, s.slim-px, s.rest.plus(in.rimBy(p).times(times, times))
+	}
 }
 
 // pads takes the paddings and the margins to the side of a box.
@@ -341,6 +377,14 @@ func (s *share) take(in *computed, n *html.Node, row *computed) bool {
 // unsized is true for a box in a row that has no width of its own.
 func (c *computed) unsized(n *html.Node) bool {
 	return n.Data != "img" && (c.own[pWidth] == "" || c.own[pWidth] == "auto")
+}
+
+// widened is true for a box that can get its width from its height and an aspect-ratio. In a
+// cell of a table an aspect-ratio has no effect.
+func (c *computed) widened(n *html.Node) bool {
+	shape, sure := c.shape()
+	return (shape != 0 || !sure) && c.unsized(n) && n.Data != "td" && n.Data != "th" &&
+		c.own[pHeight]+c.own[pMinHeight]+c.own[pMaxHeight] != ""
 }
 
 // fills is true for a box without a width that takes the room it can get, down to that of the
@@ -421,7 +465,7 @@ func (w *walker) plain(n *html.Node, parent *computed) (c computed, state boxSta
 	c, alts, _ := w.style(n, parent, nil)
 	odd := c.odd
 	if n.Data == "img" || n.Data == "br" || skip { // these are not among the plain ones
-		odd = c.own[pOdd] != "" || c.own[pZoom] != "" || c.rtl
+		odd = c.oddly() || c.own[pZoom] != "" || c.rtl
 	}
 	if len(alts) > 0 || c.vague || c.maybe != nil || odd {
 		return c, boxOdd
@@ -447,6 +491,9 @@ type inBlock struct {
 	most float64 // the longest one before this one
 	run  float64 // the one being read
 	pads float64 // the paddings of the boxes around it
+
+	// wider is true when the box did not fit because of a border, a margin or an aspect-ratio.
+	wider bool
 }
 
 // end ends the one being read, and is false when it does not fit.
@@ -472,7 +519,11 @@ func (b *inBlock) read(n *html.Node, c *computed, depth int) bool {
 			if state == boxNone {
 				continue
 			}
-			if state == boxOdd || !b.box(ch, &in, depth) {
+			if state == boxOdd {
+				b.wider = b.wider || in.widened(ch)
+				return false
+			}
+			if !b.box(ch, &in, depth) {
 				return false
 			}
 		}
@@ -497,7 +548,7 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 		if state == lenOpaque || v < 0 || strings.Contains(c.own[p], "%") {
 			return false
 		}
-		side[i/2] += v
+		side[i/2] += v + c.rim(p)
 	}
 	pads := lineSlack + side[0] + side[1]
 	switch partOf(n.Data, c.own[pDisplay]) {
@@ -522,12 +573,8 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 		return false
 	}
 	if n.Data == "img" {
-		sides, _ := attrOf(n, "border")
-		space, _ := attrOf(n, "hspace")
-		if strings.Trim(sides+space, " 0") != "" {
-			return false
-		}
 		b.run += wide + pads
+		b.wider = b.wider || wide <= b.fits && wide+pads > b.fits+lineSlack
 		return true
 	}
 	kind := layoutOf(n.Data, c.own[pDisplay])
@@ -541,6 +588,7 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 	}
 	in := inBlock{w: b.w, fits: b.fits, most: wide + pads, pads: pads}
 	if kind != layoutBox && !b.end() || !in.read(n, c, depth+1) || !in.end() {
+		b.wider = b.wider || in.wider
 		return false
 	}
 	b.run += in.most

@@ -436,9 +436,17 @@ func (c *computed) outOfFlow() bool {
 // most height it has, clipH and clipW its size when it cuts off what is outside it, and
 // wide the width of the text in it.
 func (c *computed) measure(tag string, item bool) {
-	c.room, c.roomBy = c.wide, c.wideBy
+	c.capped = c.capped && !c.outOfFlow()
+	var from *computed
+	if v := c.own[pShape]; v != "" && v != "auto" && !pictures[tag] {
+		c.own[pShape] = strings.TrimPrefix(v, "auto ") // only a picture has another shape first
+		from = new(computed)
+		*from = *c
+	}
+	c.room, c.roomBy, c.roomSlim = c.wide, c.wideBy, c.slim
 	c.minH, c.maxH, c.clipH, c.clipW = 0, infinite, infinite, infinite
 	c.heightBy, c.clipHBy, c.clipWBy = rates{}, rates{}, rates{}
+	c.frame(tag)
 	if !c.boxed(tag) {
 		return
 	}
@@ -468,7 +476,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	// part is the rate of a length that is a part of the width of the box, with every
 	// percentage in it.
-	part := func(p prop) rates { return c.rateOf(c.own[p], c.roomBy, true, noLess[p]) }
+	part := func(p prop) rates { return c.rateOf(c.own[p], c.roomBy, true, noLess[p]).plus(c.rimBy(p)) }
 	var high, broad sizeRate
 
 	least := c.opaque(pMaxHeight)
@@ -483,6 +491,17 @@ func (c *computed) measure(tag string, item bool) {
 		c.minH, c.maxH = v+padY, v+padY
 		by(&high, rates{}, pPadTop, pPadBottom)
 		if !known {
+			high.add(unknownMore)
+		}
+	}
+	if _, set := c.size(pHeight); from != nil && !table && !set && !c.opaque(pHeight) {
+		// A box that is not cut off is at least as high as what is in it.
+		cut := !c.auto(pMinHeight) || c.containsSize() || c.cuts()
+		h, known := c.shaped(from, tag, item)
+		if c.minH, c.maxH = h.px, infinite; cut && known {
+			c.maxH = c.minH
+		}
+		if high.add(h.by); !known {
 			high.add(unknownMore)
 		}
 	}
@@ -536,9 +555,28 @@ func (c *computed) measure(tag string, item bool) {
 			clipW = wide
 			by(&broad, r, pPadLeft, pPadRight)
 		}
+	} else if shape, _ := c.shape(); shape > 0 && from != nil && !table && c.auto(pWidth) {
+		// It is as wide as its height says, and its least and greatest height do the same.
+		sides := func(p prop) rates { return c.rate(p, true).times(1/shape, 1/shape).plus(padBy) }
+		if v, ok := c.size(pHeight); ok {
+			wide = box(v/shape, padX)
+			slim, clipW, wideBy = wide, wide, sides(pHeight)
+			broad.add(wideBy)
+		}
+		if v, ok := c.size(pMaxHeight); ok && c.auto(pHeight) && box(v/shape, padX) < wide {
+			wide = box(v/shape, padX)
+			slim, clipW, wideBy = min(slim, wide), wide, wideBy.or(sides(pMaxHeight))
+			broad.add(sides(pMaxHeight))
+		}
+		if v, ok := c.size(pMinHeight); ok && c.auto(pHeight) && box(v/shape, padX) > slim {
+			slim = box(v/shape, padX)
+			wide, clipW, wideBy = max(wide, slim), max(clipW, slim), wideBy.or(sides(pMinHeight))
+			broad.add(sides(pMinHeight))
+		}
 	}
 	if v, state := c.px(pMaxWidth, c.wide); state == lenKnown {
 		clipW = min(clipW, box(v, padX))
+		c.capped = c.capped || clipW <= wide && !strings.ContainsAny(c.own[pMaxWidth], "%(v")
 		slim = min(slim, thin(pMaxWidth, v))
 		r := part(pMaxWidth)
 		wide, wideBy = min(wide, clipW), wideBy.or(boxBy(r, padBy))
@@ -567,7 +605,7 @@ func (c *computed) measure(tag string, item bool) {
 	c.clipHBy[2], c.clipWBy[2] = rate{}, rate{}
 
 	x, y := c.own[pOverflowX], c.own[pOverflowY]
-	if c.hard(pOverflowY) || ((clipping(x) || clipping(y)) && clipH < scrollable) {
+	if c.hard(pOverflowY) || ((clipping(x) || clipping(y)) && clipH-c.rims.top-c.rims.bottom < scrollable) {
 		c.clipH = clipH
 	}
 	if c.hard(pOverflowX) {
@@ -586,6 +624,7 @@ func (c *computed) fillsRoom() bool {
 func (c *computed) restBy(ps ...prop) rates {
 	left, rest := 1.0, rates{}
 	for _, p := range ps {
+		rest = rest.plus(c.rimBy(p))
 		if v := c.own[p]; strings.HasSuffix(v, "%") {
 			px, _ := c.px(p, 1)
 			left -= px
@@ -639,7 +678,7 @@ func (c *computed) rate(p prop, plain bool) rates {
 	if p == pTextIndent || p == pGapX || p == pGapY {
 		box = c.wideBy
 	}
-	return c.rateOf(c.own[p], box, plain, noLess[p])
+	return c.rateOf(c.own[p], box, plain, noLess[p]).plus(c.rimBy(p))
 }
 
 // rateOf is rate for the value v. box is the rate of what a percentage in it is a part
@@ -702,10 +741,11 @@ func (c *computed) lineBy() (by rates) {
 	return by
 }
 
-// pad reads a padding, a margin, an indent or an offset to the side.
+// pad reads a padding, a margin, an indent or an offset to the side. A padding is read with
+// the border beside it.
 func (c *computed) pad(p prop) float64 {
 	v, _ := c.px(p, c.room)
-	return v
+	return v + c.rim(p)
 }
 
 // gap reads the space between the boxes in a flex box or a grid. One that is not known
@@ -789,9 +829,13 @@ func edgeDecl(name, val string) (above, below string) {
 
 // keepsMargins is true for a box that no margin inside it goes through.
 func (c *computed) keepsMargins() bool {
+	return c.kids != kidsFlow || c.own[pDisplay] == "flow-root" || c.cuts() || c.containsLayout() || c.root
+}
+
+// cuts is true for a box that is not made larger by what is in it.
+func (c *computed) cuts() bool {
 	cuts := func(v string) bool { return v == "hidden" || v == "auto" || v == "scroll" }
-	return c.kids != kidsFlow || c.own[pDisplay] == "flow-root" || cuts(c.own[pOverflowX]) || cuts(c.own[pOverflowY]) ||
-		c.containsLayout() || c.root
+	return cuts(c.own[pOverflowX]) || cuts(c.own[pOverflowY])
 }
 
 // auto is true for a height that is not set.
@@ -1009,18 +1053,42 @@ type place struct {
 	open   bool  // a margin in the box can go through the top of it: see flow.open
 }
 
+// noBox is true for an element in a line whose own margins, paddings and borders are not drawn.
+func (c *computed) noBox(tag string) bool {
+	first, _, _ := strings.Cut(c.own[pDisplay], " ")
+	return first == "contents" || tag == "wbr"
+}
+
+// beside is the space that an element in a line has on one of its sides: a margin and a
+// padding.
+func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
+	if c.noBox(tag) {
+		return 0, rates{}
+	}
+	px, by = c.pad(margin)+c.pad(pad), c.rate(margin, false).plus(c.rate(pad, false))
+	switch {
+	case px == 0:
+	case c.scaled, c.facing.turned: // the lengths are larger or smaller, or go down the page
+		by = by.plus(unknownRates)
+	case tag == "noscript": // drawn only where no script can run
+		by = by.plus(rates{2: {min(-px, 0), max(-px, 0)}})
+	}
+	return px, by
+}
+
 // enter starts the box of an element. item is true when its parent sets its children
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	p := place{before: *f}
 	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite) {
-		if len(f.floats) > 0 { // how far in the line the text starts says if it has room beside them
+		if f.on {
 			f.clearInner(c, pClearFirst)
-			border, _ := evalLength(c.own[pOdd], lenCtx{})
-			f.trail += max(0, c.pad(pMarginRight)) + c.pad(pPadRight) + border.v
-			f.lead += max(0, c.pad(pMarginLeft)) + c.pad(pPadLeft) + border.v
-			f.x += max(0, c.pad(pMarginLeft)) + c.pad(pPadLeft) + border.v
-			f.xBy = f.xBy.plus(c.rate(pMarginLeft, false)).plus(c.rate(pPadLeft, false))
+			in, by := c.beside(tag, pMarginLeft, pPadLeft)
+			if !c.noBox(tag) {
+				f.trail += max(0, c.pad(pMarginRight)) + c.pad(pPadRight)
+			}
+			f.lead += in
+			f.x, f.xBy = f.x+in, f.xBy.plus(by)
 		}
 		return p
 	}
@@ -1122,6 +1190,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	p.x, p.y, p.xBy, p.yBy = f.x, f.y, f.xBy, f.yBy
 	if p.before.on && !c.outOfFlow() {
 		f.x += f.shift(c, tag, item, p.side)
+		f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug))
 	}
 	if c.own[pPosition] == "relative" {
 		f.y, f.yBy = f.y+c.offset(), f.yBy.plus(c.offsetBy())
@@ -1147,13 +1216,12 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	p.inBy = f.yBy
 	if clips {
 		was, by, none := f.cut, f.cutBy, rates{}
-		f.cut = edges{
-			max(f.cut.top, f.y), min(f.cut.right, f.x+c.clipW),
-			min(f.cut.bottom, f.y+c.clipH), max(f.cut.left, f.x),
-		}
+		// The box is cut at the inner edges of its borders.
+		in := edges{f.y + c.rims.top, f.x + c.clipW - c.rims.right, f.y + c.clipH - c.rims.bottom, f.x + c.rims.left}
+		f.cut = edges{max(f.cut.top, in.top), min(f.cut.right, in.right), min(f.cut.bottom, in.bottom), max(f.cut.left, in.left)}
 		f.cutBy = edgeRates{
-			top: nearer(c.win, was.top, by.top, f.y, f.yBy, none, false), right: nearer(c.win, was.right, by.right, f.x+c.clipW, f.xBy, c.clipWBy, true),
-			bottom: nearer(c.win, was.bottom, by.bottom, f.y+c.clipH, f.yBy, c.clipHBy, true), left: nearer(c.win, was.left, by.left, f.x, f.xBy, none, false),
+			top: nearer(c.win, was.top, by.top, in.top, f.yBy, none, false), right: nearer(c.win, was.right, by.right, in.right, f.xBy, c.clipWBy, true),
+			bottom: nearer(c.win, was.bottom, by.bottom, in.bottom, f.yBy, c.clipHBy, true), left: nearer(c.win, was.left, by.left, in.left, f.xBy, none, false),
 		}
 		switch least := c.least(); {
 		case math.IsInf(c.clipW, 1): // the right edge is the one of a box around it
@@ -1165,10 +1233,13 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if pos, still := c.own[pPosition], c.holdsFixed(); still || pos != "" && pos != "static" {
 		at := *f
 		at.settle() // the space above the box, which the first text in it adds otherwise
-		// A place counts from outside the space in the box.
-		room := c.wide + c.pad(pPadLeft) + c.pad(pPadRight)
-		by := c.wideBy.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))
-		here := origin{at.x, at.y, room, at.cut, at.xBy, at.yBy, by, at.cutBy, nil}
+		// A place counts from inside the border of the box, and from outside the space in it.
+		room := c.wide + c.pad(pPadLeft) + c.pad(pPadRight) - c.rims.left - c.rims.right
+		by := c.wideBy.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false)).minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
+		here := origin{
+			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
+			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy, nil,
+		}
 		placed, sure := c.surelyPlaced(tag), still && c.surelyHolds(tag, p.side)
 		if still {
 			is := here
@@ -1260,6 +1331,10 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	switch {
 	case !p.boxed:
 		f.trail = p.before.trail
+		if f.on {
+			out, by := c.beside(tag, pMarginRight, pPadRight)
+			f.x, f.xBy = f.x+out, f.xBy.plus(by)
+		}
 		return in
 	case !p.before.on || c.outOfFlow():
 		under := f.endsAbove(c, tag, p)
@@ -1998,6 +2073,14 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	}
 	w, h := size(pWidth, "width"), size(pHeight, "height")
 	wBy, hBy := c.sized(pWidth), c.sized(pHeight)
+	if shape, sure := c.shape(); n.Data == "img" && (shape > 0 || !sure) && c.auto(pHeight) {
+		if shape > 0 {
+			drawn = c.draw(shape, -1, &computed{wide: c.room, wideBy: c.roomBy, slim: c.roomSlim, capped: c.capped})
+		}
+		if drawn == nil {
+			hBy = unknownMore
+		}
+	}
 	if drawn != nil {
 		h, hBy = drawn.px, drawn.by
 	}
@@ -2005,17 +2088,10 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		c.own[pFloat] = ""
 	}
 	if width, state := c.px(pWidth, c.room); c.floats() && state == lenKnown && !c.opaque(pMinWidth) && !c.mixed {
-		v, _ := attrOf(n, "border")
-		line, border := c.own[pOdd], 0.0 // the border around it adds to both sizes
-		if d, ok := dimension(v); ok && line == "" {
-			line = d
-		}
-		if line == "odd" {
+		if c.own[pOdd] != "" || c.own[pOddShape] == "odd" || c.own[pOddLine] == "odd" {
 			wBy = wBy.or(unknownMore)
-		} else if l, _ := evalLength(line, lenCtx{}); !l.unitless {
-			border = l.v
 		}
-		return f.floatImage(c, width, border, wBy, h, hBy, hidden)
+		return f.floatImage(c, width, wBy, h, hBy, hidden)
 	}
 	if _, state := c.px(pWidth, c.room); state != lenKnown {
 		f.loose = true
@@ -2089,8 +2165,8 @@ func (f *flow) picture(n *html.Node, c, parent *computed) (drawn *height, ok boo
 	if v, ok := attrOf(n, "width"); ok && c.own[pWidth] == "" && (n.Data == "video" || n.Data == "iframe") {
 		c.own[pWidth], _ = dimension(v)
 	}
-	usual, wide := "150px", 300.0                   // the size of most of them
-	shape, _ := strconv.ParseFloat(c.own[pOdd], 64) // see shapeOf
+	usual, wide := "150px", 300.0 // the size of most of them
+	shape, _ := c.shape()
 	switch n.Data {
 	case "svg":
 		w, h := c.lengthAttr(n, pWidth, "width"), c.lengthAttr(n, pHeight, "height")
@@ -2099,7 +2175,7 @@ func (f *flow) picture(n *html.Node, c, parent *computed) (drawn *height, ok boo
 		if c.opaque(pHeight) || (set != "" && has("height")) || viewShape(n) > 0 {
 			usual = ""
 		}
-		if shape == 0 && c.own[pOdd] == "" && !c.containsSize() && c.own[pContentVisibility] != "hidden" {
+		if shape == 0 && !c.isOdd() && !c.containsSize() && c.own[pContentVisibility] != "hidden" {
 			if shape = viewShape(n); set != "" && w > 0 && h > 0 {
 				shape = h / w
 			}
@@ -2146,13 +2222,13 @@ func (f *flow) picture(n *html.Node, c, parent *computed) (drawn *height, ok boo
 	default:
 		return nil, n.Namespace != ""
 	}
-	if c.own[pOdd] != "" { // a shape of its own can change the height
+	if c.isOdd() { // a shape of its own can change the height
 		usual = ""
 		known = known && (set != "" || n.Data != "canvas")
 	}
 	if px, sure, empty := c.empty(layoutBlock, false); empty && n.Data != "math" {
 		known = known && (set != "" || n.Data != "canvas")
-		if usual = ""; sure && c.own[pOdd] == "" {
+		if usual = ""; sure && !c.isOdd() {
 			usual = strconv.FormatFloat(px, 'f', -1, 64) + "px"
 		}
 		wide = -1
@@ -2224,12 +2300,12 @@ func (c *computed) draw(shape, wide float64, parent *computed) *height {
 	if set != lenKnown && wide > 0 {
 		box.own[pWidth] = strconv.FormatFloat(wide, 'f', -1, 64) + "px"
 	}
-	box.wide, box.wideBy, box.slim = parent.wide, parent.wideBy, parent.slim
+	box.wide, box.wideBy, box.slim, box.capped = parent.wide, parent.wideBy, parent.slim, parent.capped
 	box.measure("svg", false)
 	h := &height{px: box.wide * shape, by: box.wideBy.times(shape, shape)}
 	if _, ok := box.size(pWidth); !ok || box.slim != box.wide {
 		// It is a part of the room there is, which can be less than that, and more in a wider window.
-		if h.by[2].lo -= h.px; c.win.still() && box.slim < box.wide {
+		if h.by[2].lo -= h.px; c.win.still() && box.slim < box.wide && !box.capped {
 			h.by[2].hi += h.px * (windowWidths[len(windowWidths)-1]/screenWidth - 1)
 		}
 		if z := ratio(c.own[pZoom], 1); z > 0 && (!ok || strings.Contains(c.own[pWidth], "%")) { // a zoom does not change how wide it is
@@ -2237,6 +2313,9 @@ func (c *computed) draw(shape, wide float64, parent *computed) *height {
 		}
 	}
 	if c.own[pBoxSizing] == "border-box" {
+		if own, _ := c.shape(); own > 0 { // it is the shape of the whole box then
+			h.px += (c.pad(pPadLeft)+c.pad(pPadRight))*shape - c.pad(pPadTop) - c.pad(pPadBottom)
+		}
 		h.px += c.pad(pPadTop) + c.pad(pPadBottom) // imageHeight takes them out again
 		h.by = h.by.plus(c.rate(pPadTop, false)).plus(c.rate(pPadBottom, false))
 	}

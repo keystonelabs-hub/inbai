@@ -35,10 +35,11 @@ const (
 
 // pval is the value that has won the cascade for one property so far.
 type pval struct {
-	v    string
-	prio uint64
-	set  bool
-	old  bool // see decl
+	v     string
+	prio  uint64
+	set   bool
+	old   bool // see decl
+	doubt bool // see decl
 }
 
 type props [nProps]pval
@@ -47,7 +48,8 @@ type props [nProps]pval
 func rulePrio(rs ruleSel) uint64 { return uint64(rs.s.spec)<<32 | uint64(rs.r.order) }
 
 // apply lets decls win over what p has when they come later or weigh more. The
-// declarations that are valid only as a quirk are used when quirks is true.
+// declarations that are valid only as a quirk are used when quirks is true. When the one that
+// wins may be dropped, the others count too: see widerLine.
 func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 	for _, d := range decls {
 		if d.quirk && !quirks {
@@ -60,7 +62,12 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 		cur := &p[d.p]
 		// A browser that knows the plain name leaves the old ones out, in whatever rule they are.
 		if !cur.set || cur.old && !d.old || cur.old == d.old && pr >= cur.prio {
-			*cur = pval{d.v, pr, true, d.old}
+			if d.doubt && cur.set {
+				d.v = widerLine(cur.v, d.v)
+			}
+			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt}
+		} else if cur.doubt {
+			cur.v = widerLine(cur.v, d.v)
 		}
 	}
 }
@@ -151,6 +158,9 @@ type computed struct {
 	wide              float64 // the width of the text in the nearest box, in px
 	slim              float64 // how narrow that is in the narrowest window, when the message is read in one
 	room              float64 // the same for the box around this one: what a percentage is a part of
+	roomSlim          float64 // slim for the box around this one
+	capped            bool    // a greatest width in px keeps it from growing with the window, or one around it does
+	spare             float64 // how far to the right of it the box that cuts it ends: see spareRoom
 	align             string  // where lines go: text-align
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
@@ -173,23 +183,27 @@ type computed struct {
 	// it is. See width.go.
 	box, pos    span
 	around, out *span
-	up          float64 // how far it and the boxes around it are moved up
-	odd         bool    // something not read here can move it, or one around it
-	mixed       bool    // it may have more than one style
-	vague       bool    // it or one around it may
-	root        bool    // neither margins nor floats go through it, whatever its display says
-	zoom        float64 // how much larger the box is than its lengths say, or 0: see zoomed
-	less        bool    // it can be less high than what is in it, one below the other
-	most        float64 // how wide the text in it can be on one line, or 0 when that is not known
-	clamps      bool    // it shows no more lines than line-clamp says
-	indent      float64 // how far to the right the first line in it starts, in px
-	strays      bool    // it is not known to be in the boxes that clip it
-	past        bool    // the end of it is not, and lines in it do not start at the start
-	placed      bool    // its place is known, and on the screen
-	off         bool    // its place is known to be off the screen in some window
-	kept        bool    // it or one around it is shown only because of that
-	rise        rise    // where what is in a cell of a table stands in a row that is higher
-	maybe       *leeway // what a rule that may or may not apply can change, or nil
+	up          float64       // how far it and the boxes around it are moved up
+	odd         bool          // something not read here can move it, or one around it
+	mixed       bool          // it may have more than one style
+	vague       bool          // it or one around it may
+	root        bool          // neither margins nor floats go through it, whatever its display says
+	zoom        float64       // how much larger the box is than its lengths say, or 0: see zoomed
+	less        bool          // it can be less high than what is in it, one below the other
+	most        float64       // how wide the text in it can be on one line, or 0 when that is not known
+	clamps      bool          // it shows no more lines than line-clamp says
+	indent      float64       // how far to the right the first line in it starts, in px
+	strays      bool          // it is not known to be in the boxes that clip it
+	past        bool          // the end of it is not, and lines in it do not start at the start
+	placed      bool          // its place is known, and on the screen
+	off         bool          // its place is known to be off the screen in some window
+	kept        bool          // it or one around it is shown only because of that
+	rims        rims          // how wide its borders are: see border.go
+	collapses   bool          // the borders of the cells in this table are drawn as one
+	ends        [2][2]bool    // where a cell stands in such a table
+	lines       [2][2]float64 // how wide the borders are that such a table has itself
+	rise        rise          // where what is in a cell of a table stands in a row that is higher
+	maybe       *leeway       // what a rule that may or may not apply can change, or nil
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -226,7 +240,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz = rates{}, rates{}, drawn{}, drawn{}
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
-		s.vague = false
+		s.vague, s.capped, s.rims, s.lines, s.ends, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, false, 0, 0
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
@@ -299,6 +313,12 @@ func hints(n *html.Node, p *props) {
 			if c, ok := legacyColour(v); ok {
 				set(pr, hexString(c))
 			}
+		}
+	}
+	if v, style := lineHint(n); v != "" {
+		for _, line := range lineProps {
+			set(line[0], v)
+			set(line[1], style)
 		}
 	}
 	if v, ok := attrOf(n, "hidden"); ok && strings.EqualFold(v, "until-found") {
@@ -458,7 +478,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 		c.own[pr] = v
 	}
+	p.unsureLines(&c)
 
+	if kind, _ := attrOf(n, "type"); n.Data == "input" && strings.EqualFold(kind, "hidden") {
+		c.own[pDisplay] = "none" // no style changes that
+	}
 	c.blockify(n.Data, parent)
 	c.zoom, c.maybe, c.rise = 0, nil, riseOf(n.Data, c.own[pVAlign], parent)
 
@@ -651,6 +675,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	clamps := c.own[pOldBox] == oldBox && strings.HasSuffix(c.own[pOrient], "l") && c.own[pLineClamp] != ""
 	c.clamps = clamps && onlyText(n)
 	c.less = c.own[pColumns] != "" || (clamps && !c.clamps)
+	if c.ends = ([2][2]bool{}); c.collapses && (n.Data == "td" || n.Data == "th") {
+		c.ends = endsOf(n)
+	}
 	c.measure(n.Data, parent.kids != kidsFlow)
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
 		c.indent, _ = c.px(pTextIndent, c.wide)
@@ -661,7 +688,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.box, c.pos = nowhere, nowhere
 	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
-	hide = c.hides(clips, parent.inClip)
+	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip)
+	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
 	c.faces(n.Data)
 	return c, hide
@@ -866,6 +894,9 @@ func (c *computed) hides(clips, inClip bool) bool {
 		}
 		c.kept = true
 		return false
+	}
+	if c.own[pShape] != "" && c.heightBy.unknown() && c.cuts() && c.hard(pOverflowY) {
+		return true // it is not known how much of it is shown
 	}
 	if clips && (flat || narrow(pWidth) || narrow(pMaxWidth) || c.lineTiny) {
 		return true
