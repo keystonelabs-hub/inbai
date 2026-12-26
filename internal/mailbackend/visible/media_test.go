@@ -230,3 +230,34 @@ func TestHTMLKeepsTextThatWrapsInAClippedBox(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLReadsAMediaQueryAsABrowser(t *testing.T) {
+	for _, c := range []struct {
+		query  string
+		on, no bool // it can apply on a screen, and it can also not apply
+	}{
+		{"screen", true, false},
+		{"screen and (min-width:1px)", true, false},
+		{"only screen and (min-width:1px)", true, false},
+		{"screen and (min-width:1px)and (min-width:2px)", true, false}, // no space is needed after a bracket
+		{"all and (min-width:1px)", true, false},
+		{"print", false, true},
+		{"screen and screen", true, true}, // not a query, so it may only hide
+		{"all and all", true, true},
+		{"screen and (min-width:1px) and all", true, true},
+		{"not screen and print", false, true},
+		{`s\63 reen`, true, true}, // any word can be written with an escape
+		{`print and \61ll`, true, true},
+		{"screen and not (max-width:1px)", true, true},
+	} {
+		const rest = "<p>one</p><p class=b>two</p>"
+		shows, _ := HTML("<style>.b{display:none}@media " + c.query + "{.b{display:block}}</style>" + rest)
+		hides, _ := HTML("<style>@media " + c.query + "{.b{display:none}}</style>" + rest)
+		if got := shows == "one\n\ntwo"; got != (c.on && !c.no) {
+			t.Errorf("%s: a rule that shows is used for certain: %v", c.query, got)
+		}
+		if got := hides == "one"; got != c.on {
+			t.Errorf("%s: a rule that hides is used: %v, text %q", c.query, got, hides)
+		}
+	}
+}

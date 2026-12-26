@@ -142,6 +142,100 @@ func TestStripComments(t *testing.T) {
 	}
 }
 
+func TestHTMLUsesARuleOnlyWhereABrowserDoes(t *testing.T) {
+	const off, on = ".b{display:none}", "{display:block!important}"
+	for _, c := range []struct{ name, css, want string }{
+		{"spaces around the sign of nth-child", off + ".b:nth-child( -n + 9 )" + on, "one two three"},
+		{"no spaces in nth-child", off + ".b:nth-child(-n+9)" + on, "one two three"},
+		{"a space before the n of nth-child", off + ".b:nth-child(2 n)" + on, "one three"},
+		{"a space after the first sign of nth-child", off + ".b:nth-child(- n + 9)" + on, "one three"},
+		{"a selector that takes capitals for small letters", off + "[class=B i]" + on, "one two three"},
+		{"a selector that keeps them apart, which not every browser reads", off + "[class=b s]" + on, "one three"},
+		{"the same to leave text out", "[class=b s]{display:none}", "one three"},
+		{"-webkit-any", off + ":-webkit-any(.b, .x)" + on, "one two three"},
+		{"-webkit-any with a longer selector", off + ":-webkit-any(body .b)" + on, "one three"},
+		{"the name of is() in old browsers", off + ":matches(.b)" + on, "one three"},
+		{"the name of is() in Firefox", off + ":-moz-any(.b)" + on, "one three"},
+		{"is", off + ":is(body .b)" + on, "one two three"},
+		{"a namespace with a prefix", "@namespace svg url(http://www.w3.org/2000/svg);" + off + ".b" + on, "one two three"},
+		{"the namespace of HTML", "@namespace url(http://www.w3.org/1999/xhtml);" + off + ".b" + on, "one two three"},
+		{"the namespace of images", "@namespace url(http://www.w3.org/2000/svg);" + off + ".b" + on, "one three"},
+		{"the namespace of images in quotes", `@namespace "http://www.w3.org/2000/svg";` + off + ".b" + on, "one three"},
+		{"the last namespace counts", `@namespace "http://www.w3.org/2000/svg";@namespace "http://www.w3.org/1999/xhtml";` + off + ".b" + on, "one two three"},
+		{"a namespace without an address", "@namespace;" + off + ".b" + on, "one two three"},
+		{"a rule in a rule that a browser drops", ".b!{ .b{display:none} }", "one two three"},
+		{"the same with a rule that shows", off + ".b!{ &" + on + ".b" + on + " }", "one three"},
+		{"a rule in a rule", "body{ .b{display:none} }", "one three"},
+		{"a rule after one that a browser drops", ".b!{ .a{display:none} } .b{display:none}", "one three"},
+	} {
+		text, removed := HTML("<style>" + c.css + "</style><p class=a>one</p><p class=b>two</p><p class=c>three</p>")
+		if got := strings.Join(strings.Fields(text), " "); got != c.want || removed != (c.want != "one two three") {
+			t.Errorf("%s: %q removed %v, want %q", c.name, got, removed, c.want)
+		}
+	}
+}
+
+func TestHTMLReadsASelectorWithManyParts(t *testing.T) {
+	const depth = maxCompounds + 4
+	src := func(rules string) string {
+		return "<style>" + rules + "</style>" + strings.Repeat("<div>", depth) + "<p>one</p><p class=b>two</p>" + strings.Repeat("</div>", depth)
+	}
+	long := strings.Repeat("div ", depth) + ".b"
+	if text, removed := HTML(src(long + "{display:none}")); text != "one" || !removed {
+		t.Errorf("text %q, removed %v", text, removed)
+	}
+	if text, removed := HTML(src(long + "{color:#333}")); text != "one\n\ntwo" || removed {
+		t.Errorf("text %q, removed %v", text, removed)
+	}
+}
+
+func TestHTMLReadsTheTypeOfAStyleElement(t *testing.T) {
+	for kind, used := range map[string]bool{"text/css": true, "TEXT/CSS": true, "": true, "text/css ": false, " text/css": false, " ": false, "text/plain": false} {
+		text, _ := HTML(`<style type="` + kind + `">.b{display:none}</style><p>one</p><p class=b>two</p>`)
+		if got := !strings.Contains(text, "two"); got != used {
+			t.Errorf("type %q: used %v, want %v", kind, got, used)
+		}
+	}
+}
+
+// Not every mail app follows a policy in the message, so text is kept when it is shown with
+// the styles that the policy is about and without them.
+func TestHTMLReadsAPolicyForStyles(t *testing.T) {
+	const tag = `<meta http-equiv="Content-Security-Policy" content="`
+	const body = `</head><body><p>one</p><p class=b>two</p><p style="display:none">three</p><p class=c>four</p><p class=d><font color=white>five</font></p>`
+	const css = "<style>.b{display:none}.c{color:#333}.d{background:#333}</style>"
+	for _, c := range []struct{ name, head, want string }{
+		{"no policy", css, "one four five"},
+		{"a policy for images", tag + `img-src https:">` + css, "one four five"},
+		{"styles in the message are allowed", tag + `default-src 'none'; style-src 'unsafe-inline'">` + css, "one four five"},
+		{"no styles", tag + `style-src 'none'">` + css, "one four"},
+		{"nothing at all", tag + `default-src 'none'">` + css, "one four"},
+		{"no styles after the style element", css + tag + `style-src 'none'">`, "one four five"},
+		{"only style attributes", tag + `style-src-attr 'none'">` + css, "one four five"},
+		{"another name", `<meta name="Content-Security-Policy" content="style-src 'none'">` + css, "one four five"},
+	} {
+		text, removed := HTML("<html><head>" + c.head + body)
+		if got := strings.Join(strings.Fields(text), " "); got != c.want || !removed {
+			t.Errorf("%s: %q removed %v, want %q", c.name, got, removed, c.want)
+		}
+	}
+	// A policy tag in the body is not used.
+	if text, _ := HTML("<head>" + css + "</head><body>" + tag + `style-src 'none'">` + `<p class=d><font color=white>five</font></p>`); text != "five" {
+		t.Errorf("a tag in the body: %q", text)
+	}
+	// A browser reads the style attribute of the page before the policy.
+	page := `<html style="display:block"><head>` + tag + `style-src-attr 'none'">` + `<style>html{display:none}</style></head><body>MARKER</body></html>`
+	if text, removed := HTML(page); text != "MARKER" || removed {
+		t.Errorf("a style element for the page: %q removed %v", text, removed)
+	}
+	// An order mail with a policy keeps its text.
+	dark := tag + `style-src 'none'">` + `<style>.head{background:#123;color:#fff}.a{padding:4px}.a.a{margin:0}@media (max-width:600px){.a{width:100%}}</style></head>` +
+		`<body><table><tr><td class=head style="background:#123;color:#fff">Order 1042</td></tr><tr><td class=a>Two cups</td></tr></table>`
+	if text, removed := HTML("<html><head>" + dark); text != "Order 1042\nTwo cups" || removed {
+		t.Errorf("an order mail: %q removed %v", text, removed)
+	}
+}
+
 func TestParseSelectorsReadsNamesAsABrowser(t *testing.T) {
 	for in, want := range map[string]bool{
 		".a":                             true,

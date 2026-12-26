@@ -1,0 +1,212 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// origin is where a box stands that positions what is in it, and the edges around it.
+type origin struct {
+	x, y, w       float64
+	cut           edges
+	xBy, yBy, wBy rates
+	cutBy         edgeRates
+	outer         *origin // the one that counts in a browser that does not go by this box, or nil
+}
+
+// maxOrigins is how many places one box is looked at from. With more it is not shown.
+const maxOrigins = 8
+
+// place puts a box where its offsets say. When it is not certain which box they count
+// from, a word must be inside the edges from each of the ones it can be.
+func (f *flow) place(c *computed) {
+	at := &f.origin
+	if c.own[pPosition] == "fixed" {
+		at = &f.still
+	}
+	from, outer := *f, at.outer
+	f.placeFrom(c, at)
+	for n := 1; outer != nil; n, outer = n+1, outer.outer {
+		if n == maxOrigins {
+			f.cut = edges{infinite, -infinite, -infinite, infinite}
+			return
+		}
+		o := from
+		o.placeFrom(c, outer)
+		f.within(c.win, &o)
+	}
+}
+
+// placeFrom puts a box where its offsets say when they count from at.
+func (f *flow) placeFrom(c *computed, at *origin) {
+	f.cut, f.cutBy = at.cut, at.cutBy
+	if v, ok := c.size(pTop); ok {
+		f.y, f.yBy = at.y+v, at.yBy.plus(c.rate(pTop, false))
+	}
+	if v, state := c.px(pLeft, at.w); state == lenKnown {
+		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateOf(c.own[pLeft], at.wBy, false, false))
+	} else if v, state := c.px(pRight, at.w); state == lenKnown {
+		w, set := c.px(pWidth, at.w)
+		x := at.x + at.w - v - w
+		// Without a width all of its text is before the place it ends at.
+		if set == lenNone && c.own[pMaxWidth] == "" && x-c.pad(pMarginRight)+c.movedBack() <= f.cut.left {
+			f.cut = edges{infinite, -infinite, -infinite, infinite}
+			return
+		}
+		if at.x+at.w > f.cut.right+edgeRoom || x < f.cut.left {
+			f.x = x
+			by := func(p prop) rates { return c.rateOf(c.own[p], at.wBy, false, noLess[p]) }
+			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth))
+		}
+	}
+}
+
+// movedBack is how far to the right a transform of the box itself is sure to draw it.
+func (c *computed) movedBack() float64 {
+	if !c.plainMove() {
+		return 0
+	}
+	return max(0, min(c.drawn.by[0], c.drawnMoz.by[0]))
+}
+
+// within also keeps what is read next inside the edges of o, which is the same box in
+// another place. Seen from here they lie as far away as the two places do.
+func (f *flow) within(win *window, o *flow) {
+	x, y, xBy, yBy := f.x-o.x, f.y-o.y, f.xBy.minus(o.xBy), f.yBy.minus(o.yBy)
+	was, by := f.cut, f.cutBy
+	f.cut = edges{
+		max(was.top, o.cut.top+y), min(was.right, o.cut.right+x),
+		min(was.bottom, o.cut.bottom+y), max(was.left, o.cut.left+x),
+	}
+	near := func(old float64, oldBy edgeRate, edge float64, now edgeRate, move rates, end bool) edgeRate {
+		return nearer(win, old, oldBy, edge, now.at.plus(move), now.size, end)
+	}
+	f.cutBy = edgeRates{
+		top:    near(was.top, by.top, o.cut.top+y, o.cutBy.top, yBy, false),
+		right:  near(was.right, by.right, o.cut.right+x, o.cutBy.right, xBy, true),
+		bottom: near(was.bottom, by.bottom, o.cut.bottom+y, o.cutBy.bottom, yBy, true),
+		left:   near(was.left, by.left, o.cut.left+x, o.cutBy.left, xBy, false),
+	}
+	if f.cut.right == was.right {
+		f.cutBy.held = by.held
+	}
+}
+
+// holdsFixed is true for a box with a transform, a filter or a layout of its own, also one
+// that changes nothing. What is in it goes by that box, even when it is fixed.
+func (c *computed) holdsFixed() bool {
+	return c.containsLayout() || slices.ContainsFunc([]prop{pTransform, pTransformMoz, pTranslate, pScale, pFilter}, func(p prop) bool {
+		return c.own[p] != "" && c.own[p] != "none"
+	})
+}
+
+// surelyPlaced is true for a box with a position that every browser takes, and that stands
+// where flow says. A browser draws the legend of a fieldset in the border above it.
+func (c *computed) surelyPlaced(tag string) bool {
+	switch c.own[pPosition] {
+	case "relative", "sticky":
+		return tag != "legend"
+	}
+	return c.outOfFlow()
+}
+
+// surelyHolds is true when holdsFixed is by a value that every browser takes, for a box that
+// stands where flow says: a plain block, which no part of a table and no legend is. side is
+// true for a box beside the one before it.
+func (c *computed) surelyHolds(tag string, side bool) bool {
+	d := c.own[pDisplay]
+	if side || (d != "" && !blockDisplays[d]) || tableTags[tag] || tag == "legend" || c.containsPaint() {
+		return false
+	}
+	numbers := func(v string) bool {
+		list := splitTop(v, cssSpace)
+		return len(list) <= 3 && !slices.ContainsFunc(list, func(n string) bool { return !plainNumber(n) })
+	}
+	if v := c.own[pTranslate]; v != "" && v != "none" && c.plainLengths(splitTop(v, cssSpace), 3) {
+		return true
+	}
+	if v := c.own[pScale]; v != "" && v != "none" && numbers(v) {
+		return true
+	}
+	if v := c.own[pTransform]; v == c.own[pTransformMoz] && !strings.HasSuffix(v, oldTransform) && plainFuncs(v, func(f cssFunc) bool {
+		return c.plainStep(f) || transformArgs[f.name].fit(f.args)
+	}) {
+		return true
+	}
+	if plainFuncs(c.own[pFilter], func(f cssFunc) bool { return filterArgs[f.name].fit(f.args) }) {
+		return true
+	}
+	words := strings.Fields(c.own[pContain])
+	slices.Sort(words)
+	return slices.Contains(words, "layout") && len(slices.Compact(slices.Clone(words))) == len(words) &&
+		!slices.ContainsFunc(words, func(w string) bool { return w != "layout" && w != "size" && w != "style" })
+}
+
+var blockDisplays = words("block flow-root flex grid list-item")
+
+// oldTransform ends the value of a transform that only older browsers know. It turns
+// nothing, and with it the value is not a plain move.
+const oldTransform = " rotate(0deg)"
+
+func plainFuncs(v string, plain func(cssFunc) bool) bool {
+	list, ok := funcList(v)
+	return ok && !slices.ContainsFunc(list, func(f cssFunc) bool { return !plain(f) })
+}
+
+// argForm is what a function takes: from least to most arguments with a comma between them.
+type argForm struct {
+	least, most int
+	plain       func(string) bool
+}
+
+func (a argForm) fit(args string) bool {
+	list := splitTop(args, isComma)
+	if cssTrim(args) == "" {
+		return a.least == 0 && a.plain != nil
+	}
+	return len(list) >= a.least && len(list) <= a.most && strings.Count(args, ",") == len(list)-1 &&
+		!slices.ContainsFunc(list, func(v string) bool { return !a.plain(cssTrim(v)) })
+}
+
+var (
+	transformArgs = map[string]argForm{
+		"scale": {1, 2, plainNumber}, "scalex": {1, 1, plainNumber}, "scaley": {1, 1, plainNumber}, "scalez": {1, 1, plainNumber},
+		"scale3d": {3, 3, plainNumber}, "matrix": {6, 6, plainNumber}, "matrix3d": {16, 16, plainNumber},
+		"rotate": {1, 1, plainAngle}, "rotatex": {1, 1, plainAngle}, "rotatey": {1, 1, plainAngle}, "rotatez": {1, 1, plainAngle},
+		"skew": {1, 2, plainAngle}, "skewx": {1, 1, plainAngle}, "skewy": {1, 1, plainAngle},
+		"translatez": {1, 1, plainPx}, "perspective": {1, 1, plainAmountPx},
+	}
+	filterArgs = map[string]argForm{
+		"blur": {0, 1, plainAmountPx}, "hue-rotate": {0, 1, plainAngle},
+		"brightness": {0, 1, plainAmount}, "contrast": {0, 1, plainAmount}, "grayscale": {0, 1, plainAmount}, "invert": {0, 1, plainAmount},
+		"opacity": {0, 1, plainAmount}, "saturate": {0, 1, plainAmount}, "sepia": {0, 1, plainAmount},
+	}
+)
+
+// plainNumber is true for digits with at most a sign and a point.
+func plainNumber(v string) bool {
+	if v == "" || strings.Trim(v, "+-.0123456789") != "" || v[len(v)-1] == '.' {
+		return false
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	return err == nil && !math.IsInf(n, 0)
+}
+
+func plainAngle(v string) bool {
+	number, _ := strings.CutSuffix(v, "deg")
+	return plainNumber(number) && (number != v || strings.Trim(v, "+-.0") == "")
+}
+
+func plainPx(v string) bool {
+	number, _ := strings.CutSuffix(v, "px")
+	return plainNumber(number) && (number != v || strings.Trim(v, "+-.0") == "")
+}
+
+func plainAmountPx(v string) bool { return plainPx(v) && v[0] != '-' }
+
+func plainAmount(v string) bool { return plainNumber(strings.TrimSuffix(v, "%")) && v[0] != '-' }

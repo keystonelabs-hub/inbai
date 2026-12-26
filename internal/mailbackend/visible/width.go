@@ -228,7 +228,7 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 	}
 	position := c.own[pPosition]
 	placing := position != "" && position != "static"
-	for _, p := range []prop{pTransform, pTranslate, pScale, pFilter, pContain, pContentVisibility} {
+	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale, pFilter, pContain, pContentVisibility} {
 		placing = placing || (c.own[p] != "" && c.own[p] != "none")
 	}
 	if placing {
@@ -242,7 +242,7 @@ func (c *computed) known(tag string, parent *computed, item, floated, pulled boo
 	kind := layoutOf(tag, c.own[pDisplay])
 	switch {
 	case position != "" && position != "static" && position != "relative" && position != "absolute",
-		c.own[pTransform] != "", c.own[pTranslate] != "", c.own[pScale] != "", first == "contents",
+		c.own[pTransform] != "", c.own[pTransformMoz] != "", c.own[pTranslate] != "", c.own[pScale] != "", first == "contents",
 		item, c.floats(), kind == layoutCell, strings.Contains(first, "table"), first == "" && tableTags[tag]:
 		return
 	}
@@ -560,6 +560,7 @@ func (c *computed) leaves(clips bool) bool {
 	}
 	v, _ := c.px(pTextIndent, 100)
 	return v < 0 || (c.own[pTransform] != "" && c.own[pTransform] != "none") ||
+		(c.own[pTransformMoz] != "" && c.own[pTransformMoz] != "none") ||
 		(c.own[pTranslate] != "" && c.own[pTranslate] != "none")
 }
 

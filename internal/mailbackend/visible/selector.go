@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -151,10 +152,13 @@ func (p *selParser) complex() (*selector, bool) {
 	for {
 		p.ws()
 		c, ok := p.compound(sel, &spec)
-		if !ok || len(sel.parts) >= maxCompounds {
+		if !ok {
 			return nil, false
 		}
-		sel.parts = append(sel.parts, c)
+		if sel.parts = append(sel.parts, c); len(sel.parts) > maxCompounds {
+			// What is left of the selector matches the same elements, and maybe others.
+			sel.parts, sel.combs, p.unsure = sel.parts[1:], sel.combs[1:], true
+		}
 		spaced := p.ws()
 		comb := p.peek()
 		switch comb {
@@ -279,6 +283,7 @@ func (p *selParser) attr() (simple, bool) {
 	p.ws()
 	if flag := p.peek(); flag == 'i' || flag == 'I' || flag == 's' || flag == 'S' {
 		s.fold = flag == 'i' || flag == 'I'
+		p.unsure = p.unsure || !s.fold // not every browser knows the s
 		p.i++
 		p.ws()
 	}
@@ -416,6 +421,9 @@ func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
 			spec[1] += int(top >> 8 & 0xFF)
 			spec[2] += int(top & 0xFF)
 		}
+		// Chrome knows only the first of these names, with one compound selector in each place.
+		long := slices.ContainsFunc(list, func(s *selector) bool { return len(s.parts) > 1 })
+		p.unsure = p.unsure || name == "matches" || name == "-moz-any" || (name == "-webkit-any" && long)
 		add(simple{kind: kind, list: list})
 	default:
 		p.unsure = true
@@ -431,9 +439,10 @@ func matchParen(s string, i int) int {
 	return -1
 }
 
-// nth reads the an+b of :nth-child().
+// nth reads the an+b of :nth-child(). It has a space only at its ends and around the sign
+// before b. With one in another place it is not valid, and a browser drops the rule.
 func nth(s string) (a, b int, ok bool) {
-	s = asciiLower(strings.Join(cssFields(s), ""))
+	s = asciiLower(cssTrim(s))
 	switch s {
 	case "odd":
 		return 2, 1, true
@@ -456,9 +465,13 @@ func nth(s string) (a, b int, ok bool) {
 			return 0, 0, false
 		}
 	}
-	if tail != "" {
+	if tail = cssTrim(tail); tail != "" {
+		num := cssTrim(tail[1:])
+		if (tail[0] != '+' && tail[0] != '-') || num == "" || num[0] < '0' || num[0] > '9' {
+			return 0, 0, false
+		}
 		var err error
-		if b, err = strconv.Atoi(tail); err != nil || (tail[0] != '+' && tail[0] != '-') {
+		if b, err = strconv.Atoi(tail[:1] + num); err != nil {
 			return 0, 0, false
 		}
 	}

@@ -79,6 +79,7 @@ var universal = &selector{parts: [][]simple{nil}}
 // parse reads a list of rules inside the condition cond.
 func (sh *sheet) parse(css string, cond, depth int) {
 	late := depth > 0
+	outer := cond
 	for i := 0; i < len(css) && !sh.tooBig; {
 		switch {
 		case cssSpace(css[i]), css[i] == commentMark[0]:
@@ -94,6 +95,13 @@ func (sh *sheet) parse(css string, cond, depth int) {
 		at := css[i] == '@' && startsName(css[i+1:])
 		open, block := preludeEnd(css, i, at)
 		if !block {
+			if at && depth == 0 {
+				if other, ok := namespace(css[i:open]); ok && other {
+					cond = sh.perhaps(outer)
+				} else if ok {
+					cond = outer
+				}
+			}
 			if at && !sh.anImport(css[i:open], cond, late) {
 				late = true
 			}
@@ -105,12 +113,29 @@ func (sh *sheet) parse(css string, cond, depth int) {
 		end := blockEnd(css, open)
 		body := css[open+1 : end]
 		i = end + 1
+		outer = cond // a browser reads no @namespace after a rule, so none makes the rest sure
 		if at {
 			sh.atRule(pre, body, cond, depth)
 		} else {
 			sh.add(pre, body, cond, false, 0)
 		}
 	}
+}
+
+// htmlNamespace is the namespace of every element of a message that is not in an image.
+const htmlNamespace = "http://www.w3.org/1999/xhtml"
+
+// namespace reads an at-rule without a block. ok is true when it is an @namespace for the
+// selectors without a prefix. other is true when those then match no HTML element. A browser
+// uses such a rule only before the first style rule, and which rules count as one is not
+// worked out here, so what comes after it may or may not apply.
+func namespace(rule string) (other, ok bool) {
+	name, rest := ident(spaced(rule[1:]))
+	if name != "namespace" {
+		return false, false
+	}
+	addr, rest, ok := sheetAddress(rest)
+	return addr != htmlNamespace, ok && rest == ""
 }
 
 // startsName is true when a CSS name starts s. An @ before anything else starts no at-rule.
@@ -183,11 +208,12 @@ func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 	if !ok {
 		// A selector this package cannot read. With a namespace or a nesting mark it may be
 		// valid in a browser, so it is taken to match everything and may only hide.
-		// Anything else is not a selector, and a browser drops the rule.
-		sels = nil
-		if strings.ContainsAny(pre, "|&") {
-			sels, loose = []*selector{universal}, true
+		// Anything else is not a selector, and a browser drops the rule with all that is in it.
+		if !strings.ContainsAny(pre, "|&") {
+			sh.skip(body)
+			return
 		}
+		sels, loose = []*selector{universal}, true
 	}
 	sh.addTo(sels, body, cond, unsure || loose, nest)
 }

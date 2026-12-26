@@ -39,6 +39,7 @@ const (
 	pMarginLeft
 	pMarginTop
 	pTransform
+	pTransformMoz // the same in a mail app that also reads it under the name -moz-transform
 	pScale
 	pTranslate
 	pClip
@@ -115,6 +116,7 @@ type decl struct {
 	v         string
 	important bool
 	quirk     bool // valid only in a mail app that reads the message the way old pages are read
+	old       bool // under a name only old browsers read, so the one beside it with the plain name wins
 }
 
 // nestedRule is a style rule written inside another rule.
@@ -122,7 +124,7 @@ type nestedRule struct{ prelude, body string }
 
 // aliases maps another name of a property to the name read here.
 var aliases = map[string]string{
-	"-webkit-transform": "transform", "-ms-transform": "transform", "-moz-transform": "transform",
+	"-webkit-transform": "transform", "-ms-transform": "transform",
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
 	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
@@ -152,7 +154,7 @@ var longhands = map[string][]prop{
 	"inset-block-start": {pTop, pBlockStart}, "inset-block-end": {pBottom, pBlockEnd},
 	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
 	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
-	"transform": {pTransform}, "scale": {pScale}, "translate": {pTranslate},
+	"transform": {pTransform, pTransformMoz}, "-moz-transform": {pTransformMoz}, "scale": {pScale}, "translate": {pTranslate},
 	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
 	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
 	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
@@ -322,9 +324,17 @@ func appendDecl(out []decl, chunk string) []decl {
 		if !plainMore(val) {
 			out = append(out, decl{p: pName, v: name})
 		}
+		line, space := spaceWords(val)
+		if line {
+			out = append(out, decl{p: pName, v: "line " + name})
+		}
+		if space {
+			out = append(out, decl{p: pName, v: "space " + name})
+		}
 		return out
 	}
 	name = asciiLower(name)
+	old := name == "-ms-transform" || name == "-o-transform"
 	if to, ok := aliases[name]; ok {
 		name = to
 	}
@@ -362,7 +372,7 @@ func appendDecl(out []decl, chunk string) []decl {
 	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
 	quirk := false
-	add := func(p prop, v string) { out = append(out, decl{p, v, important, quirk}) }
+	add := func(p prop, v string) { out = append(out, decl{p, v, important, quirk, old}) }
 	if val == "" || strings.ContainsRune(val, '\uFFFD') {
 		if val != "" && (name == "font-family" || name == "font") {
 			add(pFontFamily, opaqueValue) // the name of a font can be written with any escape
@@ -387,8 +397,11 @@ func appendDecl(out []decl, chunk string) []decl {
 	if isOpaque(val) || globalWords[val] {
 		if isOpaque(val) {
 			val = opaqueValue
-			if strings.HasPrefix(name, "margin") {
+			switch {
+			case strings.HasPrefix(name, "margin"):
 				val = varMargin(raw)
+			case name == "white-space" || name == "text-wrap":
+				val = varSpace(cssTrim(raw))
 			}
 		}
 		for _, p := range props {
@@ -598,9 +611,14 @@ func appendDecl(out []decl, chunk string) []decl {
 		if size != "" {
 			add(pTextIndent, size)
 		}
-	case "transform":
-		if val == "none" || knownFuncs(val, transformFuncs) {
-			add(pTransform, val)
+	case "transform", "-moz-transform":
+		switch known := knownFuncs(val, transformFuncs); {
+		case old && known:
+			add(pTransform, val+oldTransform) // most browsers leave it out: see plainMove
+		case !old && (known || val == "none"):
+			for _, p := range props {
+				add(p, val)
+			}
 		}
 	case "scale", "translate":
 		ok := len(f) >= 1 && len(f) <= 3

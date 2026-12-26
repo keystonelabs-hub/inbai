@@ -44,6 +44,7 @@ const (
 	axForced
 	axScheme // the mail app follows color-scheme. No media query asks about it.
 	axSheets // the mail app uses style sheets at an address. The same.
+	axPolicy // the mail app follows a policy in the message for its style. The same.
 	axes
 )
 
@@ -56,7 +57,7 @@ var desktop = view{axWidth: screenWidth, axHeight: screenHeight, axDeviceWidth: 
 var axisRange = [axes][2]float64{
 	axWidth: {200, 4000}, axHeight: {100, 100000}, axDeviceWidth: {200, 8000}, axDeviceHeight: {200, 8000}, axRatio: {1, 4},
 	axPortrait: {0, 1}, axDark: {0, 1}, axStill: {0, 1}, axTouch: {0, 1}, axForced: {0, 1}, axScheme: {0, 1},
-	axSheets: {0, 1},
+	axSheets: {0, 1}, axPolicy: {0, 1},
 }
 
 // mediaTest is true when the value on an axis is from lo to hi.
@@ -226,7 +227,7 @@ func (a *asks) add(d decl) {
 	for i, w := range []float64{320, screenWidth, 1920} {
 		l, ok := evalLength(d.v, lenCtx{16, w, 16, nil})
 		if !ok {
-			a.width = d.p == pTransform || d.p == pTranslate
+			a.width = d.p == pTransform || d.p == pTransformMoz || d.p == pTranslate
 			return
 		}
 		at[i] = l.v
@@ -453,9 +454,24 @@ func (g *group) add(v *view, ask asks) {
 var printMedia = words("print speech tty tv projection handheld braille embossed aural")
 
 func parseMediaQuery(s string) (q mediaQuery) {
-	f := splitTop(s, cssSpace)
+	if strings.Contains(s, `\`) {
+		return mediaQuery{base: maybe} // any word in it can be written with an escape
+	}
+	var f []string
+	for _, w := range splitTop(s, cssSpace) {
+		// No space is needed after a bracket that closes.
+		if w[0] == '(' {
+			if end := matchParen(w, 0); end > 0 && end+1 < len(w) {
+				f, w = append(f, w[:end+1]), w[end+1:]
+			}
+		}
+		f = append(f, w)
+	}
 	if len(f) > 0 && (f[0] == "not" || f[0] == "only") {
 		q.negate, f = f[0] == "not", f[1:]
+	}
+	if len(f) > 2 && (f[0] == "all" || f[0] == "screen") && slices.Contains(f, "not") {
+		return mediaQuery{base: maybe}
 	}
 	if len(f) == 0 || len(f)%2 == 0 {
 		return mediaQuery{base: no}
@@ -471,7 +487,9 @@ func parseMediaQuery(s string) (q mediaQuery) {
 			tests, base := mediaFeature(w)
 			q.tests = append(q.tests, tests...)
 			q.base = min(q.base, base)
-		case w == "all" || w == "screen":
+		case i == 0 && (w == "all" || w == "screen"):
+		case i > 0 && printMedia[w]: // no screen, with or without "not"
+			return mediaQuery{base: no}
 		case printMedia[w]:
 			q.base = no
 		default:
