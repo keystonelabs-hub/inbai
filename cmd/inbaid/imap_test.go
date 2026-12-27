@@ -644,6 +644,47 @@ func TestIMAPServeWithoutADatabaseHasNoEvents(t *testing.T) {
 	}
 }
 
+// The list shows the address each account logs in with, over REST and over MCP.
+func TestIMAPServeListsTheAddressOfEachLogin(t *testing.T) {
+	accounts := filepath.Join(t.TempDir(), "accounts.json")
+	raw := `{"ada":{"user":"ada@example.com","password":"secret"},` +
+		`"bea":{"user":"ada@home.example","password":"secret"},` +
+		`"carl":{"user":"Carl@EXAMPLE.com","password":"secret"}}`
+	if err := os.WriteFile(accounts, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := startIMAPServeEnv(t, noMailServer, map[string]string{"INBAI_IMAP_ACCOUNTS": accounts})
+	want := []service.Inbox{
+		{ID: "ada", Address: "ada@example.com"},
+		{ID: "bea", Address: "ada@home.example"},
+		{ID: "carl", Address: "Carl@example.com"},
+	}
+	same := func(a, b service.Inbox) bool { return a.ID == b.ID && a.Address == b.Address }
+	var rest struct {
+		Inboxes []service.Inbox `json:"inboxes"`
+	}
+	call(t, http.MethodGet, base+"/v1/inboxes", "", &rest)
+	if !slices.EqualFunc(rest.Inboxes, want, same) {
+		t.Fatalf("REST %+v, want %+v", rest.Inboxes, want)
+	}
+	var tool struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	call(t, http.MethodPost, base+"/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inboxes","arguments":{}}}`, &tool)
+	if len(tool.Result.Content) != 1 {
+		t.Fatalf("MCP %+v", tool)
+	}
+	for _, inbox := range want {
+		if !strings.Contains(tool.Result.Content[0].Text, `"`+inbox.Address+`"`) {
+			t.Fatalf("MCP list lacks %s: %s", inbox.Address, tool.Result.Content[0].Text)
+		}
+	}
+}
+
 // startIMAPServe runs inbaid serve in IMAP mode without a database. The server
 // keeps running until the test binary exits, because serve has no shutdown.
 func startIMAPServe(t *testing.T, imapAddr, retention string) string {

@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- IMAP mode: the inbox list now shows an account with the domain it logs in with. Before, it showed the server's domain for every account, and sending or replying with that address failed for an account in another domain. Give the `inbai message` commands the full address of such an account.
+
 ## v0.1.0-beta.9 (2026-12-27)
 
 Beta release. Changes since `v0.1.0-beta.8`. No upgrade steps.
