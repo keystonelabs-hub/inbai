@@ -298,7 +298,7 @@ func (c *computed) zoomed(tag string) {
 		}
 	}
 	if _, state := c.px(pWidth, 0); state != lenKnown {
-		c.wide /= z
+		c.wide = limited(c.wide / z)
 	}
 }
 
@@ -309,6 +309,10 @@ func (c *computed) scale() float64 {
 	}
 	return 1
 }
+
+// zoomedBy is a length inside the box as it is drawn. Zooms in each other can be as large as a
+// number can be, and a sum of lengths that are not finite is not a number.
+func (c *computed) zoomedBy(v float64) float64 { return limited(v * c.scale()) }
 
 // put places something w wide and h high on the current line and returns its corner. It can
 // be as wide as most. by and src are for grow. exact is true for a word in a font whose
@@ -808,7 +812,7 @@ func edgeDecl(name, val string) (above, below string) {
 	}
 	above, below = "none", edgeMay
 	var width, style, other bool
-	for _, w := range splitTop(asciiLower(cssTrim(val)), cssSpace) {
+	for _, w := range cssWords(asciiLower(val), "") {
 		l, ok := evalLength(w, lenCtx{16, 100, 16, nil})
 		switch {
 		case w == "none", ok && l.v == 0 && !strings.Contains(w, "("):
@@ -1379,7 +1383,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		shift = c.offset()
 	}
 	if p.open && !f.open {
-		p.y, p.yBy, p.inBy = p.y+(f.top-shift-p.y)*c.scale(), p.yBy.plus(f.topBy.since(p.inBy)), f.topBy
+		p.y, p.yBy, p.inBy = p.y+c.zoomedBy(f.top-shift-p.y), p.yBy.plus(f.topBy.since(p.inBy)), f.topBy
 	}
 	highBy := f.yBy.since(p.inBy).plus(c.rate(pPadBottom, false))
 	below, owed, pull := c.margin(pMarginBottom, tag), f.margin, f.pull
@@ -1389,14 +1393,14 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	if high.px != full.px && !p.side && !p.stack { // a margin does not go through the end of a box with a height
 		owed, pull, owedBy = 0, 0, rates{}
 	}
-	end := p.y + high.px*c.scale()
+	end := p.y + c.zoomedBy(high.px)
 	highBy = high.by
 	in = inBox{full: full, high: high, spare: tall{px: max(0, high.px-full.px)}, first: f.first - p.y}
 	if c.minH > 0 || c.heightBy != (rates{}) || c.maybe != nil {
 		in.spare.by = high.by.minus(full.by)
 	}
 	if c.zoom > 0 {
-		highBy, owed, pull = highBy.times(c.zoom, c.zoom), owed*c.zoom, pull*c.zoom
+		highBy, owed, pull = highBy.times(c.zoom, c.zoom), c.zoomedBy(owed), c.zoomedBy(pull)
 	}
 	if c.less && !p.side {
 		highBy = highBy.plus(less(end - p.y))
@@ -1408,13 +1412,13 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 			endBy[2].hi = max(endBy[2].hi, p.before.below(end)-p.y)
 		}
 	}
-	width, state := c.px(pWidth, p.before.width/c.scale())
+	width, state := c.px(pWidth, limited(p.before.width/c.scale()))
 	wideBy := c.rate(pWidth, false)
 	if state != lenKnown {
 		width = f.far - p.x + c.pad(pPadRight)
 		wideBy = farBy.plus(c.rate(pPadRight, false))
 	}
-	width *= c.scale()
+	width = c.zoomedBy(width)
 	if c.opaque(pWidth) || c.opaque(pMinWidth) {
 		wideBy = wideBy.plus(unknownMore)
 	}
@@ -1970,7 +1974,7 @@ func (f *flow) along(e *extent, w, h, high float64) {
 		}
 		if c.end += gap + hi; e != nil && !e.whole && c.end > room {
 			// A word that is longer than the line may be broken anywhere.
-			step := max(room-h, h)
+			step := max(room-h, h, 1)
 			n := math.Floor(c.end / step)
 			c.down, c.end = c.down+n*h, c.end-n*step
 		}
@@ -2167,7 +2171,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	if wBy.unknown() && (!at.boxed || at.side) && !item {
 		hBy = hBy.or(unknownMore) // what comes next can be on the line below
 	}
-	w, wBy = w*c.scale(), wBy.times(c.scale(), c.scale())
+	w, wBy = c.zoomedBy(w), wBy.times(c.scale(), c.scale())
 	x, y := f.put(w, w, h, true, hBy, nil, false)
 	f.gap = true // a line can end on each side of a picture
 	f.along(nil, w, h, h)
@@ -2315,7 +2319,7 @@ func (c *computed) lengthAttr(n *html.Node, p prop, attr string) float64 {
 	switch {
 	case len(v) > 64 || isOpaque(v):
 		v, l.v = opaqueValue, 0
-	case !ok || v[0] == '-':
+	case !ok || belowZero(v):
 		v, l.v = "auto", 0
 	case l.unitless:
 		v += "px"
@@ -2333,9 +2337,9 @@ func viewShape(n *html.Node) float64 {
 	if len(v) > 100 || len(f) != 4 {
 		return 0
 	}
-	w, err := strconv.ParseFloat(f[2], 64)
-	h, err2 := strconv.ParseFloat(f[3], 64)
-	if shape := h / w; err == nil && err2 == nil && w > 0 && h > 0 && shape < infinite {
+	w, ok := cssNumber(f[2])
+	h, ok2 := cssNumber(f[3])
+	if shape := h / w; ok && ok2 && w > 0 && h > 0 && shape < infinite {
 		return shape
 	}
 	return 0
@@ -2405,5 +2409,5 @@ func (f *flow) imageHeight(c *computed, h float64, by rates, hidden bool) (float
 		h = max(0, h-c.pad(pPadTop)-c.pad(pPadBottom))
 		by = by.minus(c.rate(pPadTop, false)).minus(c.rate(pPadBottom, false)).or(rates{})
 	}
-	return h * c.scale(), by.times(c.scale(), c.scale())
+	return c.zoomedBy(h), by.times(c.scale(), c.scale())
 }

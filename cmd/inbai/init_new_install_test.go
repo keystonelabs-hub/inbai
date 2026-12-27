@@ -42,7 +42,10 @@ func fakeContainers(t *testing.T, err error, folders []string, volumes ...string
 	asked := 0
 	orig := runDocker
 	t.Cleanup(func() { runDocker = orig })
-	runDocker = func(_ context.Context, _ string, _ io.Reader, out io.Writer, args ...string) error {
+	runDocker = func(_ context.Context, dir string, _ io.Reader, out io.Writer, args ...string) error {
+		if answerRunningStalwart(dir, out, args) {
+			return nil // not a question about volumes or containers
+		}
 		asked++
 		switch {
 		case slices.Equal(args, askContainers("inbai")):

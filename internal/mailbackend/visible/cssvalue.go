@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -59,6 +60,8 @@ func isOpaque(v string) bool {
 		switch name := v[j:i]; {
 		case opaqueFuncs[name]:
 			return true
+		case name == "-webkit-calc":
+			return true // not every browser knows this name, and one that does not drops the value
 		case mathFuncs[name]:
 			// Math that cannot be worked out here, such as a division by zero or
 			// "infinity", still has a value in a mail app. So does math whose result goes both
@@ -66,7 +69,7 @@ func isOpaque(v string) bool {
 			p := lenParser{s: v, i: j, c: lenCtx{16, 100, 16, nil}}
 			l, ok := p.value()
 			if p.area && !strings.Contains(v, "/") {
-				continue // a length times a length is not a value, so the declaration has no effect
+				continue // that is not a value, so the declaration has no effect
 			}
 			if !ok || math.IsNaN(l.v) || math.IsInf(l.v, 0) || l.turns() {
 				return true
@@ -81,7 +84,7 @@ func isOpaque(v string) bool {
 var opaqueFuncs = words("var env attr round mod rem sin cos tan asin acos atan atan2 pow sqrt hypot log exp abs sign " +
 	"calc-size anchor anchor-size sibling-index sibling-count if random progress inherit toggle")
 
-var mathFuncs = words("calc -webkit-calc -moz-calc min max clamp")
+var mathFuncs = words("calc -webkit-calc min max clamp")
 
 func nameChar(c byte) bool {
 	return c >= 0x80 || c == '-' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
@@ -138,9 +141,10 @@ func stripComments(s string) string {
 	for i := 0; i < len(s); {
 		switch s[i] {
 		case '"', '\'':
+			quote := s[i : i+1]
 			end, broken := stringEnd(s, i)
 			if i = end; broken {
-				put(i, "\uFFFD", i)
+				put(i, quote+"\uFFFD", i) // closed, so that what is not valid stands outside it
 			}
 		case '/':
 			if i++; i == len(s) || s[i] != '*' {
@@ -225,7 +229,8 @@ func plainURL(s string, i int) (addr string, end int) {
 	if end < len(s) && (s[end] == '"' || s[end] == '\'') {
 		return "", -1
 	}
-	bad, space := false, false
+	start, bad, space := i, false, false
+	var b strings.Builder
 	for ; end < len(s) && s[end] != ')'; end++ {
 		c := s[end]
 		if cssSpace(c) {
@@ -234,21 +239,46 @@ func plainURL(s string, i int) (addr string, end int) {
 		}
 		bad = bad || space || c == '"' || c == '\'' || c == '(' || c < ' ' || c == 0x7F
 		if c == '\\' {
-			bad = bad || end+1 == len(s) || !escapes(s[end:])
-			if escapes(s[end:]) {
-				_, n := escaped(s[end+1:])
-				end += n
-			}
+			bad = bad || !escapes(s[end:])
+			r, n := escaped(s[end+1:])
+			b.WriteString(s[start:end])
+			b.WriteString(addressMarks.Replace(string(r)))
+			end += n
+			start = end + 1
 		}
 	}
 	if bad {
 		return "\uFFFD", end
 	}
-	return blockless.Replace(s[i:end]), end
+	end = min(end, len(s))
+	b.WriteString(s[min(start, end):end])
+	return blockless.Replace(b.String()), end
+}
+
+// addressMarks writes what would end an address without quotes, and that an escape can put in
+// one, in another way.
+var addressMarks = strings.NewReplacer("(", "%28", ")", "%29", `"`, "%22", "'", "%27", `\`, "%5C", " ", "%20", "\n", "%0A", "\t", "%09")
+
+// notValid is true for a value that stripComments or unescape found not valid for a browser.
+// In a string any character is.
+func notValid(v string) bool {
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '"', '\'':
+			i = skipString(v, i) - 1
+		case '\\':
+			i++
+		case "\uFFFD"[0]:
+			if strings.HasPrefix(v[i:], "\uFFFD") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // blockless writes what has a meaning in CSS outside an address in another way.
-var blockless = strings.NewReplacer("{", "%7B", "}", "%7D", "[", "%5B", "]", "%5D", "!", "%21")
+var blockless = strings.NewReplacer("{", "%7B", "}", "%7D", "[", "%5B", "]", "%5D", "!", "%21", "\uFFFD", "%EF%BF%BD")
 
 // blockEnd returns the index of the bracket that closes the one at s[i], or len(s). As in
 // a browser, any other closing bracket before it is a part of the block.
@@ -366,12 +396,153 @@ func splitTop(s string, sep func(byte) bool) []string {
 
 func isComma(c byte) bool { return c == ',' }
 
+// cssWords splits s into words: at white space, at each character in seps, and between two
+// tokens that stand together, as in 0-5px, 0%auto, 0"a" and scale(1)rotate(0). A slash or a
+// comma, as in 12px/1, joins what is on its two sides, and any other character that is no part
+// of a token joins what comes after it. All this is outside brackets.
+func cssWords(s, seps string) []string {
+	var out []string
+	start, joins := 0, true
+	for i := 0; i < len(s); {
+		if cssSpace(s[i]) || strings.IndexByte(seps, s[i]) >= 0 {
+			if start < i {
+				out = append(out, s[start:i])
+			}
+			i++
+			start, joins = i, true
+			continue
+		}
+		end := tokenEnd(s, i)
+		if !joins && (end > i || s[i] != '/' && s[i] != ',') {
+			out = append(out, s[start:i])
+			start = i
+		}
+		joins = end == i
+		i = max(end, i+1)
+	}
+	if start < len(s) {
+		out = append(out, s[start:])
+	}
+	return out
+}
+
+// tokenEnd returns the index after the token that starts at s[i]: a string, a number with
+// its unit, a name, a name with # before it, or brackets with the name before them. It is i
+// when none does.
+func tokenEnd(s string, i int) int {
+	end := i
+	switch s[i] {
+	case '"', '\'':
+		return skipString(s, i)
+	case '#':
+		return nameEnd(s, i+1)
+	case '(', '[', '{':
+	default:
+		if end = numberEnd(s, i); end > i {
+			if end < len(s) && s[end] == '%' {
+				return end + 1
+			}
+			if startsName(s[end:]) {
+				end = nameEnd(s, end)
+			}
+			return end
+		}
+		if !startsName(s[i:]) {
+			return i
+		}
+		if end = nameEnd(s, i); end == len(s) || s[end] != '(' {
+			return end
+		}
+	}
+	return min(blockEnd(s, end)+1, len(s))
+}
+
+// nameEnd returns the index after the characters of a CSS name that start at s[i].
+func nameEnd(s string, i int) int {
+	for i < len(s) && (nameChar(s[i]) || s[i] == '\\') {
+		if s[i] == '\\' {
+			i++
+		}
+		i++
+	}
+	return min(i, len(s))
+}
+
+// numberEnd returns the index after the CSS number that starts at s[i], or i when none does.
+func numberEnd(s string, i int) int {
+	digits := func(j int) int {
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		return j
+	}
+	from := i
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		from++
+	}
+	end := digits(from)
+	if end < len(s) && s[end] == '.' {
+		if part := digits(end + 1); part > end+1 {
+			end = part
+		}
+	}
+	if end == from {
+		return i
+	}
+	// An exponent needs a digit after it. Without one the e starts a unit such as em.
+	if end < len(s) && (s[end] == 'e' || s[end] == 'E') {
+		power := end + 1
+		if power < len(s) && (s[power] == '+' || s[power] == '-') {
+			power++
+		}
+		if last := digits(power); last > power {
+			end = last
+		}
+	}
+	return end
+}
+
+// mostNumber is the greatest number a browser counts with in CSS. A greater one is as this.
+const mostNumber = math.MaxFloat32
+
+func limited(v float64) float64 { return max(-mostNumber, min(v, mostNumber)) }
+
+// readNumber reads digits. One that is too large is mostNumber, with its sign.
+func readNumber(s string) (v float64, ok bool) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	return limited(v), true
+}
+
+// cssNumber reads a CSS number without a unit.
+func cssNumber(s string) (v float64, ok bool) {
+	if s == "" || numberEnd(s, 0) != len(s) {
+		return 0, false
+	}
+	return readNumber(s)
+}
+
+// belowZero is true for a number below 0, with or without a unit. One that is -0 is not, and
+// neither is math: what gives less than 0 there is valid, and counts as 0.
+func belowZero(v string) bool {
+	n, _ := readNumber(v[:numberEnd(v, 0)])
+	return n < 0
+}
+
+// isZero is true for a length of 0, however it is written.
+func isZero(v string) bool {
+	l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
+	return ok && l.v == 0 && !l.pct
+}
+
 // cssFunc is one name(args) of a value such as a transform.
 type cssFunc struct{ name, args string }
 
 // funcList reads a value made only of functions. ok is false when it has anything else.
 func funcList(v string) (out []cssFunc, ok bool) {
-	for _, f := range splitTop(v, cssSpace) {
+	for _, f := range cssWords(v, "") {
 		open := strings.IndexByte(f, '(')
 		if open <= 0 || f[len(f)-1] != ')' {
 			return nil, false
@@ -710,6 +881,7 @@ func evalSlopes(s string, c lenCtx, all bool) (length, bool) {
 	if !ok || p.i != len(p.s) || math.IsNaN(v.v) || math.IsInf(v.v, 0) {
 		return length{}, false
 	}
+	v.v = limited(v.v) // with its unit, or as the result of math
 	return v, true
 }
 
@@ -719,7 +891,7 @@ type lenParser struct {
 	c     lenCtx
 	depth int
 	all   bool // a number outside math has a slope too
-	area  bool // it stopped at a length times a length
+	area  bool // it stopped at math that no browser takes: a length times a length, or plus a number
 }
 
 func (p *lenParser) ws() bool {
@@ -745,7 +917,7 @@ func (p *lenParser) value() (length, bool) {
 	}
 	defer func() { p.depth-- }()
 	switch {
-	case p.eat("calc("), p.eat("-webkit-calc("), p.eat("-moz-calc("), p.eat("("):
+	case p.eat("calc("), p.eat("-webkit-calc("), p.depth > 1 && p.eat("("): // a bracket of its own is only in one of the others
 		v, ok := p.sum()
 		p.ws()
 		return v, ok && p.eat(")")
@@ -785,11 +957,14 @@ func (p *lenParser) fold(pick func(a, b float64) float64, want int) (length, boo
 		out.v = math.Max(args[0].v, math.Min(args[1].v, args[2].v))
 	}
 	for _, a := range args[1:] {
+		if a.unitless != out.unitless {
+			p.area = true
+			return length{}, false
+		}
 		if pick != nil {
 			out.v = pick(out.v, a.v)
 		}
 		out.pct = out.pct || a.pct
-		out.unitless = out.unitless && a.unitless
 	}
 	return out, true
 }
@@ -806,6 +981,10 @@ func (p *lenParser) sum() (length, bool) {
 		var rhs length
 		if rhs, ok = p.product(); !ok {
 			break
+		}
+		if v.unitless != rhs.unitless {
+			p.area = true
+			return length{}, false
 		}
 		if minus {
 			rhs = rhs.times(-1)
@@ -851,37 +1030,12 @@ func (p *lenParser) product() (length, bool) {
 }
 
 func (p *lenParser) number() (length, bool) {
-	start := p.i
-	if p.i < len(p.s) && (p.s[p.i] == '+' || p.s[p.i] == '-') {
-		p.i++
-	}
-	digits := 0
-	for ; p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9'; p.i++ {
-		digits++
-	}
-	if p.i+1 < len(p.s) && p.s[p.i] == '.' && p.s[p.i+1] >= '0' && p.s[p.i+1] <= '9' {
-		for p.i++; p.i < len(p.s) && p.s[p.i] >= '0' && p.s[p.i] <= '9'; p.i++ {
-			digits++
-		}
-	}
-	if digits == 0 {
+	end := numberEnd(p.s, p.i)
+	v, ok := readNumber(p.s[p.i:end])
+	if !ok {
 		return length{}, false
 	}
-	// An exponent needs a digit after it. Without one the e starts a unit such as em.
-	if j := p.i; j < len(p.s) && p.s[j] == 'e' {
-		if j++; j < len(p.s) && (p.s[j] == '+' || p.s[j] == '-') {
-			j++
-		}
-		if j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9' {
-			for ; j < len(p.s) && p.s[j] >= '0' && p.s[j] <= '9'; j++ {
-			}
-			p.i = j
-		}
-	}
-	v, err := strconv.ParseFloat(p.s[start:p.i], 64)
-	if err != nil {
-		return length{}, false
-	}
+	p.i = end
 	unitStart := p.i
 	for p.i < len(p.s) && (p.s[p.i] == '%' || (p.s[p.i] >= 'a' && p.s[p.i] <= 'z')) {
 		p.i++

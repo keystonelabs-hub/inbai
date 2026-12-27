@@ -5,7 +5,7 @@ package visible
 
 import (
 	"math"
-	"strconv"
+	"slices"
 	"strings"
 )
 
@@ -33,7 +33,7 @@ const (
 
 // opaqueColourFuncs are colour functions that are valid CSS and are not worked out here.
 var opaqueColourFuncs = []string{
-	"lab(", "lch(", "oklab(", "oklch(", "hwb(", "color(", "color-mix(", "light-dark(",
+	"lab(", "lch(", "oklab(", "oklch(", "hwb(", "color-mix(",
 	"device-cmyk(", "contrast-color(", "-webkit-", "-moz-",
 }
 
@@ -68,6 +68,15 @@ func parseColour(s string) (rgba, colourKind) {
 		}
 		return rgba{float64(v >> 16), float64(v >> 8 & 0xFF), float64(v & 0xFF), 1}, colourValue
 	}
+	if strings.ContainsAny(s, "[]{}\"'") { // no colour has one of these in it
+		return rgba{}, colourBad
+	}
+	if strings.HasPrefix(s, "light-dark(") {
+		if rest, ok := readColour(s); !ok || rest != "" {
+			return rgba{}, colourBad
+		}
+		return rgba{}, colourOpaque
+	}
 	for _, f := range opaqueColourFuncs {
 		if strings.HasPrefix(s, f) {
 			return rgba{}, colourOpaque
@@ -82,8 +91,40 @@ func parseColour(s string) (rgba, colourKind) {
 		return rgbFunc(args)
 	case "hsl", "hsla":
 		return hslFunc(args)
+	case "color":
+		return rgba{}, spaceFunc(args)
 	}
 	return rgba{}, colourBad
+}
+
+// readColour reads the colour at the start of v, one of the two in a light-dark() or that
+// function itself. rest is what comes after it.
+func readColour(v string) (rest string, ok bool) {
+	if strings.HasPrefix(v, "light-dark(") {
+		return readLightDark(v, readColour)
+	}
+	end := argEnd(v)
+	word := cssTrim(v[:end])
+	_, kind := parseColour(word)
+	return v[end:], word == "currentcolor" || kind == colourValue || kind == colourOpaque
+}
+
+var colourSpaces = words("srgb srgb-linear display-p3 display-p3-linear a98-rgb prophoto-rgb rec2020 xyz xyz-d50 xyz-d65")
+
+// spaceFunc reads color(): a colour space and three numbers or percentages in it, and the
+// alpha after a slash. It does not work the colour out.
+func spaceFunc(args string) colourKind {
+	halves := strings.Split(args, "/")
+	f := cssWords(halves[0], "")
+	bad := func(v string) bool { return v != "none" && !isShare(v) }
+	switch {
+	case len(f) > 1 && f[0] == "from":
+		return colourOpaque
+	case len(f) != 4 || len(halves) > 2 || !colourSpaces[f[0]] || slices.ContainsFunc(f[1:], bad),
+		len(halves) == 2 && bad(cssTrim(halves[1])):
+		return colourBad
+	}
+	return colourOpaque
 }
 
 func hexColour(h string) (rgba, bool) {
@@ -122,11 +163,32 @@ func hexVal(c byte) int {
 	return -1
 }
 
-func colourArgs(args string) ([]string, bool) {
-	if strings.ContainsAny(args, "()") || strings.HasPrefix(strings.TrimSpace(args), "from ") {
-		return nil, false
+// colourArgs splits the arguments of a colour into three and the alpha, which can be left out.
+// They stand with commas between them, or with spaces and a slash before the alpha. With commas
+// none is no value, and the last two of the three are percentages, or in rgb() none of them is.
+func colourArgs(args string, hsl bool) ([]string, colourKind) {
+	first, alpha, slash := strings.Cut(args, "/")
+	f := cssWords(first, "")
+	switch {
+	case strings.ContainsAny(args, "()") || len(f) > 0 && f[0] == "from":
+		return nil, colourOpaque
+	case strings.Contains(args, ","):
+		f = strings.Split(args, ",")
+		for i := range f {
+			f[i] = cssTrim(f[i])
+		}
+		pct := func(i int) bool { return strings.HasSuffix(f[i], "%") }
+		if len(f) != 3 && len(f) != 4 || slices.Contains(f, "none") || pct(1) != pct(2) || pct(1) != (hsl || pct(0)) {
+			return nil, colourBad
+		}
+		return f, colourValue
+	case slash:
+		f = append(f, cssTrim(alpha))
 	}
-	return strings.FieldsFunc(args, func(r rune) bool { return r == ',' || r == '/' || r == ' ' }), true
+	if len(f) != 3 && !slash || len(f) != 4 && slash {
+		return nil, colourBad
+	}
+	return f, colourValue
 }
 
 // channel reads a number or a percentage. full is the value of 100%.
@@ -135,8 +197,8 @@ func channel(s string, full float64) (float64, bool) {
 		return 0, true
 	}
 	pct := strings.HasSuffix(s, "%")
-	v, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+	v, ok := cssNumber(strings.TrimSuffix(s, "%"))
+	if !ok {
 		return 0, false
 	}
 	if pct {
@@ -146,12 +208,9 @@ func channel(s string, full float64) (float64, bool) {
 }
 
 func rgbFunc(args string) (rgba, colourKind) {
-	f, ok := colourArgs(args)
-	if !ok {
-		return rgba{}, colourOpaque
-	}
-	if len(f) != 3 && len(f) != 4 {
-		return rgba{}, colourBad
+	f, kind := colourArgs(args, false)
+	if kind != colourValue {
+		return rgba{}, kind
 	}
 	c := rgba{a: 1}
 	for i, dst := range []*float64{&c.r, &c.g, &c.b} {
@@ -172,12 +231,9 @@ func rgbFunc(args string) (rgba, colourKind) {
 }
 
 func hslFunc(args string) (rgba, colourKind) {
-	f, ok := colourArgs(args)
-	if !ok {
-		return rgba{}, colourOpaque
-	}
-	if len(f) != 3 && len(f) != 4 {
-		return rgba{}, colourBad
+	f, kind := colourArgs(args, true)
+	if kind != colourValue {
+		return rgba{}, kind
 	}
 	h, ok := angle(f[0])
 	s, ok2 := channel(strings.TrimSuffix(f[1], "%"), 100)
@@ -200,6 +256,10 @@ func hslFunc(args string) (rgba, colourKind) {
 	return rgba{part(0), part(8), part(4), a}, colourValue
 }
 
+// mostTurn is the greatest angle a browser counts with, in degrees. It is a number of whole
+// turns, so one that is greater turns nothing.
+const mostTurn = 2867080569122160
+
 // angle reads an angle in degrees.
 func angle(s string) (float64, bool) {
 	scale := 1.0
@@ -215,11 +275,11 @@ func angle(s string) (float64, bool) {
 	case strings.HasSuffix(s, "turn"):
 		s, scale = s[:len(s)-4], 360
 	}
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, false
+	v, ok := cssNumber(s)
+	if v *= scale; math.Abs(v) > mostTurn {
+		v = 0
 	}
-	return v * scale, true
+	return v, ok
 }
 
 // legacyColour reads the colour of an HTML attribute such as bgcolor, the way a browser does.

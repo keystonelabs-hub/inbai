@@ -57,6 +57,10 @@ Loopback-only ports (`8443`, `2525`, `5433`, `8080`) are used by default. To cha
 - Pass `--public` on a server to bind port `25` on all interfaces and start a Caddy proxy on ports `80` and `443`. Stalwart's HTTPS port stays on loopback.
 - Or override ports with `--pg-port`, `--https-port`, `--smtp-port`, and `--recovery-port`.
 
+On a host with other users, a program of any of them can take a loopback port while the stack is stopped, so run inbAI on a host that you do not share.
+
+Before init starts Stalwart, it checks that no other program holds the recovery port (`8080`). On a rerun it stops the stack's Stalwart for this check. Before it signs in there, it asks Docker whether the stack's Stalwart runs with that port. If a check fails, init stops. On a Mac with OrbStack, Docker can say yes while another program has the port, so do not start a program on that port while init runs. When Docker runs on another machine, init skips the first check. See [Init says the recovery port is not free](troubleshooting.md#init-says-the-recovery-port-is-not-free).
+
 The stack publishes no SMTP submission port, because agents send through the API. `--submission-port` is deprecated and ignored. Init prints a notice when it is given.
 
 `--stack-dir` chooses another directory for the Compose files.
@@ -202,7 +206,7 @@ It also brings the Stalwart side up to date:
 
 - A role missing a permission inbAI needs gets it. Permissions added by hand are kept.
 - Stalwart is set to write its own `Authentication-Results` header on every message it accepts.
-- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. When an existing `config.json` has no value there, init replaces the certificate an earlier run made. See [Other secrets](leaked-secrets.md#other-secrets). Stalwart holds the private key, and init does not write it to a file.
+- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. When an existing `config.json` has no value there, init replaces the certificate an earlier run made. See [Other secrets](leaked-secrets.md#other-secrets). Stalwart holds the private key, and init does not write it to a file. When the saved value changes, init says so in one line on stderr. That is normal after the data of Stalwart was removed, for example with `docker compose down -v`.
 
 A config without an operator password gets a new one, and Docker mode sets it on `operator@<domain>`.
 
@@ -218,7 +222,7 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 When the stack folder belongs to a finished install and the config file is not there, or has no domain in it, init stops (exit 2, nothing written). It names the stack folder and the config it looked for, and the config that the systemd service uses when that is another file. Then do one of these:
 
 - **Run init for the install that is there:** give its config file with `--config` or `INBAI_CONFIG`.
-- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
+- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. The new config does not list the kept inboxes, but the message commands find them on the server: see [Which address you can use](#which-address-you-can-use). `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
 
 In Docker mode, init also asks Docker for the volumes `<project>_stalwart` and `<project>_postgres`. The project is `COMPOSE_PROJECT_NAME` from the environment, else from `.env` in the stack folder, else `inbai`. When a volume exists but the stack folder has no stack of that project, another install has the data. Init then stops, also with `--new-install`, because a new stack does not have the password of that database. Do one of these:
 
@@ -349,7 +353,7 @@ With an `http` URL on another machine, `login` and later commands print a warnin
 
 That writes a config file with only `apiUrl` and the credential. So `init`, `domain add`, `domain relay`, and `doctor` stay on the server host.
 
-Message commands and `inbox delete` look an address up in the `inboxes` map of the local config. `inbox create` and `inbox generate` fill that map on the machine that ran them.
+Message commands and `inbox delete` also work for inboxes that another machine created. Give the full address, because this config has no domain that a short name such as `alice` could stand for. See [Which address you can use](#which-address-you-can-use).
 
 ### Flags
 
@@ -506,7 +510,7 @@ When an account already has that address, the command fails with a conflict and 
 - `--limit` sets the page size and `--cursor` asks for the next page. A line that starts with `next` is the cursor to pass back.
 - `--json` prints the API response.
 
-`inbai inbox delete alice@example.com` removes that account and the address from the config file. The server refuses to delete the operator or service account, and the config file is not changed.
+`inbai inbox delete alice@example.com` removes that account and the address from the config file. It does not ask first, and it prints the address it deleted. It finds the inbox as the message commands do: see [Which address you can use](#which-address-you-can-use). The server refuses to delete the operator or service account, and the config file is not changed.
 
 Both commands use the operator token.
 
@@ -542,7 +546,7 @@ An agent may set it from 1 byte up to the server default and may not clear it. W
 
 ## message send and message list
 
-`inbai message send` submits one plain-text message as an address created with `inbox create`. `inbaid serve` must be running.
+`inbai message send` submits one plain-text message as the address of an inbox. `inbaid serve` must be running.
 
 ```sh
 inbai message send --from alice@example.com --to bob@example.com --subject hello --body 'hello'
@@ -556,11 +560,14 @@ Delivery to another server still depends on the DNS records from `domain add` an
 
 ### Which address you can use
 
-The message commands look the address up in the `inboxes` map of the config file, which `inbox create` and `inbox generate` fill.
+The message commands and `inbox delete` look the address up in the `inboxes` map of the config file, which `inbox create` and `inbox generate` fill. When the address is not there, they ask the server for its inboxes, 100 at a time. So an inbox that an agent, another machine or an earlier config created works too. They do not add it to the config file. With an agent's credential, the server lists only the inboxes the agent has a grant on.
 
 - A bare local part such as `alice` stands for `alice@` and the config domain, the way `inbox create` reads it. So `inbai message list alice` and `inbai message list alice@example.com` are the same.
-- `inbox delete` and `inbox quota` take it too. For `inbox quota`, an address works only for an inbox in the config file. For any other inbox, use its id from `inbai inbox list`.
-- Any other address fails with `is not in the config`, and the error names the full address.
+- For an inbox that is not in the config file, `message list`, `message get` and `message attachment` also take its id from `inbai inbox list`. The commands that send or delete do not, because a word that was meant as a name could then stand for another inbox. Give them the address.
+- When a word is the id of one inbox and the name of another, in any domain, the command stops and asks for the full address.
+- In IMAP mode, two accounts can be listed with the same address. The command then stops. Give the commands that read the id. The commands that send or delete cannot tell the two apart.
+- An address the server does not list fails with `is not an inbox on this server`, and the error names the full address.
+- `inbox quota` takes a short name too, but an address works only for an inbox in the config file. For any other inbox, use its id from `inbai inbox list`.
 - `inbox allowlist` takes the account id only.
 
 ### Commands and flags

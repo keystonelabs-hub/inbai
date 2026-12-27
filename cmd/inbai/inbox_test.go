@@ -11,8 +11,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/keystonelabs-hub/inbai/internal/config"
 )
 
 func TestInboxCreateThenListAndSend(t *testing.T) {
@@ -293,33 +297,394 @@ func TestMessageListAcceptsShortAndFullAddress(t *testing.T) {
 	}
 }
 
-func TestMessageListShortNameNotInConfig(t *testing.T) {
-	var paths []string
-	srv := shortNameServer(t, &paths)
-	path := writeShortNameConfig(t, srv.URL, "example.com")
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"message", "list", "--config", path, "bob"}, &stdout, &stderr, shortNameEnv); code != 1 {
-		t.Fatalf("exit %d", code)
-	}
-	want := "message list: bob@example.com is not in the config. Create it with inbai inbox create.\n"
-	if stderr.String() != want {
-		t.Fatalf("stderr %q", stderr.String())
+// inboxServer is an API server with these inboxes, two on a page. It keeps the
+// path and query of each request, and the last body.
+type inboxServer struct {
+	*httptest.Server
+	inboxes  []apiInbox
+	requests []string
+	body     string
+}
+
+func newInboxServer(t *testing.T, inboxes ...apiInbox) *inboxServer {
+	t.Helper()
+	s := &inboxServer{inboxes: inboxes}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI())
+		raw, _ := io.ReadAll(r.Body)
+		s.body = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/inboxes" {
+			var from int
+			if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+				from, _ = strconv.Atoi(cursor)
+			}
+			to := min(from+2, len(s.inboxes))
+			page := map[string]any{"inboxes": s.inboxes[from:to]}
+			if to < len(s.inboxes) {
+				page["next"] = strconv.Itoa(to)
+			}
+			_ = json.NewEncoder(w).Encode(page)
+			return
+		}
+		id, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/inboxes/"), "/")
+		if !slices.ContainsFunc(s.inboxes, func(inbox apiInbox) bool { return inbox.ID == id }) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"detail":"inbox was not found"}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"submitted"}`))
+		case rest == "messages":
+			_, _ = w.Write([]byte(`{"messages":[{"id":"m","subject":"hello","preview":"body"}]}`))
+		case rest == "messages/m":
+			_, _ = w.Write([]byte(`{"id":"m","subject":"hello","text":"body"}`))
+		default:
+			_, _ = w.Write([]byte("file"))
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// threeInboxes has carol on the second page of an inboxServer.
+func threeInboxes() []apiInbox {
+	return []apiInbox{
+		{ID: "alice-id", Address: "alice@example.com"},
+		{ID: "bob-id", Address: "bob@example.com"},
+		{ID: "carol-id", Address: "carol@example.com"},
 	}
 }
 
-func TestMessageListShortNameWithoutDomainKeepsError(t *testing.T) {
-	var paths []string
-	srv := shortNameServer(t, &paths)
+const (
+	firstPage  = "GET /v1/inboxes?limit=100"
+	secondPage = "GET /v1/inboxes?cursor=2&limit=100"
+)
+
+// inboxCommands is every command that finds an inbox by its address, with the
+// request it sends for the inbox carol-id.
+func inboxCommands(t *testing.T, arg string) map[string]struct {
+	args    []string
+	request string
+} {
+	return map[string]struct {
+		args    []string
+		request string
+	}{
+		"message list":       {[]string{arg}, "GET /v1/inboxes/carol-id/messages"},
+		"message send":       {[]string{"--from", arg, "--to", "bob@example.net", "--subject", "hello"}, "POST /v1/inboxes/carol-id/messages"},
+		"message get":        {[]string{arg, "m"}, "GET /v1/inboxes/carol-id/messages/m"},
+		"message reply":      {[]string{"--to", "bob@example.net", arg, "m"}, "POST /v1/inboxes/carol-id/messages/m/reply"},
+		"message delete":     {[]string{arg, "m"}, "DELETE /v1/inboxes/carol-id/messages/m"},
+		"message attachment": {[]string{"--output", filepath.Join(t.TempDir(), "note.txt"), arg, "m", "blob"}, "GET /v1/inboxes/carol-id/messages/m/attachments/blob"},
+		"inbox delete":       {[]string{arg}, "DELETE /v1/inboxes/carol-id"},
+	}
+}
+
+// readsMail reports whether the command only reads, and so takes an inbox id too.
+func readsMail(command string) bool {
+	return command == "message list" || command == "message get" || command == "message attachment"
+}
+
+// runInbox runs a command such as "message list" with the config at path.
+func runInbox(path, command string, args ...string) (code int, stdout, stderr string) {
+	var out, errs bytes.Buffer
+	all := append(strings.Fields(command), "--config", path)
+	code = run(append(all, args...), &out, &errs, shortNameEnv)
+	return code, out.String(), errs.String()
+}
+
+func TestCommandsFindAnInboxTheConfigDoesNotHave(t *testing.T) {
+	for _, arg := range []string{"carol@example.com", "Carol", "carol-id"} {
+		for command, tc := range inboxCommands(t, arg) {
+			if arg == "carol-id" && !readsMail(command) {
+				continue
+			}
+			t.Run(command+" "+arg, func(t *testing.T) {
+				srv := newInboxServer(t, threeInboxes()...)
+				path := writeShortNameConfig(t, srv.URL, "example.com")
+				before := readFile(t, path)
+				if code, _, stderr := runInbox(path, command, tc.args...); code != 0 {
+					t.Fatalf("exit %d stderr %s", code, stderr)
+				}
+				if want := []string{firstPage, secondPage, tc.request}; !slices.Equal(srv.requests, want) {
+					t.Fatalf("requests %q, want %q", srv.requests, want)
+				}
+				if after := readFile(t, path); after != before {
+					t.Fatalf("config changed from %s to %s", before, after)
+				}
+			})
+		}
+	}
+}
+
+func TestCommandsDoNotListInboxesForOneInTheConfig(t *testing.T) {
+	for command, tc := range inboxCommands(t, "carol") {
+		t.Run(command, func(t *testing.T) {
+			srv := newInboxServer(t, threeInboxes()...)
+			path := writeOperatorConfig(t, srv.URL)
+			if err := writeConfig(path, config.File{
+				Domain: "example.com", APIURL: srv.URL, Inboxes: map[string]string{"carol@example.com": "carol-id"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, stderr := runInbox(path, command, tc.args...); code != 0 {
+				t.Fatalf("exit %d stderr %s", code, stderr)
+			}
+			if want := []string{tc.request}; !slices.Equal(srv.requests, want) {
+				t.Fatalf("requests %q, want %q", srv.requests, want)
+			}
+		})
+	}
+}
+
+func TestCommandsNameAStepWhenTheServerHasNoSuchInbox(t *testing.T) {
+	for command, tc := range inboxCommands(t, "dave") {
+		t.Run(command, func(t *testing.T) {
+			srv := newInboxServer(t, threeInboxes()...)
+			path := writeShortNameConfig(t, srv.URL, "example.com")
+			code, stdout, stderr := runInbox(path, command, tc.args...)
+			want := command + ": dave@example.com is not an inbox on this server. See inbai inbox list.\n"
+			if code != 1 || stdout != "" || stderr != want {
+				t.Fatalf("exit %d stdout %q stderr %q, want %q", code, stdout, stderr, want)
+			}
+			if want := []string{firstPage, secondPage}; !slices.Equal(srv.requests, want) {
+				t.Fatalf("requests %q, want %q", srv.requests, want)
+			}
+		})
+	}
+}
+
+func TestCommandsShowWhyTheInboxesCouldNotBeListed(t *testing.T) {
+	for command, tc := range inboxCommands(t, "carol") {
+		t.Run(command, func(t *testing.T) {
+			var requests int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"detail":"the credential is not valid"}`))
+			}))
+			defer srv.Close()
+			path := writeShortNameConfig(t, srv.URL, "example.com")
+			code, _, stderr := runInbox(path, command, tc.args...)
+			if want := command + ": the credential is not valid\n"; code != 1 || stderr != want || requests != 1 {
+				t.Fatalf("exit %d stderr %q, want %q, after %d requests", code, stderr, want, requests)
+			}
+			srv.Close()
+			code, _, stderr = runInbox(path, command, tc.args...)
+			if code != 1 || !strings.HasPrefix(stderr, command+": ") || strings.Contains(stderr, "is not an inbox") {
+				t.Fatalf("no server: exit %d stderr %q", code, stderr)
+			}
+		})
+	}
+}
+
+func TestMessageSendAndReplyUseTheAddressAsFrom(t *testing.T) {
+	for _, arg := range []string{"carol@example.com", "carol"} {
+		for _, command := range []string{"message send", "message reply"} {
+			srv := newInboxServer(t, threeInboxes()...)
+			path := writeShortNameConfig(t, srv.URL, "example.com")
+			if code, _, stderr := runInbox(path, command, inboxCommands(t, arg)[command].args...); code != 0 {
+				t.Fatalf("%s %s: exit %d stderr %s", command, arg, code, stderr)
+			}
+			if !strings.Contains(srv.body, `"from":"carol@example.com"`) {
+				t.Fatalf("%s %s: body %s", command, arg, srv.body)
+			}
+		}
+	}
+}
+
+// refusesInbox checks that each command stops with want after its own name, and
+// asks the server for nothing but its inboxes.
+func refusesInbox(t *testing.T, domain, arg string, want func(command string) string, inboxes ...apiInbox) {
+	t.Helper()
+	for command, tc := range inboxCommands(t, arg) {
+		text := want(command)
+		if text == "" {
+			continue
+		}
+		srv := newInboxServer(t, inboxes...)
+		path := writeShortNameConfig(t, srv.URL, domain)
+		before := readFile(t, path)
+		code, stdout, stderr := runInbox(path, command, tc.args...)
+		if code != 1 || stdout != "" || stderr != command+": "+text+"\n" {
+			t.Errorf("%s %s: exit %d stdout %q stderr %q, want %q", command, arg, code, stdout, stderr, text)
+		}
+		for _, request := range srv.requests {
+			if !strings.HasPrefix(request, "GET /v1/inboxes?") {
+				t.Errorf("%s %s: request %q", command, arg, request)
+			}
+		}
+		if after := readFile(t, path); after != before {
+			t.Errorf("%s %s: config changed to %s", command, arg, after)
+		}
+	}
+}
+
+// A short name and an inbox id can be the same word. The address is on the
+// second page here, after the inbox with that id.
+func TestAShortNameThatIsTheIDOfAnotherInboxIsRefused(t *testing.T) {
+	inboxes := []apiInbox{
+		{ID: "carol", Address: "erin@example.com"},
+		{ID: "bob-id", Address: "bob@example.com"},
+		{ID: "carol-id", Address: "carol@example.com"},
+	}
+	refusesInbox(t, "example.com", "carol", func(string) string {
+		return "carol is the id of erin@example.com and the name in carol@example.com. Give the full address."
+	}, inboxes...)
+
+	srv := newInboxServer(t, inboxes...)
+	path := writeShortNameConfig(t, srv.URL, "example.com")
+	code, stdout, stderr := runInbox(path, "inbox delete", "carol@example.com")
+	if code != 0 || stdout != "Deleted carol@example.com\n" {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	if want := []string{firstPage, secondPage, "DELETE /v1/inboxes/carol-id"}; !slices.Equal(srv.requests, want) {
+		t.Fatalf("requests %q, want %q", srv.requests, want)
+	}
+}
+
+func TestAShortNameCanBeTheIDOfTheSameInbox(t *testing.T) {
+	srv := newInboxServer(t, apiInbox{ID: "carol", Address: "carol@example.com"})
+	path := writeShortNameConfig(t, srv.URL, "example.com")
+	code, stdout, stderr := runInbox(path, "inbox delete", "carol")
+	if code != 0 || stdout != "Deleted carol@example.com\n" {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+}
+
+// A script can run twice, or the name can be gone for another reason. The word
+// must not then stand for the inbox that has it as its id.
+func TestCommandsThatChangeOrSendRefuseAnInboxID(t *testing.T) {
+	for _, domain := range []string{"", "example.com"} {
+		refusesInbox(t, domain, "carol", func(command string) string {
+			if readsMail(command) {
+				return ""
+			}
+			return "carol is not the name of an inbox, but the id of erin@example.com. Give the full address."
+		}, apiInbox{ID: "carol", Address: "erin@example.com"})
+		refusesInbox(t, domain, "carol", func(command string) string {
+			if readsMail(command) {
+				return ""
+			}
+			return "carol is the id of an inbox without an address, and the command needs an address."
+		}, apiInbox{ID: "carol"})
+	}
+	// The config has alice under her address, so her id is looked up on the server.
+	refusesInbox(t, "example.com", "alice-id", func(command string) string {
+		if readsMail(command) {
+			return ""
+		}
+		return "alice-id is not the name of an inbox, but the id of alice@example.com. Give the full address."
+	}, threeInboxes()...)
+}
+
+// In IMAP mode two accounts can be listed with one address. The second is on
+// the second page here.
+func TestTwoInboxesWithOneAddress(t *testing.T) {
+	twins := []apiInbox{
+		{ID: "home", Address: "carol@example.com"},
+		{ID: "bob-id", Address: "bob@example.com"},
+		{ID: "carol-id", Address: "carol@example.com"},
+	}
+	for _, arg := range []string{"carol", "carol@example.com"} {
+		refusesInbox(t, "example.com", arg, func(command string) string {
+			if readsMail(command) {
+				return "carol@example.com is the address of two inboxes. Give the id, such as home or carol-id."
+			}
+			return "carol@example.com is the address of two inboxes, and the command cannot tell them apart."
+		}, twins...)
+	}
+	refusesInbox(t, "example.com", "carol-id", func(command string) string {
+		if readsMail(command) {
+			return ""
+		}
+		return "carol-id is not the name of an inbox, but the id of carol@example.com. Give the full address."
+	}, twins...)
+
+	// The id works, also when it is the short name of both.
+	twins[2].ID = "carol"
+	for arg, id := range map[string]string{"home": "home", "carol": "carol"} {
+		srv := newInboxServer(t, twins...)
+		path := writeShortNameConfig(t, srv.URL, "example.com")
+		if code, _, stderr := runInbox(path, "message list", arg); code != 0 {
+			t.Fatalf("%s: exit %d stderr %q", arg, code, stderr)
+		}
+		if got, want := srv.requests[len(srv.requests)-1], "GET /v1/inboxes/"+id+"/messages"; got != want {
+			t.Fatalf("%s: request %q, want %q", arg, got, want)
+		}
+	}
+}
+
+// The name can also be in a domain the short form does not stand for. Then it
+// is not clear which of the two inboxes is meant, and the command uses neither.
+func TestAnInboxIDThatIsAlsoANameInAnotherDomainIsRefused(t *testing.T) {
+	for _, domain := range []string{"", "example.com"} {
+		srv := newInboxServer(t,
+			apiInbox{ID: "carol", Address: "erin@example.com"},
+			apiInbox{ID: "bob-id", Address: "bob@example.com"},
+			apiInbox{ID: "carol-id", Address: "carol@example.org"},
+		)
+		path := writeShortNameConfig(t, srv.URL, domain)
+		code, stdout, stderr := runInbox(path, "inbox delete", "carol")
+		want := "inbox delete: carol is the id of erin@example.com and the name in carol@example.org. Give the full address.\n"
+		if code != 1 || stdout != "" || stderr != want {
+			t.Fatalf("domain %q: exit %d stdout %q stderr %q", domain, code, stdout, stderr)
+		}
+		if want := []string{firstPage, secondPage}; !slices.Equal(srv.requests, want) {
+			t.Fatalf("domain %q: requests %q, want %q", domain, srv.requests, want)
+		}
+	}
+}
+
+func TestAnArgumentWithAnAtSignIsNeverAnInboxID(t *testing.T) {
+	srv := newInboxServer(t, apiInbox{ID: "carol@example.com", Address: "erin@example.com"})
+	path := writeShortNameConfig(t, srv.URL, "example.com")
+	code, _, stderr := runInbox(path, "inbox delete", "carol@example.com")
+	if code != 1 || !strings.Contains(stderr, "carol@example.com is not an inbox on this server.") {
+		t.Fatalf("exit %d stderr %q", code, stderr)
+	}
+}
+
+func TestInboxDeleteKeepsAStaleConfigEntry(t *testing.T) {
+	srv := newInboxServer(t, apiInbox{ID: "new-id", Address: "alice@example.com"})
+	path := writeShortNameConfig(t, srv.URL, "example.com")
+	before := readFile(t, path)
+	code, stdout, stderr := runInbox(path, "inbox delete", "alice")
+	if code != 1 || stdout != "" || stderr != "inbox delete: inbox was not found\n" {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout, stderr)
+	}
+	if want := []string{"DELETE /v1/inboxes/alice-id"}; !slices.Equal(srv.requests, want) {
+		t.Fatalf("requests %q, want %q", srv.requests, want)
+	}
+	if after := readFile(t, path); after != before {
+		t.Fatalf("config changed to %s", after)
+	}
+}
+
+// Without a domain in the config, as after inbai login on another machine, a
+// short name stands for no address.
+func TestMessageListWithoutADomainInTheConfig(t *testing.T) {
+	srv := newInboxServer(t, threeInboxes()...)
 	path := writeShortNameConfig(t, srv.URL, "")
-	var stdout, stderr bytes.Buffer
-	if code := run([]string{"message", "list", "--config", path, "alice"}, &stdout, &stderr, shortNameEnv); code != 1 {
-		t.Fatalf("exit %d", code)
+	code, _, stderr := runInbox(path, "message list", "carol")
+	if want := "message list: carol is not an inbox on this server. See inbai inbox list.\n"; code != 1 || stderr != want {
+		t.Fatalf("exit %d stderr %q, want %q", code, stderr, want)
 	}
-	want := "message list: alice is not in the config. Create it with inbai inbox create.\n"
-	if stderr.String() != want {
-		t.Fatalf("stderr %q", stderr.String())
+	if code, _, stderr := runInbox(path, "message list", "carol@example.com"); code != 0 {
+		t.Fatalf("exit %d stderr %q", code, stderr)
 	}
-	if len(paths) != 0 {
-		t.Fatalf("paths %v", paths)
+}
+
+func TestAnEmptyArgumentNamesNoInbox(t *testing.T) {
+	srv := newInboxServer(t, apiInbox{ID: "carol-id"})
+	path := writeShortNameConfig(t, srv.URL, "")
+	code, _, stderr := runInbox(path, "inbox delete", "")
+	if want := []string{firstPage}; code != 1 || !slices.Equal(srv.requests, want) {
+		t.Fatalf("exit %d stderr %q requests %q", code, stderr, srv.requests)
 	}
 }

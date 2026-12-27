@@ -39,7 +39,7 @@ Operator CLI for inbAI, self-hosted email for AI agents.
 | [`inbai inbox quota`](#inbai-inbox-quota) | Get or set an inbox's storage quota |
 | [`inbai inbox quota get`](#inbai-inbox-quota-get) | Print an inbox's storage quota and usage |
 | [`inbai inbox quota set`](#inbai-inbox-quota-set) | Set an inbox's storage quota in bytes, or unlimited for none |
-| [`inbai message`](#inbai-message) | Send and read mail as an inbox in the config file |
+| [`inbai message`](#inbai-message) | Send and read mail as an inbox |
 | [`inbai message send`](#inbai-message-send) | Send a plain-text message |
 | [`inbai message list`](#inbai-message-list) | List or search an inbox's messages |
 | [`inbai message get`](#inbai-message-get) | Print one message and its attachments |
@@ -141,7 +141,7 @@ Flags:
   -submission-port int
     	deprecated and ignored: inbAI does not publish SMTP submission
   -url string
-    	Stalwart recovery API, reachable on the host (skips local Docker setup) (default "http://127.0.0.1:8080")
+    	Stalwart recovery API, reachable on the host (skips local Docker setup). Init sends the recovery password to this address (default "http://127.0.0.1:8080")
 ```
 
 Environment:
@@ -590,7 +590,7 @@ Delete an inbox.
 inbai inbox delete <address|local-part>
 ```
 
-The address, or a bare local part for the config domain, must be in the config file. The command deletes that account and removes the address from the config file.
+The command deletes that account and removes the address from the config file. It does not ask first. It finds the inbox as the message commands do, but takes no inbox id: see inbai help message.
 
 Flags:
 
@@ -785,9 +785,9 @@ inbai inbox quota set alice@example.com unlimited
 
 ### inbai message
 
-Send and read mail as an inbox in the config file.
+Send and read mail as an inbox.
 
-An &lt;address&gt; must be in the inboxes map of the config file, which inbox create and inbox generate fill. A bare local part such as alice stands for alice@ and the config domain, the way inbox create reads it.
+A bare local part such as alice stands for alice@ and the config domain, the way inbox create reads it. The commands look the address up in the inboxes map of the config file, which inbox create and inbox generate fill. When it is not there, they ask the server. The commands list, get and attachment then also take an inbox id from inbox list.
 
 Run `inbai help message <command>` for one of its subcommands.
 

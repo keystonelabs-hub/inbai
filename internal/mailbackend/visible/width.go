@@ -5,6 +5,7 @@ package visible
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -135,7 +136,7 @@ func oddDecl(name, val string) string {
 		return ""
 	}
 	odd, most := "", 0.0
-	for _, w := range splitTop(asciiLower(val), cssSpace) {
+	for _, w := range cssWords(asciiLower(val), "") {
 		l, ok := evalLength(w, lenCtx{16, 100, 16, nil})
 		switch {
 		case ok && l.v == 0 && !strings.Contains(w, "("):
@@ -162,12 +163,12 @@ func shapeOf(v string) string {
 		return ""
 	}
 	w, h, two := strings.Cut(cssTrim(v), "/")
-	x, err := strconv.ParseFloat(cssTrim(w), 64)
-	y, err2 := 1.0, error(nil)
+	x, ok := cssNumber(cssTrim(w))
+	y, ok2 := 1.0, true
 	if two {
-		y, err2 = strconv.ParseFloat(cssTrim(h), 64)
+		y, ok2 = cssNumber(cssTrim(h))
 	}
-	if shape := y / x; len(v) < 40 && err == nil && err2 == nil && shape > 0 && shape < infinite {
+	if shape := y / x; ok && ok2 && shape > 0 && shape < infinite {
 		return strconv.FormatFloat(shape, 'g', -1, 64)
 	}
 	return "odd"
@@ -200,7 +201,7 @@ func shapeDecl(out []decl, val string) []decl {
 		if shape == "odd" && !strings.Contains(v, "(") {
 			// Numbers that give no shape are the same as auto, and the rest has no effect.
 			for _, part := range strings.SplitN(v, "/", 2) {
-				if n, err := strconv.ParseFloat(cssTrim(part), 64); err != nil || n < 0 {
+				if n, ok := cssNumber(cssTrim(part)); !ok || n < 0 {
 					return out
 				}
 			}
@@ -938,7 +939,7 @@ func widerDecl(name, val string) string {
 			return wider + " " + reflows
 		}
 	case "word-spacing", "font-size-adjust", "font-stretch", "font-width", "font-variation-settings":
-		if val != "normal" && val != "none" && val != "0" && val != "0px" && val != "100%" {
+		if val != "normal" && val != "none" && val != "100%" && !isZero(val) {
 			return wider + " " + reflows
 		}
 	case "text-wrap-style":
@@ -965,7 +966,7 @@ func widerDecl(name, val string) string {
 		}
 	case "border-inline-end", "border-inline-end-width", "border-inline-end-style",
 		"-webkit-border-end", "-webkit-border-end-width", "-webkit-border-end-style":
-		if val != "none" && val != "hidden" && val != "0" && val != "0px" {
+		if val != "none" && val != "hidden" && !isZero(val) {
 			return wider + " " + reflows // it stands after the last word in the element
 		}
 	case "word-break", "line-break", "hyphens", "-webkit-hyphens", "-ms-hyphens":
@@ -973,11 +974,11 @@ func widerDecl(name, val string) string {
 			return reflows
 		}
 	case "border-spacing":
-		if strings.Trim(val, "0px ") != "" {
+		if slices.ContainsFunc(cssWords(val, ""), func(v string) bool { return !isZero(v) }) {
 			return wider
 		}
 	case "text-indent":
-		if val != "0" && val != "0px" && !strings.HasPrefix(val, "-") {
+		if !isZero(val) && !belowZero(val) {
 			return wider
 		}
 	case "list-style", "list-style-position":
@@ -997,7 +998,7 @@ func flexDecl(name string, f []string) (v [3]string) {
 		switch l, ok := evalLength(w, lenCtx{16, 100, 16, nil}); {
 		case ok && l.unitless && l.v >= 0 && !strings.Contains(w, "(") && len(factors) < 2 && name != "flex-basis":
 			factors = append(factors, w)
-		case basis == "" && (w == "content" || sizeWords[w] || validLength(w) && w[0] != '-'):
+		case basis == "" && (w == "content" || sizeWords[w] || validLength(w) && !belowZero(w)):
 			basis = w
 		default:
 			return [3]string{opaqueValue, opaqueValue, opaqueValue}

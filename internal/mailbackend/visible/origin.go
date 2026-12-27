@@ -6,7 +6,6 @@ package visible
 import (
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -126,10 +125,10 @@ func (c *computed) surelyHolds(tag string, side bool) bool {
 		return false
 	}
 	numbers := func(v string) bool {
-		list := splitTop(v, cssSpace)
+		list := cssWords(v, "")
 		return len(list) <= 3 && !slices.ContainsFunc(list, func(n string) bool { return !plainNumber(n) })
 	}
-	if v := c.own[pTranslate]; v != "" && v != "none" && c.plainLengths(splitTop(v, cssSpace), 3) {
+	if v := c.own[pTranslate]; v != "" && v != "none" && c.plainLengths(cssWords(v, ""), 3) {
 		return true
 	}
 	if v := c.own[pScale]; v != "" && v != "none" && numbers(v) {
@@ -192,11 +191,8 @@ var (
 
 // plainNumber is true for digits with at most a sign and a point.
 func plainNumber(v string) bool {
-	if v == "" || strings.Trim(v, "+-.0123456789") != "" || v[len(v)-1] == '.' {
-		return false
-	}
-	n, err := strconv.ParseFloat(v, 64)
-	return err == nil && !math.IsInf(n, 0)
+	n, ok := cssNumber(v)
+	return ok && math.Abs(n) < mostNumber && !strings.ContainsAny(v, "eE")
 }
 
 func plainAngle(v string) bool {
@@ -209,6 +205,6 @@ func plainPx(v string) bool {
 	return plainNumber(number) && (number != v || strings.Trim(v, "+-.0") == "")
 }
 
-func plainAmountPx(v string) bool { return plainPx(v) && v[0] != '-' }
+func plainAmountPx(v string) bool { return plainPx(v) && !belowZero(v) }
 
-func plainAmount(v string) bool { return plainNumber(strings.TrimSuffix(v, "%")) && v[0] != '-' }
+func plainAmount(v string) bool { return plainNumber(strings.TrimSuffix(v, "%")) && !belowZero(v) }
