@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Changed
+
+- IMAP mode: a message id now carries the mailbox's UIDVALIDITY, as `<uidvalidity>.<uid>`. When the mailbox is recreated on the mail server, for example by a restore, ids from before are not found: read, reply and delete answer `404`, and a list or search cursor from before answers `400`. When the mail server does not name a UIDVALIDITY, list, search, read, reply and delete now fail, and the server log says why. **Upgrade:** message ids you saved, ids in events from before the upgrade, and list and search cursors in the old form stop working. List the inbox again to get the new ids. See [IMAP mode](examples/imap/README.md).
+
 ## v0.1.0-beta.9 (2026-12-27)
 
 Beta release. Changes since `v0.1.0-beta.8`. No upgrade steps.

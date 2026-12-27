@@ -46,7 +46,7 @@ Event ids keep counting up after events are deleted, and after `inbai restore`, 
 A `resync` event has an empty `messageId`. It means the mail server could no longer report changes since the stored cursor, for example because:
 
 - Stalwart expired its change log (JMAP `cannotCalculateChanges`), or
-- an IMAP mailbox's UIDVALIDITY changed.
+- an IMAP mailbox's UIDVALIDITY changed. Message ids from before are then not found, also those in earlier events.
 
 The feed moved to the inbox's current state, so messages that arrived or were removed before the `resync` event may have no `created` or `destroyed` event. List the inbox to catch up, then keep reading the feed after the `resync` event's `id`. `inbaid` also logs a warning naming the inbox.
 

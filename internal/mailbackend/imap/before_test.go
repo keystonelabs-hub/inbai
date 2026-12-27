@@ -49,6 +49,8 @@ func (in *datedInbox) serve(t *testing.T) *Backend {
 		words := strings.Fields(cmd)
 		var out strings.Builder
 		switch {
+		case strings.HasPrefix(cmd, "SELECT "):
+			out.WriteString(opened)
 		case strings.HasPrefix(cmd, "UID SEARCH "):
 			in.searches = append(in.searches, strings.Join(words[2:], " "))
 			before := "9999-12-31"
@@ -110,12 +112,19 @@ func pipeServer(reply func(tag, cmd string) string) *Backend {
 	}
 }
 
+// messageUIDs returns the UIDs in the ids of messages.
 func messageUIDs(messages []mailbackend.Message) string {
-	ids := make([]string, 0, len(messages))
+	uids := make([]string, 0, len(messages))
 	for _, message := range messages {
-		ids = append(ids, message.ID)
+		uids = append(uids, strconv.Itoa(uidOf(message.ID)))
 	}
-	return strings.Join(ids, ",")
+	return strings.Join(uids, ",")
+}
+
+// uidOf returns the UID in an id, or 0 when the id is in another form.
+func uidOf(id string) int {
+	_, uid, _ := parseID(id)
+	return uid
 }
 
 func TestListBeforeAsksForTheDayTwoDaysLater(t *testing.T) {
@@ -160,28 +169,28 @@ func TestListBeforeHoldsAllOldMailInEveryTimeZone(t *testing.T) {
 			inbox.mail[2000+old] = limit.AddDate(0, 0, 4).In(zone)
 		}
 		backend := inbox.serve(t)
-		found := map[string]bool{}
+		found := map[int]bool{}
 		for after := ""; ; {
 			messages, next, err := backend.ListBefore(context.Background(), "alice", limit, mailbackend.Page{After: after, Limit: mailbackend.MaxLimit})
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, message := range messages {
-				uid, _ := strconv.Atoi(message.ID)
+				uid := uidOf(message.ID)
 				if !message.ReceivedAt.Equal(inbox.mail[uid]) {
 					t.Fatalf("message %d received %s, want %s", uid, message.ReceivedAt, inbox.mail[uid])
 				}
 				if message.ReceivedAt.Before(limit) != (uid <= old) || uid > 2000 {
 					t.Fatalf("limit %s: message %d received %s", limit, uid, message.ReceivedAt)
 				}
-				found[message.ID] = true
+				found[uid] = true
 			}
 			if after = next; next == "" {
 				break
 			}
 		}
 		for uid := 1; uid <= old; uid++ {
-			if !found[strconv.Itoa(uid)] {
+			if !found[uid] {
 				t.Errorf("limit %s: message received %s is not in the list", limit, inbox.mail[uid])
 			}
 		}
@@ -201,24 +210,24 @@ func TestListBeforeIsOldestFirstAndPagesPastChanges(t *testing.T) {
 		}
 		return messageUIDs(messages), next
 	}
-	if ids, next := list(""); ids != "1,2" || next != "0:2:0" {
+	if ids, next := list(""); ids != "1,2" || next != "4:0:2:0" {
 		t.Fatalf("first page %s next %q", ids, next)
 	}
 	// The message the cursor names is deleted, and an old message is moved into the inbox.
-	if err := backend.Delete(context.Background(), "alice", "2"); err != nil {
+	if err := backend.Delete(context.Background(), "alice", "4.2"); err != nil {
 		t.Fatal(err)
 	}
 	inbox.mu.Lock()
 	inbox.mail[13] = old
 	inbox.mu.Unlock()
-	if ids, next := list("0:2:0"); ids != "9,10" || next != "0:10:0" {
+	if ids, next := list("4:0:2:0"); ids != "9,10" || next != "4:0:10:0" {
 		t.Fatalf("second page %s next %q", ids, next)
 	}
-	if ids, next := list("0:10:0"); ids != "11,13" || next != "" {
+	if ids, next := list("4:0:10:0"); ids != "11,13" || next != "" {
 		t.Fatalf("last page %s next %q", ids, next)
 	}
 	searches := len(inbox.searches)
-	for _, after := range []string{"junk", "2", "0:2", "0:2:", "0:2:0:", "0:2:0 ", " 0:2:0", "0:02:0", "+0:2:0", "0:0:0", "0:0:2", "0:-2:0", "-1:2:0", "0:2:-1", "0:99999999999999999999:0"} {
+	for _, after := range []string{"junk", "2", "4.2", "0:2:0", "4:0:2", "4:0:2:", "4:0:2:0:", "4:0:2:0 ", " 4:0:2:0", "4:0:02:0", "+4:0:2:0", "0:0:2:0", "-4:0:2:0", "4294967296:0:2:0", "4:0:0:0", "4:0:0:2", "4:0:-2:0", "4:-1:2:0", "4:0:2:-1", "4:0:99999999999999999999:0"} {
 		if _, _, err := backend.ListBefore(context.Background(), "alice", limit, mailbackend.Page{After: after}); !errors.Is(err, mailbackend.ErrPage) {
 			t.Errorf("cursor %q: err %v", after, err)
 		}
@@ -409,7 +418,7 @@ func TestListBeforeBeginsWithTheOldestAfterOtherErrors(t *testing.T) {
 			backend := inbox.serve(t)
 			first(t, backend)
 			fail.Store(true)
-			if err := backend.Delete(context.Background(), "alice", "2"); err == nil {
+			if err := backend.Delete(context.Background(), "alice", "4.2"); err == nil {
 				t.Fatal("no error")
 			}
 			fail.Store(false)
@@ -437,7 +446,7 @@ func TestListBeforeBeginsWithTheOldestAfterOtherErrors(t *testing.T) {
 				_, _, err = backend.ListBefore(ctx, "alice", limit, mailbackend.Page{Limit: 2})
 			} else {
 				first(t, backend)
-				err = backend.Delete(ctx, "alice", "2")
+				err = backend.Delete(ctx, "alice", "4.2")
 			}
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("err %v", err)
@@ -576,8 +585,8 @@ func TestListBeforeKeepsItsOrderToTheEnd(t *testing.T) {
 	if pages := all(func() {}); !slices.Equal(pages, []string{"1,2,3", "4,5,6", "7,8,9"}) {
 		t.Fatalf("pages %q", pages)
 	}
-	refused("8")()
-	if pages := all(refused("4")); !slices.Equal(pages, []string{"9", "1,2,3", "4,5,6", "7,8"}) {
+	refused("4.8")()
+	if pages := all(refused("4.4")); !slices.Equal(pages, []string{"9", "1,2,3", "4,5,6", "7,8"}) {
 		t.Fatalf("pages after message 8 %q", pages)
 	}
 }
@@ -606,22 +615,25 @@ func TestSweepBeginsWithTheOldestAfterAFailedDeleteOfAnotherCaller(t *testing.T)
 		}
 	}
 	// Before the first clean-up, message 400 is not one that the list of old mail gave.
-	other("400", "4294967296")
+	other("4.400", "4.4294967296")
 	sweep(122)
 	// The clean-up ended with message 130, so the next one begins after it. Another delete of
 	// that message or of message 400 does not change this.
-	other("130", "400", "4294967296")
+	other("4.130", "4.400", "4.4294967296")
 	sweep(2)
 }
 
-func TestDeleteTakesOnlyAnIDWrittenAsListWritesIt(t *testing.T) {
+func TestGetAndDeleteTakeOnlyAnIDWrittenAsListWritesIt(t *testing.T) {
 	offline := &Backend{accounts: ada, dial: func(context.Context, string, string) (net.Conn, error) {
 		t.Error("asked the server")
 		return nil, errors.New("offline")
 	}}
-	for _, id := range []string{"+105", "0105", "0", "-105", "-0", "", " 105", "105 ", "105,106", "1:*", "*", "abc", "1e3", "4294967296", "99999999999999999999"} {
+	for _, id := range []string{"105", "4.+105", "4.0105", "04.105", "4.0", "0.105", "0.0", "4.-105", "-4.105", "+4.105", "", ".", "4.", ".105", " 4.105", "4.105 ", "4. 105", "4.105.1", "4:105", "4.105,106", "4.1:*", "*", "4.*", "abc", "4.1e3", "4.4294967296", "4294967296.105", "4.99999999999999999999"} {
 		if err := offline.Delete(context.Background(), "ada", id); !errors.Is(err, mailbackend.ErrNotFound) || err.Error() != "message was not found: "+id {
-			t.Errorf("id %q: err %v", id, err)
+			t.Errorf("delete of id %q: err %v", id, err)
+		}
+		if _, err := offline.Get(context.Background(), "ada", id); !errors.Is(err, mailbackend.ErrNotFound) || err.Error() != "message was not found: "+id {
+			t.Errorf("read of id %q: err %v", id, err)
 		}
 	}
 	inbox := &datedInbox{mail: map[int]time.Time{1: time.Now(), 105: time.Now(), 4294967295: time.Now()}}

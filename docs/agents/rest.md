@@ -310,7 +310,7 @@ A JSON body may hold only the fields its route documents.
 | --- | --- | --- |
 | `400` | A JSON body has any other field. | `unknown field "<name>"` |
 | `400` | The body is not JSON. | `request body is not JSON` |
-| `404` | The inbox does not have that message id, on get, attachment, and reply, after the grant check. | `message was not found: <messageId>` |
+| `404` | The inbox does not have that message id, on get, attachment, and reply, after the grant check. In IMAP mode also on delete, when the id is from before the mailbox was recreated on the mail server or is in another form than list returns. | `message was not found: <messageId>`. For an id from before the mailbox was recreated, the reason follows. |
 | `404` | The mail server reports that it has no inbox with that id, on the quota and message routes and on inbox delete, after the grant check. | `inbox was not found` |
 | `404` | The mail server has no inbox with that id, on a grant, a share, a sender allowlist that is not empty, an inbox retention setting, or a new webhook, after the permission check. Nothing is stored. | `not found: no inbox has id <id>` |
 | `429` | A send is over a daily send limit. `Retry-After` is the seconds to the next 00:00 UTC. | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC`, or the same for `this sender domain` or `this server` |

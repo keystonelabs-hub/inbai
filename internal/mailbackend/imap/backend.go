@@ -77,21 +77,26 @@ type Backend struct {
 	refused map[string]refusal     // by account
 	good    map[loginKey]goodLogin // the last good login
 	trying  map[loginKey]*loginTry // the login that other calls wait for
-	stuck   map[string]int         // by account, the last UID the server failed on; the next clean-up begins after it
+	stuck   map[string]stuckAt     // by account, the last message the server failed on; the next clean-up begins after it
 	unread  map[string]error       // by account, why ListBefore last left out a page
 	listed  map[string]listing     // by account, what ListBefore gave last
 }
 
 // listing is what a list of old mail of one account gave.
 type listing struct {
-	validity uint32      // the UIDVALIDITY the mailbox had, or 0 when the server sent none
-	pages    [2][]string // the ids of the last two pages
-	spent    bool        // a delete of one of the ids failed
+	pages [2][]string // the ids of the last two pages
+	spent bool        // a delete of one of the ids failed
 }
 
-// errRecreated ends a clean-up: the ids of a list name other messages in a mailbox that was
-// recreated, for example by a restore.
-var errRecreated = errors.New("imap: the mailbox was recreated after it was listed (UIDVALIDITY changed)")
+// stuckAt is a message by its UID and the UIDVALIDITY of its mailbox.
+type stuckAt struct {
+	validity uint32
+	uid      int
+}
+
+// errRecreated ends a clean-up, and a read or delete of an id from before: the mailbox was
+// recreated on the mail server, for example by a restore, and its messages have new ids.
+var errRecreated = errors.New("the mailbox was recreated on the mail server (UIDVALIDITY changed)")
 
 // refusedWait is how long a refused login is answered from memory. Many mail servers ban
 // an address after 5 refused logins in 10 minutes, or 100 in a day, and count all accounts
@@ -337,8 +342,7 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 
 // List returns the inbox messages with their subjects, newest first.
 func (b *Backend) List(ctx context.Context, account string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
-	messages, next, _, err := b.fetchSearch(ctx, account, "ALL", newestPage(page))
-	return messages, next, err
+	return b.fetchSearch(ctx, account, "ALL", newestPage(page))
 }
 
 var _ mailbackend.OldLister = (*Backend)(nil)
@@ -353,7 +357,8 @@ var _ mailbackend.OldLister = (*Backend)(nil)
 // listed message failed on, and ends with that one. A page that cannot be read is empty
 // and the list goes on. The error comes at the end, after one more empty page: a caller
 // may read a page before it deletes the mail of the one before. When two pages in a row
-// fail, the list ends there.
+// fail, the list ends there. It also ends when the mailbox is recreated between two pages,
+// and the next list begins with the oldest mail of the new one.
 func (b *Backend) ListBefore(ctx context.Context, account string, before time.Time, page mailbackend.Page) ([]mailbackend.Message, string, error) {
 	at, err := parseOldCursor(page.After)
 	if err != nil {
@@ -361,9 +366,6 @@ func (b *Backend) ListBefore(ctx context.Context, account string, before time.Ti
 	}
 	b.mu.Lock()
 	unread := b.unread[account]
-	if page.After == "" {
-		at.start = b.stuck[account]
-	}
 	b.mu.Unlock()
 	if page.After != "" && at.after == 0 {
 		if unread == nil {
@@ -372,91 +374,60 @@ func (b *Backend) ListBefore(ctx context.Context, account string, before time.Ti
 		return nil, "", fmt.Errorf("imap: some old mail was not read: %w", unread)
 	}
 	last := 0 // the last UID of the page, when the server is asked for one
-	messages, more, validity, err := b.fetchSearch(ctx, account, "BEFORE "+dayAfter(before), func(uids []int) ([]string, string, error) {
-		kept, next, err := at.pageOf(uids, page.Limit)
+	messages, next, err := b.fetchSearch(ctx, account, "BEFORE "+dayAfter(before), func(validity uint32, uids []int) ([]int, string, error) {
+		if page.After == "" {
+			at = oldCursor{validity: validity, start: b.beginList(account, validity)}
+		} else if at.validity != validity {
+			return nil, "", errRecreated
+		}
+		kept, more, err := at.pageOf(uids, page.Limit)
 		if len(kept) > 0 {
-			last, _ = strconv.Atoi(kept[len(kept)-1])
+			last = kept[len(kept)-1]
+		}
+		next := ""
+		if more || at.failed > 0 {
+			next = oldCursor{validity: validity, start: at.start, after: last, failed: at.failed}.String()
 		}
 		return kept, next, err
 	})
-	// Before the error of the page: the cursor and the UID that failed mean nothing in
-	// another mailbox.
-	if !b.sameMailbox(account, page.After == "", validity) {
-		return nil, "", errRecreated
-	}
-	next := oldCursor{start: at.start, after: last, failed: at.failed}
 	switch {
 	case err != nil && (last == 0 || ended(ctx, err)):
 		return nil, "", err
 	case err != nil:
-		b.failedOn(account, last, err)
+		b.failedOn(account, stuckAt{at.validity, last}, err)
 		if at.failed > 0 && at.failed == at.after {
 			return nil, "", err
 		}
-		next.failed = last
-		return []mailbackend.Message{}, next.String(), nil
+		return []mailbackend.Message{}, oldCursor{validity: at.validity, start: at.start, after: last, failed: last}.String(), nil
 	}
-	b.keepListed(account, page.After == "", messages)
-	if more == "" && at.failed == 0 {
-		return messages, "", nil
-	}
-	return messages, next.String(), nil
+	b.keepListed(account, messages)
+	return messages, next, nil
 }
 
 // failedOn remembers the message after which the next list of old mail begins. unread is
 // the error when a page that ends with it could not be read.
-func (b *Backend) failedOn(account string, uid int, unread error) {
+func (b *Backend) failedOn(account string, at stuckAt, unread error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stuck == nil {
-		b.stuck, b.unread = map[string]int{}, map[string]error{}
+		b.stuck, b.unread = map[string]stuckAt{}, map[string]error{}
 	}
-	b.stuck[account] = uid
+	b.stuck[account] = at
 	if unread != nil {
 		b.unread[account] = unread
 	}
 }
 
-// sameMailbox keeps the UIDVALIDITY a list of old mail is made with. The first page of a
-// list begins anew. For a later page it reports whether the mailbox still has the value of
-// the pages before, and forgets the list when it does not.
-func (b *Backend) sameMailbox(account string, first bool, validity uint32) bool {
-	if validity == 0 {
-		return true
-	}
+// beginList forgets what the list of old mail before gave, and returns the UID after which
+// a new list begins, or 0. A UID the server failed on means nothing in another mailbox.
+func (b *Backend) beginList(account string, validity uint32) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	kept := b.listed[account]
-	switch {
-	case first:
-		kept = listing{}
-	case kept.validity != 0 && kept.validity != validity:
-		b.forget(account)
-		return false
-	}
-	kept.validity = validity
-	b.keep(account, kept)
-	return true
-}
-
-// recreated reports whether the id is one that a list of old mail gave, and the mailbox
-// now has another UIDVALIDITY than the list was made with. It then forgets the list.
-func (b *Backend) recreated(account, id string, validity uint32) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	kept := b.listed[account]
-	if validity == 0 || kept.validity == 0 || kept.validity == validity || !kept.has(id) {
-		return false
-	}
-	b.forget(account)
-	return true
-}
-
-// forget drops what was kept of the lists of old mail of an account. The caller holds mu.
-func (b *Backend) forget(account string) {
 	delete(b.listed, account)
-	delete(b.stuck, account)
-	delete(b.unread, account)
+	if at := b.stuck[account]; at.validity == validity {
+		return at.uid
+	}
+	return 0
 }
 
 // keep stores what a list of old mail gave. The caller holds mu.
@@ -471,10 +442,9 @@ func (l listing) has(id string) bool {
 	return slices.Contains(l.pages[0], id) || slices.Contains(l.pages[1], id)
 }
 
-// keepListed remembers the ids of a page of old mail for wasListed and recreated. A caller
-// may read a page before it deletes the mail of the one before, so the ids of two pages are
-// kept.
-func (b *Backend) keepListed(account string, first bool, messages []mailbackend.Message) {
+// keepListed remembers the ids of a page of old mail for wasListed. A caller may read a page
+// before it deletes the mail of the one before, so the ids of two pages are kept.
+func (b *Backend) keepListed(account string, messages []mailbackend.Message) {
 	ids := make([]string, len(messages))
 	for i, message := range messages {
 		ids[i] = message.ID
@@ -483,9 +453,6 @@ func (b *Backend) keepListed(account string, first bool, messages []mailbackend.
 	defer b.mu.Unlock()
 	kept := b.listed[account]
 	kept.pages = [2][]string{kept.pages[1], ids}
-	if first {
-		kept.pages[0] = nil
-	}
 	kept.spent = false
 	b.keep(account, kept)
 }
@@ -493,7 +460,7 @@ func (b *Backend) keepListed(account string, first bool, messages []mailbackend.
 // wasListed reports whether a list of old mail gave the id, and answers so only once for a
 // list. The clean-up of an account ends with the first message it cannot delete. So a delete
 // that fails later is from another caller, and must not choose where the next clean-up
-// begins. The ids stay, so a delete still sees that the mailbox was recreated.
+// begins.
 func (b *Backend) wasListed(account, id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -509,12 +476,15 @@ func (b *Backend) wasListed(account, id string) bool {
 // oldCursor is the place in a list of old mail. It carries the start, because the order of
 // a list must stay the same to its end.
 type oldCursor struct {
-	start  int // the list begins after this UID
-	after  int // the last UID of the page before, or 0 at the end, where only the error is left
-	failed int // the last UID of the last page that could not be read, or 0
+	validity uint32 // the UIDVALIDITY of the mailbox
+	start    int    // the list begins after this UID
+	after    int    // the last UID of the page before, or 0 at the end, where only the error is left
+	failed   int    // the last UID of the last page that could not be read, or 0
 }
 
-func (c oldCursor) String() string { return fmt.Sprintf("%d:%d:%d", c.start, c.after, c.failed) }
+func (c oldCursor) String() string {
+	return fmt.Sprintf("%d:%d:%d:%d", c.validity, c.start, c.after, c.failed)
+}
 
 // parseOldCursor reads what String wrote. An empty text is the beginning of a list.
 func parseOldCursor(text string) (oldCursor, error) {
@@ -522,8 +492,8 @@ func parseOldCursor(text string) (oldCursor, error) {
 	if text == "" {
 		return c, nil
 	}
-	_, err := fmt.Sscanf(text, "%d:%d:%d", &c.start, &c.after, &c.failed)
-	if err != nil || c.String() != text || c.start < 0 || c.after < 0 || c.failed < 0 || c.after == 0 && c.failed == 0 {
+	_, err := fmt.Sscanf(text, "%d:%d:%d:%d", &c.validity, &c.start, &c.after, &c.failed)
+	if err != nil || c.String() != text || c.validity == 0 || c.start < 0 || c.after < 0 || c.failed < 0 || c.after == 0 && c.failed == 0 {
 		return oldCursor{}, mailbackend.ErrPage
 	}
 	return c, nil
@@ -532,20 +502,14 @@ func parseOldCursor(text string) (oldCursor, error) {
 // pageOf returns the page that follows the cursor. Messages after the start and messages
 // before it are never on one page. The page that failed is among the last ones, so mail
 // that came after it does not fail with it.
-func (c oldCursor) pageOf(uids []int, limit int) ([]string, string, error) {
-	page := mailbackend.Page{Limit: limit}
-	if c.after > 0 {
-		page.After = strconv.Itoa(c.after)
-	}
-	kept, next, err := pageOf(uids, oldestAfter(c.start), page)
+func (c oldCursor) pageOf(uids []int, limit int) ([]int, bool, error) {
+	kept, more, err := pageOf(uids, oldestAfter(c.start), c.after, limit)
 	for i := 1; i < len(kept); i++ {
-		before, _ := strconv.Atoi(kept[i-1])
-		uid, _ := strconv.Atoi(kept[i])
-		if uid < before {
-			return kept[:i], kept[i-1], nil
+		if kept[i] < kept[i-1] {
+			return kept[:i], true, nil
 		}
 	}
-	return kept, next, err
+	return kept, more, err
 }
 
 // dayAfter returns the day for a search that must find every message received before a
@@ -567,26 +531,26 @@ func (b *Backend) Search(ctx context.Context, account, query string, page mailba
 	if err != nil {
 		return nil, "", fmt.Errorf("search query: %w", err)
 	}
-	messages, next, _, err := b.fetchSearch(ctx, account, "TEXT "+quoted, newestPage(page))
-	return messages, next, err
+	return b.fetchSearch(ctx, account, "TEXT "+quoted, newestPage(page))
 }
 
 // Get reads one message and returns the text a person sees in a mail app. From
-// and ReplyTo are as the message has them. The id is the IMAP UID. An id that is not a
-// number, or a UID the mailbox does not have, is mailbackend.ErrNotFound.
+// and ReplyTo are as the message has them. An id that is not in the form of formatID, that
+// the mailbox does not have, or that is from before the mailbox was recreated is
+// mailbackend.ErrNotFound.
 func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbackend.Message, error) {
-	uid, err := strconv.Atoi(messageID)
+	validity, uid, err := parseID(messageID)
 	if err != nil {
-		// A UID is a number, so no message has this id.
-		return mailbackend.Message{}, fmt.Errorf("%w: %s", mailbackend.ErrNotFound, messageID)
+		return mailbackend.Message{}, err
 	}
+	number := strconv.Itoa(uid)
 	var message mailbackend.Message
 	var raw []byte
 	err = b.with(ctx, account, func(s *session) error {
-		if _, err := s.command("SELECT", "INBOX"); err != nil {
+		if err := s.openFor(messageID, validity); err != nil {
 			return err
 		}
-		items, err := s.command("UID", "FETCH", messageID, messageFetch)
+		items, err := s.command("UID", "FETCH", number, messageFetch)
 		if err != nil {
 			return err
 		}
@@ -597,7 +561,7 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		raw = got.literals[0]
 		// The whole header, not only the fields read here: AuthenticationOf
 		// needs where Authentication-Results sits among the other fields.
-		authItems, err := s.command("UID", "FETCH", messageID, headerFetch)
+		authItems, err := s.command("UID", "FETCH", number, headerFetch)
 		if err != nil {
 			return err
 		}
@@ -672,33 +636,29 @@ func capText(body []byte) (string, bool) {
 	return string(body[:end]), true
 }
 
-// Delete marks one UID deleted and expunges it. A UID the mailbox does not have is no
-// error. An id that is not written as List writes it is mailbackend.ErrNotFound. So is a
-// number that does not fit in 32 bits, because no UID is that large. An id from a list of old
-// mail of a mailbox that was recreated since is an error, and nothing is deleted.
+// Delete marks one message deleted and expunges it. A message the mailbox no longer has is
+// no error. An id that is not in the form of formatID, or that is from before the mailbox was
+// recreated, is mailbackend.ErrNotFound, and nothing is deleted.
 func (b *Backend) Delete(ctx context.Context, account, messageID string) error {
-	uid, err := strconv.ParseUint(messageID, 10, 32)
-	if err != nil || uid < 1 || strconv.FormatUint(uid, 10) != messageID {
-		return fmt.Errorf("%w: %s", mailbackend.ErrNotFound, messageID)
+	validity, uid, err := parseID(messageID)
+	if err != nil {
+		return err
 	}
+	number := strconv.Itoa(uid)
 	selected := false
 	err = b.with(ctx, account, func(s *session) error {
-		items, err := s.command("SELECT", "INBOX")
-		if err != nil {
+		if err := s.openFor(messageID, validity); err != nil {
 			return err
-		}
-		if b.recreated(account, messageID, validityOf(items)) {
-			return errRecreated
 		}
 		selected = true
-		if _, err := s.command("UID", "STORE", messageID, "+FLAGS.SILENT", `(\Deleted)`); err != nil {
+		if _, err := s.command("UID", "STORE", number, "+FLAGS.SILENT", `(\Deleted)`); err != nil {
 			return err
 		}
-		_, err = s.command("UID", "EXPUNGE", messageID)
+		_, err := s.command("UID", "EXPUNGE", number)
 		return err
 	})
 	if err != nil && selected && !ended(ctx, err) && b.wasListed(account, messageID) {
-		b.failedOn(account, int(uid), nil)
+		b.failedOn(account, stuckAt{validity, uid}, nil)
 	}
 	return err
 }
@@ -722,7 +682,7 @@ func (b *Backend) MailState(ctx context.Context, account string) (string, error)
 }
 
 // MailChanges reports UIDs added since the stored uidnext.
-// A changed uidvalidity is mailbackend.ErrChangesLost: the old uids mean nothing now.
+// A changed uidvalidity is mailbackend.ErrChangesLost: the ids from before are not found now.
 // Messages removed since the cursor are not reported.
 func (b *Backend) MailChanges(ctx context.Context, account, since string) (mailbackend.Delta, error) {
 	oldValidity, oldNext, err := parseState(since)
@@ -746,15 +706,19 @@ func (b *Backend) MailChanges(ctx context.Context, account, since string) (mailb
 		if next <= oldNext {
 			return nil
 		}
-		if _, err := s.command("EXAMINE", "INBOX"); err != nil {
+		opened, err := s.open("EXAMINE")
+		if err != nil {
 			return err
+		}
+		if int(opened) != validity {
+			return fmt.Errorf("imap: mailbox uidvalidity changed: %w", mailbackend.ErrChangesLost)
 		}
 		items, err = s.command("UID", "SEARCH", "UID", fmt.Sprintf("%d:%d", oldNext, next-1))
 		if err != nil {
 			return err
 		}
 		for _, uid := range searchUIDs(items) {
-			delta.Created = append(delta.Created, strconv.Itoa(uid))
+			delta.Created = append(delta.Created, formatID(opened, uid))
 		}
 		return nil
 	})
@@ -762,20 +726,18 @@ func (b *Backend) MailChanges(ctx context.Context, account, since string) (mailb
 }
 
 // fetchSearch reads the messages that choose picks from the UIDs the search finds. choose
-// also returns the next cursor. validity is the UIDVALIDITY of the mailbox, or 0 when it was
-// not selected or the server sent none.
-func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, choose func(uids []int) ([]string, string, error)) (messages []mailbackend.Message, next string, validity uint32, err error) {
+// also gets the UIDVALIDITY of the mailbox, and returns the next cursor.
+func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, choose func(validity uint32, uids []int) ([]int, string, error)) (messages []mailbackend.Message, next string, err error) {
 	err = b.with(ctx, account, func(s *session) error {
-		selected, err := s.command("SELECT", "INBOX")
+		validity, err := s.open("SELECT")
 		if err != nil {
 			return err
 		}
-		validity = validityOf(selected)
 		items, err := s.command("UID", "SEARCH", criteria)
 		if err != nil {
 			return err
 		}
-		kept, cursor, err := choose(searchUIDs(items))
+		kept, cursor, err := choose(validity, searchUIDs(items))
 		if err != nil {
 			return err
 		}
@@ -784,14 +746,17 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, cho
 			messages = []mailbackend.Message{}
 			return nil
 		}
-		items, err = s.command("UID", "FETCH", strings.Join(kept, ","), subjectFetch)
+		numbers := make([]string, len(kept))
+		for i, uid := range kept {
+			numbers[i] = strconv.Itoa(uid)
+		}
+		items, err = s.command("UID", "FETCH", strings.Join(numbers, ","), subjectFetch)
 		if err != nil {
 			return err
 		}
 		got := fetched(items)
 		messages = make([]mailbackend.Message, 0, len(kept))
-		for _, id := range kept {
-			uid, _ := strconv.Atoi(id)
+		for _, uid := range kept {
 			item := got[uid]
 			var header []byte
 			if len(item.literals) > 0 {
@@ -800,21 +765,37 @@ func (b *Backend) fetchSearch(ctx context.Context, account, criteria string, cho
 			whole := len(header) <= maxListSubject
 			subject, removed := subjectOf(header[:min(len(header), maxListSubject)], false)
 			messages = append(messages, mailbackend.Message{
-				ID: id, Subject: subject, HiddenTextRemoved: removed || !whole, ReceivedAt: internalDate(item.text),
+				ID: formatID(validity, uid), Subject: subject, HiddenTextRemoved: removed || !whole, ReceivedAt: internalDate(item.text),
 			})
 		}
 		return nil
 	})
-	return messages, next, validity, err
+	return messages, next, err
 }
 
 // newestFirst compares two UIDs. A UID is higher than the UIDs of all messages that came
 // into the mailbox before it.
 func newestFirst(a, b int) int { return cmp.Compare(b, a) }
 
-// newestPage chooses a page of a list that begins with the newest message.
-func newestPage(page mailbackend.Page) func(uids []int) ([]string, string, error) {
-	return func(uids []int) ([]string, string, error) { return pageOf(uids, newestFirst, page) }
+// newestPage chooses a page of a list that begins with the newest message. The cursor is the
+// id of the last message of the page before. One from before the mailbox was recreated is
+// mailbackend.ErrPage.
+func newestPage(page mailbackend.Page) func(validity uint32, uids []int) ([]int, string, error) {
+	return func(validity uint32, uids []int) ([]int, string, error) {
+		after := 0
+		if page.After != "" {
+			listed, uid, err := parseID(page.After)
+			if err != nil || listed != validity {
+				return nil, "", mailbackend.ErrPage
+			}
+			after = uid
+		}
+		kept, more, err := pageOf(uids, newestFirst, after, page.Limit)
+		if !more {
+			return kept, "", err
+		}
+		return kept, formatID(validity, kept[len(kept)-1]), nil
+	}
 }
 
 // oldestAfter compares two UIDs for a list that begins with the oldest message after uid
@@ -828,40 +809,27 @@ func oldestAfter(uid int) func(a, b int) int {
 	}
 }
 
-// pageOf puts UIDs in order and returns the page that follows the cursor. The
-// cursor is the last UID returned. UIDs only grow, so a message that arrives
-// between pages has the highest UID and cannot shift or repeat a page. A cursor
-// UID that has since been deleted still works.
-func pageOf(uids []int, order func(a, b int) int, page mailbackend.Page) ([]string, string, error) {
-	limit, err := page.Bound()
+// pageOf puts UIDs in order and returns the page that follows after, the last UID of the
+// page before, and whether there are more. 0 is the first page. UIDs only grow, so a message
+// that arrives between pages has the highest UID and cannot shift or repeat a page. A UID
+// that has since been deleted still works.
+func pageOf(uids []int, order func(a, b int) int, after, limit int) ([]int, bool, error) {
+	limit, err := mailbackend.Page{Limit: limit}.Bound()
 	if err != nil {
-		return nil, "", err
-	}
-	after := 0
-	if page.After != "" {
-		after, err = strconv.Atoi(page.After)
-		if err != nil || after < 1 {
-			return nil, "", mailbackend.ErrPage
-		}
+		return nil, false, err
 	}
 	sorted := slices.SortedFunc(slices.Values(uids), order)
-	var ids []string
-	more := false
+	var kept []int
 	for _, uid := range sorted {
 		if after > 0 && order(uid, after) <= 0 {
 			continue
 		}
-		if len(ids) == limit {
-			more = true
-			break
+		if len(kept) == limit {
+			return kept, true, nil
 		}
-		ids = append(ids, strconv.Itoa(uid))
+		kept = append(kept, uid)
 	}
-	next := ""
-	if more {
-		next = ids[len(ids)-1]
-	}
-	return ids, next, nil
+	return kept, false, nil
 }
 
 // with runs fn on a connection that is logged in to account. A panic in it ends the
