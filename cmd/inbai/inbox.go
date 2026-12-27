@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -126,9 +127,8 @@ func inboxDelete(args []string, stdout, stderr io.Writer, getenv func(string) st
 		writef(stderr, "inbox delete: %s\n", problem)
 		return 2
 	}
-	address, id, ok := resolveInbox(cfg, fs.Arg(0))
+	address, id, ok := findInbox(client, cfg, "inbox delete", fs.Arg(0), stderr)
 	if !ok {
-		writef(stderr, "inbox delete: %s is not in the config.\n", address)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -137,10 +137,12 @@ func inboxDelete(args []string, stdout, stderr io.Writer, getenv func(string) st
 		writef(stderr, "inbox delete: %s\n", err)
 		return 1
 	}
-	delete(cfg.Inboxes, address)
-	if err := writeConfig(path, cfg); err != nil {
-		writef(stderr, "write config: %s\n", err)
-		return 1
+	if _, saved := cfg.Inboxes[address]; saved {
+		delete(cfg.Inboxes, address)
+		if err := writeConfig(path, cfg); err != nil {
+			writef(stderr, "write config: %s\n", err)
+			return 1
+		}
 	}
 	writef(stdout, "Deleted %s\n", address)
 	return 0
@@ -165,9 +167,8 @@ func messageList(args []string, stdout, stderr io.Writer, getenv func(string) st
 	if code != 0 {
 		return code
 	}
-	address, accountID, ok := resolveInbox(cfg, fs.Arg(0))
+	_, accountID, ok := findInbox(client, cfg, "message list", fs.Arg(0), stderr)
 	if !ok {
-		writef(stderr, "message list: %s is not in the config. Create it with inbai inbox create.\n", address)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -219,9 +220,8 @@ func messageSend(args []string, stdout, stderr io.Writer, getenv func(string) st
 	if code != 0 {
 		return code
 	}
-	fromAddress, accountID, ok := resolveInbox(cfg, *from)
+	fromAddress, accountID, ok := findInbox(client, cfg, "message send", *from, stderr)
 	if !ok {
-		writef(stderr, "message send: %s is not in the config. Create it with inbai inbox create.\n", fromAddress)
 		return 1
 	}
 	files, code := readAttach(*attach, stderr)
@@ -255,9 +255,8 @@ func messageGet(args []string, stdout, stderr io.Writer, getenv func(string) str
 	if code != 0 {
 		return code
 	}
-	address, accountID, ok := resolveInbox(cfg, fs.Arg(0))
+	_, accountID, ok := findInbox(client, cfg, "message get", fs.Arg(0), stderr)
 	if !ok {
-		writef(stderr, "message get: %s is not in the config. Create it with inbai inbox create.\n", address)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -336,9 +335,8 @@ func messageAttachment(args []string, stdout, stderr io.Writer, getenv func(stri
 	if code != 0 {
 		return code
 	}
-	address, accountID, ok := resolveInbox(cfg, fs.Arg(0))
+	_, accountID, ok := findInbox(client, cfg, "message attachment", fs.Arg(0), stderr)
 	if !ok {
-		writef(stderr, "message attachment: %s is not in the config.\n", address)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -374,9 +372,8 @@ func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) s
 	if code != 0 {
 		return code
 	}
-	address, accountID, ok := resolveInbox(cfg, fs.Arg(0))
+	address, accountID, ok := findInbox(client, cfg, "message reply", fs.Arg(0), stderr)
 	if !ok {
-		writef(stderr, "message reply: %s is not in the config. Create it with inbai inbox create.\n", address)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -406,9 +403,8 @@ func messageDelete(args []string, stdout, stderr io.Writer, getenv func(string) 
 	if code != 0 {
 		return code
 	}
-	address, accountID, ok := resolveInbox(cfg, fs.Arg(0))
+	_, accountID, ok := findInbox(client, cfg, "message delete", fs.Arg(0), stderr)
 	if !ok {
-		writef(stderr, "message delete: %s is not in the config. Create it with inbai inbox create.\n", address)
 		return 1
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -518,6 +514,82 @@ func emit(stdout io.Writer, asJSON bool, text string, value any) {
 	enc := json.NewEncoder(stdout)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(value)
+}
+
+// findInbox returns the address and id of the inbox an argument names. It looks
+// in the config first and asks the server only when the config does not have the
+// address. The server's inboxes are not added to the config. When it finds no
+// inbox, it prints why after the name of the command.
+//
+// An argument without an @ can also be an inbox id, but only for a command that
+// reads: a word that was meant as a name must not delete from, or send as, the
+// inbox that has it as its id. findInbox reads every page before it decides, and
+// refuses an argument that fits two inboxes, because either can be meant. Two
+// inboxes with one address, as in IMAP mode, can only be told apart by the id.
+func findInbox(client apiClient, cfg config.File, command, arg string, stderr io.Writer) (address, id string, ok bool) {
+	address, id, ok = resolveInbox(cfg, arg)
+	if ok {
+		return address, id, true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	arg = strings.TrimSpace(arg)
+	var byAddress, twin, byID, elsewhere apiInbox
+	for cursor := ""; ; {
+		inboxes, next, err := client.listInboxes(ctx, cursor, 100)
+		if err != nil {
+			writef(stderr, "%s: %s\n", command, err)
+			return "", "", false
+		}
+		for _, inbox := range inboxes {
+			listed := strings.ToLower(inbox.Address)
+			if !strings.Contains(arg, "@") {
+				if inbox.ID == arg {
+					byID = inbox
+				} else if listed != address && strings.HasPrefix(listed, strings.ToLower(arg)+"@") {
+					elsewhere = inbox
+				}
+			}
+			switch {
+			// The server can list an inbox without an address. An empty argument does not name it.
+			case listed != address || address == "":
+			case byAddress.ID == "" || byAddress.ID == inbox.ID:
+				byAddress = inbox
+			default:
+				twin = inbox
+			}
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	reads := command == "message list" || command == "message get" || command == "message attachment"
+	named := byAddress
+	if named.ID == "" {
+		named = elsewhere
+	}
+	switch {
+	case twin.ID != "" && reads && strings.ToLower(byID.Address) == address:
+		return byID.Address, byID.ID, true
+	case twin.ID != "" && reads:
+		writef(stderr, "%s: %s is the address of two inboxes. Give the id, such as %s or %s.\n", command, address, byAddress.ID, twin.ID)
+	case twin.ID != "":
+		writef(stderr, "%s: %s is the address of two inboxes, and the command cannot tell them apart.\n", command, address)
+	case byID.ID == "" && byAddress.ID == "":
+		writef(stderr, "%s: %s is not an inbox on this server. See inbai inbox list.\n", command, address)
+	case byID.ID == "" || byID.ID == byAddress.ID:
+		return byAddress.Address, byAddress.ID, true
+	case named.ID != "":
+		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, cmp.Or(byID.Address, "another inbox"), named.Address)
+	case !reads && byID.Address == "":
+		writef(stderr, "%s: %s is the id of an inbox without an address, and the command needs an address.\n", command, arg)
+	case !reads:
+		writef(stderr, "%s: %s is not the name of an inbox, but the id of %s. Give the full address.\n", command, arg, byID.Address)
+	default:
+		return byID.Address, byID.ID, true
+	}
+	return "", "", false
 }
 
 // resolveInbox turns an inbox argument into the address stored in the config
