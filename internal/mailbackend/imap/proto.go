@@ -293,6 +293,22 @@ func statusOf(items []item) (int, int, error) {
 	return 0, 0, fmt.Errorf("imap: status response is missing")
 }
 
+// validityOf returns the UIDVALIDITY in the answer to SELECT, "* OK [UIDVALIDITY n] ...",
+// or 0 when the answer has none.
+func validityOf(items []item) uint32 {
+	for _, item := range items {
+		fields := strings.Fields(item.text)
+		if !isAnswer(item.text, 1, "OK") || len(fields) < 4 || !strings.EqualFold(fields[2], "[UIDVALIDITY") {
+			continue
+		}
+		number, _, closed := strings.Cut(fields[3], "]")
+		if n, err := strconv.ParseUint(number, 10, 32); closed && err == nil {
+			return uint32(n)
+		}
+	}
+	return 0
+}
+
 // numberAfter returns the number after key, or 0 when there is no whole number
 // above 0.
 func numberAfter(text, key string) int {

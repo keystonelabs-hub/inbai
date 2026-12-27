@@ -17,10 +17,15 @@ import (
 
 const lockChildEnv = "INBAI_TEST_LOCK_CHILD"
 
+// childLock is the lock of the other program. Go closes a file that nothing uses any more, and
+// that would give the lock back while the program still runs.
+var childLock *Lock
+
 // TestMain lets the test binary be the other program that holds a lock.
 func TestMain(m *testing.M) {
 	if path := os.Getenv(lockChildEnv); path != "" {
-		if _, err := TakeLock(path); err != nil {
+		var err error
+		if childLock, err = TakeLock(path); err != nil {
 			_, _ = os.Stdout.WriteString(err.Error() + "\n")
 			os.Exit(1)
 		}
