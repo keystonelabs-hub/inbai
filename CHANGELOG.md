@@ -9,6 +9,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 ### Fixed
 
 - IMAP mode: when the mailbox is recreated on the mail server during a clean-up of old mail, for example by a restore, the clean-up of that inbox now stops with an error and the next one lists the mail again. Before, it could delete a newer message that had got the number of an old one.
+- HTML mail: in a box that cuts off its text and has no height of its own, inbAI now works out where the box ends, and leaves out text that `position` puts below that end, because a person does not see it. `hiddenTextRemoved` is then set. A badge, or a caption on a picture, that is inside the box is kept, also when the picture has no height in the message. When inbAI cannot work out the height, for example with columns, or a grid with several rows, placed text low in such a box can be left out although a person sees it.
 
 ## v0.1.0-beta.8 (2026-12-27)
 

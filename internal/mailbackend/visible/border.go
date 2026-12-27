@@ -368,9 +368,54 @@ func plainValue(val string) (v string, important, ok bool) {
 	return v, important, v != "" && !strings.ContainsRune(v, '\uFFFD')
 }
 
+// tableHints is what a table asks for with attributes, for itself and for its cells.
+type tableHints struct {
+	line, lineStyle          string // see lineHint
+	spacing, padding, border sizeHint
+}
+
+// sizeHint is a size in an attribute.
+type sizeHint struct {
+	set     bool
+	px      float64
+	unknown bool // it is no number, or a share of something
+}
+
+// or is the size, or usual without the attribute.
+func (h sizeHint) or(usual float64) float64 {
+	if h.set {
+		return h.px
+	}
+	return usual
+}
+
+// table returns the hints of n, or of the table around it, and nil when there is none. They
+// are read once, because every cell asks for them and an attribute can be long.
+func (w *walker) table(n *html.Node) *tableHints {
+	for n != nil && n.Data != "table" {
+		n = parentElement(n)
+	}
+	if n == nil {
+		return nil
+	}
+	if t := w.tables[n]; t != nil {
+		return t
+	}
+	size := func(name string) sizeHint {
+		v, set := attrOf(n, name)
+		d, _ := dimension(v)
+		l, known := evalLength(d, lenCtx{})
+		return sizeHint{set, l.v, !known || strings.Contains(d, "%")}
+	}
+	t := &tableHints{spacing: size("cellspacing"), padding: size("cellpadding"), border: size("border")}
+	t.line, t.lineStyle = w.lineHint(n)
+	w.tables[n] = t
+	return t
+}
+
 // lineHint is the width and the style of the borders that a browser draws around n without a
 // style, or empty when it draws none.
-func lineHint(n *html.Node) (width, style string) {
+func (w *walker) lineHint(n *html.Node) (width, style string) {
 	v, has := attrOf(n, "border")
 	d, ok := dimension(v)
 	d = strings.Replace(d, "%", "px", 1)
@@ -404,14 +449,8 @@ func lineHint(n *html.Node) (width, style string) {
 			return d, "solid"
 		}
 	case "td", "th":
-		for up := n.Parent; up != nil && up.Type == html.ElementNode; up = up.Parent {
-			if up.Data != "table" {
-				continue
-			}
-			if d, style := lineHint(up); d != "" && d != "0px" {
-				return "1px", style
-			}
-			break
+		if t := w.table(n); t != nil && t.line != "" && t.line != "0px" {
+			return "1px", t.lineStyle
 		}
 	}
 	return "", ""

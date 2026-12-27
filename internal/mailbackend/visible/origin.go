@@ -16,6 +16,10 @@ type origin struct {
 	cut           edges
 	xBy, yBy, wBy rates
 	cutBy         edgeRates
+	foot          foot
+	cover         float64 // see flow.cover
+	low, lowCover float64 // where the box ends, or infinite, and cover there
+	lowBy         rates
 	outer         *origin // the one that counts in a browser that does not go by this box, or nil
 }
 
@@ -24,30 +28,28 @@ const maxOrigins = 8
 
 // place puts a box where its offsets say. When it is not certain which box they count
 // from, a word must be inside the edges from each of the ones it can be.
-func (f *flow) place(c *computed) {
+func (f *flow) place(c *computed, tag string) {
 	at := &f.origin
 	if c.own[pPosition] == "fixed" {
 		at = &f.still
 	}
 	from, outer := *f, at.outer
-	f.placeFrom(c, at)
+	f.placeFrom(c, tag, at)
 	for n := 1; outer != nil; n, outer = n+1, outer.outer {
 		if n == maxOrigins {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
 		o := from
-		o.placeFrom(c, outer)
+		o.placeFrom(c, tag, outer)
 		f.within(c.win, &o)
 	}
 }
 
 // placeFrom puts a box where its offsets say when they count from at.
-func (f *flow) placeFrom(c *computed, at *origin) {
+func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 	f.cut, f.cutBy = at.cut, at.cutBy
-	if v, ok := c.size(pTop); ok {
-		f.y, f.yBy = at.y+v, at.yBy.plus(c.rate(pTop, false))
-	}
+	f.stand(c, tag, at)
 	if v, state := c.px(pLeft, at.w); state == lenKnown {
 		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateOf(c.own[pLeft], at.wBy, false, false))
 	} else if v, state := c.px(pRight, at.w); state == lenKnown {

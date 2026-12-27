@@ -136,6 +136,15 @@ type flow struct {
 	moves  bool    // the box cuts off what sticks out and moves with the first margin in it
 	cells  bool    // the last thing on the line is a cell of a table
 	under  bool    // the box just read ends above text in it, and cuts off what is below it
+
+	// The end of the boxes around the text that are as high as what is in them, which counts for
+	// a box out of the flow, and with ends for one that floats too: see foot.go. cover is how
+	// much further down the text can be because of pictures above it of a height that is not
+	// known for sure, and reach how far down such a one on the line can end.
+	foot  foot
+	ends  bool
+	cover float64
+	reach float64
 }
 
 // edgeRate is how fast an edge moves: it lies size from a place where the rate was at.
@@ -225,6 +234,7 @@ func (f *flow) firstLine(h float64) {
 func (f *flow) newline() {
 	f.firstLine(f.line)
 	f.y, f.cells = max(f.y+f.line, f.low), false
+	f.cover, f.reach = f.cover+max(0, f.reach-f.y), -infinite
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc = f.yBy.plus(f.lineBy), rates{}, false, nil
 	f.more, f.part = 0, 0
@@ -445,7 +455,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	c.room, c.roomBy, c.roomSlim = c.wide, c.wideBy, c.slim
 	c.minH, c.maxH, c.clipH, c.clipW = 0, infinite, infinite, infinite
-	c.heightBy, c.clipHBy, c.clipWBy = rates{}, rates{}, rates{}
+	c.heightBy, c.clipHBy, c.clipWBy, c.shut = rates{}, rates{}, rates{}, shutNone
 	c.frame(tag)
 	if !c.boxed(tag) {
 		return
@@ -604,6 +614,7 @@ func (c *computed) measure(tag string, item bool) {
 	// a size of its own that is not known it shows nothing: see hides.
 	c.clipHBy[2], c.clipWBy[2] = rate{}, rate{}
 
+	c.shut = c.shuts(tag, first)
 	x, y := c.own[pOverflowX], c.own[pOverflowY]
 	if c.hard(pOverflowY) || ((clipping(x) || clipping(y)) && clipH-c.rims.top-c.rims.bottom < scrollable) {
 		c.clipH = clipH
@@ -1080,7 +1091,7 @@ func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	p := place{before: *f}
-	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite) {
+	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && c.found == nil) {
 		if f.on {
 			f.clearInner(c, pClearFirst)
 			in, by := c.beside(tag, pMarginLeft, pPadLeft)
@@ -1094,7 +1105,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	p.boxed = true
 	if !f.on {
-		*f = flow{on: true, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, deep: -infinite, first: -infinite}
+		*f = flow{on: true, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, deep: -infinite, first: -infinite, reach: -infinite}
 		f.origin.cut, f.still.cut = noEdges, noEdges
 	}
 	p.side = !c.outOfFlow() && (item || f.sideways(c, tag))
@@ -1107,7 +1118,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	case c.outOfFlow():
 		f.newline()
 		f.settle()
-		f.place(c)
+		if c.found != nil {
+			f.rest(&p.before, layoutOf(tag, c.own[pDisplay]), item)
+		}
+		f.place(c, tag)
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	case p.side:
 		if f.cells && !item && !c.floats() && layoutOf(tag, c.own[pDisplay]) != layoutCell {
@@ -1132,14 +1146,18 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		p.before.xBy, p.before.yBy = f.xBy, f.yBy
 		p.before.lineBy, p.before.lined, p.before.lineSrc = f.lineBy, f.lined, f.lineSrc
 		p.before.taken, p.before.moves, p.before.cut.bottom = f.taken, f.moves, f.cut.bottom
+		p.before.cover, p.before.reach = f.cover, f.reach
 		if c.floats() && !item {
 			w, most := c.need()
 			f.drop(c, w, most)
+			if f.ends {
+				f.stopAt(c.win, f.foot)
+			}
 		}
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	default:
 		f.newline()
-		p.before.taken = f.taken
+		p.before.taken, p.before.cover, p.before.reach = f.taken, f.cover, f.reach
 		if p.stack {
 			f.settle()
 			p.before = *f
@@ -1205,13 +1223,14 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	if p.before.on {
 		sure, cut := !p.side && c.plainMove(), noEdges
-		if c.drawnMoz != c.drawn {
+		end, at, other := infinite, c.drawnBy(c.drawn, c.own[pTransform]), c.drawnBy(c.drawnMoz, c.own[pTransformMoz])
+		if other != at {
 			moz := *f
-			moz.drawnAt(c.drawnMoz, sure)
-			cut = moz.cut
+			moz.drawnAt(other, sure)
+			cut, end = moz.cut, moz.foot.y
 		}
-		f.drawnAt(c.drawn, sure)
-		f.cut = f.cut.and(cut)
+		f.drawnAt(at, sure)
+		f.cut, f.foot.y = f.cut.and(cut), min(f.foot.y, end)
 	}
 	p.inBy = f.yBy
 	if clips {
@@ -1230,6 +1249,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.cutBy.held.x, f.cutBy.held.w, f.cutBy.held.by = f.x, least, f.xBy
 		}
 	}
+	f.shutAt(c)
 	if pos, still := c.own[pPosition], c.holdsFixed(); still || pos != "" && pos != "static" {
 		at := *f
 		at.settle() // the space above the box, which the first text in it adds otherwise
@@ -1238,7 +1258,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		by := c.wideBy.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false)).minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
-			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy, nil,
+			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
+			f.foot, f.cover, infinite, f.cover, rates{}, nil,
+		}
+		if h := c.found; h.known() {
+			if p.open {
+				here.y = f.y + h.down + c.rims.top
+			}
+			here.low, here.lowCover = here.y-c.rims.top+h.high.px-c.rims.bottom, f.cover+h.cover
+			here.lowBy = at.yBy.plus(h.high.by).minus(c.rimBy(pPadBottom))
 		}
 		placed, sure := c.surelyPlaced(tag), still && c.surelyHolds(tag, p.side)
 		if still {
@@ -1257,6 +1285,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	f.x, f.y = f.x+c.pad(pPadLeft), f.y+c.pad(pPadTop)
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
+	f.reach = -infinite
 	f.line, f.low, f.left, f.far, f.width, f.leftBy = 0, f.y, f.x, f.x, wide, f.xBy
 	f.taken, f.loose, f.more, f.part, f.deep, f.deepBy = beside{}, false, 0, 0, -infinite, rates{}
 	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
@@ -1264,7 +1293,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	f.lead, f.trail, f.cells, f.moves = 0, 0, false, moves || (p.open && f.moves)
 	f.drawn, f.slim = false, max(0, wide-c.wide+c.slim)
-	if p.holds {
+	if f.ends = !p.holds && (f.ends || c.shut != shutNone); p.holds {
 		f.floats = nil
 	}
 	// How wide a box in a row or a grid is depends on the ones beside it.
@@ -1319,8 +1348,8 @@ func (f *flow) drawnAt(d drawn, sure bool) {
 	x, y, was := d.by[0], d.by[1], f.cut
 	f.cut.left, f.cut.right, f.cutBy.held.x = f.cut.left-x, f.cut.right-x, f.cutBy.held.x-x
 	f.cut.top, f.cut.bottom = f.cut.top-y, f.cut.bottom-y
-	if !sure {
-		f.cut = f.cut.and(was)
+	if f.foot.y -= y; !sure {
+		f.cut, f.foot.y = f.cut.and(was), min(f.foot.y, f.foot.y+y)
 	}
 }
 
@@ -1344,20 +1373,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	}
 	under := !item && !p.stack && f.endsAbove(c, tag, p)
 	farBy := f.xBy.since(p.xBy).or(rates{}) // of how far the last line reaches into the box
-	f.newline()
-	if p.holds {
-		f.clear("both")
-	}
-	if c.own[pEdgeLow] == edgeMay && f.margin+f.pull != 0 && !p.side {
-		// With a border the margin stays apart from the one after the box.
-		f.yBy = f.yBy.plus(rates{2: {f.pull, f.margin}})
-	}
-	if c.pad(pPadBottom) > 0 || c.own[pEdgeLow] == edgeLine || p.side || p.stack || (!f.open && c.minH == c.maxH) || c.keepsMargins() || c.clipH < infinite || c.clipW < infinite {
-		f.settle()
-	}
-	if f.open && (c.minH > 0 || c.heightBy != rates{}) {
-		f.settle() // the margins above and below a box with a height stay apart
-	}
+	f.finish(c, &p)
 	shift := 0.0
 	if c.own[pPosition] == "relative" {
 		shift = c.offset()
@@ -1369,25 +1385,12 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	below, owed, pull := c.margin(pMarginBottom, tag), f.margin, f.pull
 	belowBy, owedBy, open := c.marginBy(pMarginBottom, tag), f.marginBy, f.open
 	full := tall{f.y - shift - p.y + c.pad(pPadBottom), highBy}
-	high := tall{min(max(full.px, c.minH), c.maxH), rates{}}
+	high := c.fit(full)
 	if high.px != full.px && !p.side && !p.stack { // a margin does not go through the end of a box with a height
 		owed, pull, owedBy = 0, 0, rates{}
 	}
 	end := p.y + high.px*c.scale()
-	switch {
-	case c.minH == c.maxH, c.heightBy.unknown():
-		highBy = c.heightBy
-	case c.minH > 0 || c.maxH < infinite:
-		within := func(v float64) float64 { return min(max(full.px+v, c.minH), c.maxH) - high.px }
-		highBy[2] = rate{within(highBy[2].lo), within(highBy[2].hi)}
-		highBy = highBy.or(c.heightBy)
-	}
-	if m := c.maybe; m != nil {
-		by := f.yBy.since(p.inBy).plus(c.rate(pPadBottom, false))[2]
-		highBy[2].add(min(max(full.px+by.lo, m.minH.lo), m.maxH.lo) - high.px)
-		highBy[2].add(min(max(full.px+by.hi, m.minH.hi), m.maxH.hi) - high.px)
-	}
-	high.by = highBy
+	highBy = high.by
 	in = inBox{full: full, high: high, spare: tall{px: max(0, high.px-full.px)}, first: f.first - p.y}
 	if c.minH > 0 || c.heightBy != (rates{}) || c.maybe != nil {
 		in.spare.by = high.by.minus(full.by)
@@ -1423,7 +1426,15 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	}
 	floats, loose := f.floats, f.loose || (p.holds && len(f.floats) > 0) || wideBy.unknown()
 	rough, drawn, deep, deepBy, first := f.rough, f.drawn, f.deep, f.deepBy, f.first
+	cover := c.covers(f.cover-p.before.cover, high.px) * c.scale()
 	*f = p.before
+	if p.side && !c.floats() {
+		if cover > 0 {
+			f.reach = max(f.reach, end+below+cover)
+		}
+	} else {
+		f.cover += cover
+	}
 	f.loose, f.rough, f.drawn, f.under = f.loose || loose, rough, f.drawn || drawn, under
 	f.sink(deep, deepBy)
 	if cell := layoutOf(tag, c.own[pDisplay]) == layoutCell; (cell || !p.side) && math.IsInf(f.first, -1) {
@@ -1484,6 +1495,42 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.grow(endBy.plus(belowBy).since(f.yBy), nil)
 	}
 	return in
+}
+
+// finish goes to where the box c ends, which started at p.
+func (f *flow) finish(c *computed, p *place) {
+	f.newline()
+	if p.holds {
+		f.clear("both")
+	}
+	if c.own[pEdgeLow] == edgeMay && f.margin+f.pull != 0 && !p.side {
+		// With a border the margin stays apart from the one after the box.
+		f.yBy = f.yBy.plus(rates{2: {f.pull, f.margin}})
+	}
+	if c.pad(pPadBottom) > 0 || c.own[pEdgeLow] == edgeLine || p.side || p.stack || (!f.open && c.minH == c.maxH) || c.keepsMargins() || c.clipH < infinite || c.clipW < infinite {
+		f.settle()
+	}
+	if f.open && (c.minH > 0 || c.heightBy != rates{}) {
+		f.settle() // the margins above and below a box with a height stay apart
+	}
+}
+
+// fit is how high the box is with something in it that is as high as full says.
+func (c *computed) fit(full tall) tall {
+	high := tall{min(max(full.px, c.minH), c.maxH), full.by}
+	switch {
+	case c.minH == c.maxH, c.heightBy.unknown():
+		high.by = c.heightBy
+	case c.minH > 0 || c.maxH < infinite:
+		within := func(v float64) float64 { return min(max(full.px+v, c.minH), c.maxH) - high.px }
+		high.by[2] = rate{within(high.by[2].lo), within(high.by[2].hi)}
+		high.by = high.by.or(c.heightBy)
+	}
+	if m, by := c.maybe, full.by[2]; m != nil {
+		high.by[2].add(min(max(full.px+by.lo, m.minH.lo), m.maxH.lo) - high.px)
+		high.by[2].add(min(max(full.px+by.hi, m.minH.hi), m.maxH.hi) - high.px)
+	}
+	return high
 }
 
 // mayRise notes that the box c, which has just been read and started at p, can have more room
@@ -2138,6 +2185,13 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	seen := !unsure && !f.cut.off(x, y, w, tall, 0)
 	f.xBy = f.xBy.plus(wBy)
 	f.leave(c, "img", item, at)
+	switch more := c.cover(w, h, hBy); {
+	case c.outOfFlow():
+	case at.boxed && !at.side:
+		f.cover += more
+	default:
+		f.reach = max(f.reach, f.y+h+more)
+	}
 	return seen
 }
 

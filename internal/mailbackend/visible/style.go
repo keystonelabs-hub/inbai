@@ -164,6 +164,8 @@ type computed struct {
 	align             string  // where lines go: text-align
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
+	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
+	found             *found  // what an earlier reading found out about the box, or nil
 
 	// How fast the height of the box, its size when it clips and the height of a line in
 	// px move with the window: see rates. lineSrc is set when the height of a line bends
@@ -243,7 +245,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
-		s.wideBy, s.roomBy, s.drawn, s.drawnMoz = rates{}, rates{}, drawn{}, drawn{}
+		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.shut = rates{}, rates{}, drawn{}, drawn{}, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lines, s.ends, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, false, 0, 0
@@ -313,7 +315,7 @@ var fontSizes = [...]string{"10px", "13px", "16px", "18px", "24px", "32px", "48p
 
 // hints sets the style that HTML attributes and the element itself ask for. Any CSS rule
 // wins over it.
-func hints(n *html.Node, p *props) {
+func (w *walker) hints(n *html.Node, p *props) {
 	set := func(pr prop, v string) { p[pr] = pval{v: v, set: true} }
 	colour := func(pr prop, attr string) {
 		if v, ok := attrOf(n, attr); ok {
@@ -322,7 +324,7 @@ func hints(n *html.Node, p *props) {
 			}
 		}
 	}
-	if v, style := lineHint(n); v != "" {
+	if v, style := w.lineHint(n); v != "" {
 		for _, line := range lineProps {
 			set(line[0], v)
 			set(line[1], style)

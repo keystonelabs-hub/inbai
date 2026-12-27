@@ -553,8 +553,32 @@ func (m *matcher) prevElement(n *html.Node) *html.Node {
 	return n
 }
 
+// fewAttrs is up to how many attributes attrOf looks at one by one.
+const fewAttrs = 16
+
+// sortAttrs puts the attributes of each element with more than fewAttrs in order. A table is
+// asked for its attributes again for each of its cells.
+func sortAttrs(doc *html.Node) {
+	for n := range doc.Descendants() {
+		if len(n.Attr) > fewAttrs {
+			slices.SortStableFunc(n.Attr, byKey)
+		}
+	}
+}
+
+func byKey(a, b html.Attribute) int { return strings.Compare(a.Key, b.Key) }
+
+// attrOf returns the first attribute of n with that name. The tree went through sortAttrs.
 func attrOf(n *html.Node, name string) (string, bool) {
-	for _, a := range n.Attr {
+	attrs := n.Attr
+	if len(attrs) > fewAttrs {
+		i, _ := slices.BinarySearchFunc(attrs, html.Attribute{Key: name}, byKey)
+		attrs = attrs[i:]
+	}
+	for _, a := range attrs {
+		if a.Key != name && len(n.Attr) > fewAttrs {
+			break
+		}
 		if a.Key == name && a.Namespace == "" {
 			return a.Val, true
 		}

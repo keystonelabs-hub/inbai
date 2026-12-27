@@ -511,6 +511,7 @@ func (f *flow) floatImage(c *computed, w float64, wBy rates, h float64, hBy rate
 		!f.cut.off(x, y, w, tall, 0)
 	fl.edBy = wBy
 	f.floated(c, fl, c.outer(), c.outer())
+	f.cover += c.cover(w, h, hBy)
 	if wBy.unknown() {
 		f.grow(unknownMore, nil)
 	}
