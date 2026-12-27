@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -451,8 +452,8 @@ func nth(s string) (a, b int, ok bool) {
 	}
 	head, tail, hasN := strings.Cut(s, "n")
 	if !hasN {
-		b, err := strconv.Atoi(s)
-		return 0, b, err == nil
+		b, ok := readWhole(s)
+		return 0, b, ok
 	}
 	switch head {
 	case "", "+":
@@ -460,22 +461,40 @@ func nth(s string) (a, b int, ok bool) {
 	case "-":
 		a = -1
 	default:
-		var err error
-		if a, err = strconv.Atoi(head); err != nil {
+		if a, ok = readWhole(head); !ok {
 			return 0, 0, false
 		}
+	}
+	// With no space, n-3 is one name for a browser. It takes no number there that is too large.
+	if _, err := strconv.ParseInt(tail, 10, 32); errors.Is(err, strconv.ErrRange) && tail[0] == '-' {
+		return 0, 0, false
 	}
 	if tail = cssTrim(tail); tail != "" {
 		num := cssTrim(tail[1:])
 		if (tail[0] != '+' && tail[0] != '-') || num == "" || num[0] < '0' || num[0] > '9' {
 			return 0, 0, false
 		}
-		var err error
-		if b, err = strconv.Atoi(tail[:1] + num); err != nil {
+		if b, ok = readWhole(tail[:1] + num); !ok {
 			return 0, 0, false
 		}
 	}
+	if a == noChild || b == noChild {
+		a, b = 0, 0
+	}
 	return a, b, true
+}
+
+// noChild stands for a number in an+b that is too large. A browser takes the rule, and then
+// the selector finds nothing.
+const noChild = 1 << 30
+
+// readWhole reads digits with at most a sign before them.
+func readWhole(s string) (v int, ok bool) {
+	v, err := strconv.Atoi(s)
+	if errors.Is(err, strconv.ErrRange) || v >= noChild || v < -noChild {
+		return noChild, true
+	}
+	return v, err == nil
 }
 
 // matcher matches selectors against elements and counts the work it does.

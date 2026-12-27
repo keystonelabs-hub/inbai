@@ -20,10 +20,12 @@ const (
 	minAlpha    = 0.1   // an opacity below this is not seen
 	minContrast = 1.2   // text with less contrast to its background is not seen
 	minScale    = 0.05  // a scale below this is not seen
+	endScale    = 2000  // nor is one from this on: the smallest letters are then larger than a browser draws any
 	maxScale    = 2     // a box drawn more times larger than this is not followed
 	farBefore   = -100  // an offset or indent this far left or up is off the screen
 	farMargin   = -500  // so is a margin or a translation this far
 	farAfter    = 3000  // and anything this far right or down
+	farthest    = 1e6   // no person scrolls this far
 	squashed    = -0.4  // letters this many times the font size closer lie on each other
 	mailWidth   = 600.0 // the width a percentage of a box is taken from
 )
@@ -298,17 +300,26 @@ func hexString(c rgba) string {
 // dimension reads an HTML width or height attribute as a CSS length.
 func dimension(s string) (string, bool) {
 	s = strings.TrimLeft(s, " \t\n\f\r")
-	end := 0
-	for end < len(s) && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.') {
-		end++
+	digits := func(i int) int {
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		return i
 	}
-	if _, err := strconv.ParseFloat(s[:end], 64); err != nil {
+	number := digits(0)
+	if number == 0 {
 		return "", false
 	}
-	if end < len(s) && s[end] == '%' {
-		return s[:end] + "%", true
+	end := number
+	if end < len(s) && s[end] == '.' { // it can be the last character of a number here
+		if end = digits(end + 1); end > number+1 {
+			number = end
+		}
 	}
-	return s[:end] + "px", true
+	if end < len(s) && s[end] == '%' {
+		return s[:number] + "%", true
+	}
+	return s[:number] + "px", true
 }
 
 var fontSizes = [...]string{"10px", "13px", "16px", "18px", "24px", "32px", "48px"}
@@ -486,6 +497,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 			v = ""
 		}
 		c.own[pr] = v
+	}
+	if v := p[pPosition]; v.set && c.own[pPosition] == "" && !strings.HasPrefix(v.v, "revert") {
+		c.own[pPosition] = "static" // not the same as no position for an element a browser places
 	}
 	p.unsureLines(&c)
 
@@ -697,7 +711,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.box, c.pos = nowhere, nowhere
 	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
-	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip)
+	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
 	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
 	c.faces(n.Data)
@@ -757,6 +771,23 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 // that stands in a flex box or a grid.
 func (c *computed) blockify(tag string, parent *computed) {
 	display := c.own[pDisplay]
+	if display == "table-column" || display == "table-column-group" {
+		switch c.own[pFloat] {
+		case "left", "right", "inline-start", "inline-end":
+			display = "block"
+		default:
+			switch {
+			case parent.kids != kidsFlow, c.outOfFlow(), tag == "html":
+				display = "block"
+			case tag == "dialog" && c.own[pPosition] == "": // a browser places an open one
+				display = "block"
+			case tag == "button", tag == "fieldset", tag == "legend": // these are always a box
+			default:
+				display = "none" // a column of a table says how wide it is, and nothing in it is drawn
+			}
+		}
+		c.own[pDisplay] = display
+	}
 	switch {
 	case parent.kids == kidsFlow || tag == "br" || tag == "img" || display == "contents" || display == "none" || c.outOfFlow():
 	case display == "" || display == "inline" || display == "inline-block":
@@ -854,7 +885,7 @@ func (c *computed) when(p prop, test func(v float64) bool, pct float64) bool {
 // ratio reads an opacity or a zoom: a number, or a percentage of 1.
 func ratio(v string, unset float64) float64 {
 	switch v {
-	case "", "normal", "reset":
+	case "", "normal":
 		return unset
 	}
 	l, ok := evalLength(v, lenCtx{16, 1, 16, nil})
@@ -964,6 +995,16 @@ func (c *computed) hides(clips, inClip bool) bool {
 	return c.transformHides() || clipPathHides(own[pClipPath])
 }
 
+// pushedOut is true for a box whose padding and borders move its text so far away that
+// nobody scrolls to it.
+func (c *computed) pushedOut(tag string) bool {
+	near := pPadLeft
+	if c.rtl {
+		near = pPadRight
+	}
+	return c.boxed(tag) && (c.pad(near) >= farthest || c.pad(pPadTop) >= farthest)
+}
+
 // filterHides reads a filter. A filter that can blank text counts as hiding it.
 func filterHides(v string) bool {
 	switch v {
@@ -977,8 +1018,8 @@ func filterHides(v string) bool {
 		for end < len(v) && ((v[end] >= '0' && v[end] <= '9') || v[end] == '.') {
 			end++
 		}
-		n, err := strconv.ParseFloat(v[at+len("opacity="):end], 64)
-		return err != nil || n < minAlpha*100
+		n, ok := readNumber(v[at+len("opacity=") : end])
+		return !ok || n < minAlpha*100
 	}
 	if strings.HasPrefix(v, "progid:") {
 		return false
@@ -1022,7 +1063,7 @@ func clipRectHides(v string) bool {
 	if !ok || len(list) != 1 || list[0].name != "rect" {
 		return false
 	}
-	side := list[0].list()
+	side := cssWords(list[0].args, ",")
 	if len(side) != 4 {
 		return false
 	}
@@ -1043,7 +1084,7 @@ func clipPathHides(v string) bool {
 	case opaqueValue:
 		return true
 	}
-	for _, w := range splitTop(v, cssSpace) {
+	for _, w := range cssWords(v, "") {
 		if boxWords[w] {
 			continue
 		}
@@ -1060,7 +1101,7 @@ func clipPathHides(v string) bool {
 
 func shapeHides(f cssFunc) bool {
 	var nums []float64
-	for _, a := range f.list() {
+	for _, a := range cssWords(f.args, ",") {
 		if a == "round" || a == "at" {
 			break
 		}
@@ -1127,7 +1168,7 @@ type drawn struct {
 
 func (d *drawn) move(axis int, by float64) {
 	if !d.turned {
-		d.by[axis] += by * d.times[axis]
+		d.by[axis] = limited(d.by[axis] + by*d.times[axis])
 	}
 }
 
@@ -1138,7 +1179,7 @@ func (c *computed) plainMove() bool {
 	if c.own[pOdd] != "" || (c.own[pScale] != "" && c.own[pScale] != "none") {
 		return false // rotate and offset-path are among the odd ones
 	}
-	if v := c.own[pTranslate]; v != "" && v != "none" && !c.plainLengths(splitTop(v, cssSpace), 3) {
+	if v := c.own[pTranslate]; v != "" && v != "none" && !c.plainLengths(cssWords(v, ""), 3) {
 		return false
 	}
 	for _, p := range []prop{pTransform, pTransformMoz} {
@@ -1229,7 +1270,7 @@ func (c *computed) transformedAway(transform string) bool {
 				return true
 			}
 			if ok {
-				c.drawn.times[axis+i] *= l.v
+				c.drawn.times[axis+i] = limited(c.drawn.times[axis+i] * l.v)
 			}
 		}
 		return false
@@ -1237,18 +1278,21 @@ func (c *computed) transformedAway(transform string) bool {
 	switch v := c.own[pTranslate]; {
 	case v == opaqueValue:
 		return true
-	case v != "" && v != "none" && far(splitTop(v, cssSpace), 0):
+	case v != "" && v != "none" && far(cssWords(v, ""), 0):
 		return true
 	}
 	switch v := c.own[pScale]; {
 	case v == opaqueValue:
 		return true
-	case v != "" && v != "none" && small(splitTop(v, cssSpace), 0):
+	case v != "" && v != "none" && small(cssWords(v, ""), 0):
 		return true
+	}
+	large := func(times ...float64) bool {
+		return slices.ContainsFunc(times, func(v float64) bool { return math.Abs(v) >= endScale })
 	}
 	switch transform {
 	case "", "none":
-		return false
+		return large(c.drawn.times[:]...)
 	case opaqueValue:
 		return true
 	}
@@ -1307,8 +1351,8 @@ func (c *computed) transformedAway(transform string) bool {
 		case "matrix", "matrix3d":
 			var m []float64
 			for _, a := range args {
-				n, err := strconv.ParseFloat(cssTrim(a), 64)
-				if err != nil {
+				n, ok := cssNumber(a)
+				if !ok || math.Abs(n) == mostNumber {
 					return true
 				}
 				m = append(m, n)
@@ -1322,7 +1366,7 @@ func (c *computed) transformedAway(transform string) bool {
 				return true
 			}
 			det := m[at[0]]*m[at[3]] - m[at[1]]*m[at[2]]
-			if math.Abs(det) < minScale*minScale {
+			if math.Abs(det) < minScale*minScale || large(m[at[0]], m[at[1]], m[at[2]], m[at[3]]) {
 				return true
 			}
 			for _, move := range []float64{m[at[4]], m[at[5]]} {
@@ -1332,12 +1376,12 @@ func (c *computed) transformedAway(transform string) bool {
 			}
 			for i, scale := range []float64{m[at[0]], m[at[3]]} {
 				c.drawn.move(i, m[at[4+i]])
-				c.drawn.times[i] *= scale
+				c.drawn.times[i] = limited(c.drawn.times[i] * scale)
 			}
 			c.drawn.turned = c.drawn.turned || m[at[1]] != 0 || m[at[2]] != 0
 		}
 	}
-	return false
+	return large(c.drawn.times[:]...)
 }
 
 // oldBox is the value of pOldBox for the kind of flex box that line-clamp works in.

@@ -216,7 +216,7 @@ func sheetAddress(s string) (addr, rest string, ok bool) {
 		return "", "", false
 	case s[0] == '"' || s[0] == '\'':
 		end, broken := stringEnd(s, 0)
-		if broken {
+		if broken || strings.HasPrefix(s[end:], "\uFFFD") { // which stripComments put there
 			return "", "", false
 		}
 		addr, rest = s[1:end], cssTrim(s[end:])

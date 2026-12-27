@@ -488,7 +488,7 @@ func (f *flow) floatImage(c *computed, w float64, wBy rates, h float64, hBy rate
 		c.wide -= c.pad(pPadLeft) + c.pad(pPadRight)
 	}
 	if c.zoom > 0 {
-		w, wBy = w*c.zoom, wBy.times(c.zoom, c.zoom)
+		w, wBy = c.zoomedBy(w), wBy.times(c.zoom, c.zoom)
 		c.wide = w
 	}
 	c.slim = c.wide - give

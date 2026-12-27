@@ -460,16 +460,7 @@ func parseMediaQuery(s string) (q mediaQuery) {
 	if strings.Contains(s, `\`) {
 		return mediaQuery{base: maybe} // any word in it can be written with an escape
 	}
-	var f []string
-	for _, w := range splitTop(s, cssSpace) {
-		// No space is needed after a bracket that closes.
-		if w[0] == '(' {
-			if end := matchParen(w, 0); end > 0 && end+1 < len(w) {
-				f, w = append(f, w[:end+1]), w[end+1:]
-			}
-		}
-		f = append(f, w)
-	}
+	f := cssWords(s, "")
 	if len(f) > 0 && (f[0] == "not" || f[0] == "only") {
 		q.negate, f = f[0] == "not", f[1:]
 	}

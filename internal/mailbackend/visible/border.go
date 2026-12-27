@@ -4,8 +4,6 @@
 package visible
 
 import (
-	"math"
-	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -75,7 +73,7 @@ func lineWidth(w string) (v string, quirk bool) {
 	l, ok := evalLength(w, lenCtx{16, 100, 16, nil})
 	calc := strings.Contains(w, "(")
 	switch {
-	case !ok || strings.Contains(w, "%") || calc && l.unitless || w[0] == '-' && !calc && l.v != 0:
+	case !ok || strings.Contains(w, "%") || calc && l.unitless || belowZero(w):
 		return "", false
 	case strings.Contains(w, "-moz-"), strings.Contains(w, "-webkit-"): // only some browsers read it
 		return opaqueValue, false
@@ -120,7 +118,7 @@ func lineColour(w string) colourKind {
 		f = strings.Split(args, ",")
 	} else {
 		rest, alpha, has := strings.Cut(args, "/")
-		if f = strings.Fields(rest); has {
+		if f = cssWords(rest, ""); has {
 			f = append(f, alpha)
 		}
 		if len(f) != 3 && !has || len(f) != 4 && has {
@@ -137,10 +135,7 @@ func lineColour(w string) colourKind {
 		if i == 0 && name[0] == 'h' {
 			num, pct = strings.TrimSuffix(v, "deg"), false
 		}
-		if num == "" || strings.HasSuffix(num, ".") || strings.Trim(num, "0123456789.-") != "" {
-			return colourOpaque
-		}
-		if _, err := strconv.ParseFloat(num, 64); err != nil {
+		if _, ok := cssNumber(num); !ok {
 			return colourOpaque
 		}
 		if pct && i < 3 {
@@ -186,7 +181,7 @@ func lineDecls(out []decl, name, val string) []decl {
 			out = append(out, decl{p: lineProps[p][1], v: style, important: important, quirk: quirk})
 		}
 	}
-	f := splitTop(val, cssSpace)
+	f := cssWords(val, "")
 	subst := false // what is put in the place of a function decides what the value says
 	for _, w := range f {
 		if fn, _, ok := strings.Cut(w, "("); ok && isOpaque(w) && !mathFuncs[fn] {
@@ -260,8 +255,8 @@ func widerLine(a, b string) string {
 // pxValue reads a length in px, or a 0.
 func pxValue(v string) (float64, bool) {
 	num, px := strings.CutSuffix(v, "px")
-	n, err := strconv.ParseFloat(num, 64)
-	return n, err == nil && (px || n == 0) && n >= 0 && !math.IsInf(n, 0)
+	n, ok := cssNumber(num)
+	return n, ok && (px || n == 0) && n >= 0
 }
 
 // unsureLines makes a border whose width may come from another declaration one that may be
@@ -365,7 +360,7 @@ func plainValue(val string) (v string, important, ok bool) {
 		important, val = true, val[:bang]
 	}
 	v = asciiLower(strings.Join(cssFields(unescape(val)), " "))
-	return v, important, v != "" && !strings.ContainsRune(v, '\uFFFD')
+	return v, important, v != "" && !notValid(v)
 }
 
 // tableHints is what a table asks for with attributes, for itself and for its cells.

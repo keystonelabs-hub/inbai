@@ -7,7 +7,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -209,7 +208,7 @@ var alignWords = words("normal stretch center start end flex-start flex-end self
 
 // plainWords are the values of the properties that take only words.
 var plainWords = map[string]map[string]bool{
-	"box-sizing":          words("border-box content-box padding-box"),
+	"box-sizing":          words("border-box content-box"),
 	"float":               words("left right none inline-start inline-end"),
 	"clear":               words("left right none both inline-start inline-end"),
 	"-webkit-box-orient":  words("horizontal vertical inline-axis block-axis"),
@@ -237,7 +236,7 @@ var (
 	globalWords  = words("inherit initial unset revert revert-layer")
 	displayWords = words("none block inline inline-block flex inline-flex grid inline-grid table inline-table " +
 		"table-row table-cell table-row-group table-header-group table-footer-group table-column " +
-		"table-column-group table-caption list-item contents flow-root flow run-in ruby ruby-base ruby-text " +
+		"table-column-group table-caption list-item contents flow-root flow ruby ruby-base ruby-text " +
 		"ruby-base-container ruby-text-container math")
 	overflowWords = words("visible hidden clip scroll auto overlay")
 	sizeWords     = words("auto none min-content max-content fit-content stretch intrinsic min-intrinsic " +
@@ -249,20 +248,16 @@ var (
 	}
 	fontLeadWords = words("normal italic oblique bold bolder lighter small-caps ultra-condensed " +
 		"extra-condensed condensed semi-condensed semi-expanded expanded extra-expanded ultra-expanded")
-	systemFonts    = words("caption icon menu message-box small-caption status-bar")
-	filterFuncs    = words("blur brightness contrast drop-shadow grayscale hue-rotate invert opacity saturate sepia url alpha")
-	transformFuncs = words("matrix matrix3d translate translatex translatey translatez translate3d scale scalex " +
-		"scaley scalez scale3d rotate rotatex rotatey rotatez rotate3d skew skewx skewy perspective")
-	clipPathFuncs   = words("inset circle ellipse polygon path rect xywh url")
-	boxWords        = words("border-box padding-box content-box margin-box fill-box stroke-box view-box text")
-	backgroundWords = words("none left right top bottom center repeat repeat-x repeat-y no-repeat space round " +
-		"scroll fixed local auto cover contain /")
-	blendWords = words("normal multiply screen overlay darken lighten color-dodge color-burn hard-light " +
+	systemFonts = words("caption icon menu message-box small-caption status-bar")
+	boxWords    = words("border-box padding-box content-box margin-box fill-box stroke-box view-box text")
+	blendWords  = words("normal multiply screen overlay darken lighten color-dodge color-burn hard-light " +
 		"soft-light difference exclusion hue saturation color luminosity plus-darker plus-lighter")
-	imageFuncs = []string{"url(", "linear-gradient(", "radial-gradient(", "conic-gradient(", "repeating-",
-		"image(", "image-set(", "-webkit-image-set(", "cross-fade(", "element(", "paint(",
-		"-webkit-gradient(", "-webkit-linear-gradient(", "-webkit-radial-gradient(", "-moz-linear-gradient(",
-		"-moz-radial-gradient(", "-o-linear-gradient(", "-ms-linear-gradient("}
+	// The images some browser knows. No browser of today reads the -ms- and -o- ones.
+	imageFuncs = words("url linear-gradient radial-gradient conic-gradient repeating-linear-gradient " +
+		"repeating-radial-gradient repeating-conic-gradient image image-set cross-fade paint -moz-element " +
+		"-webkit-image-set -webkit-cross-fade -webkit-gradient -webkit-linear-gradient -webkit-radial-gradient " +
+		"-webkit-repeating-linear-gradient -webkit-repeating-radial-gradient -moz-linear-gradient " +
+		"-moz-radial-gradient -moz-repeating-linear-gradient -moz-repeating-radial-gradient")
 )
 
 // parseDecls reads the declarations of a rule body or a style attribute that went through
@@ -296,9 +291,41 @@ func parseDecls(body string, nested *[]nestedRule) []decl {
 		}
 	}
 	if start < len(body) {
-		out = appendDecl(out, body[start:])
+		out = appendDecl(out, closed(body[start:]))
 	}
 	return out
+}
+
+// closed is v with the brackets and the string that are still open at its end closed, as a
+// browser does where a style ends.
+func closed(v string) string {
+	var open []byte
+	for i := 0; i < len(v); i++ {
+		switch c := v[i]; c {
+		case '"', '\'':
+			end := skipString(v, i)
+			if end == len(v) && skipString(v+string(c), i) > end { // the added quote is part of it
+				if rest := strings.TrimRight(v, `\`); (len(v)-len(rest))%2 == 1 {
+					v = v[:len(v)-1] // at the end it takes nothing
+				}
+				v += string(c)
+				end = len(v)
+			}
+			i = end - 1
+		case '\\':
+			i++
+		case '(':
+			open = append(open, ')')
+		case '[':
+			open = append(open, ']')
+		case ')', ']':
+			if len(open) > 0 && open[len(open)-1] == c {
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	slices.Reverse(open)
+	return v + string(open)
 }
 
 // holdsBlocks is true when the text before a block starts a declaration that only a
@@ -400,7 +427,7 @@ func appendDecl(out []decl, chunk string) []decl {
 	add := func(p prop, v string) {
 		out = append(out, decl{p: p, v: v, important: important, quirk: quirk, old: old})
 	}
-	if val == "" || strings.ContainsRune(val, '\uFFFD') {
+	if val == "" || notValid(val) {
 		if val != "" && (name == "font-family" || name == "font") {
 			add(pFontFamily, opaqueValue) // the name of a font can be written with any escape
 		}
@@ -436,14 +463,10 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return out
 	}
-	f := splitTop(val, cssSpace)
+	f := cssWords(val, "")
 	switch name {
 	case "display":
-		ok := len(f) <= 3
-		for _, w := range f {
-			ok = ok && displayWords[w] && (w != "none" || len(f) == 1)
-		}
-		if ok {
+		if validDisplay(f) {
 			add(pDisplay, val)
 			add(pOldBox, "")
 		} else {
@@ -463,11 +486,14 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "opacity", "zoom":
 		v, ok := evalLength(val, lenCtx{16, 1, 16, nil})
 		// A negative opacity is valid and counts as 0. A negative zoom is not valid.
-		if (ok && (v.unitless || v.pct) && (v.v >= 0 || name == "opacity")) || (name == "zoom" && (val == "normal" || val == "reset")) {
+		if (ok && isShare(val) && (v.v >= 0 || name == "opacity")) || (name == "zoom" && val == "normal") {
 			add(props[0], val)
 		}
 	case "filter":
-		if val == "none" || knownFuncs(val, filterFuncs) || strings.HasPrefix(val, "progid:") {
+		// Only old mail apps know alpha() and progid. They count when they hide the text, and do
+		// not take back what another filter hides.
+		old := strings.HasPrefix(val, "alpha(") || strings.HasPrefix(val, "progid:")
+		if val == "none" || validFuncs(val, false) || old && filterHides(val) {
 			add(pFilter, val)
 		}
 	case "overflow":
@@ -493,7 +519,7 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "contain-intrinsic-size", "contain-intrinsic-height":
 		size := ""
 		for i, w := range f {
-			if w != "auto" && w != "none" && (!validLength(w) || w[0] == '-') || i > 3 {
+			if w != "auto" && w != "none" && (!validLength(w) || belowZero(w) || strings.Contains(w, "%")) || i > 3 {
 				return out
 			}
 			if w != "auto" {
@@ -522,14 +548,15 @@ func appendDecl(out []decl, chunk string) []decl {
 			}
 		}
 	case "order":
-		if _, ok := evalLength(val, lenCtx{16, 100, 16, nil}); ok {
+		_, whole := wholeNumber(val)
+		if l, ok := evalLength(val, lenCtx{16, 100, 16, nil}); whole || ok && l.unitless && strings.Contains(val, "(") {
 			add(pOrder, val)
 		}
 	case "grid-area", "grid-row", "grid-row-start", "grid-row-end", "grid-column", "grid-column-start", "grid-column-end":
 		add(pPlace, val)
 	case "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap":
 		for i, w := range f {
-			if w != "normal" && !validLength(w) || i >= len(props) {
+			if w != "normal" && (!validLength(w) || belowZero(w)) || i >= len(props) {
 				return out
 			}
 		}
@@ -539,15 +566,17 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "color-scheme":
 		add(pScheme, val)
 	case "line-clamp":
-		if lines, err := strconv.Atoi(f[0]); err == nil && lines > 0 {
-			add(pLineClamp, f[0]+"px") // a number of lines, kept as a size
+		first, _, _ := strings.Cut(val, " ")
+		if lines, ok := wholeNumber(first); ok && lines > 0 {
+			add(pLineClamp, first+"px") // a number of lines, kept as a size
 		} else if val == "none" {
 			add(pLineClamp, val)
 		}
 	case "height", "max-height", "min-height", "width", "max-width", "min-width":
-		if sizeWords[val] || strings.HasPrefix(val, "fit-content(") {
+		most := strings.HasPrefix(name, "max-")
+		if sizeWords[val] && (val != "none" || most) && (val != "auto" || !most) || strings.HasPrefix(val, "fit-content(") {
 			add(props[0], val)
-		} else if v, ok := sized(val); ok && val[0] != '-' {
+		} else if v, ok := sized(val); ok && !belowZero(val) {
 			add(props[0], v)
 		}
 	case "position":
@@ -556,7 +585,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pPosition, val)
 		}
 	case "padding-top", "padding-right", "padding-bottom", "padding-left":
-		if v, ok := sized(val); ok && val[0] != '-' {
+		if v, ok := sized(val); ok && !belowZero(val) {
 			add(props[0], v)
 		}
 	case "left", "top", "right", "bottom", "inset-inline-start", "inset-inline-end", "inset-block-start", "inset-block-end", "margin-left", "margin-right", "margin-top", "margin-bottom":
@@ -576,7 +605,7 @@ func appendDecl(out []decl, chunk string) []decl {
 				continue
 			}
 			v, ok := sized(w)
-			if !ok || (quirk && name == "inset") || (name == "padding" && w[0] == '-') {
+			if !ok || (quirk && name == "inset") || (name == "padding" && belowZero(w)) {
 				return out
 			}
 			f[i] = v
@@ -613,7 +642,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			return out
 		}
 		for _, w := range f {
-			if pad := props[0] == pPadLeft || props[0] == pPadTop; !validLength(w) && (w != "auto" || pad) || pad && w[0] == '-' {
+			if pad := props[0] == pPadLeft || props[0] == pPadTop; !validLength(w) && (w != "auto" || pad) || pad && belowZero(w) {
 				return out
 			}
 		}
@@ -639,7 +668,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pTextIndent, size)
 		}
 	case "transform", "-moz-transform":
-		switch known := knownFuncs(val, transformFuncs); {
+		switch known := validFuncs(val, true); {
 		case old && known:
 			add(pTransform, val+oldTransform) // most browsers leave it out: see plainMove
 		case !old && (known || val == "none"):
@@ -650,28 +679,43 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "scale", "translate":
 		ok := len(f) >= 1 && len(f) <= 3
 		for _, w := range f {
-			v, valid := evalLength(w, lenCtx{16, 100, 16, nil})
-			ok = ok && valid && (name == "translate" || v.unitless || v.pct)
+			ok = ok && (name == "translate" && validLength(w) || name == "scale" && isShare(w))
 		}
 		if ok || val == "none" {
 			add(props[0], val)
 		}
 	case "clip":
-		if val == "auto" || (strings.HasPrefix(val, "rect(") && strings.HasSuffix(val, ")")) {
+		if val == "auto" {
 			add(pClip, val)
+			return out
 		}
+		list, ok := funcList(val)
+		if !ok || len(list) != 1 || list[0].name != "rect" {
+			return out
+		}
+		commas, ok := commaList(list[0].args)
+		sides := cssWords(list[0].args, ",")
+		if !ok || len(sides) != 4 || len(commas) != 1 && len(commas) != 4 {
+			return out
+		}
+		for i, w := range sides {
+			v, ok := sized(w)
+			if w != "auto" && (!ok || !validArg('l', v)) {
+				return out
+			}
+			if ok {
+				sides[i] = v
+			}
+		}
+		add(pClip, "rect("+strings.Join(sides, " ")+")")
 	case "clip-path":
-		ok := len(f) >= 1 && len(f) <= 2
-		for _, w := range f {
-			ok = ok && (boxWords[w] || knownFuncs(w, clipPathFuncs))
-		}
-		if ok || val == "none" {
+		if val == "none" || validClipPath(f) {
 			add(pClipPath, val)
 		}
 	case "font-size":
 		if validFontSize(val) {
 			add(pFontSize, val)
-		} else if v, ok := sized(val); ok && quirk && val[0] != '-' {
+		} else if v, ok := sized(val); ok && quirk && !belowZero(val) {
 			add(pFontSize, v)
 		}
 	case "letter-spacing":
@@ -688,7 +732,7 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "font":
 		// A browser takes "12px / 0" and "12px/0" as the same.
 		val = strings.ReplaceAll(strings.ReplaceAll(val, " /", "/"), "/ ", "/")
-		f = splitTop(val, cssSpace)
+		f = cssWords(val, "")
 		if size, line, at, ok := fontShorthand(f); ok {
 			// The words before the size say how heavy and how slanted the letters are, and
 			// the ones after it name the fonts. Which font a system font is, is not known.
@@ -737,7 +781,12 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pFontWeight, val)
 		}
 	case "font-style":
-		if val == "normal" || val == "italic" || f[0] == "oblique" {
+		ok := len(f) == 1 && (val == "normal" || val == "italic" || val == "oblique")
+		if len(f) == 2 && f[0] == "oblique" {
+			leans, _ := slant(f[1])
+			ok = leans || strings.Contains(f[1], "(")
+		}
+		if ok {
 			add(pFontStyle, f[0])
 		}
 	case "line-height":
@@ -782,28 +831,34 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		add(pBgImage, imageWord(image, drawn, flat))
 	case "background":
-		colour, image, drawn, flat, placed := "transparent", false, false, "", false
-		for _, w := range splitTop(val, func(c byte) bool { return c == ',' || c == '/' || cssSpace(c) }) {
-			switch _, kind := parseColour(w); {
-			case isImage(w):
-				if one, ok := flatGradient(w); ok && !image {
-					flat = one
-				}
-				image = true
-				drawn = drawn || isGradient(w)
-			case backgroundWords[w] || boxWords[w] || validLength(w):
-				// A gradient with a size or a place may cover only part of the box.
-				placed = placed || !boxWords[w]
-			case kind == colourOpaque:
-				colour = opaqueValue
-			case kind != colourBad:
-				colour = w
-			default:
+		layers, ok := commaList(val)
+		if !ok || len(layers) == 0 {
+			return out
+		}
+		var last backLayer
+		image, drawn, flat, placed := false, false, "", false
+		for i, layer := range layers {
+			// Only the last layer has a colour.
+			if last, ok = readBackLayer(layer); !ok || last.colour != "" && i < len(layers)-1 {
 				return out
 			}
+			if last.image != "" && last.image != "none" {
+				if one, ok := flatGradient(last.image); ok && !image {
+					flat = one
+				}
+				image, drawn = true, drawn || isGradient(last.image)
+			}
+			placed = placed || last.placed
 		}
+		// A gradient with a size or a place may cover only part of the box.
 		if placed {
 			flat = ""
+		}
+		colour := last.colour
+		if colour == "" {
+			colour = "transparent"
+		} else if _, kind := parseColour(colour); kind == colourOpaque {
+			colour = opaqueValue
 		}
 		add(pBgColour, colour)
 		add(pBgImage, imageWord(image, drawn, flat))
@@ -871,9 +926,11 @@ func flatGradient(v string) (colour string, ok bool) {
 	}
 	var first rgba
 	for _, arg := range splitTop(v[open+1:len(v)-1], isComma) {
-		for _, w := range splitTop(arg, cssSpace) {
+		for i, w := range cssWords(arg, "") {
 			col, kind := parseColour(w)
 			switch {
+			case kind == colourValue && i > 0:
+				return "", false // a comma is missing before it
 			case kind == colourValue && col.a >= 1 && colour == "":
 				first, colour = col, w
 			case kind == colourValue && col.a >= 1 && contrast(col, first) < minContrast:
@@ -890,43 +947,126 @@ func flatGradient(v string) (colour string, ok bool) {
 func validAngle(w string) bool {
 	for _, unit := range []string{"deg", "grad", "rad", "turn"} {
 		if number, found := strings.CutSuffix(w, unit); found && number != "" {
-			_, err := strconv.ParseFloat(number, 64)
-			return err == nil
+			_, ok := cssNumber(number)
+			return ok
 		}
 	}
 	return false
 }
 
+// isImage is true for one image. What is in a gradient is not looked at, but there is something.
 func isImage(v string) bool {
-	for _, f := range imageFuncs {
-		if strings.HasPrefix(v, f) {
-			return true
-		}
-	}
-	return false
+	rest, ok := readImage(v, false)
+	return ok && rest == ""
 }
 
-// knownFuncs is true when v is a list of functions that are all in names.
-func knownFuncs(v string, names map[string]bool) bool {
-	list, ok := funcList(v)
-	for _, f := range list {
-		ok = ok && names[f.name]
+// readImage reads the image at the start of v, and rest is what comes after it. Images can
+// stand in each other, and each part is read once, so a deep one takes no longer than a flat
+// one. set is true right inside an image-set, where a browser takes no other one.
+func readImage(v string, set bool) (rest string, ok bool) {
+	open := 0
+	for open < len(v) && nameChar(v[open]) {
+		open++
 	}
-	return ok
+	if open == len(v) || v[open] != '(' {
+		return "", false
+	}
+	name := v[:open]
+	switch {
+	case name == "light-dark":
+		return readLightDark(v, func(v string) (string, bool) {
+			if rest, ok := strings.CutPrefix(v, "none"); ok && (rest == "" || !nameChar(rest[0])) {
+				return rest, true
+			}
+			return readImage(v, false)
+		})
+	case !imageFuncs[name] || set && strings.HasSuffix(name, "image-set"):
+		return "", false
+	case strings.HasSuffix(name, "image-set"):
+		for rest = v[open:]; rest[0] != ')'; {
+			rest = strings.TrimLeft(rest[1:], cssSpaces)
+			if rest != "" && (rest[0] == '"' || rest[0] == '\'') {
+				rest = rest[skipString(rest, 0):]
+			} else if rest, ok = readImage(rest, true); !ok {
+				return "", false
+			}
+			if rest = rest[argEnd(rest):]; rest == "" {
+				return "", false
+			}
+		}
+		return rest[1:], true
+	}
+	end := blockEnd(v, open)
+	if end == len(v) {
+		return "", false
+	}
+	inside, rest := v[open+1:end], v[end+1:]
+	if name == "url" {
+		addr := cssTrim(inside) // in quotes nothing stands beside them
+		return rest, addr == "" || addr[0] != '"' && addr[0] != '\'' || skipString(addr, 0) == len(addr)
+	}
+	if isGradient(name) {
+		return rest, cssTrim(inside) != ""
+	}
+	args, ok := commaList(inside)
+	if name == "image" && ok && len(args) == 1 {
+		_, kind := parseColour(args[0])
+		return rest, kind != colourBad
+	}
+	return rest, ok && len(args) > 0 && name != "image"
+}
+
+// readLightDark reads the light-dark() at the start of v, which has two values that read takes
+// from the start of what it gets. rest is what comes after it.
+func readLightDark(v string, read func(string) (rest string, ok bool)) (rest string, ok bool) {
+	rest = strings.TrimPrefix(v, "light-dark")
+	for _, end := range []byte{',', ')'} {
+		if rest, ok = read(strings.TrimLeft(rest[1:], cssSpaces)); !ok {
+			return "", false
+		}
+		if rest = strings.TrimLeft(rest, cssSpaces); rest == "" || rest[0] != end {
+			return "", false
+		}
+	}
+	return rest[1:], true
+}
+
+// argEnd is where the argument at the start of v ends: at a comma, at the bracket that closes
+// the function it is in, or at the end of v.
+func argEnd(v string) int {
+	for i := 0; i < len(v); i++ {
+		switch v[i] {
+		case '"', '\'':
+			i = skipString(v, i) - 1
+		case '\\':
+			i++
+		case '(', '[', '{':
+			i = blockEnd(v, i)
+		case ',', ')':
+			return i
+		}
+	}
+	return len(v)
 }
 
 // validLength is true for a length or a percentage. A number without a unit is one only
-// when it is zero.
+// when it is zero, and not as the result of math.
 func validLength(v string) bool {
 	l, ok := evalLength(v, lenCtx{16, 100, 16, nil})
-	return ok && (!l.unitless || l.v == 0)
+	return ok && (!l.unitless || l.v == 0 && !strings.Contains(v, "("))
+}
+
+// wholeNumber reads a number without a point or an exponent.
+func wholeNumber(v string) (n float64, ok bool) {
+	n, ok = cssNumber(v)
+	return n, ok && !strings.ContainsAny(v, ".e")
 }
 
 func validFontSize(v string) bool {
 	if _, ok := fontSizeWords[v]; ok || v == "smaller" || v == "larger" || v == "math" {
 		return true
 	}
-	return validLength(v) && v[0] != '-'
+	return validLength(v) && !belowZero(v)
 }
 
 // validLineHeight is false for a number below 0, but math that gives one counts as 0.
