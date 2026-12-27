@@ -264,7 +264,7 @@ var commands = []cli.Command{
 		Name:        "inbox delete",
 		Summary:     "Delete an inbox",
 		Usage:       []string{"inbai inbox delete <address|local-part>"},
-		Description: "The command deletes that account and removes the address from the config file. It does not ask first. It finds the inbox as the message commands do: see inbai help message.",
+		Description: "The command deletes that account and removes the address from the config file. It does not ask first. It finds the inbox as the message commands do, but takes no inbox id: see inbai help message.",
 		Examples:    []string{"inbai inbox delete alice@example.com"},
 		Positional:  true,
 		Run:         inboxDelete,
@@ -333,7 +333,7 @@ var commands = []cli.Command{
 		Summary: "Send and read mail as an inbox",
 		Description: "A bare local part such as alice stands for alice@ and the config domain, the way inbox create reads it. " +
 			"The commands look the address up in the inboxes map of the config file, which inbox create and inbox generate fill. " +
-			"When it is not there, they ask the server, and an inbox id from inbox list works too.",
+			"When it is not there, they ask the server. The commands list, get and attachment then also take an inbox id from inbox list.",
 	},
 	{
 		Name:     "message send",

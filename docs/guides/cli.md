@@ -559,7 +559,9 @@ Delivery to another server still depends on the DNS records from `domain add` an
 The message commands and `inbox delete` look the address up in the `inboxes` map of the config file, which `inbox create` and `inbox generate` fill. When the address is not there, they ask the server for its inboxes, 100 at a time. So an inbox that an agent, another machine or an earlier config created works too. They do not add it to the config file. With an agent's credential, the server lists only the inboxes the agent has a grant on.
 
 - A bare local part such as `alice` stands for `alice@` and the config domain, the way `inbox create` reads it. So `inbai message list alice` and `inbai message list alice@example.com` are the same.
-- An inbox id from `inbai inbox list` works too. When a word is both a short name and the id of another inbox, the address wins. When it is an id and also a name in a domain that the short form does not stand for, the command stops and asks for the full address.
+- For an inbox that is not in the config file, `message list`, `message get` and `message attachment` also take its id from `inbai inbox list`. The commands that send or delete do not, because a word that was meant as a name could then stand for another inbox. Give them the address.
+- When a word is the id of one inbox and the name of another, in any domain, the command stops and asks for the full address.
+- In IMAP mode, two accounts can be listed with the same address. The command then stops. Give the commands that read the id. The commands that send or delete cannot tell the two apart.
 - An address the server does not list fails with `is not an inbox on this server`, and the error names the full address.
 - `inbox quota` takes a short name too, but an address works only for an inbox in the config file. For any other inbox, use its id from `inbai inbox list`.
 - `inbox allowlist` takes the account id only.

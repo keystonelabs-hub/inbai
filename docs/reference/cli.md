@@ -590,7 +590,7 @@ Delete an inbox.
 inbai inbox delete <address|local-part>
 ```
 
-The command deletes that account and removes the address from the config file. It does not ask first. It finds the inbox as the message commands do: see inbai help message.
+The command deletes that account and removes the address from the config file. It does not ask first. It finds the inbox as the message commands do, but takes no inbox id: see inbai help message.
 
 Flags:
 
@@ -787,7 +787,7 @@ inbai inbox quota set alice@example.com unlimited
 
 Send and read mail as an inbox.
 
-A bare local part such as alice stands for alice@ and the config domain, the way inbox create reads it. The commands look the address up in the inboxes map of the config file, which inbox create and inbox generate fill. When it is not there, they ask the server, and an inbox id from inbox list works too.
+A bare local part such as alice stands for alice@ and the config domain, the way inbox create reads it. The commands look the address up in the inboxes map of the config file, which inbox create and inbox generate fill. When it is not there, they ask the server. The commands list, get and attachment then also take an inbox id from inbox list.
 
 Run `inbai help message <command>` for one of its subcommands.
 

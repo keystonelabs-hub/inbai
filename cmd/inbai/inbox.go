@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
@@ -520,10 +521,11 @@ func emit(stdout io.Writer, asJSON bool, text string, value any) {
 // address. The server's inboxes are not added to the config. When it finds no
 // inbox, it prints why after the name of the command.
 //
-// An argument without an @ can also be an inbox id. An inbox with the address
-// wins over one with the id, so every page is read before an id counts. An id
-// that is also the name of an inbox in another domain is refused: a delete does
-// not ask first, and the caller may have meant the other inbox.
+// An argument without an @ can also be an inbox id, but only for a command that
+// reads: a word that was meant as a name must not delete from, or send as, the
+// inbox that has it as its id. findInbox reads every page before it decides, and
+// refuses an argument that fits two inboxes, because either can be meant. Two
+// inboxes with one address, as in IMAP mode, can only be told apart by the id.
 func findInbox(client apiClient, cfg config.File, command, arg string, stderr io.Writer) (address, id string, ok bool) {
 	address, id, ok = resolveInbox(cfg, arg)
 	if ok {
@@ -532,7 +534,7 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	arg = strings.TrimSpace(arg)
-	var byID, sameName apiInbox
+	var byAddress, twin, byID, elsewhere apiInbox
 	for cursor := ""; ; {
 		inboxes, next, err := client.listInboxes(ctx, cursor, 100)
 		if err != nil {
@@ -541,17 +543,20 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 		}
 		for _, inbox := range inboxes {
 			listed := strings.ToLower(inbox.Address)
+			if !strings.Contains(arg, "@") {
+				if inbox.ID == arg {
+					byID = inbox
+				} else if listed != address && strings.HasPrefix(listed, strings.ToLower(arg)+"@") {
+					elsewhere = inbox
+				}
+			}
+			switch {
 			// The server can list an inbox without an address. An empty argument does not name it.
-			if listed == address && address != "" {
-				return inbox.Address, inbox.ID, true
-			}
-			if strings.Contains(arg, "@") {
-				continue
-			}
-			if inbox.ID == arg {
-				byID = inbox
-			} else if strings.HasPrefix(listed, strings.ToLower(arg)+"@") {
-				sameName = inbox
+			case listed != address || address == "":
+			case byAddress.ID == "" || byAddress.ID == inbox.ID:
+				byAddress = inbox
+			default:
+				twin = inbox
 			}
 		}
 		if next == "" {
@@ -559,11 +564,28 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 		}
 		cursor = next
 	}
+	reads := command == "message list" || command == "message get" || command == "message attachment"
+	named := byAddress
+	if named.ID == "" {
+		named = elsewhere
+	}
 	switch {
-	case byID.ID == "":
+	case twin.ID != "" && reads && strings.ToLower(byID.Address) == address:
+		return byID.Address, byID.ID, true
+	case twin.ID != "" && reads:
+		writef(stderr, "%s: %s is the address of two inboxes. Give the id, such as %s or %s.\n", command, address, byAddress.ID, twin.ID)
+	case twin.ID != "":
+		writef(stderr, "%s: %s is the address of two inboxes, and the command cannot tell them apart.\n", command, address)
+	case byID.ID == "" && byAddress.ID == "":
 		writef(stderr, "%s: %s is not an inbox on this server. See inbai inbox list.\n", command, address)
-	case sameName.ID != "":
-		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, byID.Address, sameName.Address)
+	case byID.ID == "" || byID.ID == byAddress.ID:
+		return byAddress.Address, byAddress.ID, true
+	case named.ID != "":
+		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, cmp.Or(byID.Address, "another inbox"), named.Address)
+	case !reads && byID.Address == "":
+		writef(stderr, "%s: %s is the id of an inbox without an address, and the command needs an address.\n", command, arg)
+	case !reads:
+		writef(stderr, "%s: %s is not the name of an inbox, but the id of %s. Give the full address.\n", command, arg, byID.Address)
 	default:
 		return byID.Address, byID.ID, true
 	}
