@@ -57,6 +57,10 @@ Loopback-only ports (`8443`, `2525`, `5433`, `8080`) are used by default. To cha
 - Pass `--public` on a server to bind port `25` on all interfaces and start a Caddy proxy on ports `80` and `443`. Stalwart's HTTPS port stays on loopback.
 - Or override ports with `--pg-port`, `--https-port`, `--smtp-port`, and `--recovery-port`.
 
+On a host with other users, a program of any of them can take a loopback port while the stack is stopped, so run inbAI on a host that you do not share.
+
+Before init starts Stalwart, it checks that no other program holds the recovery port (`8080`). On a rerun it stops the stack's Stalwart for this check. Before it signs in there, it asks Docker whether the stack's Stalwart runs with that port. If a check fails, init stops. On a Mac with OrbStack, Docker can say yes while another program has the port, so do not start a program on that port while init runs. When Docker runs on another machine, init skips the first check. See [Init says the recovery port is not free](troubleshooting.md#init-says-the-recovery-port-is-not-free).
+
 The stack publishes no SMTP submission port, because agents send through the API. `--submission-port` is deprecated and ignored. Init prints a notice when it is given.
 
 `--stack-dir` chooses another directory for the Compose files.
@@ -202,7 +206,7 @@ It also brings the Stalwart side up to date:
 
 - A role missing a permission inbAI needs gets it. Permissions added by hand are kept.
 - Stalwart is set to write its own `Authentication-Results` header on every message it accepts.
-- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. When an existing `config.json` has no value there, init replaces the certificate an earlier run made. See [Other secrets](leaked-secrets.md#other-secrets). Stalwart holds the private key, and init does not write it to a file.
+- Stalwart gets a certificate that `inbaid` and `inbai` know it by, if it has none. Init saves the SHA-256 of its public key as `stalwartCertSha256` in `config.json`. When an existing `config.json` has no value there, init replaces the certificate an earlier run made. See [Other secrets](leaked-secrets.md#other-secrets). Stalwart holds the private key, and init does not write it to a file. When the saved value changes, init says so in one line on stderr. That is normal after the data of Stalwart was removed, for example with `docker compose down -v`.
 
 A config without an operator password gets a new one, and Docker mode sets it on `operator@<domain>`.
 

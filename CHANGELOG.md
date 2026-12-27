@@ -9,6 +9,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 ### Changed
 
 - `inbai init` now also stops before it changes anything in these cases: a first init that stopped halfway is run again after the same Compose project was started from another folder, and a public or external init finds an `inbaid` service whose unit does not set `INBAI_CONFIG` to a plain path. When an init in the folder of a removed install fails, the next one now asks for `--new-install`. See [When init does not find the config](docs/guides/cli.md#when-init-does-not-find-the-config).
+- `inbai init` in Docker mode now stops when another program holds the recovery port, before it starts Stalwart, and signs in there only when Docker says that the stack's own Stalwart runs with that port. On a rerun it stops Stalwart for this check, and starts it again when the port is not free. It says which port and names `--recovery-port`. It also says so in one line when the certificate of Stalwart is not the one of the last init. See [Troubleshooting](docs/guides/troubleshooting.md#init-says-the-recovery-port-is-not-free).
 
 ### Fixed
 

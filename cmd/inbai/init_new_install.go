@@ -28,7 +28,7 @@ const firstInitMark = "first-init"
 
 const firstInitMarkText = "The first inbai init of this stack is not finished. Run inbai init again. It removes this file when it is done.\n"
 
-// askDockerTimeout bounds one question to Docker before init writes anything.
+// askDockerTimeout bounds one question that init asks Docker.
 const askDockerTimeout = 30 * time.Second
 
 // newInstall is an init run whose config has no domain, so it says nothing of an earlier init.
@@ -173,14 +173,14 @@ func (n newInstall) otherStack(ctx context.Context, what string) string {
 
 // dockerVolumes lists the names of the volumes that Docker has.
 func dockerVolumes(ctx context.Context) ([]string, error) {
-	out, err := askDocker(ctx, "volume", "ls", "--quiet")
+	out, err := askDocker(ctx, "", "volume", "ls", "--quiet")
 	return strings.Fields(out), err
 }
 
 // otherProjectFolder returns a stack folder other than this one that containers of the Compose
 // project were started from, also containers that are stopped. It is empty when there is none.
 func (n newInstall) otherProjectFolder(ctx context.Context, project string) (string, error) {
-	out, err := askDocker(ctx, "ps", "--all", "--filter", "label=com.docker.compose.project="+project,
+	out, err := askDocker(ctx, "", "ps", "--all", "--filter", "label=com.docker.compose.project="+project,
 		"--format", `{{.Label "com.docker.compose.project.working_dir"}}`)
 	if err != nil {
 		return "", err
@@ -202,12 +202,12 @@ func (n newInstall) otherProjectFolder(ctx context.Context, project string) (str
 	return "", nil
 }
 
-// askDocker runs one docker command that only asks, and returns what it prints.
-func askDocker(ctx context.Context, args ...string) (string, error) {
+// askDocker runs one docker command in dir that only asks, and returns what it prints.
+func askDocker(ctx context.Context, dir string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, askDockerTimeout)
 	defer cancel()
 	var out bytes.Buffer
-	err := runDocker(ctx, "", nil, &out, args...)
+	err := runDocker(ctx, dir, nil, &out, args...)
 	if err != nil && ctx.Err() != nil {
 		return "", fmt.Errorf("no answer in %s: %w", askDockerTimeout, err)
 	}
