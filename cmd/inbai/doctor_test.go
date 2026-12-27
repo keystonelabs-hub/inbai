@@ -223,10 +223,6 @@ func TestDoctorReportsRegistration(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
-	stopped := httptest.NewServer(http.NotFoundHandler())
-	stoppedURL := stopped.URL
-	stopped.Close()
-
 	token := func(k string) string {
 		if k == "INBAI_OPERATOR_TOKEN" {
 			return "operator-token"
@@ -239,6 +235,10 @@ func TestDoctorReportsRegistration(t *testing.T) {
 	off := answer(http.StatusOK, `{"enabled":false,"codeSet":true,"agentLimit":100,"agents":3,"refusedCodes":0}`)
 	refused := answer(http.StatusUnauthorized, `{"detail":"bad token"}`)
 	unavailable := answer(http.StatusServiceUnavailable, `{"detail":"registration needs PostgreSQL"}`)
+	// Closed last, so none of the servers above can get its port.
+	stopped := httptest.NewServer(http.NotFoundHandler())
+	stoppedURL := stopped.URL
+	stopped.Close()
 	cases := []struct {
 		name, apiURL string
 		env          func(string) string
