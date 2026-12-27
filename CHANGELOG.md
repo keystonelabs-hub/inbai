@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- IMAP mode: when the mailbox is recreated on the mail server during a clean-up of old mail, for example by a restore, the clean-up of that inbox now stops with an error and the next one lists the mail again. Before, it could delete a newer message that had got the number of an old one.
+
 ## v0.1.0-beta.8 (2026-12-27)
 
 Beta release. Changes since `v0.1.0-beta.7`. Read the **Upgrade** lines under Changed before upgrading.
