@@ -57,7 +57,7 @@ Loopback-only ports (`8443`, `2525`, `5433`, `8080`) are used by default. To cha
 - Pass `--public` on a server to bind port `25` on all interfaces and start a Caddy proxy on ports `80` and `443`. Stalwart's HTTPS port stays on loopback.
 - Or override ports with `--pg-port`, `--https-port`, `--smtp-port`, and `--recovery-port`.
 
-On a host with other users, a program of any of them can take a loopback port while the stack is stopped, so run inbAI on a host that you do not share.
+On a host with other users, a program of any of them can take a loopback port while the stack is stopped. So run inbAI on a host that you do not share, or that you share only with people you trust. [Config on a shared server](install.md#config-on-a-shared-server) says where to keep the config on such a host. It does not protect the ports.
 
 Before init starts Stalwart, it checks that no other program holds the recovery port (`8080`). On a rerun it stops the stack's Stalwart for this check. Before it signs in there, it asks Docker whether the stack's Stalwart runs with that port. If a check fails, init stops. On a Mac with OrbStack, Docker can say yes while another program has the port, so do not start a program on that port while init runs. When Docker runs on another machine, init skips the first check. See [Init says the recovery port is not free](troubleshooting.md#init-says-the-recovery-port-is-not-free).
 

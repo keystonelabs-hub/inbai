@@ -170,6 +170,8 @@ Expected: `inbaid runs as the systemd service inbaid and starts at boot.` If it 
 
 ### Config on a shared server
 
+Use a server that you share only with people you trust, because this does not protect the [ports](cli.md#ports).
+
 On a Linux server that other people or programs also use, keep `config.json` in a folder outside the home folders, such as `/etc/inbai`, so that the service needs no file from a home folder. The user that `inbaid` runs as owns the folder and the file. After `inbai init`, run this as that user:
 
 ```sh
