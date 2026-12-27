@@ -10,6 +10,10 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - `inbai init` now also stops before it changes anything in these cases: a first init that stopped halfway is run again after the same Compose project was started from another folder, and a public or external init finds an `inbaid` service whose unit does not set `INBAI_CONFIG` to a plain path. When an init in the folder of a removed install fails, the next one now asks for `--new-install`. See [When init does not find the config](docs/guides/cli.md#when-init-does-not-find-the-config).
 
+### Fixed
+
+- IMAP mode: when the mailbox is recreated on the mail server during a clean-up of old mail, for example by a restore, the clean-up of that inbox now stops with an error and the next one lists the mail again. Before, it could delete a newer message that had got the number of an old one.
+
 ## v0.1.0-beta.8 (2026-12-27)
 
 Beta release. Changes since `v0.1.0-beta.7`. Read the **Upgrade** lines under Changed before upgrading.
