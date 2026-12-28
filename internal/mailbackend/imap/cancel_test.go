@@ -93,9 +93,9 @@ var stallCases = []stallCase{
 	{name: "imap login after starttls", mode: SecurityStartTLS, step: "LOGIN",
 		script: []string{"* OK\r\n", "* CAPABILITY STARTTLS\r\nTAG OK\r\n", "TAG OK\r\n", upgrade, "* CAPABILITY IMAP4rev1\r\nTAG OK\r\n"}},
 	{name: "imap command", script: []string{"* OK\r\n", "TAG OK\r\n"}, step: "SELECT"},
-	{name: "imap literal", script: []string{"* OK\r\n", "TAG OK\r\n", "TAG OK\r\n", "* 1 FETCH (UID 9 BODY[] {1000}\r\nhalf"}, step: "UID FETCH"},
+	{name: "imap literal", script: []string{"* OK\r\n", "TAG OK\r\n", opened + "TAG OK\r\n", "* 1 FETCH (UID 9 BODY[] {1000}\r\nhalf"}, step: "UID FETCH"},
 	{name: "imap literal over tls", mode: SecurityTLS, step: "UID FETCH",
-		script: []string{"* OK\r\n", "TAG OK\r\n", "TAG OK\r\n", "* 1 FETCH (UID 9 BODY[] {1000}\r\nhalf"}},
+		script: []string{"* OK\r\n", "TAG OK\r\n", opened + "TAG OK\r\n", "* 1 FETCH (UID 9 BODY[] {1000}\r\nhalf"}},
 	{name: "smtp greeting", smtp: true},
 	{name: "smtp ehlo", smtp: true, script: []string{"220 hi\r\n"}},
 	{name: "smtp tls handshake", smtp: true, mode: SecurityTLS, noTLS: true},
@@ -119,7 +119,7 @@ func (tc stallCase) run(t *testing.T, ctx context.Context, stalled func()) error
 	if tc.smtp {
 		err = backend.Deliver(ctx, outbound())
 	} else {
-		_, err = backend.Get(ctx, "ada", "9")
+		_, err = backend.Get(ctx, "ada", "4.9")
 	}
 	if took := time.Since(start); took > soon {
 		t.Errorf("took %s", took)
@@ -212,6 +212,9 @@ func TestIdleLimitDoesNotCutASlowDownload(t *testing.T) {
 				return
 			}
 			tag, cmd, _ := strings.Cut(line, " ")
+			if strings.HasPrefix(cmd, "SELECT") {
+				say(conn, "%s", opened)
+			}
 			if strings.HasPrefix(cmd, "UID FETCH 9 (UID BODY.PEEK[]") {
 				say(conn, "* 1 FETCH (UID 9 BODY[] {%d}\r\n", len(body))
 				for rest := body; rest != ""; {
@@ -227,7 +230,7 @@ func TestIdleLimitDoesNotCutASlowDownload(t *testing.T) {
 	})
 	backend := &Backend{imap: addr, imapSecurity: SecurityTLS, tlsBase: &tls.Config{RootCAs: roots}, accounts: ada}
 	start := time.Now()
-	message, err := backend.Get(context.Background(), "ada", "9")
+	message, err := backend.Get(context.Background(), "ada", "4.9")
 	if err != nil || !strings.Contains(message.Text, strings.Repeat("x", parts*10)) {
 		t.Fatalf("text %q err %v", message.Text, err)
 	}

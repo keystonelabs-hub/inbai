@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/auth"
 	"github.com/keystonelabs-hub/inbai/internal/events"
@@ -182,6 +183,44 @@ func TestABusyMailServerAnswers503WithRetryAfter(t *testing.T) {
 	mail.err = nil
 	if rec := send("rest-again"); rec.Code != http.StatusAccepted {
 		t.Fatalf("retry with the same key %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// sweptMail has an old message that is gone when it is deleted, and an inbox that cannot be listed.
+type sweptMail struct {
+	*fakeMail
+}
+
+func (m *sweptMail) ListInboxes(context.Context, mailbackend.Page) ([]mailbackend.Account, string, error) {
+	return []mailbackend.Account{{ID: "alice-id", Local: "alice"}, {ID: "bob-id", Local: "bob"}}, "", nil
+}
+
+func (m *sweptMail) List(ctx context.Context, account string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
+	if account == "bob-id" {
+		return nil, "", errors.New(internalFailure)
+	}
+	return m.fakeMail.List(ctx, account, page)
+}
+
+func (m *sweptMail) Delete(_ context.Context, _, id string) error {
+	return fmt.Errorf("%w: %s", mailbackend.ErrNotFound, id)
+}
+
+func TestARetentionRunThatFindsAMessageGoneIsNotA404(t *testing.T) {
+	var logs bytes.Buffer
+	old := mailbackend.Message{ID: "old", ReceivedAt: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
+	mail := &sweptMail{&fakeMail{messages: []mailbackend.Message{old}}}
+	handler := (&Server{Service: service.New(mail), Token: "operator-token", Domain: "example.com", RetentionDays: 30, Log: &logs}).Handler()
+
+	rec := serveOnce(t, handler, http.MethodPost, "/v1/retention/run", "", "sweep-1")
+	if rec.Code != http.StatusBadGateway || problemDetail(t, rec) != "internal error, see the server log for request id sweep-1" {
+		t.Fatalf("retention run %d %s", rec.Code, rec.Body.String())
+	}
+	assertHidden(t, rec.Body.String())
+	line := logFor(t, &logs, "sweep-1")
+	assertLogged(t, line)
+	if !strings.Contains(line.Error, "inbox alice-id: message was not found: old") {
+		t.Fatalf("log line %+v lacks the message", line)
 	}
 }
 

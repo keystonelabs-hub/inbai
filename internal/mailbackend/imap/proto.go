@@ -293,6 +293,46 @@ func statusOf(items []item) (int, int, error) {
 	return 0, 0, fmt.Errorf("imap: status response is missing")
 }
 
+// formatID returns the id of a message, "<uidvalidity>.<uid>". A UID names one message only
+// together with the UIDVALIDITY of its mailbox (RFC 3501 section 2.3.1.1).
+func formatID(validity uint32, uid int) string { return fmt.Sprintf("%d.%d", validity, uid) }
+
+// parseID reads what formatID wrote. No message has an id in another form, so that is
+// mailbackend.ErrNotFound.
+func parseID(id string) (validity uint32, uid int, err error) {
+	first, second, _ := strings.Cut(id, ".")
+	v, _ := strconv.ParseUint(first, 10, 32)
+	u, _ := strconv.ParseUint(second, 10, 32)
+	if v == 0 || u == 0 || formatID(uint32(v), int(u)) != id {
+		return 0, 0, fmt.Errorf("%w: %s", mailbackend.ErrNotFound, id)
+	}
+	return uint32(v), int(u), nil
+}
+
+// open opens the inbox with SELECT or EXAMINE and returns its UIDVALIDITY. A server that names
+// none has no lasting message ids, so that is an error.
+func (s *session) open(verb string) (uint32, error) {
+	items, err := s.command(verb, "INBOX")
+	if err != nil {
+		return 0, err
+	}
+	validity := validityOf(items)
+	if validity == 0 {
+		return 0, fmt.Errorf("imap: the mail server names no UIDVALIDITY in its answer to %s, so messages have no lasting ids", verb)
+	}
+	return validity, nil
+}
+
+// openFor opens the inbox for the message with the id, which has this UIDVALIDITY. When the
+// mailbox was recreated since, that is mailbackend.ErrNotFound.
+func (s *session) openFor(id string, validity uint32) error {
+	now, err := s.open("SELECT")
+	if err == nil && now != validity {
+		return fmt.Errorf("%w: %s: %w", mailbackend.ErrNotFound, id, errRecreated)
+	}
+	return err
+}
+
 // validityOf returns the UIDVALIDITY in the answer to SELECT, "* OK [UIDVALIDITY n] ...",
 // or 0 when the answer has none.
 func validityOf(items []item) uint32 {

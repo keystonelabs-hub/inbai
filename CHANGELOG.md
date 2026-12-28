@@ -6,6 +6,10 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ## Unreleased
 
+### Changed
+
+- IMAP mode: a message id now carries the mailbox's UIDVALIDITY, as `<uidvalidity>.<uid>`. When the mailbox is recreated on the mail server, for example by a restore, ids from before are not found: read, reply and delete answer `404`, and a list or search cursor from before answers `400`. When the mail server does not name a UIDVALIDITY, list, search, read, reply and delete now fail, and the server log says why. **Upgrade:** message ids you saved, ids in events from before the upgrade, and list and search cursors in the old form stop working. List the inbox again to get the new ids. See [IMAP mode](examples/imap/README.md).
+
 ### Fixed
 
 - IMAP mode: the inbox list now shows an account with the domain it logs in with. Before, it showed the server's domain for every account, and sending or replying with that address failed for an account in another domain. Give the `inbai message` commands the full address of such an account.

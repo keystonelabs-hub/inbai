@@ -336,12 +336,12 @@ func TestIMAPNewMailReachesTheEventFeed(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := svc.Events(ctx, operator, "ada", 0, 0)
-		if err != nil || len(got) != 1 || got[0].Kind != "created" || got[0].MessageID != "9" {
+		if err != nil || len(got) != 1 || got[0].Kind != "created" || got[0].MessageID != "3.9" {
 			t.Fatalf("events %+v err %v", got, err)
 		}
 		after := int64(0)
 		changes, _, err := mcp.ServiceBox{Service: svc, Caller: operator}.Wait(ctx, "ada", &after, 0)
-		if err != nil || len(changes) != 1 || changes[0].Kind != "created" || changes[0].ID != "9" {
+		if err != nil || len(changes) != 1 || changes[0].Kind != "created" || changes[0].ID != "3.9" {
 			t.Fatalf("wait_for_message %+v err %v", changes, err)
 		}
 	})
@@ -805,6 +805,8 @@ func fakeIMAPLogin(t *testing.T, stores, uidNext *atomic.Int32, login func(cmd s
 					switch {
 					case strings.HasPrefix(cmd, "LOGIN") && !login(cmd):
 						say("%s NO [AUTHENTICATIONFAILED] wrong password\r\n", tag)
+					case strings.HasPrefix(cmd, "SELECT"), strings.HasPrefix(cmd, "EXAMINE"):
+						say("* OK [UIDVALIDITY 3] UIDs valid\r\n%s OK\r\n", tag)
 					case strings.HasPrefix(cmd, "UID STORE"):
 						stores.Add(1)
 						say("%s OK\r\n", tag)

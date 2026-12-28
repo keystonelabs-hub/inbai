@@ -67,7 +67,8 @@ func (s *Service) RetentionDays(caller Caller, inbox string) (int, bool, error) 
 // version, counts as MaxRetentionDays. A message with no received time is kept. An inbox deleted during the sweep is skipped.
 // A failure on one inbox does not stop the others. Sweep returns every failure, each naming its
 // inbox, with the number of messages it deleted. The number and the audit rows cover an inbox
-// that failed halfway too. When the inbox list cannot be read to its end, it sweeps the inboxes
+// that failed halfway too. A message that is gone when it is deleted fails its inbox, and the
+// error is not mailbackend.ErrNotFound, because the caller named no message. When the inbox list cannot be read to its end, it sweeps the inboxes
 // it did read. It stops early when ctx ends and when it cannot read the store.
 // A run that ctx ended saves the last inbox it finished, so the next run begins with the inbox
 // it stopped in, which then has the whole run. When the run finished none, it saves the inbox
@@ -227,6 +228,11 @@ func (s *Service) expire(ctx context.Context, accountID string, cutoff time.Time
 				continue
 			}
 			if err := s.mail.Delete(ctx, accountID, message.ID); err != nil {
+				if errors.Is(err, mailbackend.ErrNotFound) {
+					// The caller asked for a sweep and named no message, so this is not theirs
+					// to correct. Only the text is kept.
+					err = errors.New(err.Error())
+				}
 				return deleted, err
 			}
 			deleted++

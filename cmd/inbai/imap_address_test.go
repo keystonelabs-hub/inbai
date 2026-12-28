@@ -29,6 +29,9 @@ func TestIMAPSendAndReplyWithTheListedAddress(t *testing.T) {
 			header := "From: bob@example.net\r\nSubject: Hello\r\n\r\n"
 			say(fmt.Sprintf("* 1 FETCH (UID 8 BODY[] {%d}\r\n%s)", len(header), header))
 		}
+		if strings.HasPrefix(cmd, "SELECT") {
+			say("* OK [UIDVALIDITY 1] UIDs valid")
+		}
 		say(tag + " OK")
 	})
 	smtpAddr := serveLines(t, "220 ready", func(line string, read *bufio.Reader, say func(string)) {
@@ -75,7 +78,7 @@ func TestIMAPSendAndReplyWithTheListedAddress(t *testing.T) {
 	}
 	for command, args := range map[string][]string{
 		"message send":  {"--from", "ada@home.example", "--to", "bob@example.net", "--subject", "hello"},
-		"message reply": {"--to", "bob@example.net", "ada@home.example", "8"},
+		"message reply": {"--to", "bob@example.net", "ada@home.example", "1.8"},
 	} {
 		if code, _, stderr := runInbox(path, command, args...); code != 0 {
 			t.Fatalf("%s: exit %d stderr %q", command, code, stderr)

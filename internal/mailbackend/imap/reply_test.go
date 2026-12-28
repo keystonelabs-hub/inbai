@@ -47,8 +47,12 @@ func replyBackend(t *testing.T, header, body string) (backend *Backend, sent cha
 				date = ` INTERNALDATE " 4-Dec-2026 13:05:00 +0100"`
 			}
 			switch {
+			case strings.HasPrefix(cmd, "SELECT"):
+				say(conn, "%s", opened)
 			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
 				say(conn, "* 1 FETCH (UID 8 FLAGS ()%s BODY[HEADER]<0> {%d}\r\n%s)\r\n", date, len(header), header)
+			case strings.HasPrefix(cmd, "UID SEARCH"):
+				say(conn, "* SEARCH 8\r\n")
 			case strings.HasPrefix(cmd, "UID FETCH"):
 				raw := header + body
 				say(conn, "* 1 FETCH (UID 8%s BODY[]<0> {%d}\r\n%s)\r\n", date, len(raw), raw)
@@ -96,7 +100,7 @@ func replyBackend(t *testing.T, header, body string) (backend *Backend, sent cha
 func getStored(t *testing.T, header, body string) mailbackend.Message {
 	t.Helper()
 	backend, _ := replyBackend(t, header, body)
-	message, err := backend.Get(context.Background(), "ada", "8")
+	message, err := backend.Get(context.Background(), "ada", "4.8")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,11 +112,26 @@ func getStored(t *testing.T, header, body string) mailbackend.Message {
 func replyTo(t *testing.T, header string) string {
 	t.Helper()
 	backend, sent := replyBackend(t, header, "body\r\n")
-	err := service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", "8", mailbackend.Outbound{Body: "text"}, "")
+	err := service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", "4.8", mailbackend.Outbound{Body: "text"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return <-sent
+}
+
+func TestReplyToAListedMessage(t *testing.T) {
+	backend, sent := replyBackend(t, "From: bob@example.com\r\nSubject: hello\r\n\r\n", "body\r\n")
+	messages, _, err := backend.List(context.Background(), "ada", mailbackend.Page{})
+	if err != nil || len(messages) != 1 || messages[0].ID != "4.8" {
+		t.Fatalf("messages %+v, err %v", messages, err)
+	}
+	err = service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", messages[0].ID, mailbackend.Outbound{Body: "text"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw := <-sent; !strings.Contains(raw, "To: bob@example.com\r\n") {
+		t.Errorf("sent %q", raw)
+	}
 }
 
 func checkLines(t *testing.T, raw string) {

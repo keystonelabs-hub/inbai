@@ -77,7 +77,9 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 				continue
 			}
 			switch {
-			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"), strings.HasPrefix(cmd, "EXAMINE"), strings.HasPrefix(cmd, "UID STORE"):
+			case strings.HasPrefix(cmd, "SELECT"), strings.HasPrefix(cmd, "EXAMINE"):
+				sayOpened(write, tag)
+			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "UID STORE"):
 				say(write, "%s OK\r\n", tag)
 			case cmd == "UID SEARCH ALL" || strings.HasPrefix(cmd, "UID SEARCH TEXT"):
 				say(write, "* SEARCH 8\r\n%s OK\r\n", tag)
@@ -109,7 +111,7 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 	backend := &Backend{imap: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}, authservID: "mail.example.com"}
 	ctx := context.Background()
 	messages, _, err := backend.List(ctx, "ada", mailbackend.Page{})
-	if err != nil || len(messages) != 1 || messages[0].ID != "8" || messages[0].Subject != "Hello you" || !messages[0].HiddenTextRemoved {
+	if err != nil || len(messages) != 1 || messages[0].ID != "4.8" || messages[0].Subject != "Hello you" || !messages[0].HiddenTextRemoved {
 		t.Fatalf("list %+v err %v", messages, err)
 	}
 	found, _, err := backend.Search(ctx, "ada", "Hello", mailbackend.Page{})
@@ -129,11 +131,11 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 			t.Fatalf("list or search entry has an authentication key: %s", raw)
 		}
 	}
-	message, err := backend.Get(ctx, "ada", "8")
+	message, err := backend.Get(ctx, "ada", "4.8")
 	if err != nil || message.Text != "body" || message.From != "Ada <ada@example.com>" || message.ReplyTo != "Help <help@example.com>" || message.Authentication == nil || message.Authentication.SPF != "pass" || message.Authentication.DMARC != "fail" || message.Authentication.Spam != "spam" {
 		t.Fatalf("get %+v err %v", message, err)
 	}
-	if err := backend.Delete(ctx, "ada", "8"); err != nil {
+	if err := backend.Delete(ctx, "ada", "4.8"); err != nil {
 		t.Fatal(err)
 	}
 	state, err := backend.MailState(ctx, "ada")
@@ -141,7 +143,7 @@ func TestListGetDeleteAndChanges(t *testing.T) {
 		t.Fatalf("state %s err %v", state, err)
 	}
 	delta, err := backend.MailChanges(ctx, "ada", "4:8")
-	if err != nil || delta.State != "4:9" || len(delta.Created) != 1 || delta.Created[0] != "8" {
+	if err != nil || delta.State != "4:9" || len(delta.Created) != 1 || delta.Created[0] != "4.8" {
 		t.Fatalf("delta %+v err %v", delta, err)
 	}
 }
@@ -169,6 +171,8 @@ func TestMailChangesExaminesTheMailboxBeforeSearching(t *testing.T) {
 				say(write, "%s BAD %s\r\n", tag, refusal)
 			} else if strings.HasPrefix(cmd, "STATUS") {
 				say(write, "* STATUS INBOX (UIDVALIDITY 4 UIDNEXT 9)\r\n%s OK\r\n", tag)
+			} else if strings.HasPrefix(cmd, "EXAMINE") {
+				sayOpened(write, tag)
 			} else if strings.HasPrefix(cmd, "UID SEARCH") {
 				say(write, "* SEARCH 8\r\n%s OK\r\n", tag)
 			} else {
@@ -182,7 +186,7 @@ func TestMailChangesExaminesTheMailboxBeforeSearching(t *testing.T) {
 	})
 	backend := &Backend{imap: addr, accounts: map[string]Login{"ada": {User: "ada", Password: "secret"}}}
 	delta, err := backend.MailChanges(context.Background(), "ada", "4:8")
-	if err != nil || len(delta.Created) != 1 || delta.Created[0] != "8" {
+	if err != nil || len(delta.Created) != 1 || delta.Created[0] != "4.8" {
 		t.Fatalf("delta %+v err %v", delta, err)
 	}
 	mu.Lock()
@@ -259,7 +263,9 @@ func getWithHeader(t *testing.T, authservID, header string) mailbackend.Authenti
 				continue
 			}
 			switch {
-			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"):
+			case strings.HasPrefix(cmd, "SELECT"):
+				sayOpened(write, tag)
+			case strings.HasPrefix(cmd, "LOGIN"):
 				say(write, "%s OK\r\n", tag)
 			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
 				say(write, "* 1 FETCH (UID 8 FLAGS () BODY[HEADER]<0> {%d}\r\n%s)\r\n%s OK\r\n", len(header), header, tag)
@@ -276,7 +282,7 @@ func getWithHeader(t *testing.T, authservID, header string) mailbackend.Authenti
 		}
 	})
 	backend := &Backend{imap: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}, authservID: authservID}
-	message, err := backend.Get(context.Background(), "ada", "8")
+	message, err := backend.Get(context.Background(), "ada", "4.8")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -554,6 +560,11 @@ func say(w io.Writer, format string, args ...any) {
 	_, _ = fmt.Fprintf(w, format, args...)
 }
 
+// opened is the part of the answer to SELECT and EXAMINE that inbAI reads.
+const opened = "* OK [UIDVALIDITY 4] UIDs valid\r\n"
+
+func sayOpened(w io.Writer, tag string) { say(w, "%s%s OK\r\n", opened, tag) }
+
 func TestSearchRefusesLineBreaksAndWritesNothing(t *testing.T) {
 	var mu sync.Mutex
 	var lines []string
@@ -692,6 +703,8 @@ func TestListInboxesKeepsAnAddressInAnotherDomain(t *testing.T) {
 func TestListReadsTheStartOfALongSubject(t *testing.T) {
 	backend := loginServer(t, func(tag, cmd string) string {
 		switch {
+		case strings.HasPrefix(cmd, "SELECT"):
+			return opened + tag + " OK\r\n"
 		case strings.HasPrefix(cmd, "UID SEARCH"):
 			return "* SEARCH 8\r\n" + tag + " OK\r\n"
 		case strings.HasPrefix(cmd, "UID FETCH"):
@@ -728,6 +741,8 @@ func TestListIsNewestFirstAndPagesPastNewArrivals(t *testing.T) {
 			}
 			tag, cmd, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
 			switch {
+			case strings.HasPrefix(cmd, "SELECT"):
+				sayOpened(write, tag)
 			case strings.HasPrefix(cmd, "UID SEARCH"):
 				mu.Lock()
 				say(write, "* SEARCH %s\r\n%s OK\r\n", uids, tag)
@@ -758,26 +773,32 @@ func TestListIsNewestFirstAndPagesPastNewArrivals(t *testing.T) {
 		return strings.Join(out, ",")
 	}
 	first, next, err := backend.List(ctx, "ada", mailbackend.Page{Limit: 2})
-	if err != nil || ids(first) != "5,4" || next != "4" {
+	if err != nil || ids(first) != "4.5,4.4" || next != "4.4" {
 		t.Fatalf("first %s next %q err %v", ids(first), next, err)
 	}
 	mu.Lock()
 	uids += " 6" // a message arrives between pages
 	mu.Unlock()
 	second, next, err := backend.List(ctx, "ada", mailbackend.Page{After: next, Limit: 2})
-	if err != nil || ids(second) != "3,2" || next != "2" {
+	if err != nil || ids(second) != "4.3,4.2" || next != "4.2" {
 		t.Fatalf("second %s next %q err %v", ids(second), next, err)
 	}
 	last, next, err := backend.Search(ctx, "ada", "x", mailbackend.Page{After: next, Limit: 2})
-	if err != nil || ids(last) != "1" || next != "" {
+	if err != nil || ids(last) != "4.1" || next != "" {
 		t.Fatalf("last %s next %q err %v", ids(last), next, err)
 	}
-	if _, _, err := backend.List(ctx, "ada", mailbackend.Page{After: "junk"}); !errors.Is(err, mailbackend.ErrPage) {
-		t.Fatalf("junk cursor %v", err)
+	// Another form, also the bare UID of an earlier version, and another UIDVALIDITY.
+	for _, after := range []string{"junk", "4", "4.04", "4.0", "5.4"} {
+		if _, _, err := backend.List(ctx, "ada", mailbackend.Page{After: after}); !errors.Is(err, mailbackend.ErrPage) {
+			t.Errorf("list: cursor %q: %v", after, err)
+		}
+		if _, _, err := backend.Search(ctx, "ada", "x", mailbackend.Page{After: after}); !errors.Is(err, mailbackend.ErrPage) {
+			t.Errorf("search: cursor %q: %v", after, err)
+		}
 	}
 }
 
-// A UID the mailbox does not have, and an id that is not a number, are
+// A UID the mailbox does not have, and an id in another form, are
 // mailbackend.ErrNotFound. The text names the message, not the account.
 func TestGetMissingMessageIsNotFound(t *testing.T) {
 	addr := listen(t, func(conn net.Conn) {
@@ -799,7 +820,9 @@ func TestGetMissingMessageIsNotFound(t *testing.T) {
 				continue
 			}
 			switch {
-			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"), strings.HasPrefix(cmd, "UID FETCH"):
+			case strings.HasPrefix(cmd, "SELECT"):
+				sayOpened(write, tag)
+			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "UID FETCH"):
 				// A UID FETCH of a UID the mailbox lacks answers OK with no FETCH data (RFC 3501 section 6.4.8).
 				say(write, "%s OK\r\n", tag)
 			case strings.HasPrefix(cmd, "LOGOUT"):
@@ -813,14 +836,14 @@ func TestGetMissingMessageIsNotFound(t *testing.T) {
 		}
 	})
 	backend := &Backend{imap: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}}
-	_, err := backend.Get(context.Background(), "ada", "9")
-	if !errors.Is(err, mailbackend.ErrNotFound) || err.Error() != "message was not found: 9" {
+	_, err := backend.Get(context.Background(), "ada", "4.9")
+	if !errors.Is(err, mailbackend.ErrNotFound) || err.Error() != "message was not found: 4.9" {
 		t.Fatalf("missing uid: %v", err)
 	}
 	// No connection is needed to know that no message has this id.
 	offline := &Backend{accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}}
 	_, err = offline.Get(context.Background(), "ada", "not-a-uid")
 	if !errors.Is(err, mailbackend.ErrNotFound) || strings.Contains(err.Error(), "ada") {
-		t.Fatalf("non-numeric id: %v", err)
+		t.Fatalf("id in another form: %v", err)
 	}
 }

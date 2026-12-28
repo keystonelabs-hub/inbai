@@ -275,6 +275,54 @@ func TestSweepCountsWhatItDeletedBeforeAnInboxFailed(t *testing.T) {
 	}
 }
 
+// restoredMail answers each delete in restored-id with err, after the first one.
+type restoredMail struct {
+	*goneMail
+	err     error
+	deletes int
+}
+
+func (m *restoredMail) Delete(ctx context.Context, account, id string) error {
+	if account == "restored-id" {
+		if m.deletes++; m.deletes > 1 {
+			return m.err
+		}
+	}
+	return m.goneMail.Delete(ctx, account, id)
+}
+
+// The caller of a sweep names no message, so a message that is gone is a failure of the
+// sweep and not an answer to the caller.
+func TestSweepFailsWhenAMessageIsNotFound(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	broken := errors.New("broken")
+	mail := &restoredMail{
+		goneMail: &goneMail{fakeMail: threeOld(now), gone: map[string]error{"bad-id": broken}},
+		err:      fmt.Errorf("%w: 7.12: recreated", mailbackend.ErrNotFound),
+	}
+	mail.accounts = []mailbackend.Account{{ID: "bad-id", Local: "bad"}, {ID: "restored-id", Local: "restored"}}
+	svc := New(mail)
+	svc.now = func() time.Time { return now }
+	if n, err := svc.Sweep(context.Background(), Caller{Agent: "ada"}, 30); !errors.Is(err, ErrForbidden) || n != 0 || len(mail.removed) != 0 {
+		t.Fatalf("agent sweep deleted %d removed %v err %v", n, mail.removed, err)
+	}
+	n, err := svc.Sweep(context.Background(), Caller{Operator: true}, 30)
+	if n != 1 || !slices.Equal(mail.removed, []string{"a"}) {
+		t.Fatalf("deleted %d removed %v err %v", n, mail.removed, err)
+	}
+	if errors.Is(err, mailbackend.ErrNotFound) || !errors.Is(err, broken) {
+		t.Fatalf("sweep err %v, want the other failure and not ErrNotFound", err)
+	}
+	for _, want := range []string{"inbox bad-id: broken", "inbox restored-id: " + mail.err.Error()} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("sweep err %v lacks %q", err, want)
+		}
+	}
+	if rows := sweepRows(t, svc); !slices.Equal(rows, []string{"restored-id 1"}) {
+		t.Fatalf("audit rows %v", rows)
+	}
+}
+
 func TestSweepRecordsWhatItDeletedBeforeItWasStopped(t *testing.T) {
 	db := openOwnDB(t)
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
