@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -651,6 +652,51 @@ func TestSenderAddressesIsTheLoginAddress(t *testing.T) {
 	}
 	if _, err := backend.SenderAddresses(ctx, "missing"); err == nil {
 		t.Fatal("an unknown account has sender addresses")
+	}
+}
+
+func TestListInboxesKeepsAnAddressInAnotherDomain(t *testing.T) {
+	logins := map[string]Login{
+		"ada":  {User: "ada@work.example"},
+		"bea":  {User: "Bea@WORK.Example"},
+		"carl": {User: "sales@work.example"},
+		"dina": {User: "sales@home.example"},
+		"erik": {User: "erik"},
+		"finn": {User: "finn@sub.work.example"},
+	}
+	for _, tc := range []struct {
+		name, domain string
+		want         []string
+	}{
+		{"own domain", "work.example", []string{"ada", "Bea", "sales", "sales@home.example", "erik", "finn@sub.work.example"}},
+		{"own domain in other letter case", "Work.EXAMPLE", []string{"ada", "Bea", "sales", "sales@home.example", "erik", "finn@sub.work.example"}},
+		{"no domain", "", []string{"ada", "Bea", "sales", "sales", "erik", "finn"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "accounts.json")
+			raw, err := json.Marshal(logins)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			backend, err := Open(Config{IMAP: "127.0.0.1:993", SMTP: "127.0.0.1:465", Accounts: path, Domain: tc.domain})
+			if err != nil {
+				t.Fatal(err)
+			}
+			accounts, _, err := backend.ListInboxes(context.Background(), mailbackend.Page{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, account := range accounts {
+				got = append(got, account.Local)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("listed %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

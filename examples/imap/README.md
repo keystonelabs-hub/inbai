@@ -68,7 +68,7 @@ A message id is `<uidvalidity>.<uid>`, for example `1735300000.42`: the mailbox'
 
 List, search, and get return the decoded subject and the time the server received the message. Get also returns the text a person sees in a mail app, the ids in `Message-ID`, `In-Reply-To`, and `References`, and the `From` and `Reply-To` headers as the server stores them. The text is at most 1 MiB. A longer one is cut, and the message has `textTruncated` set to true. Text that a person would not see is left out, and the message then has `hiddenTextRemoved` set to true: see [IMAP mode](../../docs/agents/untrusted-mail.md#imap-mode). Attachments of a received message are not listed. An attachment on send is a MIME part.
 
-Mail is sent as the account's `user`, so `user` must be an email address. This backend has no alias list. A `from` other than `user` is refused with `403`.
+Mail is sent as the account's `user`, so `user` must be an email address. This backend has no alias list. A `from` other than `user` is refused with `403`. `inbai inbox list` and the MCP tool `list_inboxes` show `user` as the address of the account, also when its domain is not `INBAI_DOMAIN`. Give the `inbai message` commands the full address of such an account.
 
 ## Retention
 

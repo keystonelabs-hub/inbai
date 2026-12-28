@@ -227,6 +227,7 @@ func imapConfig(getenv func(string) string, stderr io.Writer) imap.Config {
 		InsecureTLS:    getenv("INBAI_IMAP_TLS_INSECURE") == "1",
 		Accounts:       getenv("INBAI_IMAP_ACCOUNTS"),
 		AuthservID:     getenv("INBAI_AUTHSERV_ID"),
+		Domain:         getenv("INBAI_DOMAIN"),
 	}
 	if getenv("INBAI_IMAP_TLS") == "1" {
 		writef(stderr, "INBAI_IMAP_TLS=1 is deprecated. It means INBAI_IMAP_SECURITY=tls and INBAI_SMTP_SECURITY=tls where those are unset. Implicit TLS fails on a STARTTLS port such as 587. Set INBAI_IMAP_SECURITY and INBAI_SMTP_SECURITY instead.\n")

@@ -57,6 +57,10 @@ type Config struct {
 	// Authentication-Results fields it adds, usually its hostname. Only that
 	// server's results are reported. When it is empty, none are.
 	AuthservID string
+	// Domain is the server's own mail domain. ListInboxes gives an account in it
+	// by the part before the @, and an account in another domain by its whole
+	// login. When it is empty, every login is cut at the @.
+	Domain string
 }
 
 // Backend reads and submits mail for accounts named in the account file.
@@ -72,6 +76,7 @@ type Backend struct {
 	dial         func(context.Context, string, string) (net.Conn, error)
 
 	authservID string
+	domain     string
 
 	mu      sync.Mutex
 	refused map[string]refusal     // by account
@@ -221,6 +226,7 @@ func Open(cfg Config) (*Backend, error) {
 		tlsBase:      &tls.Config{InsecureSkipVerify: cfg.InsecureTLS}, //nolint:gosec // only when the operator sets INBAI_IMAP_TLS_INSECURE=1
 		accounts:     accounts,
 		authservID:   strings.TrimSpace(cfg.AuthservID),
+		domain:       strings.TrimSpace(cfg.Domain),
 	}, nil
 }
 
@@ -244,12 +250,14 @@ func (b *Backend) DeleteInbox(context.Context, string) error {
 	return errors.New("imap: this backend does not delete accounts")
 }
 
-// ListInboxes returns the accounts named in the account file.
+// ListInboxes returns the accounts named in the account file. Local is the part
+// before the @ for a login in Config.Domain, in any letter case, and the whole
+// login for one in another domain.
 func (b *Backend) ListInboxes(_ context.Context, page mailbackend.Page) ([]mailbackend.Account, string, error) {
 	out := make([]mailbackend.Account, 0, len(b.accounts))
 	for id, login := range b.accounts {
 		local := login.User
-		if at := strings.IndexByte(local, '@'); at > 0 {
+		if at := strings.IndexByte(local, '@'); at > 0 && (b.domain == "" || strings.EqualFold(local[at+1:], b.domain)) {
 			local = local[:at]
 		}
 		out = append(out, mailbackend.Account{ID: id, Local: local})
