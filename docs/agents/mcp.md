@@ -153,7 +153,7 @@ An argument with a value of the wrong type returns a tool error that names it, s
 A tool error has the same text as the REST problem `detail`:
 
 - A refused send names the mail server's reason.
-- A message id the inbox does not have is `message was not found: <messageId>`.
+- A message id the inbox does not have is `message was not found: <messageId>`. In IMAP mode, for an id from before the mailbox was recreated on the mail server, the reason follows.
 - A `blobId` that is not an attachment of that message is `not found`.
 - An inbox id the mail server reports it does not have is `inbox was not found`, on the quota and message tools and on `delete_inbox`.
 - On `share_inbox` and on `set_allowlist` with senders, such an id is `not found: no inbox has id <id>`, and nothing is stored.

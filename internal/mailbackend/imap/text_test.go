@@ -47,7 +47,9 @@ func getRaw(t *testing.T, raw string, honour bool) (mailbackend.Message, string)
 				continue
 			}
 			switch {
-			case strings.HasPrefix(cmd, "LOGIN"), strings.HasPrefix(cmd, "SELECT"):
+			case strings.HasPrefix(cmd, "SELECT"):
+				sayOpened(write, tag)
+			case strings.HasPrefix(cmd, "LOGIN"):
 				say(write, "%s OK\r\n", tag)
 			case strings.Contains(cmd, "BODY.PEEK[HEADER]<0."):
 				header := "From: Ada <ada@example.com>\r\n\r\n"
@@ -75,7 +77,7 @@ func getRaw(t *testing.T, raw string, honour bool) (mailbackend.Message, string)
 		}
 	})
 	backend := &Backend{imap: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}}
-	message, err := backend.Get(context.Background(), "ada", "8")
+	message, err := backend.Get(context.Background(), "ada", "4.8")
 	if err != nil {
 		t.Fatal(err)
 	}
