@@ -59,6 +59,10 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
+		if at.wBy.unknown() && f.cut.right < infinite {
+			f.cut = edges{infinite, -infinite, -infinite, infinite}
+			return
+		}
 		if at.x+at.w > f.cut.right+edgeRoom || x < f.cut.left {
 			f.x = x
 			by := func(p prop) rates { return c.rateOf(c.own[p], at.wBy, false, noLess[p]) }

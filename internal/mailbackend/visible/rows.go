@@ -56,6 +56,7 @@ type rows struct {
 	hasHead    bool
 	hasFoot    bool
 	hasSpan    bool
+	rowSpace   float64 // explicit positive vertical cellspacing, or 0
 }
 
 type tableRow struct {
@@ -163,6 +164,9 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 	switch kind {
 	case partTable:
 		t.tableY0, t.tableY0By = w.flow.y, w.flow.yBy
+		if w.cols != nil {
+			t.rowSpace = w.cols.rowSpace
+		}
 	case partCell:
 		for i := range alts {
 			if alts[i].rise != c.rise {
@@ -426,6 +430,7 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 	var cur start
 	var exactTotal float64
 	var totalBy rates
+	nonCaption := 0
 	for _, idx := range visual {
 		r := t.rows[idx]
 		times := 0.0
@@ -433,6 +438,11 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 			times = part(r) / sum
 		}
 		more := tall{extra.px * times, extra.by.times(times, times)}
+		if !r.isCaption && t.rowSpace > 0 {
+			cur.y.px += t.rowSpace
+			exactTotal += t.rowSpace
+			nonCaption++
+		}
 		starts[idx] = cur
 		next := start{
 			y:     tall{cur.y.px + r.high.px + more.px, cur.y.by.plus(r.high.by).plus(more.by)},
@@ -444,6 +454,10 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 			totalBy = totalBy.plus(r.high.by).plus(more.by)
 		}
 		cur = next
+	}
+	if nonCaption > 0 && t.rowSpace > 0 {
+		cur.y.px += t.rowSpace
+		exactTotal += t.rowSpace
 	}
 	starts[len(t.rows)] = cur
 

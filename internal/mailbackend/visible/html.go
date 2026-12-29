@@ -260,6 +260,7 @@ type walker struct {
 	rows    *rows                      // the table being read, when where its cells end matters
 	inRow   inRow                      // the box that gets the room that is left in the row being read
 	columns int                        // how many columns the table being read has, or 0 when that is not known
+	cols    *tableCols                 // column widths for the table being read
 	marks   []mark                     // the pieces of text in the cells around what is being read
 	flow    flow                       // where the next text goes in a box that clips
 	cuts    int                        // how many pieces of text such a box cut off
@@ -999,7 +1000,41 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && !item && w.flow.crowded(c, n.Data) {
 		w.measure(n, c, open, depth)
 	}
+	part := partOf(n.Data, c.own[pDisplay])
+	outerCols := w.cols
+	if part == partTable || part == partCell {
+		defer func() { w.cols = outerCols }()
+	}
+	if w.flow.on && part == partTable {
+		if w.flow.inCell && strings.Contains(c.own[pHeight], "%") {
+			c.heightBy = c.heightBy.or(unknownMore)
+		}
+		_, st := c.px(pWidth, c.room)
+		w.cols = w.solveColumns(n, c, c.wide, st == lenKnown)
+	}
+	if w.flow.on && part == partRow && w.cols != nil {
+		w.cols.colAt = 0
+		for i := range w.cols.taken {
+			w.cols.taken[i] = max(0, w.cols.taken[i]-1)
+		}
+		if w.cols.rowSpace > 0 && !c.floats() && !c.outOfFlow() {
+			w.flow.settle()
+			w.flow.y += w.cols.rowSpace
+			w.flow.low = max(w.flow.low, w.flow.y)
+			w.cols.rowCount++
+		}
+	}
+	if w.flow.on && part == partCell {
+		c.enterCell(w, n)
+	}
 	at := w.flow.enter(c, n.Data, item)
+	if w.flow.on && w.cols == nil && part == partTable {
+		_, st := c.px(pWidth, c.room)
+		w.cols = w.solveColumns(n, c, c.wide, st == lenKnown)
+	}
+	if w.flow.on && part == partCell && !c.floats() && !c.outOfFlow() {
+		w.flow.inCell = true
+	}
 	if !at.before.on {
 		w.flow.root = n
 	}
@@ -1083,6 +1118,12 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 
 	if w.flow.on && w.ordered && c.piles() && w.flow.overflows(c.win) {
 		w.cuts++ // and any of it can be what does not fit
+	}
+	if w.flow.on && part == partTable && w.cols != nil && w.cols.rowSpace > 0 && w.cols.rowCount > 0 && !c.floats() && !c.outOfFlow() {
+		w.flow.newline()
+		w.flow.settle()
+		w.flow.y += w.cols.rowSpace
+		w.flow.low = max(w.flow.low, w.flow.y)
 	}
 	w.size(n, c, item, at)
 	leave(w.flow.leave(c, n.Data, item, at))

@@ -97,6 +97,7 @@ const (
 	pDrawBottom
 	pDrawLeft
 	pCollapse // border-collapse
+	pTableLayout
 	pShape    // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
@@ -187,6 +188,7 @@ var longhands = map[string][]prop{
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
 	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
+	"table-layout": {pTableLayout},
 	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
@@ -221,6 +223,7 @@ var plainWords = map[string]map[string]bool{
 	"text-wrap":           words("wrap nowrap balance pretty stable"),
 	"direction":           words("ltr rtl"),
 	"caption-side":        words("top bottom block-start block-end"),
+	"table-layout":        words("auto fixed"),
 	"text-align": words("left right center start end justify " +
 		"-webkit-left -webkit-right -webkit-center -moz-left -moz-right -moz-center"),
 	"flex-wrap":       words("wrap nowrap wrap-reverse"),
@@ -570,6 +573,10 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "caption-side":
 		if plainWords["caption-side"][val] {
 			add(pCaptionSide, val)
+		}
+	case "table-layout":
+		if plainWords["table-layout"][val] {
+			add(pTableLayout, val)
 		}
 	case "line-clamp":
 		first, _, _ := strings.Cut(val, " ")

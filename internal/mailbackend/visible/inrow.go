@@ -526,6 +526,9 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 	if n.Data == "br" {
 		return b.end()
 	}
+	if c.outOfFlow() {
+		return true // out-of-flow descendants do not widen their cell
+	}
 	if n.Data == "q" || c.own[pPosition] != "" && c.own[pPosition] != "static" && c.own[pPosition] != "relative" {
 		return false
 	}
