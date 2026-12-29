@@ -901,6 +901,15 @@ func (c *computed) keepsMargins() bool {
 	return c.kids != kidsFlow || c.own[pDisplay] == "flow-root" || c.cuts() || c.containsLayout() || c.root
 }
 
+// clipsAcross is true when overflow-x clips or overflow-y forces overflow-x to auto.
+func (c *computed) clipsAcross(tag string) bool {
+	if tag == "body" || tag == "html" {
+		return false
+	}
+	x, y := c.own[pOverflowX], c.own[pOverflowY]
+	return clipping(x) || (clipping(y) && y != "clip") || c.containsPaint()
+}
+
 // cuts is true for a box that is not made larger by what is in it.
 func (c *computed) cuts() bool {
 	cuts := func(v string) bool { return v == "hidden" || v == "auto" || v == "scroll" }
@@ -1014,7 +1023,7 @@ func (c *computed) shrinks(tag string, side bool) bool {
 // when the line goes past what is shown, and there it is the most it can be.
 func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	room, cell := f.end-f.left, layoutOf(tag, c.own[pDisplay]) == layoutCell
-	if f.rtl && !cell {
+	if f.rtl && !cell && !c.floats() && c.own[pFloat] != opaqueValue {
 		w, state := c.px(pWidth, room)
 		least, _ := c.px(pMinWidth, room)
 		out := -min(0, c.pad(pMarginRight))
@@ -1150,7 +1159,7 @@ func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	p := place{before: *f}
-	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && c.found == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still())) {
+	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && c.found == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still()) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			f.clearInner(c, pClearFirst)
 			in, by := c.beside(tag, pMarginLeft, pPadLeft)
@@ -1275,7 +1284,19 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	p.x, p.y, p.xBy, p.yBy = f.x, f.y, f.xBy, f.yBy
 	if p.before.on && !c.outOfFlow() {
 		f.x += f.shift(c, tag, item, p.side)
-		f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug))
+		if !f.pushRight(c, tag) {
+			f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug))
+		}
+		if c.own[pFloat] == opaqueValue {
+			room := f.width - f.taken.right
+			if w := c.floatOverhang(tag, room); w > 0 {
+				if xR := f.left + room - c.pad(pMarginRight) - w; xR < f.left {
+					dx := f.x - xR
+					f.cut.left = max(f.cut.left, f.cut.left+dx)
+					f.cut.right = min(f.cut.right, f.cut.right+dx)
+				}
+			}
+		}
 	}
 	if c.own[pPosition] == "relative" {
 		f.y, f.yBy = f.y+c.offset(), f.yBy.plus(c.offsetBy())
@@ -1319,6 +1340,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if c.hard(pOverflowX) && c.clipW-c.rims.left-c.rims.right <= 0 {
 			in.right = -infinite
 		}
+		if !c.hard(pOverflowX) && c.clipW == infinite {
+			in.left = -infinite
+		}
 		f.cut = edges{max(f.cut.top, in.top), min(f.cut.right, in.right), min(f.cut.bottom, in.bottom), max(f.cut.left, in.left)}
 		f.cutBy = edgeRates{
 			top:    nearer(c.win, was.top, by.top, in.top, f.yBy.plus(c.rimBy(pPadTop)), rates{}, false),
@@ -1335,6 +1359,12 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	if c.hard(pOverflowX) && c.slim < c.wide && c.win.still() {
 		f.slimCutX = min(f.slimCutX, f.x+c.pad(pPadLeft)+c.slim+c.pad(pPadRight)-c.rims.right)
+	}
+	if !c.hard(pOverflowX) && c.clipsAcross(tag) && !c.rtl {
+		was, by, none := f.cut, f.cutBy, rates{}
+		inLeft := f.x + c.rims.left
+		f.cut.left = max(f.cut.left, inLeft)
+		f.cutBy.left = nearer(c.win, was.left, by.left, inLeft, f.xBy, none, false)
 	}
 	f.shutAt(c)
 	if pos, still := c.own[pPosition], c.holdsFixed(); still || pos != "" && pos != "static" {

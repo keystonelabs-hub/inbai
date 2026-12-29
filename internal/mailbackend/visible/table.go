@@ -392,6 +392,13 @@ func (c *computed) enterCell(w *walker, n *html.Node) {
 			colW += cols.widths[k]
 		}
 		innerW := max(0, colW-c.pad(pPadLeft)-c.pad(pPadRight))
+		if v, st := c.px(pMaxWidth, cols.tableW); st == lenKnown {
+			limit := v
+			if c.own[pBoxSizing] == "border-box" {
+				limit = max(0, v-c.pad(pPadLeft)-c.pad(pPadRight))
+			}
+			innerW = min(innerW, limit)
+		}
 		if innerW > c.wide || (cols.fixed && c.wide != innerW) {
 			c.wide = innerW
 			c.slim = min(c.slim, innerW)

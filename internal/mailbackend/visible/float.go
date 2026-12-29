@@ -357,6 +357,54 @@ func (f *flow) drop(c *computed, w, most float64) {
 	}
 }
 
+// floatOverhang returns the outer border-box width implied by a float's width, max-width,
+// and min-width inside a container of width room.
+func (c *computed) floatOverhang(tag string, room float64) float64 {
+	pads := c.pad(pPadLeft) + c.pad(pPadRight)
+	border := c.own[pBoxSizing] == "border-box" || (c.own[pBoxSizing] == "" && tag == "table")
+	box := func(v float64) float64 {
+		if border {
+			return max(v, pads)
+		}
+		return v + pads
+	}
+	w := 0.0
+	if v, state := c.px(pWidth, room); state == lenKnown {
+		w = box(v)
+	}
+	if v, state := c.px(pMaxWidth, room); state == lenKnown {
+		w = min(w, box(v))
+	}
+	if v, state := c.px(pMinWidth, room); state == lenKnown {
+		w = max(w, box(v))
+	}
+	return w
+}
+
+// pushRight shifts a right-floated box left when its width (or min-width) exceeds the room
+// beside it, so overhanging first words are clipped on the left. It returns true when it
+// already positioned the box (including margin-right).
+func (f *flow) pushRight(c *computed, tag string) bool {
+	if c.own[pFloat] != "right" {
+		return false
+	}
+	room := f.width - f.taken.right
+	w := c.floatOverhang(tag, room)
+	if w <= 0 {
+		return false
+	}
+	mr := c.pad(pMarginRight)
+	if c.opaque(pMarginRight) {
+		f.xBy = f.xBy.plus(unknownMore)
+	}
+	leftEdge := f.left + room - mr - w
+	if leftEdge >= f.left {
+		return false
+	}
+	f.x = leftEdge
+	return true
+}
+
 // pullRight moves a box that stands at the right end of its room as far to the right as a
 // margin below 0 on that side pulls it. line is true when others can stand after it on the
 // line, and fits when it is as wide as what is in it.

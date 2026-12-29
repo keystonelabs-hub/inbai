@@ -817,6 +817,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.vertical = true
 	}
 	c.face(n.Data, p)
+	c.resolveFloat(parent.facing.own)
 	c.applyLogical(p)
 
 	paintBg := func(base rgba, baseKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
@@ -927,6 +928,32 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.inClip = parent.inClip || clips
 	c.faces(n.Data)
 	return c, hide
+}
+
+// resolveFloat turns inline-start and inline-end into left or right for the containing
+// block's direction. When the direction is not known, pFloat stays opaqueValue so cutting
+// boxes keep only text visible both ways.
+func (c *computed) resolveFloat(dir direction) {
+	switch c.own[pFloat] {
+	case "inline-start":
+		switch dir {
+		case leftToRight:
+			c.own[pFloat] = "left"
+		case rightToLeft:
+			c.own[pFloat] = "right"
+		default:
+			c.own[pFloat] = opaqueValue
+		}
+	case "inline-end":
+		switch dir {
+		case leftToRight:
+			c.own[pFloat] = "right"
+		case rightToLeft:
+			c.own[pFloat] = "left"
+		default:
+			c.own[pFloat] = opaqueValue
+		}
+	}
 }
 
 // wideMargin is true when the attribute gives the page a margin of its own.
