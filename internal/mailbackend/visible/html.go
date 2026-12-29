@@ -1717,7 +1717,13 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
 	}
 	w.size(n, c, item, at)
-	leave(w.flow.leave(c, n.Data, item, at))
+	in := w.flow.leave(c, n.Data, item, at)
+	if w.flow.on && w.reread.of != nil && w.reread.shut && w.reread.boxes == nil &&
+		!w.blank && !w.sizing && !c.outOfFlow() &&
+		c.maxH < infinite && !c.hard(pOverflowY) && in.full.px > c.maxH+tinyPx {
+		w.reread.needed, w.reread.overflow = true, true
+	}
+	leave(in)
 	if w.flow.on && !item && layoutOf(n.Data, c.own[pDisplay]) == layoutBox {
 		w.lineSnap = outerSnap
 		if w.flow.lineClipped {

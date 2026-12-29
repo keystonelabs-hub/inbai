@@ -270,3 +270,21 @@ func TestHTMLAlignmentFreeRoomAndStackedRowBounds(t *testing.T) {
 		t.Errorf("got %q rem=%v; want Order summary kept and MARKER dropped with rem=true", got, rem)
 	}
 }
+
+func TestHTMLLowBoxAtCardEndAndRareLineHeights(t *testing.T) {
+	checkBoxes(t, false, []boxCase{
+		{"last row height 48px in card without height", `<div style="overflow:hidden;width:200px;font:16px/20px Arial"><div style="display:flex;height:48px"><div>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen MARKER</div></div></div>`},
+		{"last box max-height 20px in card max-height 140px", `<div style="overflow:hidden;width:200px;max-height:140px;font:16px/20px Arial"><div style="max-height:20px">One two three four five six seven eight nine ten eleven twelve MARKER</div></div>`},
+		{"last box max-height 20px in row in card max-height 140px", `<div style="overflow:hidden;width:200px;max-height:140px;font:16px/20px Arial"><div style="display:flex"><div style="max-height:20px">One two three four five six seven eight nine ten eleven twelve MARKER</div></div></div>`},
+		{"grid template-rows inside line-height 0", `<div style="overflow:hidden;height:20px"><div style="line-height:0"><div style="display:grid;grid-template-rows:20px"><div>Intro</div></div></div><div>MARKER</div></div>`},
+		{"grid template-rows 40px empty inside line-height 0", `<div style="overflow:hidden;height:30px"><div style="line-height:0"><div style="display:grid;grid-template-rows:40px"><div></div></div></div><div>MARKER</div></div>`},
+		{"grid auto-rows inside line-height 0", `<div style="overflow:hidden;height:20px"><div style="line-height:0"><div style="display:grid;grid-auto-rows:20px"><div>Intro</div></div></div><div>MARKER</div></div>`},
+		{"nbsp line in floated box pushes flow-root below", `<div style="overflow:hidden;width:100px;height:20px;font:16px/20px Lato"><div style="float:left"><span style="line-height:40px">&nbsp;</span></div><div style="display:flow-root;width:98px">MARKER</div></div>`},
+		{"nbsp line in inline-block box", `<div style="overflow:hidden;height:20px;font:16px/20px Arial"><div style="display:inline-block"><span style="line-height:20px">&nbsp;</span></div><div>MARKER</div></div>`},
+		{"nbsp line in max-content box", `<div style="overflow:hidden;height:20px;font:16px/20px Arial"><div style="width:max-content"><div style="line-height:20px">&nbsp;</div></div><div>MARKER</div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"overflowing box followed by tall content stays", `<div style="overflow:hidden;width:200px;max-height:140px;font:16px/20px Arial"><div style="max-height:20px">One two three four five six MARKER</div><div style="height:100px"></div></div>`},
+		{"grid template-rows inside line-height 0 with room fits", `<div style="overflow:hidden;height:80px"><div style="line-height:0"><div style="display:grid;grid-template-rows:40px"><div>Intro</div></div></div><div>MARKER</div></div>`},
+	})
+}

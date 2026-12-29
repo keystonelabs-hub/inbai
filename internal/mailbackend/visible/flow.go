@@ -1603,6 +1603,12 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
 	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||
 		(c.own[pZoom] != "" && ratio(c.own[pZoom], 1) != 1)
+	if c.grid() && c.own[pGridRows] != "" && c.auto(pHeight) {
+		if rowH, ok := explicitGridRowsH(c.own[pGridRows], c); ok && rowH > 0 {
+			padY := c.pad(pPadTop) + c.pad(pPadBottom)
+			c.minH = max(c.minH, rowH+padY)
+		}
+	}
 	f.rowTall, f.rowTop, f.rowKind, f.rowItems, f.rowJustify, f.rowContent = 0, f.y, rowNone, "", "", ""
 	if c.flex() || c.grid() || c.own[pAlignContent] != "" {
 		padY := c.pad(pPadTop) + c.pad(pPadBottom)
@@ -2114,13 +2120,24 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 				if lh == 0 && !c.lineSaid && c.block.font > 0 {
 					lh = c.block.font * normalLine
 				}
+				sw := 0.0
+				if r == 0xA0 && word.set == 0 && c.font > 0 {
+					sw = c.font/4 + ws
+				}
 				if f.line == 0 {
 					f.settle()
 					f.fonts, f.ahead = 0, 0
-					f.fit(0, 0, 0, lh, lh)
+					f.fit(sw, sw*wideLetters, 0, lh, lh)
 				}
 				f.grow(by, c.lineSrc)
 				f.line = max(f.line, lh)
+				if sw > 0 {
+					f.x, f.xBy = f.x+sw, f.xBy.plus(c.fontBy.times(0.25, 0.25)).plus(wsBy)
+					f.far = max(f.far, f.x)
+					f.lead = 0
+					i += n
+					continue
+				}
 			}
 			if i+n == len(s) && f.line > 0 {
 				f.thinLines(c, high, 1) // what comes next can be on the line below
@@ -2328,6 +2345,28 @@ func (f *flow) alignBox(h float64) {
 		}
 		f.boxH = 0
 	}
+}
+
+// explicitGridRowsH sums explicit non-negative length tracks from grid-template-rows
+// or grid-auto-rows so a grid inside line-height:0 keeps at least its row track height.
+func explicitGridRowsH(raw string, c *computed) (px float64, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, "[") || strings.Contains(raw, "minmax(") || strings.Contains(raw, "auto") || strings.Contains(raw, "fr") {
+		return 0, false
+	}
+	tokens := expandRepeat(raw)
+	if len(tokens) == 0 {
+		return 0, false
+	}
+	var sum float64
+	for _, tok := range tokens {
+		l, valid := evalLength(tok, lenCtx{c.font, 0, c.rem, c.win})
+		if !valid || l.v < 0 || strings.Contains(tok, "%") {
+			return 0, false
+		}
+		sum += l.v
+	}
+	return sum, true
 }
 
 // nonCollapsibleSpace reports whether r is a Unicode space that CSS does not collapse at line
