@@ -133,7 +133,14 @@ type flow struct {
 	slimExtra    float64 // extra height added by narrow-screen wrapping inside a vertically clipping box
 	narrowClip   bool    // text visible on desktop is cut off on a narrow screen (keeps text, sets removed)
 	bottomUnsure bool    // bottom edge of the box without explicit height cannot be trusted for placed text
-	rowTall      float64 // explicit height or min-height of an enclosing flex container (for margin-top:auto)
+	rowTall      float64 // explicit height or min-height of an enclosing flex/grid container (for alignment)
+	rowTop       float64 // top edge of that container's content box
+	rowKind      uint8   // rowNone, rowFlexRow, rowFlexCol, rowGrid
+	rowItems     string  // container's align-items
+	rowJustify   string  // container's justify-content
+	rowContent   string  // container's align-content
+	lineNonTop   bool    // current line has non-top-aligned inline content
+	lineClipped  bool    // a taller inline-block pushed earlier non-top content past cut.bottom
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -269,7 +276,7 @@ func (f *flow) newline() {
 	f.cover, f.reach = f.cover+max(0, f.reach-f.y), -infinite
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc = f.yBy.plus(f.lineBy), rates{}, false, nil
-	f.more, f.part, f.boxH = 0, 0, 0
+	f.more, f.part, f.boxH, f.lineNonTop = 0, 0, 0, false
 }
 
 // grow makes the line as high as something whose height moves as fast as by. src is the
@@ -945,8 +952,141 @@ func (c *computed) moves() bool {
 		c.own[pFlexDirection] == opaqueValue || c.own[pFlexWrap] == opaqueValue
 }
 
+const (
+	rowNone uint8 = iota
+	rowFlexRow
+	rowFlexCol
+	rowGrid
+)
+
+// alignFactor returns how far down in a container's free space an item sits:
+// 0 for start/top, 0.5 for center, and 1 for end/bottom or unknown.
+func alignFactor(v string) float64 {
+	switch {
+	case strings.Contains(v, "center"):
+		return 0.5
+	case strings.Contains(v, "end"), v == opaqueValue:
+		return 1
+	}
+	return 0
+}
+
+// justifyFactor returns how far down in a flex column or grid's free space an item sits.
+func justifyFactor(v string, later bool) float64 {
+	switch {
+	case strings.Contains(v, "center"):
+		return 0.5
+	case v == "space-around", v == "space-evenly":
+		if later {
+			return 1
+		}
+		return 0.5
+	case v == "space-between":
+		if later {
+			return 1
+		}
+		return 0
+	case strings.Contains(v, "end"), v == opaqueValue:
+		return 1
+	}
+	return 0
+}
+
+// alignExtra returns the extra downward shift a child can receive from vertical alignment
+// or margin-top:auto inside a container with height parent.rowTall. It returns 0 when the
+// container's entire height fits above the bottom clipping edge.
+func (f *flow) alignExtra(parent *flow, c *computed, item, stack bool) float64 {
+	if parent.rowTall <= 0 {
+		return 0
+	}
+	var fac float64
+	if (item || stack) && c.own[pMarginTop] == "auto" {
+		if c.own[pMarginBottom] == "auto" {
+			fac = 0.5
+		} else {
+			fac = 1
+		}
+	}
+	switch parent.rowKind {
+	case rowFlexRow:
+		if item {
+			if self := c.own[pAlignSelf]; self != "" && self != "auto" {
+				fac = max(fac, alignFactor(self))
+			} else {
+				fac = max(fac, alignFactor(parent.rowItems))
+			}
+		}
+	case rowFlexCol:
+		if stack {
+			fac = max(fac, justifyFactor(parent.rowJustify, parent.later))
+		}
+	case rowGrid:
+		if stack {
+			if self := c.own[pAlignSelf]; self != "" && self != "auto" {
+				fac = max(fac, alignFactor(self))
+			} else {
+				fac = max(fac, alignFactor(parent.rowItems))
+			}
+			fac = max(fac, justifyFactor(parent.rowContent, parent.later))
+		}
+	}
+	if fac == 0 {
+		return 0
+	}
+	if parent.rowTall >= unknownPx {
+		return unknownPx
+	}
+	if f.cut.bottom < infinite && !f.yBy.unknown() && !f.cutBy.bottom.size.unknown() &&
+		f.cutBy.bottom.size[2].lo == 0 &&
+		parent.rowTop+f.yBy[2].hi+parent.rowTall <= f.cut.bottom {
+		return 0
+	}
+	childH := max(c.lineHeight(), c.minH)
+	free := parent.rowTall - childH
+	if free <= 0 {
+		return 0
+	}
+	return free * fac
+}
+
+// textAlignExtra returns the downward alignment shift for direct text inside a flex or grid
+// container with height f.rowTall.
+func (f *flow) textAlignExtra(h float64) float64 {
+	if f.rowTall <= 0 || f.rowKind == rowNone {
+		return 0
+	}
+	var fac float64
+	switch f.rowKind {
+	case rowFlexRow:
+		fac = alignFactor(f.rowItems)
+	case rowFlexCol:
+		fac = justifyFactor(f.rowJustify, false)
+	case rowGrid:
+		fac = max(alignFactor(f.rowItems), justifyFactor(f.rowContent, false))
+	}
+	if fac == 0 {
+		return 0
+	}
+	if f.rowTall >= unknownPx {
+		return unknownPx
+	}
+	if f.cut.bottom < infinite && !f.yBy.unknown() && !f.cutBy.bottom.size.unknown() &&
+		f.cutBy.bottom.size[2].lo == 0 &&
+		f.rowTop+f.yBy[2].hi+f.rowTall <= f.cut.bottom {
+		return 0
+	}
+	free := f.rowTall - h
+	if free <= 0 {
+		return 0
+	}
+	return free * fac
+}
+
 // moved is the same for an element in a flex box or a grid.
 func (c *computed) moved() bool {
+	if c.own[pMarginTop] == "auto" {
+		return true
+	}
 	for _, p := range []prop{pOrder, pPlace, pAlignSelf} {
 		switch c.own[p] {
 		case "", "0", "auto", "normal", "stretch", "start", "flex-start", "baseline":
@@ -1309,11 +1449,22 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if c.maybe != nil {
 		f.yBy[2] = f.yBy[2].plus(c.maybe.down)
 	}
-	if (item || p.stack) && c.own[pMarginTop] == "auto" && p.before.rowTall > 0 {
-		if p.before.rowTall >= unknownPx {
+	if extra := f.alignExtra(&p.before, c, item, p.stack); extra > 0 {
+		if extra >= unknownPx {
 			f.yBy = f.yBy.plus(unknownMore)
-		} else if more := p.before.rowTall - c.lineHeight(); more > 0 {
-			f.yBy[2].hi += more
+		} else {
+			f.yBy[2].hi += extra
+		}
+	}
+	if p.side && !item && layoutOf(tag, c.own[pDisplay]) == layoutBox && p.before.line > 0 &&
+		c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" &&
+		f.cut.bottom < infinite && p.before.y+p.before.line > f.cut.bottom {
+		fac := 1.0
+		if c.own[pVAlign] == "middle" {
+			fac = 0.5
+		}
+		if free := p.before.line - max(c.lineHeight(), c.minH); free > 0 {
+			f.yBy[2].hi += free * fac
 		}
 	}
 	if p.before.on {
@@ -1443,7 +1594,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.slimExtra = 0
 	}
 	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
-	f.lateUnsure, f.pairWide, f.pairWords, f.boxH = false, 0, 0, 0
+	f.lateUnsure, f.pairWide, f.pairWords, f.boxH, f.lineNonTop, f.lineClipped = false, 0, 0, 0, false, false
 	if p.holds || len(p.before.floats) == 0 || !c.nowrap {
 		f.one = c.nowrap
 	}
@@ -1452,13 +1603,35 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
 	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||
 		(c.own[pZoom] != "" && ratio(c.own[pZoom], 1) != 1)
-	f.rowTall = 0
-	if c.flex() {
+	f.rowTall, f.rowTop, f.rowKind, f.rowItems, f.rowJustify, f.rowContent = 0, f.y, rowNone, "", "", ""
+	if c.flex() || c.grid() || c.own[pAlignContent] != "" {
 		padY := c.pad(pPadTop) + c.pad(pPadBottom)
 		if c.opaque(pHeight) || c.opaque(pMinHeight) || strings.Contains(c.own[pHeight]+c.own[pMinHeight], "%") {
 			f.rowTall = unknownPx
 		} else if c.minH > padY {
 			f.rowTall = c.minH - padY
+		}
+		f.rowItems, f.rowJustify, f.rowContent = c.own[pAlignItems], c.own[pJustify], c.own[pAlignContent]
+		switch {
+		case c.grid():
+			f.rowKind = rowGrid
+		case c.flex() && c.column():
+			f.rowKind = rowFlexCol
+		case c.flex():
+			f.rowKind = rowFlexRow
+		}
+		if f.rowKind == rowNone && f.rowTall > 0 {
+			if fac := justifyFactor(c.own[pAlignContent], false); fac > 0 {
+				if f.rowTall >= unknownPx {
+					f.yBy = f.yBy.plus(unknownMore)
+				} else if !(f.cut.bottom < infinite && !f.yBy.unknown() && !f.cutBy.bottom.size.unknown() &&
+					f.cutBy.bottom.size[2].lo == 0 &&
+					f.rowTop+f.yBy[2].hi+f.rowTall <= f.cut.bottom) {
+					if free := f.rowTall - c.lineHeight(); free > 0 {
+						f.yBy[2].hi += free * fac
+					}
+				}
+			}
 		}
 	}
 	if c.kids != kidsFlow {
@@ -1666,6 +1839,14 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	case layoutOf(tag, c.own[pDisplay]) == layoutBox:
 		wasLine := f.line
 		boxH := max(0, end+below-f.y)
+		if !item && wasLine > 0 && boxH > wasLine && f.lineNonTop &&
+			f.cut.bottom < infinite && f.y+boxH > f.cut.bottom &&
+			c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" {
+			f.lineClipped = true
+		}
+		if !item && boxH > 0 && c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" {
+			f.lineNonTop = true
+		}
 		f.line = max(f.line, boxH)
 		f.grow(endBy.plus(belowBy).since(f.yBy), nil)
 		extra := 0.0
@@ -1796,7 +1977,7 @@ func (f *flow) br(h float64, by rates, src *byte) {
 		f.yBy = f.yBy.plus(unknownMore)
 	}
 	f.x, f.y, f.line, f.xBy, f.taken = f.left, f.y+max(f.line, h), 0, f.leftBy, beside{}
-	f.yBy, f.lineBy, f.lined, f.lineSrc, f.more, f.boxH = f.yBy.plus(f.lineBy), rates{}, false, nil, 0, 0
+	f.yBy, f.lineBy, f.lined, f.lineSrc, f.more, f.boxH, f.lineNonTop = f.yBy.plus(f.lineBy), rates{}, false, nil, 0, 0, false
 }
 
 // off is true when something at x and y, w wide and h high, is cut off. slack is how much
@@ -1883,12 +2064,22 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	// seen and the words before it cannot, or the other way round.
 	see := func(start int, x, y, width, middle float64, odd bool, xBy rates) {
 		midBy := f.yBy.plus(f.mid(by, c.lineSrc))
+		if extra := f.textAlignExtra(h); extra > 0 {
+			if extra >= unknownPx {
+				midBy = midBy.plus(unknownMore)
+			} else {
+				midBy[2].hi += extra
+			}
+		}
 		unsure := odd || f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
 		pushed := f.push > 0 && (mid > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
 		seen := !pushed && !unsure && !f.cut.off(x, y, width, h, slack)
 		if seen {
 			f.sink(y+h/2-slack, midBy)
+			if c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" {
+				f.lineNonTop = true
+			}
 		}
 		here := tall{y + h/2 - slack, midBy}
 		if top == (tall{}) {
