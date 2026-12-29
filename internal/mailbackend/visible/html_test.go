@@ -197,6 +197,44 @@ var hiddenRows = []struct{ name, src string }{
 	{"textarea on its own background", `<div style="color:#fff;background:#000"><textarea style="background:#000">MARKER-1</textarea></div>`},
 }
 
+// Some browsers draw these elements as a button or a frame, and not what is in them.
+func TestTextInsideABrowserDrawnControlIsLeftOut(t *testing.T) {
+	for _, tag := range []string{"geolocation", "usermedia", "camera", "microphone", "install", "fencedframe"} {
+		for name, src := range map[string]string{
+			"plain":          "<" + tag + ">MARKER</" + tag + ">",
+			"as a block":     "<" + tag + ` style="display:block">MARKER</` + tag + ">",
+			"with a child":   "<" + tag + "><span>MARKER</span></" + tag + ">",
+			"in capitals":    "<" + strings.ToUpper(tag) + ">MARKER</" + strings.ToUpper(tag) + ">",
+			"closed at once": "<" + tag + "/>MARKER",
+		} {
+			t.Run(tag+" "+name, func(t *testing.T) {
+				text, removed := HTML("<p>shown</p>" + src)
+				if text != "shown" || !removed {
+					t.Errorf("got %q, %v; want %q, true", text, removed, "shown")
+				}
+			})
+		}
+	}
+}
+
+func TestTextAfterAnEmptyControlStays(t *testing.T) {
+	for _, tag := range []string{"geolocation", "usermedia", "camera", "microphone", "install", "fencedframe"} {
+		t.Run(tag, func(t *testing.T) {
+			text, removed := HTML("<p><" + tag + "></" + tag + ">shown</p>")
+			if text != "shown" || removed {
+				t.Errorf("got %q, %v; want %q, false", text, removed, "shown")
+			}
+		})
+	}
+}
+
+func TestUnknownTagStillShowsItsText(t *testing.T) {
+	text, removed := HTML("<notice>shown</notice>")
+	if text != "shown" || removed {
+		t.Errorf("got %q, %v; want %q, false", text, removed, "shown")
+	}
+}
+
 func TestHTMLDropsHiddenText(t *testing.T) {
 	for _, row := range hiddenRows {
 		t.Run(row.name, func(t *testing.T) {

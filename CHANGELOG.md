@@ -13,6 +13,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 ### Fixed
 
 - IMAP mode: the inbox list now shows an account with the domain it logs in with. Before, it showed the server's domain for every account, and sending or replying with that address failed for an account in another domain. Give the `inbai message` commands the full address of such an account.
+- HTML mail: text inside an element that some browsers draw as a button or a frame, such as `<camera>`, is now left out, and `hiddenTextRemoved` is then set. Some mail apps show that text. When a message has such an element, all text in the boxes that cut off their text is left out too, because inbAI cannot know how much room the element takes up.
 
 ## v0.1.0-beta.9 (2026-12-27)
 

@@ -31,6 +31,56 @@ func checkBoxes(t *testing.T, shown bool, cases []boxCase) {
 	}
 }
 
+// A browser that knows these elements draws them in a size of its own, and one that does not lays
+// out what is in them, so text after one can be outside a box that cuts off its content, whatever
+// size the message gives it.
+func TestHTMLLeavesOutTextAfterABrowserDrawnControl(t *testing.T) {
+	const (
+		line = `<div style="overflow:hidden;width:300px;white-space:nowrap">`
+		low  = `<div style="overflow:hidden;height:40px">`
+		card = `<div style="position:relative;overflow:hidden">`
+		tall = `<div style="height:300px"></div>`
+		row  = `<div>MARKER</div></div>`
+	)
+	var cases []boxCase
+	for _, tag := range []string{"geolocation", "usermedia", "camera", "microphone", "install", "fencedframe"} {
+		control := func(attrs, inner string) string { return "<" + tag + " " + attrs + ">" + inner + "</" + tag + ">" }
+		cases = append(cases,
+			boxCase{tag + " on the same line", line + control("", "") + "MARKER</div>"},
+			boxCase{tag + " on the left", line + control(`style="float:left"`, "") + "MARKER</div>"},
+			boxCase{tag + " with a width", line + control(`style="width:1px;max-width:1px"`, "") + "MARKER</div>"},
+			boxCase{tag + " with a height", low + control(`style="display:block;height:1px"`, "") + row},
+			boxCase{tag + " with a height of 0", low + control(`style="display:block;height:0"`, "") + row},
+			boxCase{tag + " with a greatest height", low + control(`style="display:block;max-height:1px"`, tall) + row},
+			boxCase{tag + " with a height attribute", low + control(`height="1" style="display:block"`, tall) + row},
+			boxCase{tag + " without a box", low + control(`style="display:contents"`, tall) + row},
+			boxCase{tag + " without a box, placed", low + control(`style="display:contents;position:absolute"`, tall) + row},
+			boxCase{tag + " sized as if empty", low + control(`style="display:block;contain:size"`, tall) + row},
+			boxCase{tag + " before a placed line", card + control("", "") + `text<b style="position:absolute;top:150px">MARKER</b></div>`},
+			boxCase{tag + " before a line placed from the bottom", card + control("", "") + `<b style="position:absolute;bottom:150px">MARKER</b></div>`},
+			boxCase{tag + " before a line placed at the bottom", card + control("", "") + `<b style="position:absolute;bottom:0">MARKER</b></div>`},
+			boxCase{tag + " before a line placed above the top", card + control("", "") + `<b style="position:absolute;top:-60px">MARKER</b></div>`},
+			boxCase{tag + " after a placed line", card + `<b style="position:absolute;bottom:30px">MARKER</b>` + control("", "") + `</div>`},
+			boxCase{tag + " before a line pulled up", `<div style="position:relative;overflow:clip;display:flex">` + control("", "") + `<b style="position:absolute;top:50%;margin-top:-60px">MARKER</b></div>`},
+			boxCase{tag + " before a line pulled up in a box that paints alone", `<div style="position:relative;contain:paint">` + control("", "") + `<b style="position:absolute;top:50%;margin-top:-60px">MARKER</b></div>`},
+			boxCase{tag + " before a wide float", low + control("", tall) + `<div style="float:left;width:100%">MARKER</div></div>`},
+			boxCase{tag + " that floats before a wide float", low + control(`style="float:left"`, tall) + `<div style="float:left;width:100%">MARKER</div></div>`},
+			boxCase{tag + " before a table on the left", low + control("", tall) + `<table align=left width=100%><tr><td>MARKER</table></div>`},
+			boxCase{tag + " before a line pulled up in a box without a height", `<div style="overflow:hidden">` + control("", "") + `<div style="margin-top:-200px">MARKER</div></div>`},
+			boxCase{tag + " in a row", `<div style="overflow:hidden;display:flex;width:300px;height:40px">` + control("", "") + `<div style="flex:none">MARKER</div></div>`},
+			boxCase{tag + " with a padding before a placed line", card + control(`height="300" style="padding:200px"`, "") + `text<b style="position:absolute;top:150px">MARKER</b></div>`},
+		)
+	}
+	checkBoxes(t, false, cases)
+	// In no such box, and without such an element, text stays.
+	checkBoxes(t, true, []boxCase{
+		{"in no box", `<div><camera></camera>MARKER</div>`},
+		{"after the box", `<div style="overflow:hidden;height:40px"><camera></camera></div>MARKER`},
+		{"an element no browser knows", `<div style="overflow:hidden;height:40px"><notice></notice>MARKER</div>`},
+		{"in a drawing", `<div style="overflow:hidden;height:40px"><svg width="1" height="1"><camera></camera></svg>MARKER</div>`},
+	})
+}
+
 const (
 	lowBox  = `<div style="--a:900px;overflow:hidden;height:100px">`
 	wideBox = `<div style="--a:20px;overflow:hidden;max-width:600px">`
