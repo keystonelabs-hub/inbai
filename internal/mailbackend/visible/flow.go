@@ -1193,7 +1193,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.beside(c)
 		}
 		if v, state := c.px(pWidth, f.width); state == lenKnown && !item && layoutOf(tag, c.own[pDisplay]) == layoutBox &&
-			f.x > f.left && f.x+v > f.left+f.width*wrapRoom {
+			!f.one && f.x > f.left && f.x+v > f.left+f.width*wrapRoom {
 			f.newline()
 		}
 		if item && f.later {

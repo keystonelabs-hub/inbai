@@ -189,6 +189,9 @@ func (f *flow) fitBox(c *computed, w, most, high float64) {
 
 // beside starts a box in the line that is as wide as what is in it, beside the floats.
 func (f *flow) beside(c *computed) {
+	if f.line > 0 && f.one {
+		return
+	}
 	w, most := c.need()
 	if f.line > 0 && f.x > f.from() && f.x+w > f.from()+f.space()*wrapRoom {
 		f.newline()

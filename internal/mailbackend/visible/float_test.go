@@ -325,3 +325,82 @@ func TestHTMLWideFloatAspectRatioAndEmptyTable(t *testing.T) {
 		}
 	})
 }
+
+func TestHTMLInlineBlockInNoWrapBesideFloat(t *testing.T) {
+	t.Run("drops inline-block pushed past edge in nowrap line beside float", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+			`<div style="white-space:nowrap">` +
+			`<div style="float:left;width:40px;height:20px"></div>` +
+			`<img style="width:280px;height:10px"> ` +
+			`<span style="display:inline-block">after two words</span></div></div>`
+		got, removed := HTML(src)
+		if got != "" || !removed {
+			t.Errorf("HTML = %q, %v; want empty, true", got, removed)
+		}
+	})
+	t.Run("controls", func(t *testing.T) {
+		cases := []struct {
+			name string
+			src  string
+			want string
+			rem  bool
+		}{
+			{
+				name: "without nowrap keeps first word",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div><div style="float:left;width:40px;height:20px"></div>` +
+					`<img style="width:280px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after",
+				rem:  true,
+			},
+			{
+				name: "without float fits first word",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<img style="width:280px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after",
+				rem:  true,
+			},
+			{
+				name: "float on the right keeps first word",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<div style="float:right;width:40px;height:20px"></div>` +
+					`<img style="width:280px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after",
+				rem:  true,
+			},
+			{
+				name: "box that fits beside float",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<div style="float:left;width:40px;height:20px"></div>` +
+					`<img style="width:80px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after two words",
+				rem:  false,
+			},
+			{
+				name: "br before the box starts new line",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<div style="float:left;width:40px;height:20px"></div>` +
+					`<img style="width:280px;height:10px"><br>` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after two words",
+				rem:  false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, removed := HTML(tc.src)
+				if got != tc.want || removed != tc.rem {
+					t.Errorf("HTML = %q, %v; want %q, %v", got, removed, tc.want, tc.rem)
+				}
+			})
+		}
+	})
+}
