@@ -99,7 +99,7 @@ const (
 	pDrawLeft
 	pCollapse // border-collapse
 	pTableLayout
-	pShape    // aspect-ratio: see shapeDecl
+	pShape // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -189,7 +189,7 @@ var longhands = map[string][]prop{
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
 	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
-	"table-layout": {pTableLayout},
+	"table-layout":  {pTableLayout},
 	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},

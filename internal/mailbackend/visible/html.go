@@ -127,6 +127,19 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	if err != nil {
 		return texts, true, 0
 	}
+	altDocs := make([]*html.Node, len(docs))
+	hasAlt := false
+	for i, doc := range docs {
+		if !hasTableInParagraph(doc) {
+			continue
+		}
+		alt, err := parse(standardsMode(valid[i]), left)
+		if err != nil {
+			return texts, true, 0
+		}
+		sortAttrs(alt)
+		altDocs[i], hasAlt = alt, true
+	}
 	blocks, named := make([][]styleBlock, len(srcs)), titles{}
 	for i, doc := range docs {
 		sortAttrs(doc)
@@ -221,7 +234,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 						pages[i].keep(p, &m.steps)
 					}
 				}
-			case len(views) > 1:
+			case len(views) > 1 || altDocs[i] != nil:
 				pages[i] = newPage(&w.out)
 				fallthrough
 			default:
@@ -232,11 +245,32 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			if m.spent || m.steps < 0 {
 				return make([]string, len(srcs)), true, 0
 			}
+			if alt := altDocs[i]; alt != nil {
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles}
+				for n := alt.FirstChild; n != nil; n = n.NextSibling {
+					if n.Type == html.ElementNode {
+						w.element(n, &root, nil, 0)
+					}
+				}
+				m = w.m
+				if !m.spent && m.steps >= 0 {
+					if p := newPage(&w.out); m.pay(len(p.lines) / 8) {
+						pages[i].keep(p, &m.steps)
+					}
+				}
+				removed = removed || w.removed
+				if m.spent || m.steps < 0 {
+					return make([]string, len(srcs)), true, 0
+				}
+			}
 		}
 	}
 	removed = removed || all.missed
-	if len(views) > 1 {
+	if len(views) > 1 || hasAlt {
 		for i, p := range pages {
+			if p == nil {
+				continue
+			}
 			text, dropped := p.result()
 			texts[i], removed = text, removed || dropped
 		}
@@ -245,34 +279,34 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 }
 
 type walker struct {
-	sheet   *sheet
-	state   []tri                   // for each condition in the sheet, whether it holds in the view being read
-	seen    map[*html.Node]*matched // what is the same in every view, or nil when there is one view
-	part    int                     // the part being read: a rule of another part may or may not apply
-	inline  int                     // the condition of the style attributes in it
-	m       matcher
-	out     writer
-	removed bool
-	doubt   bool                       // the room of the element being read, or of one in it, is not known for sure
-	link    *link                      // the link being read, or nil
-	gone    map[*html.Node]bool        // table cells in a collapsed column
-	tables  map[*html.Node]*tableHints // what each table asks for with attributes: see table
-	rows    *rows                      // the table being read, when where its cells end matters
+	sheet     *sheet
+	state     []tri                   // for each condition in the sheet, whether it holds in the view being read
+	seen      map[*html.Node]*matched // what is the same in every view, or nil when there is one view
+	part      int                     // the part being read: a rule of another part may or may not apply
+	inline    int                     // the condition of the style attributes in it
+	m         matcher
+	out       writer
+	removed   bool
+	doubt     bool                       // the room of the element being read, or of one in it, is not known for sure
+	link      *link                      // the link being read, or nil
+	gone      map[*html.Node]bool        // table cells in a collapsed column
+	tables    map[*html.Node]*tableHints // what each table asks for with attributes: see table
+	rows      *rows                      // the table being read, when where its cells end matters
 	inRow     inRow                      // the box that gets the room that is left in the row being read
 	columns   int                        // how many columns the table being read has, or 0 when that is not known
 	cols      *tableCols                 // column widths for the table being read
 	container *containerCtx              // enclosing flex row or grid container
 	marks     []mark                     // the pieces of text in the cells around what is being read
-	flow    flow                       // where the next text goes in a box that clips
-	cuts    int                        // how many pieces of text such a box cut off
-	blank   bool                       // what is being read is not shown, and only takes up room
-	sizing  bool                       // see measure
-	reread  reread                     // see foot.go
-	ordered bool                       // the same because of a style of one of them
-	moved   bool                       // the box being read has them in an order that is not known here
-	floated bool                       // there can be a float beside what is being read
-	led     bool                       // the same for one that a line starts after
-	pulled  bool                       // a margin below 0 may have pulled what is being read up
+	flow      flow                       // where the next text goes in a box that clips
+	cuts      int                        // how many pieces of text such a box cut off
+	blank     bool                       // what is being read is not shown, and only takes up room
+	sizing    bool                       // see measure
+	reread    reread                     // see foot.go
+	ordered   bool                       // the same because of a style of one of them
+	moved     bool                       // the box being read has them in an order that is not known here
+	floated   bool                       // there can be a float beside what is being read
+	led       bool                       // the same for one that a line starts after
+	pulled    bool                       // a margin below 0 may have pulled what is being read up
 
 	// unsure is true when the message has one of the ownTags. How much room it takes up is not
 	// known, before it or after it, so in a box that cuts off its text no place is known.

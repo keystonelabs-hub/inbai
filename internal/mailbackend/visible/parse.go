@@ -94,6 +94,79 @@ func parse(page string, left *allowance) (*html.Node, error) {
 	return doc, nil
 }
 
+// hasTableInParagraph reports whether doc contains an HTML table element with an HTML p
+// ancestor. That only happens in quirks mode (no doctype or a legacy quirks doctype); in
+// standards mode the parser closes p before opening table.
+func hasTableInParagraph(doc *html.Node) bool {
+	type frame struct {
+		n   *html.Node
+		inP bool
+	}
+	var stack []frame
+	for c := doc.LastChild; c != nil; c = c.PrevSibling {
+		stack = append(stack, frame{c, false})
+	}
+	for len(stack) > 0 {
+		f := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		n, inP := f.n, f.inP
+		if n.Type != html.ElementNode {
+			continue
+		}
+		if n.Namespace == "" {
+			if n.Data == "table" && inP {
+				return true
+			}
+			if n.Data == "p" {
+				inP = true
+			}
+		}
+		for c := n.LastChild; c != nil; c = c.PrevSibling {
+			stack = append(stack, frame{c, inP})
+		}
+	}
+	return false
+}
+
+// standardsMode returns src with a leading HTML5 doctype, replacing any leading legacy
+// doctype after optional whitespace and comments.
+func standardsMode(src string) string {
+	i := 0
+	for i < len(src) {
+		for i < len(src) && cssSpace(src[i]) {
+			i++
+		}
+		if strings.HasPrefix(src[i:], "<!--") {
+			if end := strings.Index(src[i+4:], "-->"); end >= 0 {
+				i += end + 7
+				continue
+			}
+			break
+		}
+		if len(src)-i >= 9 && strings.EqualFold(src[i:i+9], "<!doctype") {
+			quote := byte(0)
+			for j := i + 9; j < len(src); j++ {
+				ch := src[j]
+				if quote != 0 {
+					if ch == quote {
+						quote = 0
+					}
+					continue
+				}
+				switch ch {
+				case '"', '\'':
+					quote = ch
+				case '>':
+					return src[:i] + "<!DOCTYPE html>" + src[j+1:]
+				}
+			}
+			break
+		}
+		break
+	}
+	return "<!DOCTYPE html>" + src
+}
+
 // meter gives the parser a page one tag at a time, and a comment or a text in fewer steps:
 // see step. Each time the parser asks for more, the meter looks at how much is open in it and
 // counts what it did with the last tag.
