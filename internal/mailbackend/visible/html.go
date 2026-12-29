@@ -372,12 +372,15 @@ func (w *walker) rollbackLineSnap() {
 		return
 	}
 	s := w.lineSnap
-	w.out.b = w.out.b[:s.bLen]
-	w.out.addrs = w.out.addrs[:s.addrsLen]
-	w.out.breaks, w.out.gap, w.out.prefix, w.out.started = s.breaks, s.gap, s.prefix, s.started
-	w.marks = w.marks[:s.marks]
+	if s.bLen <= len(w.out.b) {
+		w.out.b = w.out.b[:s.bLen]
+		w.out.breaks, w.out.gap, w.out.prefix, w.out.started = s.breaks, s.gap, s.prefix, s.started
+	}
+	// What was written since then can be gone already. A slice must not grow back over it.
+	w.out.addrs = w.out.addrs[:min(s.addrsLen, len(w.out.addrs))]
+	w.marks = w.marks[:min(s.marks, len(w.marks))]
 	if s.link != nil && s.link == w.link {
-		s.link.label, s.link.image = s.link.label[:s.label], s.image
+		s.link.label, s.link.image = s.link.label[:min(s.label, len(s.link.label))], s.image
 	}
 	w.out.space()
 	w.removed = true
@@ -1012,6 +1015,7 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 	}
 	was, box := *w, *c
 	w.out, w.link, w.blank = writer{}, nil, true
+	w.lineSnap = lineSnap{} // it is a place in the other output
 	w.inside(n, c, nil, item, open, depth)
 	if w.doubt {
 		whole := w.flow
@@ -1033,6 +1037,7 @@ func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
 	}
 	was, box, f := *w, *c, &w.flow
 	w.out, w.link, w.blank, w.sizing = writer{}, nil, true, true
+	w.lineSnap = lineSnap{} // it is a place in the other output
 	f.x, f.line, f.taken, f.floats, f.loose = f.left, 0, beside{}, nil, false
 	from := f.left + c.pad(pMarginLeft)
 	f.far = from

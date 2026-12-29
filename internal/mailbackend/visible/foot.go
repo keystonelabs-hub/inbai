@@ -107,6 +107,7 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	boxes := map[*html.Node]*found{}
 	w.reread.sizes, w.reread.boxes = true, boxes
 	w.out, w.link, w.marks = writer{}, nil, nil
+	w.lineSnap = lineSnap{} // it is a place in the other output
 	w.inside(n, c, slices.Clone(others), item, open, depth)
 	back()
 	if overflow && boxes[n] != nil {
