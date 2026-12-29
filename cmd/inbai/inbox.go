@@ -534,7 +534,9 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	arg = strings.TrimSpace(arg)
-	var byAddress, twin, byID, elsewhere apiInbox
+	var byAddress, twin, byID apiInbox
+	var elsewhere []apiInbox // the inboxes that have the word as their name in another domain
+	local, _, _ := strings.Cut(address, "@")
 	for cursor := ""; ; {
 		inboxes, next, err := client.listInboxes(ctx, cursor, 100)
 		if err != nil {
@@ -547,8 +549,10 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 				if inbox.ID == arg {
 					byID = inbox
 				} else if listed != address && strings.HasPrefix(listed, strings.ToLower(arg)+"@") {
-					elsewhere = inbox
+					elsewhere = append(elsewhere, inbox)
 				}
+			} else if listed == address && inbox.ID == local {
+				byID = inbox
 			}
 			switch {
 			// The server can list an inbox without an address. An empty argument does not name it.
@@ -567,7 +571,13 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 	reads := command == "message list" || command == "message get" || command == "message attachment"
 	named := byAddress
 	if named.ID == "" {
-		named = elsewhere
+		// One in another domain than the inbox with the id counts first.
+		for _, inbox := range elsewhere {
+			named = inbox
+			if !strings.EqualFold(inbox.Address, byID.Address) {
+				break
+			}
+		}
 	}
 	switch {
 	case twin.ID != "" && reads && strings.ToLower(byID.Address) == address:
@@ -580,6 +590,11 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 		writef(stderr, "%s: %s is not an inbox on this server. See inbai inbox list.\n", command, address)
 	case byID.ID == "" || byID.ID == byAddress.ID:
 		return byAddress.Address, byAddress.ID, true
+	// Two inboxes with one address read the same mail, so the one with the id serves.
+	case named.ID != "" && reads && strings.EqualFold(named.Address, byID.Address):
+		return byID.Address, byID.ID, true
+	case named.ID != "" && strings.EqualFold(named.Address, byID.Address):
+		writef(stderr, "%s: %s is the address of two inboxes, and the command cannot tell them apart.\n", command, strings.ToLower(byID.Address))
 	case named.ID != "":
 		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, cmp.Or(byID.Address, "another inbox"), named.Address)
 	case !reads && byID.Address == "":

@@ -620,6 +620,57 @@ func TestTwoInboxesWithOneAddress(t *testing.T) {
 	}
 }
 
+// The id of one of the two can be the name part of their address. The commands
+// that read then take that one, by the id and by the address. The domain of the
+// config makes no difference.
+func TestTwoInboxesWithOneAddressAndItsNameAsAnID(t *testing.T) {
+	twins := []apiInbox{
+		{ID: "ada", Address: "ada@home.example"},
+		{ID: "bob-id", Address: "bob@home.example"},
+		{ID: "work", Address: "Ada@home.example"},
+	}
+	for _, domain := range []string{"", "example.com", "home.example"} {
+		for _, arg := range []string{"ada", "ada@home.example", "Ada@Home.Example"} {
+			srv := newInboxServer(t, twins...)
+			path := writeShortNameConfig(t, srv.URL, domain)
+			if code, _, stderr := runInbox(path, "message list", arg); code != 0 {
+				t.Fatalf("domain %q, %s: exit %d stderr %q", domain, arg, code, stderr)
+			}
+			if got, want := srv.requests[len(srv.requests)-1], "GET /v1/inboxes/ada/messages"; got != want {
+				t.Fatalf("domain %q, %s: request %q, want %q", domain, arg, got, want)
+			}
+
+			srv = newInboxServer(t, twins...)
+			path = writeShortNameConfig(t, srv.URL, domain)
+			code, stdout, stderr := runInbox(path, "inbox delete", arg)
+			// Without the domain of the two, the short name stands for no address.
+			want := "inbox delete: ada@home.example is the address of two inboxes, and the command cannot tell them apart.\n"
+			if code != 1 || stdout != "" || stderr != want {
+				t.Fatalf("domain %q, %s: exit %d stdout %q stderr %q", domain, arg, code, stdout, stderr)
+			}
+			if want := []string{firstPage, secondPage}; !slices.Equal(srv.requests, want) {
+				t.Fatalf("domain %q, %s: requests %q, want %q", domain, arg, srv.requests, want)
+			}
+		}
+	}
+}
+
+// A third inbox with the name in a further domain can be meant, so the word is
+// refused, wherever that inbox is listed.
+func TestAnInboxIDWithOneTwinAndANameInAnotherDomainIsRefused(t *testing.T) {
+	twin := apiInbox{ID: "work", Address: "ada@home.example"}
+	other := apiInbox{ID: "third", Address: "ada@other.example"}
+	for _, pair := range [][2]apiInbox{{twin, other}, {other, twin}} {
+		srv := newInboxServer(t, apiInbox{ID: "ada", Address: "ada@home.example"}, pair[0], pair[1])
+		path := writeShortNameConfig(t, srv.URL, "example.com")
+		code, stdout, stderr := runInbox(path, "message list", "ada")
+		want := "message list: ada is the id of ada@home.example and the name in ada@other.example. Give the full address.\n"
+		if code != 1 || stdout != "" || stderr != want {
+			t.Fatalf("%s first: exit %d stdout %q stderr %q", pair[0].ID, code, stdout, stderr)
+		}
+	}
+}
+
 // The name can also be in a domain the short form does not stand for. Then it
 // is not clear which of the two inboxes is meant, and the command uses neither.
 func TestAnInboxIDThatIsAlsoANameInAnotherDomainIsRefused(t *testing.T) {
