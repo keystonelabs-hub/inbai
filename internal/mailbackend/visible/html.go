@@ -258,10 +258,11 @@ type walker struct {
 	gone    map[*html.Node]bool        // table cells in a collapsed column
 	tables  map[*html.Node]*tableHints // what each table asks for with attributes: see table
 	rows    *rows                      // the table being read, when where its cells end matters
-	inRow   inRow                      // the box that gets the room that is left in the row being read
-	columns int                        // how many columns the table being read has, or 0 when that is not known
-	cols    *tableCols                 // column widths for the table being read
-	marks   []mark                     // the pieces of text in the cells around what is being read
+	inRow     inRow                      // the box that gets the room that is left in the row being read
+	columns   int                        // how many columns the table being read has, or 0 when that is not known
+	cols      *tableCols                 // column widths for the table being read
+	container *containerCtx              // enclosing flex row or grid container
+	marks     []mark                     // the pieces of text in the cells around what is being read
 	flow    flow                       // where the next text goes in a box that clips
 	cuts    int                        // how many pieces of text such a box cut off
 	blank   bool                       // what is being read is not shown, and only takes up room
@@ -1027,7 +1028,25 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && part == partCell {
 		c.enterCell(w, n)
 	}
+	if w.container != nil && (w.flow.on || c.hard(pOverflowX)) {
+		w.deriveItemWidth(n, c)
+	}
+	outerContainer := w.container
+	defer func() { w.container = outerContainer }()
+	if w.flow.on && part == partTable && c.own[pMaxWidth] != "" && !c.outOfFlow() {
+		if vw, ok := c.size(pWidth); ok {
+			if vm, stm := c.px(pMaxWidth, c.room); stm == lenKnown && vw > vm && w.flow.cut.right < infinite {
+				// Browsers disagree about table{max-width}; evaluate against the wider width too.
+				c.wide = max(c.wide, vw-c.pad(pPadLeft)-c.pad(pPadRight))
+			}
+		}
+	}
 	at := w.flow.enter(c, n.Data, item)
+	if c.kids == kidsRow || c.grid() {
+		w.container = newContainerCtx(n, c)
+	} else {
+		w.container = nil
+	}
 	if w.flow.on && w.cols == nil && part == partTable {
 		_, st := c.px(pWidth, c.room)
 		w.cols = w.solveColumns(n, c, c.wide, st == lenKnown)
@@ -1046,7 +1065,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	default:
 		w.flow.snug, w.flow.guess = true, at.before.guess
 	}
-	if w.flow.on && (c.kids == kidsRow || n.Data == "tr") {
+	if w.flow.on && (c.kids == kidsRow || partOf(n.Data, c.own[pDisplay]) == partRow) {
 		w.inRow = w.roomInRow(n, c, alts, depth)
 		defer func() { w.inRow = inRow }()
 	}

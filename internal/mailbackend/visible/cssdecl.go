@@ -79,6 +79,7 @@ const (
 	pClearLast   // the same for one from ::after
 	pColumns     // set to severalColumns when text is set in columns
 	pGridColumns // the same for a grid
+	pGridTracks  // raw grid-template-columns tracks when simple enough to solve
 	pIntrinsic   // the height of a box that counts as empty
 	pOldBox      // set to oldBox by the display value that line-clamp needs
 	pOrient
@@ -518,8 +519,12 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(p, "")
 		case p == pGridColumns && name == "grid-template-columns" && len(f) == 1 && !strings.Contains(val, "repeat("):
 			add(p, "")
+			add(pGridTracks, val)
 		default:
 			add(p, severalColumns)
+			if p == pGridColumns && name == "grid-template-columns" {
+				add(pGridTracks, val)
+			}
 		}
 	case "contain-intrinsic-size", "contain-intrinsic-height":
 		size := ""

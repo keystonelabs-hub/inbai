@@ -800,6 +800,14 @@ func (c *computed) blockify(tag string, parent *computed) {
 	}
 	switch {
 	case parent.kids == kidsFlow || tag == "br" || tag == "img" || display == "contents" || display == "none" || c.outOfFlow():
+	case display == "table-cell" || display == "table-row" || display == "table-row-group" ||
+		display == "table-header-group" || display == "table-footer-group" || display == "table-caption" ||
+		display == "" && (tag == "td" || tag == "th" || tag == "tr"):
+		c.own[pDisplay] = "block"
+		if parent.kids == kidsRow {
+			c.own[pDisplay] = "inline-block"
+		}
+		c.own[pFloat] = ""
 	case display == "" || display == "inline" || display == "inline-block":
 		if layoutOf(tag, display) == layoutInline || display == "inline-block" {
 			c.own[pDisplay] = "block"

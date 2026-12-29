@@ -55,7 +55,7 @@ func (r *inRow) give(c *computed) {
 // roomInRow finds the box in the row n that gets the room beside the others. c and alts are
 // the styles of n, and what is in it starts at the place in w.flow.
 func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int) (r inRow) {
-	f, cells := &w.flow, n.Data == "tr"
+	f, cells := &w.flow, partOf(n.Data, c.own[pDisplay]) == partRow
 	switch wrap := c.own[pFlexWrap]; {
 	case len(alts) > 0 || c.vague || c.maybe != nil || c.odd || f.shared || len(f.floats) > 0 || w.sheet.widens:
 		return r
