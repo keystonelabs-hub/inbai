@@ -63,9 +63,10 @@ type sheet struct {
 	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them
 
-	capitals bool // a style turns small letters into large ones
-	widens   bool // a style can make text wider, or add something, in a way that is not worked out here
-	reflows  bool // a style can change how wide the letters of a font are, or where a line of them breaks
+	capitals     bool // a style turns small letters into large ones
+	widens       bool // a style can make text wider, or add something, in a way that is not worked out here
+	reflows      bool // a style can change how wide the letters of a font are, or where a line of them breaks
+	counterStyle bool // a @counter-style rule is declared in the message
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
 }
@@ -214,6 +215,9 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 	case "font-face":
 		isFace = true
 		sh.addFontFace(body)
+		return 0, false
+	case "counter-style":
+		sh.counterStyle = true
 		return 0, false
 	case "keyframes", "-webkit-keyframes", "-moz-keyframes":
 		if kname, _ := ident(cssTrim(spaced(rest))); kname != "" {

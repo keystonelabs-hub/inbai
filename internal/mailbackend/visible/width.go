@@ -983,7 +983,7 @@ func widerDecl(name, val string) string {
 		}
 	case "list-style", "list-style-position":
 		if strings.Contains(val, "inside") {
-			return wider + " " + reflows
+			return wider
 		}
 	}
 	return ""

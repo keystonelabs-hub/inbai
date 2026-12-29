@@ -315,6 +315,9 @@ type walker struct {
 	// The style of the element being read, and of each one around it, by depth. The place
 	// is used again for the next element, because a style is large.
 	styles *[maxDepth + 1]*computed
+
+	listNum  int // next ordinal for an item in the current list
+	listStep int // +1 for normal lists, -1 for reversed <ol>, 0 outside a list
 }
 
 // link is an a element with an address that can be shown.
@@ -1081,6 +1084,56 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 				// Browsers disagree about table{max-width}; evaluate against the wider width too.
 				c.wide = max(c.wide, vw-c.pad(pPadLeft)-c.pad(pPadRight))
 			}
+		}
+	}
+	if n.Data == "li" {
+		if v, ok := attrOf(n, "value"); ok {
+			if num, err := parseListInt(v); err == nil {
+				c.listNum = num
+				if w.listStep != 0 {
+					w.listNum = num + w.listStep
+				}
+			} else if w.listStep != 0 {
+				c.listNum = w.listNum
+				w.listNum += w.listStep
+			}
+		} else if w.listStep != 0 {
+			c.listNum = w.listNum
+			w.listNum += w.listStep
+		} else {
+			c.listNum = 1
+		}
+	} else if c.isListItem(n.Data) {
+		if w.listStep != 0 {
+			c.listNum = w.listNum
+			w.listNum += w.listStep
+		} else {
+			c.listNum = 1
+		}
+	}
+	if n.Data == "ol" || n.Data == "ul" || n.Data == "menu" || n.Data == "dir" {
+		oldNum, oldStep := w.listNum, w.listStep
+		defer func() { w.listNum, w.listStep = oldNum, oldStep }()
+		if n.Data == "ol" {
+			w.listStep = 1
+			if _, rev := attrOf(n, "reversed"); rev {
+				w.listStep = -1
+			}
+			if v, ok := attrOf(n, "start"); ok {
+				if num, err := parseListInt(v); err == nil {
+					w.listNum = num
+				} else if w.listStep == -1 {
+					w.listNum = countListItems(n)
+				} else {
+					w.listNum = 1
+				}
+			} else if w.listStep == -1 {
+				w.listNum = countListItems(n)
+			} else {
+				w.listNum = 1
+			}
+		} else {
+			w.listNum, w.listStep = 1, 1
 		}
 	}
 	at := w.flow.enter(c, n.Data, item)
