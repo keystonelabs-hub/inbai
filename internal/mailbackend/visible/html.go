@@ -4,8 +4,10 @@
 package visible
 
 import (
+	"math"
 	"math/bits"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -219,7 +221,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles}
+			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles, selectRows: -1}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -246,7 +248,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				return make([]string, len(srcs)), true, 0
 			}
 			if alt := altDocs[i]; alt != nil {
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles, selectRows: -1}
 				for n := alt.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {
 						w.element(n, &root, nil, 0)
@@ -307,6 +309,10 @@ type walker struct {
 	floated   bool                       // there can be a float beside what is being read
 	led       bool                       // the same for one that a line starts after
 	pulled    bool                       // a margin below 0 may have pulled what is being read up
+
+	selectRowH float64 // conservative row height inside an open <select> with explicit height
+	selectRows int     // max visible rows inside an open <select> with explicit height (-1 = unlimited)
+	selectIdx  int     // option index inside an open <select>
 
 	// unsure is true when the message has one of the ownTags. How much room it takes up is not
 	// known, before it or after it, so in a box that cuts off its text no place is known.
@@ -998,6 +1004,205 @@ func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth 
 	w.doubt = w.doubt || doubt
 }
 
+// selectOption holds metadata and text for one <option> inside a <select>.
+type selectOption struct {
+	node     *html.Node
+	selected bool
+	disabled bool
+	label    string
+	text     string
+}
+
+func (o selectOption) effectiveLabel() string {
+	if o.label != "" {
+		return o.label
+	}
+	return o.text
+}
+
+// collectSelectOptions gathers all <option> elements inside a <select> in document order,
+// respecting disabled <optgroup> ancestors and skipping unrendered tags.
+func collectSelectOptions(root *html.Node) []selectOption {
+	var opts []selectOption
+	var walk func(n *html.Node, grpDisabled bool)
+	walk = func(n *html.Node, grpDisabled bool) {
+		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+			if ch.Type != html.ElementNode || ch.Namespace != "" || skipTags[ch.Data] {
+				continue
+			}
+			switch ch.Data {
+			case "optgroup":
+				_, dis := attrOf(ch, "disabled")
+				walk(ch, grpDisabled || dis)
+			case "option":
+				_, sel := attrOf(ch, "selected")
+				_, dis := attrOf(ch, "disabled")
+				lbl, _ := attrOf(ch, "label")
+				var b strings.Builder
+				for d := range ch.Descendants() {
+					if d.Type == html.TextNode && !unshown(d, ch) {
+						b.WriteString(d.Data)
+					}
+				}
+				opts = append(opts, selectOption{
+					node:     ch,
+					selected: sel,
+					disabled: grpDisabled || dis,
+					label:    lbl,
+					text:     b.String(),
+				})
+			}
+		}
+	}
+	walk(root, false)
+	return opts
+}
+
+// selectLabelWidth estimates the intrinsic content width of a <select> from all option labels.
+func selectLabelWidth(opts []selectOption, c *computed) float64 {
+	const arrowRoom = 24.0
+	var maxW float64
+	font := c.font
+	if font <= 0 {
+		font = 16
+	}
+	for _, o := range opts {
+		s := strings.Join(strings.Fields(o.effectiveLabel()), " ")
+		if s == "" {
+			continue
+		}
+		var w float64
+		for _, r := range s {
+			w += runeWidth(r)*font + max(0, c.spacing)
+		}
+		if w > maxW {
+			maxW = w
+		}
+	}
+	if len(opts) > 0 {
+		maxW += arrowRoom
+	}
+	return maxW
+}
+
+// insideSelect handles closed and open <select> elements. Closed selects emit only the
+// selected option (last selected, else first non-disabled, else first) and set removed
+// when another option with visible text is omitted.
+func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item bool, depth int) {
+	_, multiple := attrOf(n, "multiple")
+	size := 1
+	if sv, ok := attrOf(n, "size"); ok {
+		if v, err := strconv.Atoi(cssTrim(sv)); err == nil && v > 0 {
+			size = v
+		}
+	}
+	isOpen := multiple || size > 1
+	opts := collectSelectOptions(n)
+	minW := selectLabelWidth(opts, c)
+	if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
+		minW = min(minW, max(0, mw))
+	}
+
+	if isOpen {
+		outerRowH, outerRows, outerIdx := w.selectRowH, w.selectRows, w.selectIdx
+		defer func() {
+			w.selectRowH, w.selectRows, w.selectIdx = outerRowH, outerRows, outerIdx
+		}()
+		if c.maxH < infinite {
+			rowH := c.lineHeight()
+			doubt := w.doubt
+			for _, o := range opts {
+				oc, _, _ := w.style(o.node, c, alts)
+				if lh := oc.lineHeight(); lh > rowH {
+					rowH = lh
+				}
+			}
+			w.doubt = doubt
+			avail := c.maxH - c.pad(pPadTop) - c.pad(pPadBottom)
+			rows := 0
+			if avail > tinyPx && rowH > 0 {
+				rows = max(1, int(math.Floor(avail/rowH)))
+			}
+			w.selectRowH, w.selectRows, w.selectIdx = rowH, rows, 0
+			c.clipH = min(c.clipH, c.maxH)
+		} else {
+			w.selectRowH, w.selectRows, w.selectIdx = 0, -1, 0
+		}
+		if w.reread.starts(n, c, item) && !w.blank && !w.sizing {
+			w.again(n, c, alts, item, false, depth)
+			return
+		}
+		defer w.boxAgain(n, c, alts, item)()
+		at := w.flow.enter(c, n.Data, item)
+		w.out.space()
+		for ch := n.FirstChild; ch != nil && !w.m.spent && !w.reread.stops(); ch = ch.NextSibling {
+			switch ch.Type {
+			case html.TextNode:
+				w.text(ch, c, alts)
+			case html.ElementNode:
+				w.element(ch, c, alts, depth+1)
+			}
+		}
+		if w.flow.on && c.auto(pWidth) && minW > 0 {
+			w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+minW)
+		}
+		w.size(n, c, item, at)
+		w.flow.leave(c, n.Data, item, at)
+		w.out.space()
+		return
+	}
+
+	// Closed <select>: pick the single shown option.
+	shownIdx := -1
+	for i, o := range opts {
+		if o.selected {
+			shownIdx = i
+		}
+	}
+	if shownIdx < 0 {
+		for i, o := range opts {
+			if !o.disabled {
+				shownIdx = i
+				break
+			}
+		}
+	}
+	if shownIdx < 0 && len(opts) > 0 {
+		shownIdx = 0
+	}
+
+	at := w.flow.enter(c, n.Data, item)
+	w.out.space()
+	if shownIdx >= 0 {
+		shown := opts[shownIdx]
+		if text := shown.effectiveLabel(); text != "" {
+			doubt := w.doubt
+			oc, oAlts, oHide := w.style(shown.node, c, alts)
+			w.doubt = doubt
+			style := &oc
+			if oHide && oc.own[pDisplay] == "none" {
+				style = c
+				oAlts = alts
+			}
+			w.text(&html.Node{Type: html.TextNode, Data: text}, style, oAlts)
+		}
+	}
+	if !w.blank {
+		for i, o := range opts {
+			if i != shownIdx && visibleText(o.effectiveLabel()) {
+				w.removed = true
+				break
+			}
+		}
+	}
+	if w.flow.on && c.auto(pWidth) && minW > 0 {
+		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+minW)
+	}
+	w.size(n, c, item, at)
+	w.flow.leave(c, n.Data, item, at)
+	w.out.space()
+}
+
 // inside reads an element whose style is known, and what is in it. item is true when it
 // stands beside the others in a flex box, and open when it has the open attribute.
 func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
@@ -1034,6 +1239,22 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.cuts++
 		}
 		return
+	}
+	if n.Data == "select" {
+		w.insideSelect(n, c, alts, item, depth)
+		return
+	}
+	if n.Data == "option" && w.selectRows >= 0 {
+		idx := w.selectIdx
+		w.selectIdx++
+		if idx >= w.selectRows {
+			w.drop(n)
+			return
+		}
+		if w.selectRowH > c.lineHeight() {
+			c.linePx, c.lineTimes, c.lineSaid = w.selectRowH, 0, true
+		}
+		c.minH = max(c.minH, w.selectRowH)
 	}
 	if w.reread.starts(n, c, item) && !w.blank && !w.sizing {
 		w.again(n, c, alts, item, open, depth)
@@ -1483,7 +1704,7 @@ func layoutOf(tag, display string) layout {
 		byTag = layoutItem
 	case tag == "td" || tag == "th":
 		byTag = layoutCell
-	case tag == "button":
+	case tag == "button", tag == "select":
 		byTag = layoutBox
 	}
 	first, _, _ := strings.Cut(display, " ")
