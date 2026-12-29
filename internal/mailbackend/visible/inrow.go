@@ -1140,6 +1140,20 @@ func widest(r rune, capitals bool) (em float64, ok bool) {
 		return 1.3, true
 	case r >= 0x370 && r < 0x530: // Greek and Cyrillic
 		return 1.3, true
+	case (r >= 0x05D0 && r <= 0x05EA) || (r >= 0x05F0 && r <= 0x05F4) ||
+		r == 0x05BE || r == 0x05C0 || r == 0x05C3 || r == 0x05C6:
+		// Hebrew letters and punctuation. Measured via macOS CoreText across Arial,
+		// Arial Hebrew, Times New Roman, Tahoma, Courier New, Lucida Grande, and
+		// .SFHebrew-Regular (widest: 0.854em U+05E9 in Tahoma-Bold).
+		return 0.95, true
+	case (r >= 0x0620 && r <= 0x064A) || (r >= 0x0660 && r <= 0x0669) ||
+		(r >= 0x066E && r <= 0x066F) || (r >= 0x0671 && r <= 0x06D5) ||
+		(r >= 0x06F0 && r <= 0x06F9) || r == 0x060C || r == 0x061B || r == 0x061F:
+		// Arabic letters, digits, and punctuation. Measured via macOS CoreText across
+		// Arial, Times New Roman, Tahoma, Courier New, Geeza Pro, Damascus, and
+		// .SFArabic-Regular including isolated, contextual, and presentation forms
+		// (widest: 1.421em isolated / 1.486em U+FEBA in Tahoma-Bold).
+		return 1.55, true
 	case r >= 0x1E00 && r < 0x2000:
 		return 1.3, true
 	case r >= 0x2000 && r < 0x2070, r >= 0x20A0 && r < 0x20D0, r >= 0x2100 && r < 0x2800:
