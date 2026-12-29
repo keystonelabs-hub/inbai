@@ -281,3 +281,25 @@ func TestWidestLetter(t *testing.T) {
 		t.Error("the width of an Arabic letter is taken as known")
 	}
 }
+
+func TestHTMLCenteredWrappedTitleAndFlexRoomSharing(t *testing.T) {
+	title := "Order confirmation and delivery details for your recent purchase with us"
+	got, rem := HTML(`<div style="overflow:hidden;width:340px;font:16px/20px Arial"><div style="display:flex;align-items:center;justify-content:space-between"><div>` + title + `</div><div style="flex:none">New</div></div></div>`)
+	if rem || !strings.Contains(got, title) || !strings.Contains(got, "New") {
+		t.Errorf("centered wrapped title with badge: got %q rem=%v; want title and badge kept", got, rem)
+	}
+	// Explicit table spacing/padding is accounted for without rejecting the row.
+	if lost := missing(card("width:400px", oneRow(`cellspacing="8" cellpadding="4"`, `<td><img src="a.png" width="80" height="80"></td><td>`+story(39)+`</td>`)), 39); len(lost) > 0 {
+		t.Errorf("table with cellspacing/cellpadding lost %d words: %v", len(lost), lost)
+	}
+	// Flex row room sharing places content below accurately and clips lines past the card end.
+	checkBoxes(t, false, []boxCase{
+		{"flex row with anonymous text item", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p>One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div>Track it here now</div><p>MARKER</p></div>`},
+		{"flex row with two element items", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p>One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div><div>Track it here now</div></div><p>MARKER</p></div>`},
+		{"flex row proportional shrink", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p>One two</p><div style="display:flex"><div style="flex:0 1 auto">Your parcel is coming soon</div><div style="flex:0 2 auto">Track it here now please</div></div><p>MARKER</p></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"flex row room sharing with enough height", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:120px"><p>One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div>Track it here now</div><p>MARKER</p></div>`},
+		{"flex row room sharing with zero paragraph margin", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p style="margin:0">One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div>Track it here now</div><p style="margin:0">MARKER</p></div>`},
+	})
+}

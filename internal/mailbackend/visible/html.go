@@ -940,9 +940,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		w.led = led
 		defer func() { w.led = true }()
 	}
-	if w.inRow.n == n {
-		w.inRow.give(c)
-	}
+	w.inRow.give(n, c)
 	var was *flow // before an element that may take another room than it is given
 	collapsed := c.collapsed && ((parent.kids == kidsStack && parent.flex()) || partOf(n.Data, c.own[pDisplay]) == partRow || partOf(n.Data, c.own[pDisplay]) == partRows)
 	if w.flow.on && (c.maybe != nil || parent.maybe != nil || collapsed) {
@@ -1611,12 +1609,16 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.root = n
 	}
 	inRow := w.inRow
+	_, hasShare := inRow.lookup(n)
 	switch {
-	case !w.flow.on || inRow.n != n:
-	case inRow.unsure:
+	case !w.flow.on || (inRow.n != n && !hasShare):
+	case inRow.n == n && inRow.unsure:
 		w.flow.cut.right = -infinite
 	default:
 		w.flow.snug, w.flow.guess = true, at.before.guess
+		if hasShare {
+			w.flow.guess = false
+		}
 	}
 	if w.flow.on && (c.kids == kidsRow || partOf(n.Data, c.own[pDisplay]) == partRow) {
 		w.inRow = w.roomInRow(n, c, alts, depth)
@@ -1692,6 +1694,26 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 		switch ch.Type {
 		case html.TextNode:
+			if w.flow.on {
+				if s, ok := w.inRow.lookup(ch); ok && s.isText {
+					item := *c
+					item.wide, item.slim, item.wideBy = s.wide, s.slim, rates{}
+					item.own[pDisplay] = "block"
+					item.kids = kidsFlow
+					item.minH, item.maxH = 0, infinite
+					item.clipH, item.clipW = infinite, infinite
+					item.shut = shutNone
+					atItem := w.flow.enter(&item, "div", true)
+					wasGuess, wasSnug := w.flow.guess, w.flow.snug
+					w.flow.guess, w.flow.snug = false, true
+					w.out.space()
+					w.text(ch, &item, alts)
+					w.out.space()
+					w.flow.guess, w.flow.snug = wasGuess, wasSnug
+					w.flow.leave(&item, "div", true, atItem)
+					continue
+				}
+			}
 			w.text(ch, c, alts)
 		case html.ElementNode:
 			w.element(ch, c, alts, depth+1)
