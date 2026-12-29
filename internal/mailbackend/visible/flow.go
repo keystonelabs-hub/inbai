@@ -1310,7 +1310,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
 		f.first = -infinite
 	}
-	f.lead, f.trail, f.cells, f.moves = 0, 0, false, moves || (p.open && f.moves)
+	f.lead, f.trail, f.cells, f.moves, f.gap = 0, 0, false, moves || (p.open && f.moves), false
 	f.drawn, f.slim = false, max(0, wide-c.wide+c.slim)
 	if f.ends = !p.holds && (f.ends || c.shut != shutNone); p.holds {
 		f.floats = nil
@@ -1705,7 +1705,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	end, past := 0, 0
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
-		// A space that no line ends at is a letter of the word, when its width is known.
+		// A space that no line ends at (&nbsp;) is not a break opportunity.
 		if unicode.IsSpace(r) && (word.set == 0 || r != 0xA0) {
 			if nonCollapsibleSpace(r) {
 				if f.cells {
@@ -1746,7 +1746,10 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			if r >= utf8.RuneSelf {
 				f.wideX -= c.font // some spaces are as wide as the font is high
 			}
-			f.gap = true
+			if r != 0xA0 {
+				f.gap = true
+			}
+			f.lead = 0
 			i += n
 			continue
 		}
@@ -1773,11 +1776,15 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					lo := max(0, part.lo)
 					most := max(lo, part.most())
 					first, xBy := f.line == 0, f.xBy
-					x, y := f.put(lo, lo, h, true, by, c.lineSrc, true)
+					canWrap := !c.nowrap && f.gap
+					lastRune, _ := utf8.DecodeLastRuneInString(s[i:j])
+					breakAfter := isBreakAfter(lastRune)
+					x, y := f.put(lo, lo, h, canWrap, by, c.lineSrc, true)
 					f.alignBox(h)
 					if k == 0 {
 						f.along(&word, lo, h, high)
 					}
+					f.gap = breakAfter
 					f.wideX = f.x
 					middle := x + lo/2
 					if !first {
@@ -1805,10 +1812,11 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		}
 		capitals := c.sheet != nil && c.sheet.capitals
 		wordBound, boundOK := 0.0, true
+		breakAfter := false
 		for i < len(s) {
 			r, n = utf8.DecodeRuneInString(s[i:])
 			w := runeWidth(r)
-			if (unicode.IsSpace(r) || w == wideRune) && i > start {
+			if ((unicode.IsSpace(r) && r != 0xA0) || w == wideRune) && i > start {
 				break
 			}
 			width, ems, letters = width+w*c.font+max(0, c.spacing), ems+w, letters+1
@@ -1825,7 +1833,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 				odd, by, f.xBy = true, by.plus(unknownMore), f.xBy.plus(unknownMore)
 			}
 			i += n
-			if w == wideRune {
+			if w == wideRune || isBreakAfter(r) {
+				breakAfter = true
 				break // a line can end after it
 			}
 		}
@@ -1855,11 +1864,12 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		if c.nowrap && first {
 			most = c.oneLine(s[start:], i-start, most) // the whole line goes where its first word goes
 		}
-		x, y := f.put(width, most, h, !c.nowrap, by, c.lineSrc, false)
+		canWrap := !c.nowrap && f.gap
+		x, y := f.put(width, most, h, canWrap, by, c.lineSrc, false)
 		f.alignBox(h)
 		// A word that can wrap is on its line, whose start is what moves with the window.
 		middle := x + width/2
-		if !c.nowrap && !first {
+		if canWrap && !first {
 			middle, xBy = f.from(), f.leftBy.plus(f.taken.leftBy)
 		} else {
 			xBy = xBy.plus(wordBy.times(0.5, 0.5))
@@ -1883,6 +1893,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		default:
 			f.along(&other, width, h, high)
 		}
+		f.gap = breakAfter
 		if emit != nil {
 			see(start, x, y, width, middle, odd, xBy)
 		}
@@ -1939,9 +1950,18 @@ func (f *flow) linesOf(s string, from, to int) (n int) {
 
 // pieceLen is how long the first piece of the word s is that a line may end after: its letters
 // and digits up to the next other sign, or that sign.
+// isBreakAfter is true for runes that allow a line break immediately after them.
+func isBreakAfter(r rune) bool {
+	switch r {
+	case '-', '\u00AD', '\u200B', '\u2010':
+		return true
+	}
+	return false
+}
+
 func pieceLen(s string) int {
 	for i, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '\'' && r != '’' && r != 0xA0 {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '\'' && r != '’' && r != 0xA0 && r != '.' && r != ',' && r != '/' {
 			if i == 0 {
 				return utf8.RuneLen(r)
 			}

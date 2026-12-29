@@ -169,16 +169,17 @@ func lineDecls(out []decl, name, val string) []decl {
 		val = "revert"
 	}
 	width, style, quirk, doubt := "", "", false, false
+	log := logicalAxis(name)
 	some := name[0] == '-' // only some browsers know the name
 	add := func(p prop, width, style string, quirk bool) {
 		if some {
 			style, doubt = mayDraw, true
 		}
 		if line.part != lineStyle {
-			out = append(out, decl{p: lineProps[p][0], v: width, important: important, quirk: quirk, doubt: doubt})
+			out = append(out, decl{p: lineProps[p][0], v: width, important: important, quirk: quirk, doubt: doubt, log: log})
 		}
 		if line.part != lineWide {
-			out = append(out, decl{p: lineProps[p][1], v: style, important: important, quirk: quirk})
+			out = append(out, decl{p: lineProps[p][1], v: style, important: important, quirk: quirk, log: log})
 		}
 	}
 	f := cssWords(val, "")
@@ -194,7 +195,7 @@ func lineDecls(out []decl, name, val string) []decl {
 		switch val {
 		case "initial", "unset":
 			width, style = lineWidths["medium"], "none"
-		case "revert", "revert-layer":
+		case "revert", "revert-layer", "revert-rule":
 			width, style = opaqueValue, mayDraw
 		}
 	case line.part != lineAll && subst:
@@ -323,31 +324,43 @@ func lineValue(f []string, subst bool) (width, style string, doubt, ok bool) {
 	return width, style, false, true
 }
 
-// resetDecls adds what "all" says about the space around an element and about where it is
-// placed. It takes only a word that stands for the value of each property.
+// resetDecls adds what "all" resets. It resets every property this package tracks except
+// direction (and unicode-bidi, which is not tracked).
 func resetDecls(out []decl, val string) []decl {
 	val, important, ok := plainValue(val)
-	if !ok || !globalWords[val] && !isOpaque(val) && val != "revert-rule" {
+	if !ok || !globalWords[val] && !isOpaque(val) {
 		return out
 	}
 	if !globalWords[val] {
 		val = opaqueValue
 	}
-	for _, p := range []prop{pMarginTop, pMarginRight, pMarginBottom, pMarginLeft, pPadTop, pPadRight, pPadBottom, pPadLeft} {
-		out = append(out, decl{p: p, v: val, important: important})
-	}
-	if val != opaqueValue {
-		for _, p := range []prop{pPosition, pTop, pRight, pBottom, pLeft, pLeftRTL, pRightRTL, pBlockStart, pBlockEnd} {
+	if val == opaqueValue {
+		for _, p := range []prop{pMarginTop, pMarginRight, pMarginBottom, pMarginLeft, pPadTop, pPadRight, pPadBottom, pPadLeft} {
 			out = append(out, decl{p: p, v: val, important: important})
 		}
+		if important {
+			return lineDecls(out, "border", "revert !important")
+		}
+		return lineDecls(out, "border", "revert")
 	}
-	if val == opaqueValue {
-		val = "revert"
+	for pr := range nProps {
+		switch pr {
+		case pDirection, pOdd, pOddLine, pOddShape,
+			pLineTop, pLineRight, pLineBottom, pLineLeft,
+			pDrawTop, pDrawRight, pDrawBottom, pDrawLeft:
+			continue
+		}
+		v := val
+		if pr >= firstInherited && (val == "unset" || val == "inherit") {
+			v = "inherit"
+		}
+		out = append(out, decl{p: pr, v: v, important: important})
 	}
+	lineVal := val
 	if important {
-		val += " !important"
+		lineVal += " !important"
 	}
-	return lineDecls(out, "border", val)
+	return lineDecls(out, "border", lineVal)
 }
 
 // plainValue is a value in small letters without what makes it important. ok is false when it
@@ -489,11 +502,25 @@ func (c *computed) frame(tag string) {
 		switch {
 		case part == partTable:
 			c.lines[i] = full
+			if c.collapses {
+				c.tableHidden[i] = [2]bool{
+					c.own[lineProps[s[0]][1]] == "hidden",
+					c.own[lineProps[s[1]][1]] == "hidden",
+				}
+			} else {
+				c.tableHidden[i] = [2]bool{}
+			}
 		case part == partCell && c.collapses:
 			has := shared(c.lines[i])
 			for k, end := range c.ends[i] {
-				if end { // the wider of the two is drawn, and the table has a part of its own
-					v[k] = max(full[k], c.lines[i][k]) - has[k]
+				if end {
+					if c.tableHidden[i][k] {
+						// In border-collapse: collapse, table border-style: hidden wins over cell borders.
+						v[k] = 0
+					} else {
+						// The wider of the two is drawn, and the table has a part of its own.
+						v[k] = max(full[k], c.lines[i][k]) - has[k]
+					}
 				}
 			}
 		}

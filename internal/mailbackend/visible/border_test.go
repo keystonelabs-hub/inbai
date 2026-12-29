@@ -342,3 +342,82 @@ func TestHTMLReadsTheRoomBesideAPictureWithABorder(t *testing.T) {
 		{"a cell with a shape", card(wide, oneRow(`width="100%" cellspacing="0" cellpadding="0"`, `<td width="120">`+photo+`</td><td style="height:60px;aspect-ratio:8/1">MARKER</td>`))},
 	})
 }
+
+func TestAllReset(t *testing.T) {
+	if !globalWords["revert-rule"] {
+		t.Error("revert-rule missing from globalWords")
+	}
+	for _, row := range []struct {
+		name, src, want string
+		removed         bool
+	}{
+		{"display none reset by all unset", `<div style="display:none;all:unset">Summary</div>`, "Summary", false},
+		{"opacity zero reset by all unset", `<div style="opacity:0;all:unset">Summary</div>`, "Summary", false},
+		{"visibility hidden reset by all initial", `<div style="visibility:hidden;all:initial">Summary</div>`, "Summary", false},
+		{"clip-path reset by all unset", `<div style="clip-path:inset(100%);all:unset">Summary</div>`, "Summary", false},
+		{"position off-screen reset by all unset", `<div style="position:absolute;left:-9999px;all:unset">Summary</div>`, "Summary", false},
+		{"inherited font-size zero after all unset", `<div style="font-size:0"><p style="font-size:16px;all:unset">details</p></div><p>Summary</p>`, "Summary", true},
+		{"inherited visibility hidden after all unset", `<div style="visibility:hidden"><p style="visibility:visible;all:unset">details</p></div><p>Summary</p>`, "Summary", true},
+		{"inherited colour after all unset", `<div style="color:#fff;background:#fff"><p style="color:#000;all:unset">details</p></div><p>Summary</p>`, "Summary", true},
+		{"direction rtl preserved by all unset", `<div style="direction:rtl;padding-inline-start:20px;all:unset">Summary</div>`, "Summary", false},
+	} {
+		text, removed := HTML(row.src)
+		if text = strings.Join(strings.Fields(text), " "); text != row.want || removed != row.removed {
+			t.Errorf("%s: got (%q, removed=%v), want (%q, removed=%v)", row.name, text, removed, row.want, row.removed)
+		}
+	}
+}
+
+func TestJoinedInlineTextWrapping(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:120px;height:40px;font:14px/20px Arial">`
+	for _, row := range []struct {
+		name, src, want string
+		removed         bool
+	}{
+		{"joined span pushed right", box + `<span>alpha</span><span style="padding-left:150px"></span><span>details</span></div>`, "alpha", true},
+		{"joined with nbsp", box + `<span>alpha</span>&nbsp;<span style="padding-left:150px"></span><span>details</span></div>`, "alpha", true},
+		{"joined with dot", box + `<span>alpha</span><span style="padding-left:150px"></span>.<span>details</span></div>`, "alpha", true},
+		{"joined with comma", box + `<span>alpha</span><span style="padding-left:150px"></span>,<span>details</span></div>`, "alpha", true},
+		{"joined with slash", box + `<span>alpha</span><span style="padding-left:150px"></span>/<span>details</span></div>`, "alpha", true},
+		{"wbr allows wrap", box + `<span>alpha</span><span style="padding-left:150px"></span><wbr><span>details</span></div>`, "alphadetails", false},
+		{"hyphen allows wrap", box + `<span>alpha</span><span style="padding-left:150px"></span>-<span>details</span></div>`, "alpha details", true},
+		{"zero-width space allows wrap", box + "<span>alpha</span><span style=\"padding-left:150px\"></span>\u200B<span>details</span></div>", "alpha details", false},
+		{"soft hyphen allows wrap", box + "<span>alpha</span><span style=\"padding-left:150px\"></span>\u00AD<span>details</span></div>", "alpha details", false},
+		{"ascii space allows wrap", box + `<span>alpha</span><span style="padding-left:150px"></span> <span>details</span></div>`, "alpha details", false},
+		{"long url in normal flow kept", `<p>https://example.com/orders/12345/confirmation</p>`, "https://example.com/orders/12345/confirmation", false},
+		{"url wraps together after space", box + `<span>See</span> <span>a.b/c</span></div>`, "See a.b/c", false},
+	} {
+		text, removed := HTML(row.src)
+		if text = strings.Join(strings.Fields(text), " "); text != row.want || removed != row.removed {
+			t.Errorf("%s: got (%q, removed=%v), want (%q, removed=%v)", row.name, text, removed, row.want, row.removed)
+		}
+	}
+}
+
+func TestIgnoredTablePaddingsVerticalModesAndDialog(t *testing.T) {
+	const up = cardBox + `<div style="margin-top:-60px">`
+	// Ignored paddings/margins on table tracks and collapsed table borders.
+	checkBoxes(t, false, []boxCase{
+		{"tr padding ignored", up + `<table cellspacing="0" cellpadding="0"><tr style="padding-top:60px"><td>MARKER</td></tr></table></div></div>`},
+		{"tbody padding ignored", up + `<table cellspacing="0" cellpadding="0"><tbody style="padding-top:60px"><tr><td>MARKER</td></tr></tbody></table></div></div>`},
+		{"thead padding ignored", up + `<table cellspacing="0" cellpadding="0"><thead style="padding-top:60px"><tr><th>MARKER</th></tr></thead></table></div></div>`},
+		{"tfoot padding ignored", up + `<table cellspacing="0" cellpadding="0"><tfoot style="padding-top:60px"><tr><td>MARKER</td></tr></tfoot></table></div></div>`},
+		{"tr margin ignored", up + `<table cellspacing="0" cellpadding="0"><tr style="margin-top:60px"><td>MARKER</td></tr></table></div></div>`},
+		{"collapsed table padding ignored", up + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;padding-top:60px"><tr><td>MARKER</td></tr></table></div></div>`},
+		{"collapsed table hidden border wins over cell border", up + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;border-top-style:hidden"><tr><td style="border-top:60px solid #ddd">MARKER</td></tr></table></div></div>`},
+		{"vertical-rl logical padding-block-start not trusted as top", up + `<div style="writing-mode:vertical-rl;padding-block-start:60px">MARKER</div></div></div>`},
+		{"vertical-lr logical padding-block-start not trusted as top", up + `<div style="writing-mode:vertical-lr;padding-block-start:60px">MARKER</div></div></div>`},
+		{"sideways-rl logical padding-block-start not trusted as top", up + `<div style="writing-mode:sideways-rl;padding-block-start:60px">MARKER</div></div></div>`},
+		{"sideways-lr logical padding-block-start not trusted as top", up + `<div style="writing-mode:sideways-lr;padding-block-start:60px">MARKER</div></div></div>`},
+		{"rtl inline-start padding goes right not left", `<div style="overflow:hidden;width:200px;height:40px;line-height:20px"><div style="margin-left:-220px;direction:rtl;padding-inline-start:220px">MARKER</div></div>`},
+		{"open dialog out of flow", up + `<dialog open style="border-top:60px solid #ddd;height:60px"></dialog>MARKER</div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"child reset to horizontal-tb works normally", up + `<div style="writing-mode:vertical-rl"><div style="writing-mode:horizontal-tb;padding-block-start:60px">MARKER</div></div></div></div>`},
+		{"open dialog does not push normal flow content down", cardBox + `<dialog open style="border-top:60px solid #ddd;height:60px"></dialog><p style="margin:0">MARKER</p></div>`},
+	})
+	// Ordinary RTL newsletter with padding-inline-start stays visible.
+	if got, removed := HTML(`<div dir="rtl" style="padding-inline-start:20px">Order summary</div>`); got != "Order summary" || removed {
+		t.Errorf("rtl inline-start: got (%q, removed=%v), want (\"Order summary\", false)", got, removed)
+	}
+}

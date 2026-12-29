@@ -1004,6 +1004,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			}
 		}
 		return
+	case "wbr":
+		if w.flow.on {
+			w.flow.gap, w.flow.lead = true, 0
+		}
+		return
 	case "img":
 		if c.own[pDisplay] == "contents" { // an image without a box is not shown and takes no room
 			return

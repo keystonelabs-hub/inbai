@@ -41,8 +41,9 @@ type pval struct {
 	v     string
 	prio  uint64
 	set   bool
-	old   bool // see decl
-	doubt bool // see decl
+	old   bool  // see decl
+	doubt bool  // see decl
+	log   uint8 // see decl
 }
 
 type props [nProps]pval
@@ -87,7 +88,7 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 					d.v = widerLine(cur.v, d.v)
 				}
 			}
-			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt}
+			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log}
 		} else if cur.doubt {
 			if d.p == pBgColour || d.p == pBgImage {
 				cur.v = mergeAlt(cur.v, d.v)
@@ -234,8 +235,10 @@ type computed struct {
 	kept        bool          // it or one around it is shown only because of that
 	rims        rims          // how wide its borders are: see border.go
 	collapses   bool          // the borders of the cells in this table are drawn as one
+	vertical    bool          // writing-mode has vertical lines
 	ends        [2][2]bool    // where a cell stands in such a table
 	lines       [2][2]float64 // how wide the borders are that such a table has itself
+	tableHidden [2][2]bool    // whether a collapsed table has border-style: hidden on each side
 	rise        rise          // where what is in a cell of a table stands in a row that is higher
 	captionDown bool          // caption-side: bottom or block-end
 	wideUnsure  bool          // a table cell whose table may be wider than its written width
@@ -278,7 +281,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.shut = rates{}, rates{}, drawn{}, drawn{}, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
-		s.vague, s.capped, s.rims, s.lines, s.ends, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, false, 0, 0
+		s.vague, s.capped, s.rims, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
@@ -442,8 +445,8 @@ func (w *walker) hints(n *html.Node, p *props) {
 	case "dialog":
 		if _, open := attrOf(n, "open"); !open {
 			set(pDisplay, "none")
-			set(pPosition, "absolute")
 		}
+		set(pPosition, "absolute")
 	case "center":
 		set(pTextAlign, "center")
 	case "nobr":
@@ -544,6 +547,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if kind, _ := attrOf(n, "type"); n.Data == "input" && strings.EqualFold(kind, "hidden") {
 		c.own[pDisplay] = "none" // no style changes that
 	}
+	rawDisplay := c.own[pDisplay]
 	c.blockify(n.Data, parent)
 	switch v := p[pCaptionSide]; {
 	case !v.set, v.v == "inherit", v.v == "revert", v.v == "revert-layer":
@@ -553,6 +557,18 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.captionDown = true
 	}
 
+	switch part := partOf(n.Data, c.own[pDisplay]); {
+	case part == partRow, part == partRows,
+		n.Data == "col", n.Data == "colgroup",
+		rawDisplay == "table-column", rawDisplay == "table-column-group":
+		for _, pr := range []prop{pPadTop, pPadRight, pPadBottom, pPadLeft, pMarginTop, pMarginRight, pMarginBottom, pMarginLeft} {
+			c.own[pr] = ""
+		}
+	case part == partTable && c.own[pCollapse] == "collapse":
+		for _, pr := range []prop{pPadTop, pPadRight, pPadBottom, pPadLeft} {
+			c.own[pr] = ""
+		}
+	}
 	c.zoom, c.maybe, c.rise = 0, nil, riseOf(n.Data, c.own[pVAlign], parent)
 
 	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
@@ -572,7 +588,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pLetterSpacing]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	case v.v == opaqueValue:
 		c.spacing, c.spacingBy = math.Inf(-1), rates{}
 	default:
@@ -600,7 +616,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pSecurity]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	default:
 		c.masked = v.v != "none" && v.v != "initial"
 	}
@@ -621,7 +637,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.alpha = parent.alpha * math.Max(0, math.Min(1, ratio(c.own[pOpacity], 1)))
 
 	switch v := p[pLineHeight]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 		if ownFont && c.lineTimes > 0 { // the line is as high as this font asks
 			c.lineSrc = c.lineBy().source()
 		}
@@ -644,7 +660,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pVisibility]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	default:
 		c.collapsed = v.v == "collapse" || v.v == opaqueValue
 		c.invisible = v.v == "hidden" || v.v == "collapse" || v.v == opaqueValue
@@ -658,7 +674,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 	switch v := p[pColour]; {
-	case !v.set, v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 		if _, href := attrOf(n, "href"); href && n.Data == "a" {
 			c.colour, c.colourHidden = parent.link, false
 			if c.dark && c.colour == linkBlue {
@@ -678,7 +694,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pFill]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	case v.v == "initial", v.v == "currentcolor":
 		c.fillSet, c.fillHidden = false, false
 	case v.v == opaqueValue:
@@ -704,6 +720,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if v := p[pWhiteSpace]; v.set && !globalWords[v.v] {
 		c.nowrap = v.v == "nowrap" || v.v == "pre"
 		c.ways = otherWays(was, v.v)
+	} else if v.set && v.v == "initial" {
+		c.nowrap, c.ways = false, 0
 	} else if !v.set && preTags[n.Data] && n.Data != "textarea" {
 		c.nowrap, c.ways = true, 0
 	}
@@ -715,6 +733,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 		c.nowrap = v.v == "nowrap"
 		c.typeface.odd = v.v != "nowrap" && v.v != "wrap" // the lines can be made as long as each other
+	} else if v.set && v.v == "initial" {
+		c.nowrap, c.ways, c.typeface.odd = false, 0, false
 	}
 	if _, ok := attrOf(n, "nowrap"); ok && (n.Data == "td" || n.Data == "th") {
 		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
@@ -728,7 +748,15 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	case !v.set && n.Data == "th" && c.align == "":
 		c.align = "center"
 	}
+	switch v := p[pTurned]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	case v.v == "horizontal-tb", v.v == "initial":
+		c.vertical = false
+	default:
+		c.vertical = true
+	}
 	c.face(n.Data, p)
+	c.applyLogical(p)
 
 	paintBg := func(base rgba, baseKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
 		bg, known, opaque := base, baseKnown, false
@@ -848,11 +876,65 @@ func wideMargin(n *html.Node, attr string) bool {
 
 func clipping(v string) bool { return v != "" && v != "visible" }
 
+// applyLogical resolves logical block/inline properties against the element's writing mode and direction.
+func (c *computed) applyLogical(p *props) {
+	if c.vertical {
+		for pr := range firstInherited {
+			if p[pr].log == 0 || !p[pr].set {
+				continue
+			}
+			switch pr {
+			case pDrawTop, pDrawRight, pDrawBottom, pDrawLeft:
+				c.own[pr] = mayDraw
+			default:
+				c.own[pr] = opaqueValue
+			}
+		}
+		return
+	}
+	swap := func(a, b prop) {
+		aLog := p[a].log&(logInlineStart|logInlineEnd) != 0
+		bLog := p[b].log&(logInlineStart|logInlineEnd) != 0
+		if !aLog && !bLog {
+			return
+		}
+		if c.facing.own == eitherWay {
+			if aLog {
+				c.own[a] = opaqueValue
+			}
+			if bLog {
+				c.own[b] = opaqueValue
+			}
+			return
+		}
+		if c.facing.own != rightToLeft {
+			return
+		}
+		origA, origB := c.own[a], c.own[b]
+		if aLog && (p[a].prio >= p[b].prio || !bLog) {
+			c.own[b] = origA
+			if !bLog {
+				c.own[a] = ""
+			}
+		}
+		if bLog && (p[b].prio >= p[a].prio || !aLog) {
+			c.own[a] = origB
+			if !aLog {
+				c.own[b] = ""
+			}
+		}
+	}
+	swap(pPadLeft, pPadRight)
+	swap(pMarginLeft, pMarginRight)
+	swap(pLineLeft, pLineRight)
+	swap(pDrawLeft, pDrawRight)
+}
+
 // fontSize works out the font size of an element in px. by is how fast it moves with the
 // window, and own is true when the element has a size of its own.
 func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, by rates, own bool) {
 	s := v.v
-	if !v.set || s == "revert" || s == "revert-layer" {
+	if !v.set || s == "revert" || s == "revert-layer" || s == "revert-rule" {
 		s = uaFontSize[tag]
 	}
 	switch s {

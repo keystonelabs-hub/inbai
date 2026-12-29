@@ -131,9 +131,47 @@ type decl struct {
 	p         prop
 	v         string
 	important bool
-	quirk     bool // valid only in a mail app that reads the message the way old pages are read
-	old       bool // under a name only old browsers read, so the one beside it with the plain name wins
-	doubt     bool // a browser may drop it, and then an earlier one holds
+	quirk     bool  // valid only in a mail app that reads the message the way old pages are read
+	old       bool  // under a name only old browsers read, so the one beside it with the plain name wins
+	doubt     bool  // a browser may drop it, and then an earlier one holds
+	log       uint8 // logical axis flags: see logBlock and friends
+}
+
+const (
+	logBlock uint8 = 1 << iota
+	logInline
+	logInlineStart
+	logInlineEnd
+)
+
+// logicalAxis returns the logical axis flag for a CSS property name before alias expansion.
+func logicalAxis(name string) uint8 {
+	switch name {
+	case "block-size", "max-block-size", "min-block-size", "contain-intrinsic-block-size",
+		"margin-block", "margin-block-start", "margin-block-end", "-webkit-margin-before", "-webkit-margin-after",
+		"padding-block", "padding-block-start", "padding-block-end",
+		"border-block", "border-block-width", "border-block-style",
+		"border-block-start", "border-block-start-width", "border-block-start-style",
+		"border-block-end", "border-block-end-width", "border-block-end-style",
+		"-webkit-border-before", "-webkit-border-before-width", "-webkit-border-before-style",
+		"-webkit-border-after", "-webkit-border-after-width", "-webkit-border-after-style":
+		return logBlock
+	case "inline-size", "max-inline-size", "min-inline-size",
+		"margin-inline", "padding-inline",
+		"border-inline", "border-inline-width", "border-inline-style":
+		return logInline
+	case "margin-inline-start", "-webkit-margin-start", "padding-inline-start",
+		"border-inline-start", "border-inline-start-width", "border-inline-start-style",
+		"-webkit-border-start", "-webkit-border-start-width", "-webkit-border-start-style",
+		"-moz-border-start", "-moz-border-start-width", "-moz-border-start-style":
+		return logInlineStart
+	case "margin-inline-end", "-webkit-margin-end", "padding-inline-end",
+		"border-inline-end", "border-inline-end-width", "border-inline-end-style",
+		"-webkit-border-end", "-webkit-border-end-width", "-webkit-border-end-style",
+		"-moz-border-end", "-moz-border-end-width", "-moz-border-end-style":
+		return logInlineEnd
+	}
+	return 0
 }
 
 // nestedRule is a style rule written inside another rule.
@@ -241,7 +279,7 @@ var plainWords = map[string]map[string]bool{
 }
 
 var (
-	globalWords  = words("inherit initial unset revert revert-layer")
+	globalWords = words("inherit initial unset revert revert-layer revert-rule")
 	displayWords = words("none block inline inline-block flex inline-flex grid inline-grid table inline-table " +
 		"table-row table-cell table-row-group table-header-group table-footer-group table-column " +
 		"table-column-group table-caption list-item contents flow-root flow ruby ruby-base ruby-text " +
@@ -388,6 +426,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		return out
 	}
 	name = asciiLower(name)
+	log := logicalAxis(name)
 	old := name == "-ms-transform" || name == "-o-transform"
 	if to, ok := aliases[name]; ok {
 		name = to
@@ -402,8 +441,19 @@ func appendDecl(out []decl, chunk string) []decl {
 				p = pOddLine
 			}
 			out = append(out, decl{p: p, v: v})
-			if strings.HasSuffix(name, "writing-mode") {
-				out = append(out, decl{p: pTurned, v: v})
+		}
+		if strings.HasSuffix(name, "writing-mode") {
+			if wm, _, ok := plainValue(val); ok {
+				switch wm {
+				case "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr":
+					out = append(out, decl{p: pTurned, v: wm})
+				default:
+					if globalWords[wm] {
+						out = append(out, decl{p: pTurned, v: wm})
+					} else if v := oddDecl(name, val); v != "" {
+						out = append(out, decl{p: pTurned, v: v})
+					}
+				}
 			}
 		}
 		if v := widerDecl(name, val); v != "" {
@@ -440,7 +490,7 @@ func appendDecl(out []decl, chunk string) []decl {
 	quirk := false
 	doubt := false
 	add := func(p prop, v string) {
-		out = append(out, decl{p: p, v: v, important: important, quirk: quirk, old: old, doubt: doubt})
+		out = append(out, decl{p: p, v: v, important: important, quirk: quirk, old: old, doubt: doubt, log: log})
 	}
 	trailingEsc := name == "font" && hasTrailingEscape(raw) && strings.HasSuffix(val, "\uFFFD") &&
 		!strings.Contains(val[:len(val)-len("\uFFFD")], "\uFFFD")
