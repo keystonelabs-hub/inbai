@@ -68,6 +68,7 @@ type flow struct {
 	push   float64 // where a short line goes: 0 is the start, 0.5 the middle and 1 the end
 	grows  bool    // this is a table without a width, so its cells can make it wider
 	hug    bool    // the boxes on it are as wide as what is in them
+	one    bool    // the block itself does not wrap (white-space: nowrap or pre)
 	rtl    bool    // a box that is too wide for the line sticks out on the left
 	loose  bool    // what is in the box can be wider than far says
 	tight  bool    // the box around the text can be narrower than it is taken to be
@@ -349,6 +350,12 @@ func (c *computed) zoomedBy(v float64) float64 { return limited(v * c.scale()) }
 // be as wide as most. by and src are for grow. exact is true for a word in a font whose
 // letters are of known widths: w is the least it can be then, and most the most.
 func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte, exact bool) (x, y float64) {
+	return f.putRun(w, w, most, h, wraps, by, src, exact)
+}
+
+// putRun is put with run giving the least width up to the next break opportunity. In a
+// wrapping block beside a float, a no-wrap run that cannot fit moves the line below the float.
+func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, exact bool) (x, y float64) {
 	if f.cells { // cells without a table around them have a line of their own
 		f.newline()
 	}
@@ -360,7 +367,11 @@ func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte, exact bo
 		f.fonts, f.ahead = 0, 0
 		f.settle()
 		in := max(0, f.x-f.from()) // of what is around it in the line
-		f.fit(w+in, most+in+f.trail, 0, h, h)
+		fitW := w
+		if !f.one && run > fitW {
+			fitW = run
+		}
+		f.fit(fitW+in, most+in+f.trail, 0, h, h)
 	}
 	if wraps && !first && f.x > f.from() && f.x+w > f.from()+f.room(exact) {
 		more, live, y := f.more, f.live(), f.y
@@ -1389,6 +1400,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
 	f.lateUnsure, f.pairWide, f.pairWords, f.boxH = false, 0, 0, 0
+	if p.holds || len(p.before.floats) == 0 || !c.nowrap {
+		f.one = c.nowrap
+	}
 	f.hug = f.push > 0 && c.flex()
 	f.start, f.startBy, f.row = f.y, f.yBy, c.grid() && c.own[pGridColumns] == severalColumns
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
@@ -1852,7 +1866,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	}
 	// The word here ends at end. Up to past it is not measured again: a sign before past is not
 	// in the table, so the rest of the word is measured only from there on.
-	end, past := 0, 0
+	end, past, nbsp := 0, 0, false
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
 		// A space that no line ends at (&nbsp;) is not a break opportunity.
@@ -1899,7 +1913,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			if r != 0xA0 {
 				f.gap = true
 			}
-			f.lead = 0
+			f.lead, nbsp = 0, r == 0xA0
 			i += n
 			continue
 		}
@@ -2014,11 +2028,17 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		first, xBy := f.line == 0, f.xBy
 		most := width + (wide-ems)*c.font
 		other.hi[otherFont] = max(most, width*wideLetters)
-		if c.nowrap && first {
+		run := width
+		wraps := !c.nowrap && !nbsp
+		if c.nowrap && first && !f.one {
 			most = c.oneLine(s[start:], i-start, most) // the whole line goes where its first word goes
+			run = c.runWidth(s[start:], i-start, width)
+		} else if !c.nowrap && first && !f.one && len(f.floats) > 0 && (nbsp || strings.ContainsRune(s[i:], 0xA0)) {
+			run = c.runWidth(s[start:], i-start, width)
 		}
-		canWrap := !c.nowrap && f.gap
-		x, y := f.put(width, most, h, canWrap, by, c.lineSrc, false)
+		canWrap := wraps && f.gap
+		nbsp = false
+		x, y := f.putRun(width, run, most, h, canWrap, by, c.lineSrc, false)
 		f.alignBox(h)
 		// A word that can wrap is on its line, whose start is what moves with the window.
 		middle := x + width/2
@@ -2175,7 +2195,7 @@ func (f *flow) caught(d, h float64) {
 // picture. A line is h high, and high when its font makes it as high as it can.
 func (f *flow) along(e *extent, w, h, high float64) {
 	at, spaced := f.x-w-f.from(), f.gap
-	joined := e != nil && e.whole && e.begun // no line ends before the word
+	joined := e != nil && e.whole && (e.begun || f.one)
 	f.gap = false
 	live := f.live()
 	if !live {

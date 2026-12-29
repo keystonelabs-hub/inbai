@@ -187,3 +187,72 @@ func TestRatesKeepHowFarOffAPlaceIs(t *testing.T) {
 		t.Errorf("the place can be %v px higher, want any number", px)
 	}
 }
+
+func TestHTMLNoWrapRunBesideAFloat(t *testing.T) {
+	t.Run("nowrap span moves below float and is kept", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:nowrap">alpha beta gamma</span></div>`
+		got, removed := HTML(src)
+		if got != "alpha beta gamma" || removed {
+			t.Errorf("HTML = %q, %v; want %q, false", got, removed, "alpha beta gamma")
+		}
+	})
+	t.Run("nobr moves below float and is kept", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<nobr>alpha beta gamma</nobr></div>`
+		got, removed := HTML(src)
+		if got != "alpha beta gamma" || removed {
+			t.Errorf("HTML = %q, %v; want %q, false", got, removed, "alpha beta gamma")
+		}
+	})
+	t.Run("pre span moves below float and is kept", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:pre">alpha beta gamma</span></div>`
+		got, removed := HTML(src)
+		if got != "alpha beta gamma" || removed {
+			t.Errorf("HTML = %q, %v; want %q, false", got, removed, "alpha beta gamma")
+		}
+	})
+	t.Run("nowrap span inside short box is dropped", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:20px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:nowrap">alpha beta gamma</span></div>`
+		got, removed := HTML(src)
+		if got != "" || !removed {
+			t.Errorf("HTML = %q, %v; want %q, true", got, removed, "")
+		}
+	})
+	t.Run("nowrap div keeps start beside float and drops end", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="white-space:nowrap">` +
+			`<div style="float:left;width:200px;height:20px"></div>` +
+			`alpha beta gamma delta epsilon zeta eta theta</div></div>`
+		got, removed := HTML(src)
+		if !strings.Contains(got, "alpha") || strings.Contains(got, "theta") || !removed {
+			t.Errorf("HTML = %q, %v; want alpha kept, theta dropped, removed true", got, removed)
+		}
+	})
+	t.Run("nbsp run moves below float and is kept", func(t *testing.T) {
+		for _, font := range []string{"16px/20px Arial", "16px/20px Lato,sans-serif"} {
+			src := `<div style="overflow:hidden;width:420px;height:100px;font:` + font + `">` +
+				`<div style="float:left;width:380px;height:20px"></div>` +
+				`alpha&nbsp;beta&nbsp;gamma&nbsp;delta&nbsp;epsilon</div>`
+			got, removed := HTML(src)
+			if got != "alpha beta gamma delta epsilon" || removed {
+				t.Errorf("font %s: HTML = %q, %v; want %q, false", font, got, removed, "alpha beta gamma delta epsilon")
+			}
+		}
+	})
+	t.Run("long nowrap run wider than box drops end with flag", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:nowrap">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</span></div>`
+		got, removed := HTML(src)
+		if !strings.Contains(got, "one") || strings.Contains(got, "fifteen") || !removed {
+			t.Errorf("HTML = %q, %v; want one kept, fifteen dropped, removed true", got, removed)
+		}
+	})
+}

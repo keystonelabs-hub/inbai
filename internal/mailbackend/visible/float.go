@@ -3,7 +3,11 @@
 
 package visible
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
 
 // This file follows the boxes that float beside the text. A float takes room from the lines
 // next to it and none from the lines below it. What does not fit beside it goes below it.
@@ -86,6 +90,47 @@ func (f *flow) at(y, h float64, most bool) (b beside, next float64, nextBy rates
 		}
 	}
 	return b, next, nextBy
+}
+
+// runWidth is the narrowest width of the unbreakable run that s starts, up to its next break
+// opportunity. The first word of s ends at n and has width first.
+func (c *computed) runWidth(s string, n int, first float64) float64 {
+	if c.nowrap {
+		if set := c.inTable(); set != 0 {
+			var e extent
+			line := strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r < utf8.RuneSelf && cssSpace(byte(r)) }), " ")
+			if _, known := c.widths(line, 0, true, set, &e); known == len(line) {
+				return max(0, e.lo)
+			}
+		}
+	}
+	space := c.font / 4
+	if c.typeface.mono {
+		space = max(space, monoWidth*c.font)
+	}
+	w, sawSpace := first, false
+	for _, r := range s[n:] {
+		if r == '\n' && c.space != spaceNormal {
+			break
+		}
+		if unicode.IsSpace(r) {
+			if !c.nowrap && r != 0xA0 {
+				break
+			}
+			if c.space == spacePre || !sawSpace {
+				w += space
+			}
+			sawSpace = true
+			continue
+		}
+		sawSpace = false
+		rw := runeWidth(r)
+		w += rw*c.font + max(0, c.spacing)
+		if !c.nowrap && rw == wideRune {
+			break
+		}
+	}
+	return w
 }
 
 // below is where the floats that start above the place y end.
