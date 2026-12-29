@@ -46,6 +46,8 @@ type found struct {
 	cover float64 // how much higher the pictures in it can be than they are taken to be
 	// stretches is true for a box in a row that is as high as the row, when the row says so.
 	stretches bool
+	// overflow is true when an in-flow box inside this cutting card overflowed its own height.
+	overflow bool
 }
 
 var notFound = &found{high: tall{px: infinite}}
@@ -55,12 +57,13 @@ func (h *found) known() bool { return h != nil && h.high.px < infinite }
 
 // reread is what is known about the readings of the box being read.
 type reread struct {
-	of     *html.Node // the box that is read again when that is needed, or nil
-	needed bool       // it is needed
-	sizes  bool       // this is the reading for the heights
-	boxes  map[*html.Node]*found
-	shut   bool // a box around what is being read is shut
-	loose  bool // that box is not as high as the floats in it
+	of       *html.Node // the box that is read again when that is needed, or nil
+	needed   bool       // it is needed
+	overflow bool       // an in-flow box overflowed its own height or max-height inside a shut card
+	sizes    bool       // this is the reading for the heights
+	boxes    map[*html.Node]*found
+	shut     bool // a box around what is being read is shut
+	loose    bool // that box is not as high as the floats in it
 }
 
 // starts is true for a box that is read again with all that is in it when that is needed. How
@@ -99,12 +102,16 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	if !w.reread.needed || w.m.spent {
 		return
 	}
+	overflow := w.reread.overflow
 	back()
 	boxes := map[*html.Node]*found{}
 	w.reread.sizes, w.reread.boxes = true, boxes
 	w.out, w.link, w.marks = writer{}, nil, nil
 	w.inside(n, c, slices.Clone(others), item, open, depth)
 	back()
+	if overflow && boxes[n] != nil {
+		boxes[n].overflow = true
+	}
 	w.reread.boxes = boxes
 	if w.link != nil {
 		w.link.label, w.link.image = w.link.label[:label], image
@@ -287,6 +294,12 @@ func (f *flow) shutAt(c *computed) {
 	h := c.found
 	if c.shut == shutNone || !h.known() {
 		return
+	}
+	if h.overflow && c.shut == shutQuite && !h.high.by.unknown() && h.high.px > 0 {
+		y := f.y + h.down + h.high.px + h.cover - c.rims.bottom
+		by := h.high.by.minus(c.rimBy(pPadBottom))
+		f.cutBy.bottom = nearer(c.win, f.cut.bottom, f.cutBy.bottom, y, f.yBy, by, true)
+		f.cut.bottom = min(f.cut.bottom, y)
 	}
 	px, by := h.high.px, h.high.by
 	if math.IsInf(c.win.dip(by), 1) { // then only its least height is sure

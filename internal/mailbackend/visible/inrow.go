@@ -23,13 +23,33 @@ import (
 // margin or an aspect-ratio in the box that makes it wider than that room, no text in it is
 // sure to be shown.
 
-// inRow is the box in a row that gets the room beside the others, and that room.
+// inRow is the box in a row that gets the room beside the others, and that room. When shares
+// is non-empty, a non-wrapping flex row shares room across multiple items (including anonymous
+// text items).
 type inRow struct {
 	n          *html.Node // nil when there is no such box
 	wide, slim float64    // as computed.wide and computed.slim
 	wideBy     rates
 	firm       bool // the others keep their width
 	unsure     bool // the box is wider than the room, and how wide is not known
+	shares     []flexShare
+}
+
+// flexShare holds the solved inner content width of one item in a flex row.
+type flexShare struct {
+	n          *html.Node
+	wide, slim float64
+	isText     bool
+}
+
+// lookup returns the solved share for direct flex child n, if any.
+func (r *inRow) lookup(n *html.Node) (flexShare, bool) {
+	for _, s := range r.shares {
+		if s.n == n {
+			return s, true
+		}
+	}
+	return flexShare{}, false
 }
 
 // lineSlack is how much wider each box can be than its lengths say: a thin border on each
@@ -45,10 +65,16 @@ const rowSteps = maxSteps / 10
 // and with knownPx reached nothing below it is kept.
 const farOff = knownPx / 2
 
-// give makes the box as wide as its room.
-func (r *inRow) give(c *computed) {
-	if !r.unsure {
-		c.wide, c.slim, c.wideBy = r.wide, r.slim, r.wideBy
+// give makes the box n as wide as its room.
+func (r *inRow) give(n *html.Node, c *computed) {
+	if r.n == n {
+		if !r.unsure {
+			c.wide, c.slim, c.wideBy = r.wide, r.slim, r.wideBy
+		}
+		return
+	}
+	if s, ok := r.lookup(n); ok {
+		c.wide, c.slim, c.wideBy = s.wide, s.slim, rates{}
 	}
 }
 
@@ -80,9 +106,15 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 	firm, boxes := true, 0
 	var box *html.Node
 	var own computed
+	fallback := func() inRow {
+		if !cells && c.wide > 0 && c.slim == c.wide && !c.wideBy.unknown() {
+			return w.shareFlexRow(n, c, depth)
+		}
+		return inRow{}
+	}
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
 		if ch.Type == html.TextNode && strings.Trim(ch.Data, cssSpaces) != "" {
-			return inRow{} // it stands in a box of its own
+			return fallback() // it stands in a box of its own
 		}
 		if ch.Type != html.ElementNode {
 			continue
@@ -104,11 +136,11 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 		switch shrink, _ := in.factor(pShrink, 1); {
 		case in.unsized(ch):
 			if box != nil || !in.free() || !cells && !in.fills(grow) {
-				return inRow{}
+				return fallback()
 			}
 			box, own = ch, in
 		case !cells && grow != 0 || !left.take(&in, ch, c):
-			return inRow{}
+			return fallback()
 		case cells || framed:
 			// What is in a cell can make it wider than its width.
 			words := inBlock{w: w, fits: in.wide + 3*lineSlack}
@@ -120,7 +152,7 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 		}
 	}
 	if box == nil {
-		return inRow{}
+		return fallback()
 	}
 	if cells {
 		between, ok := w.betweenCells(n, boxes)
@@ -143,6 +175,457 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 		return inRow{n: box, unsure: true}
 	}
 	return inRow{}
+}
+
+// shareFlexRow resolves widths for a non-wrapping flex row whose items share the row room
+// (including anonymous text items). Each item is grown or shrunk per CSS flex rules, shrinking
+// proportionally to base width times flex-shrink and never below its min width. Returns an empty
+// inRow when any item's size or share is uncertain or would still overflow the row.
+func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
+	if c.opaque(pGapX) || strings.Contains(c.own[pGapX], "%") || w.sheet.widens {
+		return inRow{}
+	}
+	gapX := c.gap(pGapX)
+	type item struct {
+		n        *html.Node
+		isText   bool
+		grow     float64
+		shrink   float64
+		base     float64 // inner flex base size
+		minW     float64 // inner minimum content width (or explicit min-width)
+		maxW     float64 // inner max-width (infinite if unset)
+		padX     float64 // padding + border
+		marginX  float64
+		size     float64 // solved outer size (excluding margin)
+		frozen   bool
+		minOuter float64
+		maxOuter float64
+	}
+	var items []item
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type == html.TextNode {
+			if strings.Trim(ch.Data, cssSpaces) == "" {
+				continue
+			}
+			minW, maxW, ok := w.measureText(ch.Data, c)
+			if !ok {
+				return inRow{}
+			}
+			items = append(items, item{
+				n:        ch,
+				isText:   true,
+				grow:     0,
+				shrink:   1,
+				base:     maxW,
+				minW:     minW,
+				maxW:     infinite,
+				minOuter: minW,
+				maxOuter: infinite,
+			})
+			continue
+		}
+		if ch.Type != html.ElementNode {
+			continue
+		}
+		in, state := w.plain(ch, c)
+		switch {
+		case state == boxNone || in.outOfFlow():
+			continue
+		case state != boxPlain || in.onLine() || in.nowrap || in.indent > 0 || !in.stays() || in.widened(ch):
+			return inRow{}
+		}
+		if in.opaque(pWidth) || in.opaque(pBasis) || in.opaque(pMinWidth) || in.opaque(pMaxWidth) {
+			return inRow{}
+		}
+		grow, ok1 := in.factor(pGrow, 0)
+		shrink, ok2 := in.factor(pShrink, 1)
+		if !ok1 || !ok2 || grow < 0 || shrink < 0 {
+			return inRow{}
+		}
+		var padX, marginX float64
+		for _, p := range []prop{pPadLeft, pPadRight} {
+			v := in.own[p]
+			if strings.Contains(v, "%") {
+				return inRow{}
+			}
+			px, st := in.px(p, c.wide)
+			if st == lenOpaque || px < 0 {
+				return inRow{}
+			}
+			padX += px + in.rim(p)
+		}
+		for _, p := range []prop{pMarginLeft, pMarginRight} {
+			v := in.own[p]
+			if v == "" || v == "auto" {
+				continue
+			}
+			if strings.Contains(v, "%") {
+				return inRow{}
+			}
+			px, st := in.px(p, c.wide)
+			if st == lenOpaque {
+				return inRow{}
+			}
+			marginX += px
+		}
+		m := itemMeasurer{w: w}
+		if !m.read(ch, &in, depth+1) {
+			return inRow{}
+		}
+		m.endLine()
+		minW, maxW := m.minW, m.maxW
+		base := maxW
+		basisRaw := in.own[pBasis]
+		if basisRaw == "" || basisRaw == "auto" || basisRaw == "content" {
+			basisRaw = in.own[pWidth]
+			if basisRaw == "" {
+				if attr, ok := attrOf(ch, "width"); ok {
+					basisRaw, _ = dimension(attr)
+				}
+			}
+		}
+		if basisRaw != "" && basisRaw != "auto" && basisRaw != "content" {
+			var px float64
+			var st lenState
+			if in.own[pBasis] != "" && in.own[pBasis] != "auto" && in.own[pBasis] != "content" {
+				px, st = in.px(pBasis, c.wide)
+			} else {
+				px, st = in.px(pWidth, c.wide)
+			}
+			if st != lenKnown || px < 0 {
+				return inRow{}
+			}
+			base = px
+			if in.own[pBoxSizing] == "border-box" {
+				base = max(0, base-padX)
+			}
+		}
+		if in.own[pMinWidth] != "" && in.own[pMinWidth] != "auto" {
+			px, st := in.px(pMinWidth, c.wide)
+			if st != lenKnown || px < 0 {
+				return inRow{}
+			}
+			if in.own[pBoxSizing] == "border-box" {
+				px = max(0, px-padX)
+			}
+			minW = px
+		} else {
+			minW = min(minW, maxW)
+		}
+		limitW := infinite
+		if in.own[pMaxWidth] != "" && in.own[pMaxWidth] != "none" {
+			px, st := in.px(pMaxWidth, c.wide)
+			if st != lenKnown || px < 0 {
+				return inRow{}
+			}
+			if in.own[pBoxSizing] == "border-box" {
+				px = max(0, px-padX)
+			}
+			limitW = px
+		}
+		items = append(items, item{
+			n:        ch,
+			grow:     grow,
+			shrink:   shrink,
+			base:     base,
+			minW:     minW,
+			maxW:     limitW,
+			padX:     padX,
+			marginX:  marginX,
+			minOuter: minW + padX,
+			maxOuter: limitW + padX,
+		})
+	}
+	if len(items) < 2 {
+		return inRow{}
+	}
+	avail := c.wide - gapX*float64(len(items)-1)
+	if avail <= 0 {
+		return inRow{}
+	}
+	sumBase := 0.0
+	for i := range items {
+		items[i].size = items[i].base + items[i].padX
+		sumBase += items[i].size + items[i].marginX
+	}
+	growing := sumBase < avail
+	if growing {
+		for i := range items {
+			if items[i].grow == 0 || items[i].size >= items[i].maxOuter {
+				items[i].frozen = true
+				items[i].size = min(items[i].size, items[i].maxOuter)
+			}
+		}
+		for range len(items) + 1 {
+			free := avail
+			totalGrow := 0.0
+			for i := range items {
+				free -= items[i].marginX
+				if items[i].frozen {
+					free -= items[i].size
+				} else {
+					free -= items[i].base + items[i].padX
+					totalGrow += items[i].grow
+				}
+			}
+			if free <= 0.01 || totalGrow <= 0 {
+				break
+			}
+			if totalGrow < 1 {
+				free *= totalGrow
+			}
+			anyFrozen := false
+			for i := range items {
+				if items[i].frozen {
+					continue
+				}
+				target := items[i].base + items[i].padX + free*items[i].grow/totalGrow
+				if target > items[i].maxOuter {
+					items[i].size = items[i].maxOuter
+					items[i].frozen = true
+					anyFrozen = true
+				} else {
+					items[i].size = target
+				}
+			}
+			if !anyFrozen {
+				break
+			}
+		}
+	} else {
+		for i := range items {
+			if items[i].shrink == 0 || items[i].size <= items[i].minOuter {
+				items[i].frozen = true
+				items[i].size = max(items[i].size, items[i].minOuter)
+			}
+		}
+		for range len(items) + 1 {
+			remaining := avail
+			scaledSum := 0.0
+			for i := range items {
+				remaining -= items[i].marginX
+				if items[i].frozen {
+					remaining -= items[i].size
+				} else {
+					remaining -= items[i].base + items[i].padX
+					scaledSum += items[i].shrink * items[i].base
+				}
+			}
+			if remaining >= -0.01 || scaledSum <= 0 {
+				break
+			}
+			anyFrozen := false
+			for i := range items {
+				if items[i].frozen {
+					continue
+				}
+				target := items[i].base + items[i].padX + remaining*(items[i].shrink*items[i].base)/scaledSum
+				if target < items[i].minOuter {
+					items[i].size = items[i].minOuter
+					items[i].frozen = true
+					anyFrozen = true
+				} else {
+					items[i].size = target
+				}
+			}
+			if !anyFrozen {
+				break
+			}
+		}
+	}
+	total := 0.0
+	for i := range items {
+		total += items[i].size + items[i].marginX
+	}
+	if total > avail+edgeRoom {
+		return inRow{}
+	}
+	shares := make([]flexShare, len(items))
+	for i, it := range items {
+		inner := max(0, it.size-it.padX)
+		shares[i] = flexShare{n: it.n, wide: inner, slim: inner, isText: it.isText}
+	}
+	return inRow{shares: shares, firm: true}
+}
+
+// measureText returns conservative (minW, maxW) content widths for plain text s.
+func (w *walker) measureText(s string, c *computed) (minW, maxW float64, ok bool) {
+	m := itemMeasurer{w: w}
+	if !m.text(s, c) {
+		return 0, 0, false
+	}
+	m.endLine()
+	return m.minW, m.maxW, true
+}
+
+// itemMeasurer estimates the min-content and max-content widths of a flex item.
+type itemMeasurer struct {
+	w    *walker
+	minW float64
+	maxW float64
+	line float64
+	word float64
+	pads float64
+}
+
+func (m *itemMeasurer) endWord() {
+	m.minW = max(m.minW, m.pads+m.word)
+	m.word = 0
+}
+
+func (m *itemMeasurer) endLine() {
+	m.endWord()
+	m.maxW = max(m.maxW, m.pads+m.line)
+	m.line = 0
+}
+
+func (m *itemMeasurer) read(n *html.Node, c *computed, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		switch ch.Type {
+		case html.TextNode:
+			if !m.w.m.pay(len(ch.Data)/16) || !m.text(ch.Data, c) {
+				return false
+			}
+		case html.ElementNode:
+			in, state := m.w.plain(ch, c)
+			if state == boxNone {
+				continue
+			}
+			if state != boxPlain || in.outOfFlow() {
+				if in.outOfFlow() {
+					continue
+				}
+				return false
+			}
+			if ch.Data == "br" {
+				m.endLine()
+				continue
+			}
+			if ch.Data == "img" {
+				wide, known := in.size(pWidth)
+				if !known {
+					if v, ok := attrOf(ch, "width"); ok {
+						d, _ := dimension(v)
+						l, ok2 := evalLength(d, lenCtx{})
+						if ok2 && l.v >= 0 {
+							wide, known = l.v, true
+						}
+					}
+				}
+				if !known {
+					return false
+				}
+				var side float64
+				for _, p := range []prop{pPadLeft, pPadRight, pMarginLeft, pMarginRight} {
+					v, st := in.px(p, 0)
+					if st == lenOpaque || v < 0 || strings.Contains(in.own[p], "%") {
+						return false
+					}
+					side += v + in.rim(p)
+				}
+				m.word += wide + side
+				m.line += wide + side
+				continue
+			}
+			var side float64
+			for _, p := range []prop{pPadLeft, pPadRight, pMarginLeft, pMarginRight} {
+				v, st := in.px(p, 0)
+				if st == lenOpaque || v < 0 || strings.Contains(in.own[p], "%") {
+					return false
+				}
+				side += v + in.rim(p)
+			}
+			if wpx, ok := in.size(pWidth); ok {
+				wpx += side
+				kind := layoutOf(ch.Data, in.own[pDisplay])
+				if kind != layoutInline && kind != layoutBox {
+					m.endLine()
+					m.minW = max(m.minW, m.pads+wpx)
+					m.maxW = max(m.maxW, m.pads+wpx)
+				} else {
+					m.word += wpx
+					m.line += wpx
+				}
+				continue
+			}
+			kind := layoutOf(ch.Data, in.own[pDisplay])
+			if kind != layoutInline && kind != layoutBox {
+				m.endLine()
+			}
+			prevPads := m.pads
+			m.pads += side
+			ok := m.read(ch, &in, depth+1)
+			if kind != layoutInline && kind != layoutBox {
+				m.endLine()
+			}
+			m.pads = prevPads
+			if !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (m *itemMeasurer) text(s string, c *computed) bool {
+	if c.typeface.wide {
+		return false
+	}
+	extra, ws, set, prev, sign := max(0, c.spacing), max(0, c.wordSpace), c.fonts(), rune(0), false
+	for _, r := range s {
+		after := sign
+		sign = false
+		if r < 0x80 && cssSpace(byte(r)) {
+			if prev = 0; !c.nowrap && c.space != spacePre {
+				m.endWord()
+				if m.line > 0 {
+					var sp float64
+					if set != 0 {
+						var e extent
+						if _, known := c.widths(" ", 0, false, set, &e); known > 0 {
+							sp = e.most() + ws
+						} else {
+							sp = 0.28*c.font + ws
+						}
+					} else {
+						sp = 0.62*c.font + ws
+					}
+					m.line += sp
+				}
+				continue
+			}
+			r = ' '
+		}
+		if set != 0 {
+			var e extent
+			if _, known := c.widths(string(r), prev, false, set, &e); known > 0 {
+				adv := e.most() - min(0, c.spacing)
+				m.word += adv
+				m.line += adv
+				prev = r
+				continue
+			}
+		}
+		if prev = 0; r == 0xFE0F && after {
+			continue
+		}
+		most, ok := widest(r, m.w.sheet.capitals)
+		if !ok {
+			return false
+		}
+		add := extra
+		if r == ' ' || r == 0xA0 {
+			add += ws
+		}
+		adv := most*c.font + add
+		m.word += adv
+		m.line += adv
+		sign = most == signWidth
+	}
+	return true
 }
 
 // frames is true when there is only a picture with a known width in the box n without a width,
@@ -269,7 +752,7 @@ func (w *walker) betweenCells(n *html.Node, cells int) (px float64, ok bool) {
 	}
 	ok = true
 	size := func(h sizeHint, usual float64) float64 {
-		ok = ok && (!h.set || !h.unknown && h.px <= usual)
+		ok = ok && (!h.set || !h.unknown && h.px >= 0)
 		return h.or(usual)
 	}
 	px = size(t.spacing, 2)*float64(cells+1) + size(t.padding, 1)*float64(2*cells) + size(t.border, 0)
@@ -657,6 +1140,20 @@ func widest(r rune, capitals bool) (em float64, ok bool) {
 		return 1.3, true
 	case r >= 0x370 && r < 0x530: // Greek and Cyrillic
 		return 1.3, true
+	case (r >= 0x05D0 && r <= 0x05EA) || (r >= 0x05F0 && r <= 0x05F4) ||
+		r == 0x05BE || r == 0x05C0 || r == 0x05C3 || r == 0x05C6:
+		// Hebrew letters and punctuation. Measured via macOS CoreText across Arial,
+		// Arial Hebrew, Times New Roman, Tahoma, Courier New, Lucida Grande, and
+		// .SFHebrew-Regular (widest: 0.854em U+05E9 in Tahoma-Bold).
+		return 0.95, true
+	case (r >= 0x0620 && r <= 0x064A) || (r >= 0x0660 && r <= 0x0669) ||
+		(r >= 0x066E && r <= 0x066F) || (r >= 0x0671 && r <= 0x06D5) ||
+		(r >= 0x06F0 && r <= 0x06F9) || r == 0x060C || r == 0x061B || r == 0x061F:
+		// Arabic letters, digits, and punctuation. Measured via macOS CoreText across
+		// Arial, Times New Roman, Tahoma, Courier New, Geeza Pro, Damascus, and
+		// .SFArabic-Regular including isolated, contextual, and presentation forms
+		// (widest: 1.421em isolated / 1.486em U+FEBA in Tahoma-Bold).
+		return 1.55, true
 	case r >= 0x1E00 && r < 0x2000:
 		return 1.3, true
 	case r >= 0x2000 && r < 0x2070, r >= 0x20A0 && r < 0x20D0, r >= 0x2100 && r < 0x2800:

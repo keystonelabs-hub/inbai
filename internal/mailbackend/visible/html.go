@@ -300,6 +300,7 @@ type walker struct {
 	container *containerCtx              // enclosing flex row or grid container
 	marks     []mark                     // the pieces of text in the cells around what is being read
 	flow      flow                       // where the next text goes in a box that clips
+	lineSnap  lineSnap                   // start of the current inline line inside a cutting box
 	cuts      int                        // how many pieces of text such a box cut off
 	blank     bool                       // what is being read is not shown, and only takes up room
 	sizing    bool                       // see measure
@@ -325,6 +326,62 @@ type walker struct {
 
 	listNum  int // next ordinal for an item in the current list
 	listStep int // +1 for normal lists, -1 for reversed <ol>, 0 outside a list
+}
+
+// lineSnap remembers the output position at the start of the current line inside a cutting
+// box so a taller inline-block that pushes earlier non-top content past cut.bottom can drop it.
+type lineSnap struct {
+	active   bool
+	bLen     int
+	addrsLen int
+	breaks   int
+	gap      byte
+	prefix   string
+	started  bool
+	marks    int
+	label    int
+	image    bool
+	link     *link
+}
+
+func (w *walker) saveLineSnap() {
+	if !w.flow.on || w.flow.cut.bottom >= infinite || w.flow.line != 0 || w.lineSnap.active {
+		return
+	}
+	s := lineSnap{
+		active:   true,
+		bLen:     len(w.out.b),
+		addrsLen: len(w.out.addrs),
+		breaks:   w.out.breaks,
+		gap:      w.out.gap,
+		prefix:   w.out.prefix,
+		started:  w.out.started,
+		marks:    len(w.marks),
+		link:     w.link,
+	}
+	if w.link != nil {
+		s.label, s.image = len(w.link.label), w.link.image
+	}
+	w.lineSnap = s
+}
+
+func (w *walker) rollbackLineSnap() {
+	w.flow.lineClipped = false
+	if !w.lineSnap.active {
+		return
+	}
+	s := w.lineSnap
+	w.out.b = w.out.b[:s.bLen]
+	w.out.addrs = w.out.addrs[:s.addrsLen]
+	w.out.breaks, w.out.gap, w.out.prefix, w.out.started = s.breaks, s.gap, s.prefix, s.started
+	w.marks = w.marks[:s.marks]
+	if s.link != nil && s.link == w.link {
+		s.link.label, s.link.image = s.link.label[:s.label], s.image
+	}
+	w.out.space()
+	w.removed = true
+	w.cuts++
+	w.lineSnap.active = false
 }
 
 // link is an a element with an address that can be shown.
@@ -883,9 +940,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		w.led = led
 		defer func() { w.led = true }()
 	}
-	if w.inRow.n == n {
-		w.inRow.give(c)
-	}
+	w.inRow.give(n, c)
 	var was *flow // before an element that may take another room than it is given
 	collapsed := c.collapsed && ((parent.kids == kidsStack && parent.flex()) || partOf(n.Data, c.own[pDisplay]) == partRow || partOf(n.Data, c.own[pDisplay]) == partRows)
 	if w.flow.on && (c.maybe != nil || parent.maybe != nil || collapsed) {
@@ -1529,6 +1584,14 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.listNum, w.listStep = 1, 1
 		}
 	}
+	if w.flow.on && w.flow.line == 0 {
+		w.lineSnap.active = false
+	}
+	w.saveLineSnap()
+	outerSnap := w.lineSnap
+	if w.flow.on && !item && layoutOf(n.Data, c.own[pDisplay]) == layoutBox {
+		w.lineSnap.active = false
+	}
 	at := w.flow.enter(c, n.Data, item)
 	if c.kids == kidsRow || c.grid() {
 		w.container = newContainerCtx(n, c)
@@ -1546,12 +1609,16 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.root = n
 	}
 	inRow := w.inRow
+	_, hasShare := inRow.lookup(n)
 	switch {
-	case !w.flow.on || inRow.n != n:
-	case inRow.unsure:
+	case !w.flow.on || (inRow.n != n && !hasShare):
+	case inRow.n == n && inRow.unsure:
 		w.flow.cut.right = -infinite
 	default:
 		w.flow.snug, w.flow.guess = true, at.before.guess
+		if hasShare {
+			w.flow.guess = false
+		}
 	}
 	if w.flow.on && (c.kids == kidsRow || partOf(n.Data, c.own[pDisplay]) == partRow) {
 		w.inRow = w.roomInRow(n, c, alts, depth)
@@ -1627,13 +1694,33 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 		switch ch.Type {
 		case html.TextNode:
+			if w.flow.on {
+				if s, ok := w.inRow.lookup(ch); ok && s.isText {
+					item := *c
+					item.wide, item.slim, item.wideBy = s.wide, s.slim, rates{}
+					item.own[pDisplay] = "block"
+					item.kids = kidsFlow
+					item.minH, item.maxH = 0, infinite
+					item.clipH, item.clipW = infinite, infinite
+					item.shut = shutNone
+					atItem := w.flow.enter(&item, "div", true)
+					wasGuess, wasSnug := w.flow.guess, w.flow.snug
+					w.flow.guess, w.flow.snug = false, true
+					w.out.space()
+					w.text(ch, &item, alts)
+					w.out.space()
+					w.flow.guess, w.flow.snug = wasGuess, wasSnug
+					w.flow.leave(&item, "div", true, atItem)
+					continue
+				}
+			}
 			w.text(ch, c, alts)
 		case html.ElementNode:
 			w.element(ch, c, alts, depth+1)
 		}
 	}
 
-	if w.flow.on && w.ordered && c.piles() && w.flow.overflows(c.win) {
+	if w.flow.on && (w.ordered && c.piles() || w.moved && c.kids != kidsFlow) && w.flow.overflows(c.win) {
 		w.cuts++ // and any of it can be what does not fit
 	}
 	if w.flow.on && part == partTable && w.cols != nil && w.cols.rowSpace > 0 && w.cols.rowCount > 0 && !c.floats() && !c.outOfFlow() {
@@ -1652,7 +1739,21 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
 	}
 	w.size(n, c, item, at)
-	leave(w.flow.leave(c, n.Data, item, at))
+	in := w.flow.leave(c, n.Data, item, at)
+	if w.flow.on && w.reread.of != nil && w.reread.shut && w.reread.boxes == nil &&
+		!w.blank && !w.sizing && !c.outOfFlow() &&
+		c.maxH < infinite && !c.hard(pOverflowY) && in.full.px > c.maxH+tinyPx {
+		w.reread.needed, w.reread.overflow = true, true
+	}
+	leave(in)
+	if w.flow.on && !item && layoutOf(n.Data, c.own[pDisplay]) == layoutBox {
+		w.lineSnap = outerSnap
+		if w.flow.lineClipped {
+			w.rollbackLineSnap()
+		}
+	} else if w.flow.line == 0 {
+		w.lineSnap.active = false
+	}
 	if w.flow.on && formUnsureW && !item {
 		w.flow.grow(unknownMore, nil)
 	}
@@ -1855,6 +1956,10 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 	}
 	if w.flow.on {
+		if w.flow.line == 0 {
+			w.lineSnap.active = false
+		}
+		w.saveLineSnap()
 		w.flow.anyWay(n.Data, c, show)
 		if !w.blank && !w.sizing && !w.reread.sizes && w.flow.narrowClip {
 			w.removed = true

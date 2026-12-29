@@ -233,3 +233,58 @@ func TestHTMLLooseTextGapAndFlexMarginTopAuto(t *testing.T) {
 		{"margin-top auto inside same-height flex row fits", `<div style="display:flex;height:100px;overflow:hidden"><div style="margin-top:auto">MARKER</div></div>`},
 	})
 }
+
+func TestHTMLAlignmentFreeRoomAndStackedRowBounds(t *testing.T) {
+	checkBoxes(t, false, []boxCase{
+		{"flex row align-items flex-end cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;align-items:flex-end;height:100px"><div>MARKER</div></div></div>`},
+		{"flex row align-items center cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;align-items:center;height:140px"><div>MARKER</div></div></div>`},
+		{"flex column justify-content flex-end cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;flex-direction:column;justify-content:flex-end;height:100px"><div>MARKER</div></div></div>`},
+		{"flex column justify-content center cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;flex-direction:column;justify-content:center;height:140px"><div>MARKER</div></div></div>`},
+		{"flex item align-self flex-end cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;height:100px"><div style="align-self:flex-end">MARKER</div></div></div>`},
+		{"flex item margin-top auto cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;height:100px"><div style="margin-top:auto">MARKER</div></div></div>`},
+		{"grid align-items end cut", `<div style="overflow:hidden;height:60px"><div style="display:grid;align-items:end;height:100px"><div>MARKER</div></div></div>`},
+		{"grid align-content end cut", `<div style="overflow:hidden;height:60px"><div style="display:grid;align-content:end;height:100px"><div>MARKER</div></div></div>`},
+		{"flex direct text align-items flex-end cut", `<div style="overflow:hidden;height:60px"><div style="display:flex;align-items:flex-end;height:100px">MARKER</div></div>`},
+		{"flex row align-end with tall empty sibling", `<div style="overflow:hidden;height:60px"><div style="display:flex;align-items:flex-end"><div>MARKER</div><div style="height:100px"></div></div></div>`},
+		{"flex row align-center with tall empty sibling", `<div style="overflow:hidden;height:60px"><div style="display:flex;align-items:center"><div>MARKER</div><div style="height:140px"></div></div></div>`},
+		{"flex row align-self-end with tall empty sibling", `<div style="overflow:hidden;height:60px"><div style="display:flex"><div style="align-self:flex-end">MARKER</div><div style="height:100px"></div></div></div>`},
+		{"flex row margin-top-auto with tall empty sibling", `<div style="overflow:hidden;height:60px"><div style="display:flex"><div style="margin-top:auto">MARKER</div><div style="height:100px"></div></div></div>`},
+		{"grid row align-end with tall empty sibling", `<div style="overflow:hidden;height:60px"><div style="display:grid;grid-template-columns:100px 100px;align-items:end"><div>MARKER</div><div style="height:100px"></div></div></div>`},
+		{"inline-block before tall sibling", `<div style="overflow:hidden;height:60px"><span style="display:inline-block">MARKER</span><span style="display:inline-block;height:100px"></span></div>`},
+		{"inline-block after tall sibling", `<div style="overflow:hidden;height:60px"><span style="display:inline-block;height:100px"></span><span style="display:inline-block">MARKER</span></div>`},
+		{"inline-block inside grid before tall sibling", `<div style="overflow:hidden;height:60px"><div style="display:grid"><div><span style="display:inline-block">MARKER</span><span style="display:inline-block;height:100px"></span></div></div></div>`},
+		{"inline-block inside flex column before tall sibling", `<div style="overflow:hidden;height:60px"><div style="display:flex;flex-direction:column"><div><span style="display:inline-block">MARKER</span><span style="display:inline-block;height:100px"></span></div></div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"flex row align-items flex-end fits", `<div style="overflow:hidden;height:120px"><div style="display:flex;align-items:flex-end;height:100px"><div>MARKER</div></div></div>`},
+		{"flex row align-items center fits", `<div style="overflow:hidden;height:100px"><div style="display:flex;align-items:center;height:100px"><div>MARKER</div></div></div>`},
+		{"flex column justify-content flex-end fits", `<div style="overflow:hidden;height:120px"><div style="display:flex;flex-direction:column;justify-content:flex-end;height:100px"><div>MARKER</div></div></div>`},
+		{"flex item align-self flex-end fits", `<div style="overflow:hidden;height:120px"><div style="display:flex;height:100px"><div style="align-self:flex-end">MARKER</div></div></div>`},
+		{"grid align-items end fits", `<div style="overflow:hidden;height:120px"><div style="display:grid;align-items:end;height:100px"><div>MARKER</div></div></div>`},
+		{"grid align-content end fits", `<div style="overflow:hidden;height:120px"><div style="display:grid;align-content:end;height:100px"><div>MARKER</div></div></div>`},
+		{"flex align-items flex-end two lines fits", `<div style="overflow:hidden;height:100px;font:16px/20px Arial"><div style="display:flex;align-items:flex-end;height:100px"><div>Line one<br>MARKER</div></div></div>`},
+	})
+	// Text on an earlier line stays when a later line holds a pushed-down inline-block.
+	got, rem := HTML(`<div style="overflow:hidden;height:60px;font:16px/20px Arial"><p style="margin:0">Order summary</p><span style="display:inline-block">MARKER</span><span style="display:inline-block;height:100px"></span></div>`)
+	if !strings.Contains(got, "Order summary") || strings.Contains(got, "MARKER") || !rem {
+		t.Errorf("got %q rem=%v; want Order summary kept and MARKER dropped with rem=true", got, rem)
+	}
+}
+
+func TestHTMLLowBoxAtCardEndAndRareLineHeights(t *testing.T) {
+	checkBoxes(t, false, []boxCase{
+		{"last row height 48px in card without height", `<div style="overflow:hidden;width:200px;font:16px/20px Arial"><div style="display:flex;height:48px"><div>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen MARKER</div></div></div>`},
+		{"last box max-height 20px in card max-height 140px", `<div style="overflow:hidden;width:200px;max-height:140px;font:16px/20px Arial"><div style="max-height:20px">One two three four five six seven eight nine ten eleven twelve MARKER</div></div>`},
+		{"last box max-height 20px in row in card max-height 140px", `<div style="overflow:hidden;width:200px;max-height:140px;font:16px/20px Arial"><div style="display:flex"><div style="max-height:20px">One two three four five six seven eight nine ten eleven twelve MARKER</div></div></div>`},
+		{"grid template-rows inside line-height 0", `<div style="overflow:hidden;height:20px"><div style="line-height:0"><div style="display:grid;grid-template-rows:20px"><div>Intro</div></div></div><div>MARKER</div></div>`},
+		{"grid template-rows 40px empty inside line-height 0", `<div style="overflow:hidden;height:30px"><div style="line-height:0"><div style="display:grid;grid-template-rows:40px"><div></div></div></div><div>MARKER</div></div>`},
+		{"grid auto-rows inside line-height 0", `<div style="overflow:hidden;height:20px"><div style="line-height:0"><div style="display:grid;grid-auto-rows:20px"><div>Intro</div></div></div><div>MARKER</div></div>`},
+		{"nbsp line in floated box pushes flow-root below", `<div style="overflow:hidden;width:100px;height:20px;font:16px/20px Lato"><div style="float:left"><span style="line-height:40px">&nbsp;</span></div><div style="display:flow-root;width:98px">MARKER</div></div>`},
+		{"nbsp line in inline-block box", `<div style="overflow:hidden;height:20px;font:16px/20px Arial"><div style="display:inline-block"><span style="line-height:20px">&nbsp;</span></div><div>MARKER</div></div>`},
+		{"nbsp line in max-content box", `<div style="overflow:hidden;height:20px;font:16px/20px Arial"><div style="width:max-content"><div style="line-height:20px">&nbsp;</div></div><div>MARKER</div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"overflowing box followed by tall content stays", `<div style="overflow:hidden;width:200px;max-height:140px;font:16px/20px Arial"><div style="max-height:20px">One two three four five six MARKER</div><div style="height:100px"></div></div>`},
+		{"grid template-rows inside line-height 0 with room fits", `<div style="overflow:hidden;height:80px"><div style="line-height:0"><div style="display:grid;grid-template-rows:40px"><div>Intro</div></div></div><div>MARKER</div></div>`},
+	})
+}

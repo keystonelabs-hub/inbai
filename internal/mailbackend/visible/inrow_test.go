@@ -277,7 +277,58 @@ func TestWidestLetter(t *testing.T) {
 			t.Errorf("%U has a known width", r)
 		}
 	}
-	if _, ok := widest('\u0627', false); ok {
-		t.Error("the width of an Arabic letter is taken as known")
+	for _, r := range "\u05D0\u05E9\u05F4" {
+		if most, ok := widest(r, false); !ok || most < 0.9 {
+			t.Errorf("Hebrew %U: got %v, %v; want >= 0.9 known", r, most, ok)
+		}
 	}
+	for _, r := range "\u0627\u0635\u0644\u0660\u06AA\u06D2" {
+		if most, ok := widest(r, false); !ok || most < 1.5 {
+			t.Errorf("Arabic %U: got %v, %v; want >= 1.5 known", r, most, ok)
+		}
+	}
+	if _, ok := widest('\u0E01', false); ok {
+		t.Error("the width of an unmeasured Thai letter is taken as known")
+	}
+}
+
+func TestHTMLKeepsHebrewAndArabicInCenteredRow(t *testing.T) {
+	hebrew := "שלום וברכה ההזמנה שלך ארוזה ונשלחה היום מהמחסן שלנו ותגיע אליך מחר בבוקר"
+	arabic := "مرحبا طلبك تم تجهيزه وشحنه اليوم من مستودعنا وسيصل إليك غدا صباحا بإذن الله"
+	for _, tc := range []struct{ name, text, align string }{
+		{"hebrew centered", hebrew, "align-items:center"},
+		{"hebrew bottom", hebrew, "align-items:flex-end"},
+		{"arabic centered", arabic, "align-items:center"},
+		{"arabic bottom", arabic, "align-items:flex-end"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := card("width:360px;font:16px/20px Arial", flexRow(tc.align, `<img src="a.png" width="100" height="80"><div>`+tc.text+`</div>`))
+			got, rem := HTML(src)
+			if rem || !strings.Contains(got, tc.text) {
+				t.Errorf("got %q rem=%v; want full text kept", got, rem)
+			}
+		})
+	}
+}
+
+func TestHTMLCenteredWrappedTitleAndFlexRoomSharing(t *testing.T) {
+	title := "Order confirmation and delivery details for your recent purchase with us"
+	got, rem := HTML(`<div style="overflow:hidden;width:340px;font:16px/20px Arial"><div style="display:flex;align-items:center;justify-content:space-between"><div>` + title + `</div><div style="flex:none">New</div></div></div>`)
+	if rem || !strings.Contains(got, title) || !strings.Contains(got, "New") {
+		t.Errorf("centered wrapped title with badge: got %q rem=%v; want title and badge kept", got, rem)
+	}
+	// Explicit table spacing/padding is accounted for without rejecting the row.
+	if lost := missing(card("width:400px", oneRow(`cellspacing="8" cellpadding="4"`, `<td><img src="a.png" width="80" height="80"></td><td>`+story(39)+`</td>`)), 39); len(lost) > 0 {
+		t.Errorf("table with cellspacing/cellpadding lost %d words: %v", len(lost), lost)
+	}
+	// Flex row room sharing places content below accurately and clips lines past the card end.
+	checkBoxes(t, false, []boxCase{
+		{"flex row with anonymous text item", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p>One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div>Track it here now</div><p>MARKER</p></div>`},
+		{"flex row with two element items", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p>One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div><div>Track it here now</div></div><p>MARKER</p></div>`},
+		{"flex row proportional shrink", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p>One two</p><div style="display:flex"><div style="flex:0 1 auto">Your parcel is coming soon</div><div style="flex:0 2 auto">Track it here now please</div></div><p>MARKER</p></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"flex row room sharing with enough height", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:120px"><p>One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div>Track it here now</div><p>MARKER</p></div>`},
+		{"flex row room sharing with zero paragraph margin", `<div style="font:14px/20px Arial;overflow:hidden;width:200px;height:100px"><p style="margin:0">One two</p><div style="display:flex"><div style="flex:1">Your parcel is coming</div>Track it here now</div><p style="margin:0">MARKER</p></div>`},
+	})
 }
