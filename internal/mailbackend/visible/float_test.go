@@ -256,3 +256,72 @@ func TestHTMLNoWrapRunBesideAFloat(t *testing.T) {
 		}
 	})
 }
+
+func TestHTMLWideFloatAspectRatioAndEmptyTable(t *testing.T) {
+	t.Run("wide floating replaced boxes in nowrap box drop text", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			el   string
+		}{
+			{"img", `<img style="float:left;width:900px;height:40px">`},
+			{"svg", `<svg style="float:left;width:900px;height:40px"></svg>`},
+			{"video", `<video style="float:left;width:900px;height:40px"></video>`},
+			{"object", `<object style="float:left;width:900px;height:40px"></object>`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial">` + tc.el + `hidden text</div>`
+				got, removed := HTML(src)
+				if got != "" || !removed {
+					t.Errorf("HTML = %q, %v; want empty, true", got, removed)
+				}
+			})
+		}
+	})
+	t.Run("controls for wide float in nowrap box", func(t *testing.T) {
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{"float that fits", `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:left;width:200px;height:40px">visible</div>`},
+			{"wrapping block", `<div style="overflow:hidden;width:600px;font:16px/20px Arial"><img style="float:left;width:900px;height:40px">visible</div>`},
+			{"nowrap only on span", `<div style="overflow:hidden;width:600px;font:16px/20px Arial"><img style="float:left;width:900px;height:40px"><span style="white-space:nowrap">visible</span></div>`},
+			{"float on right", `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:right;width:900px;height:40px">visible</div>`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, removed := HTML(tc.src)
+				if got != "visible" || removed {
+					t.Errorf("HTML = %q, %v; want %q, false", got, removed, "visible")
+				}
+			})
+		}
+	})
+	t.Run("image with height and aspect-ratio", func(t *testing.T) {
+		wide := `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:left;height:40px;aspect-ratio:20">hidden</div>`
+		if got, removed := HTML(wide); got != "" || !removed {
+			t.Errorf("wide aspect-ratio: HTML = %q, %v; want empty, true", got, removed)
+		}
+		fits := `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:left;height:40px;aspect-ratio:5">visible</div>`
+		if got, removed := HTML(fits); got != "visible" || removed {
+			t.Errorf("fitting aspect-ratio: HTML = %q, %v; want %q, false", got, removed, "visible")
+		}
+	})
+	t.Run("display table overflow hidden with only out-of-flow content", func(t *testing.T) {
+		abs := `<div style="display:table;overflow:hidden;position:relative;height:40px"><div style="position:absolute">hidden</div></div>`
+		if got, removed := HTML(abs); got != "" || !removed {
+			t.Errorf("absolute only: HTML = %q, %v; want empty, true", got, removed)
+		}
+		fixed := `<div style="display:table;overflow:hidden;transform:translate(0);height:40px"><div style="position:fixed">hidden</div></div>`
+		if got, removed := HTML(fixed); got != "" || !removed {
+			t.Errorf("fixed only: HTML = %q, %v; want empty, true", got, removed)
+		}
+		padded := `<div style="display:table;overflow:hidden;position:relative;padding:0 20px;height:40px"><div style="position:absolute;left:0">hi and much longer hidden text</div></div>`
+		if got, removed := HTML(padded); !strings.Contains(got, "hi") || strings.Contains(got, "hidden") || !removed {
+			t.Errorf("padded: HTML = %q, %v; want hi kept, hidden dropped, removed true", got, removed)
+		}
+		inFlow := `<div style="display:table;overflow:hidden;position:relative">visible text</div>`
+		if got, removed := HTML(inFlow); got != "visible text" || removed {
+			t.Errorf("in-flow text: HTML = %q, %v; want %q, false", got, removed, "visible text")
+		}
+	})
+}

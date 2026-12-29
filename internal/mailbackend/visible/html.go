@@ -1460,6 +1460,12 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.inNowrapCell = w.inNowrapCell || nw
 		defer func() { w.inNowrapCell = outerNowrapCell }()
 	}
+	if first, _, _ := strings.Cut(c.own[pDisplay], " "); (first == "table" || first == "inline-table") &&
+		c.hard(pOverflowX) && c.auto(pWidth) && w.emptyTable(n, c, alts) {
+		if minW, st := c.px(pMinWidth, c.room); st == lenNone || (st == lenKnown && minW == 0) {
+			c.clipW = c.pad(pPadLeft) + c.pad(pPadRight)
+		}
+	}
 	if w.container != nil && (w.flow.on || c.hard(pOverflowX)) {
 		w.deriveItemWidth(n, c)
 	}
@@ -1675,6 +1681,78 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	case layoutBox:
 		w.out.space()
 	}
+}
+
+// emptyTable is true when a display:table box has no in-flow content of its own (only
+// out-of-flow or hidden children), so its content width is 0.
+func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
+	if w.blank || w.sizing || w.m.spent {
+		return false
+	}
+	floated, led, pulled, doubt := w.floated, w.led, w.pulled, w.doubt
+	defer func() {
+		w.floated, w.led, w.pulled, w.doubt = floated, led, pulled, doubt
+	}()
+	left := 64
+	var scan func(parent *html.Node, pc *computed, pa []computed) bool
+	scan = func(parent *html.Node, pc *computed, pa []computed) bool {
+		for ch := parent.FirstChild; ch != nil; ch = ch.NextSibling {
+			if left--; left < 0 || w.m.spent {
+				return false
+			}
+			switch ch.Type {
+			case html.TextNode:
+				if visibleText(ch.Data) {
+					return false
+				}
+			case html.ElementNode:
+				if ch.Namespace == "" && skipTags[ch.Data] {
+					continue
+				}
+				if _, hidden := attrOf(ch, "hidden"); hidden {
+					continue
+				}
+				if _, pop := attrOf(ch, "popover"); pop {
+					continue
+				}
+				if _, open := attrOf(ch, "open"); ch.Data == "dialog" && !open {
+					continue
+				}
+				child, calts, _ := w.style(ch, pc, pa)
+				if child.own[pDisplay] == "none" || child.outOfFlow() {
+					inFlow := false
+					for i := range calts {
+						if calts[i].own[pDisplay] != "none" && !calts[i].outOfFlow() {
+							inFlow = true
+							break
+						}
+					}
+					if !inFlow {
+						continue
+					}
+					return false
+				}
+				if ch.Namespace != "" || dropTags[ch.Data] || ch.Data == "img" || ch.Data == "input" ||
+					ch.Data == "button" || ch.Data == "select" || ch.Data == "textarea" {
+					return false
+				}
+				if child.pad(pPadLeft) > 0 || child.pad(pPadRight) > 0 {
+					return false
+				}
+				if v, st := child.px(pWidth, child.room); st == lenOpaque || (st == lenKnown && v > 0) {
+					return false
+				}
+				if v, st := child.px(pMinWidth, child.room); st == lenOpaque || (st == lenKnown && v > 0) {
+					return false
+				}
+				if !scan(ch, &child, calts) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return scan(n, c, alts)
 }
 
 // whole starts a box that clips or is in one, and returns what ends it. When the order of

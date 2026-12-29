@@ -367,11 +367,22 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		f.fonts, f.ahead = 0, 0
 		f.settle()
 		in := max(0, f.x-f.from()) // of what is around it in the line
-		fitW := w
-		if !f.one && run > fitW {
-			fitW = run
+		if f.one && len(f.floats) > 0 {
+			if b, next, _ := f.at(f.y, h, false); next < infinite && b.left > 0 && w+in > f.width-b.left-b.right {
+				// In a nowrap block, text pushed past the box by a left float stays beside it.
+				was := f.taken
+				f.taken = b
+				f.x, f.xBy = f.x+b.left-was.left, f.xBy.plus(b.leftBy.since(was.leftBy))
+				first = false
+			}
 		}
-		f.fit(fitW+in, most+in+f.trail, 0, h, h)
+		if first {
+			fitW := w
+			if !f.one && run > fitW {
+				fitW = run
+			}
+			f.fit(fitW+in, most+in+f.trail, 0, h, h)
+		}
 	}
 	if wraps && !first && f.x > f.from() && f.x+w > f.from()+f.room(exact) {
 		more, live, y := f.more, f.live(), f.y
@@ -1305,6 +1316,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		was, by := f.cut, f.cutBy
 		// The box is cut at the inner edges of its borders.
 		in := edges{f.y + c.rims.top, f.x + c.clipW - c.rims.right, f.y + c.clipH - c.rims.bottom, f.x + c.rims.left}
+		if c.hard(pOverflowX) && c.clipW-c.rims.left-c.rims.right <= 0 {
+			in.right = -infinite
+		}
 		f.cut = edges{max(f.cut.top, in.top), min(f.cut.right, in.right), min(f.cut.bottom, in.bottom), max(f.cut.left, in.left)}
 		f.cutBy = edgeRates{
 			top:    nearer(c.win, was.top, by.top, in.top, f.yBy.plus(c.rimBy(pPadTop)), rates{}, false),
@@ -2421,6 +2435,13 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	}
 	w, h := size(pWidth, "width"), size(pHeight, "height")
 	wBy, hBy := c.sized(pWidth), c.sized(pHeight)
+	if shape, sure := c.shape(); c.auto(pWidth) && shape > 0 && sure {
+		if _, ok := c.size(pHeight); ok && h > 0 {
+			w = h / shape
+			wBy = hBy.times(1/shape, 1/shape)
+			c.own[pWidth] = strconv.FormatFloat(w, 'f', -1, 64) + "px"
+		}
+	}
 	if shape, sure := c.shape(); n.Data == "img" && (shape > 0 || !sure) && c.auto(pHeight) {
 		if shape > 0 {
 			drawn = c.draw(shape, -1, &computed{wide: c.room, wideBy: c.roomBy, slim: c.roomSlim, capped: c.capped})
@@ -2469,7 +2490,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		hBy = hBy.or(unknownMore) // what comes next can be on the line below
 	}
 	w, wBy = c.zoomedBy(w), wBy.times(c.scale(), c.scale())
-	x, y := f.put(w, w, h, true, hBy, nil, false)
+	x, y := f.put(w, w, h, !c.nowrap, hBy, nil, false)
 	f.gap = true // a line can end on each side of a picture
 	f.along(nil, w, h, h)
 	if !at.boxed && min(c.pad(pMarginTop), c.pad(pMarginBottom)) < 0 {
