@@ -14,20 +14,21 @@ import (
 
 // The limits below decide what counts as hidden. They are a judgement, not a standard.
 const (
-	tinyPx      = 4.0   // a clipped box this small shows no text
-	tinyFont    = 5.0   // text smaller than this is not read
-	tinyLine    = 0.2   // a line this many times the font size or less has no height
-	minAlpha    = 0.1   // an opacity below this is not seen
-	minContrast = 1.2   // text with less contrast to its background is not seen
-	minScale    = 0.05  // a scale below this is not seen
-	endScale    = 2000  // nor is one from this on: the smallest letters are then larger than a browser draws any
-	maxScale    = 2     // a box drawn more times larger than this is not followed
-	farBefore   = -100  // an offset or indent this far left or up is off the screen
-	farMargin   = -500  // so is a margin or a translation this far
-	farAfter    = 3000  // and anything this far right or down
-	farthest    = 1e6   // no person scrolls this far
-	squashed    = -0.4  // letters this many times the font size closer lie on each other
-	mailWidth   = 600.0 // the width a percentage of a box is taken from
+	tinyPx        = 4.0   // a clipped box this small shows no text
+	tinyFont      = 5.0   // text smaller than this is not read
+	tinyLine      = 0.2   // a line this many times the font size or less has no height
+	minAlpha      = 0.1   // an opacity below this is not seen
+	minContrast   = 1.2   // text with less contrast to its background is not seen
+	minScale      = 0.05  // a scale below this is not seen
+	endScale      = 2000  // nor is one from this on: the smallest letters are then larger than a browser draws any
+	maxScale      = 2     // a box drawn more times larger than this is not followed
+	farBefore     = -100  // an offset or indent this far left or up is off the screen
+	farMargin     = -500  // so is a margin or a translation this far
+	farAfter      = 3000  // and anything this far right or down
+	farthest      = 1e6   // no person scrolls this far
+	squashed      = -0.4  // letters this many times the font size closer lie on each other
+	squashedWords = -1.0  // words this many times the font size closer lie on each other
+	mailWidth     = 600.0 // the width a percentage of a box is taken from
 )
 
 const (
@@ -140,6 +141,7 @@ type computed struct {
 	sheet        *sheet  // the styles of the message: what they say of all letters can change as they are read
 	alpha        float64 // the opacity of this element times that of all around it
 	spacing      float64 // letter spacing in px
+	wordSpace    float64 // word spacing in px
 	win          *window // the window the message is read in, or nil for the desktop
 	scheme       theme   // the color-scheme
 	dark         bool    // it makes this element dark
@@ -179,8 +181,8 @@ type computed struct {
 
 	// The same for font, rem, spacing, wide and room. A length in em, in rem or in percent
 	// moves with them: see computed.rateOf.
-	fontBy, remBy, spacingBy rates
-	wideBy, roomBy           rates
+	fontBy, remBy, spacingBy, wordSpaceBy rates
+	wideBy, roomBy                        rates
 
 	// Where the box is, and the one around it, from side to side. pos is the box that places
 	// what is in this one and out of the flow, and out the one that places this element when
@@ -267,6 +269,9 @@ func textHidden(c *computed) bool {
 		return true
 	}
 	if c.spacing-c.win.dip(c.spacingBy.minus(c.fontBy.times(squashed, squashed))) <= squashed*c.font {
+		return true
+	}
+	if c.wordSpace-c.win.dip(c.wordSpaceBy.minus(c.fontBy.times(squashedWords, squashedWords))) <= squashedWords*c.font {
 		return true
 	}
 	colour, hidden := c.colour, c.colourHidden
@@ -546,12 +551,36 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
+	switch v := p[pWordSpacing]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case v.v == opaqueValue:
+		c.wordSpace, c.wordSpaceBy = math.Inf(-1), rates{}
+	case v.v == "normal", v.v == "initial":
+		c.wordSpace, c.wordSpaceBy = 0, rates{}
+	default:
+		c.wordSpace, c.wordSpaceBy = 0, rates{}
+		if strings.Contains(v.v, "%") {
+			c.wordSpace, c.wordSpaceBy = math.Inf(-1), rates{}
+		} else if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok {
+			c.wordSpace, c.wordSpaceBy = l.v, c.rateOf(v.v, c.fontBy, true, false)
+		} else {
+			c.wordSpace, c.wordSpaceBy = math.Inf(-1), rates{}
+		}
+	}
+
 	switch v := p[pSecurity]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
 	default:
 		c.masked = v.v != "none" && v.v != "initial"
 	}
 	c.typeface.read(n.Data, p)
+	if v := p[pFontFamily]; v.set && (!globalWords[v.v] || v.v == "initial") && c.sheet != nil {
+		if v.v == "initial" {
+			c.typeface.brought, c.typeface.wide, c.typeface.tall = false, false, false
+		} else {
+			c.typeface.brought, c.typeface.wide, c.typeface.tall = c.sheet.faceFlags(v.v)
+		}
+	}
 	if layoutOf(n.Data, c.own[pDisplay]) != layoutInline || c.floats() || c.outOfFlow() {
 		if c.block = c.strut(); c.fontUnknown {
 			c.block.set = 0

@@ -37,6 +37,7 @@ const (
 	geneva
 	courier
 	menlo
+	sanFrancisco
 	nFamilies
 	// otherFont is a font that is not in the table: its letters are taken to be at most
 	// wideLetters times as wide as runeWidth says, as mostWidth has it.
@@ -56,7 +57,7 @@ const (
 	// sameSlanted is the fonts whose slanted letters are as wide as the upright ones.
 	sameSlanted = families(1<<arial | 1<<helvetica | 1<<tahoma | 1<<geneva | 1<<courier | 1<<menlo)
 	// moreWeights is the fonts with letters of a weight between regular and bold.
-	moreWeights = families(1 << helveticaNeue)
+	moreWeights = families(1<<helveticaNeue | 1<<sanFrancisco)
 	// noBold is the fonts without bold letters: a mail app makes the regular ones heavier, and
 	// one app makes them wider with that and the next does not.
 	noBold = families(1 << geneva)
@@ -84,6 +85,7 @@ var fontNames = map[string]families{
 	"verdana": 1 << verdana, "tahoma": 1 << tahoma, "trebuchet ms": 1 << trebuchet,
 	"georgia": 1 << georgia, "courier new": 1 << courier, "courier": 1 << courier, "menlo": 1 << menlo,
 	"helvetica neue": 1 << helveticaNeue, "geneva": 1 << geneva,
+	"-apple-system": 1 << sanFrancisco, "blinkmacsystemfont": 1 << sanFrancisco,
 }
 
 // genericFonts is what a mail app shows a family as that names no font.
@@ -148,6 +150,25 @@ var fontRows = [nFamilies][2]string{
 	},
 }
 
+// sfSizeRows holds the measured macOS CoreText (.SFNS-Regular / .SFNS-Bold) advance widths in
+// 2048ths of an em for the first 191 signs (ASCII and Latin-1, excluding soft hyphen, superscript
+// digits, and ordinal indicators) at 16px (SF Text), 20px, and 28px (SF Display). Below 17px,
+// CoreText uses the same outlines with a uniform optical tracking offset per size.
+var sfSizeRows = [3][2]string{
+	{
+		"2182553aa4e24e273f5892382e62e639e4e223839e2382484e238e4ac4dc4fe4ca4f04664f44f02382384e24e24e23f273053c51a5925a849c46c5d15c81fc42651d4636d65c86044ed6045124f14ea5be53c7965465165232e62482e64e24833d84424c24524c246a2bd4b848d1d21d14301de6ce4834924ba4b82e44082c048342e60a40a4304282e61ea2e64e22182554e24e24e24e21ea4a03d86ff0005234e20005643d839e4e20000003d84c24a02383d80000005236156596dd3f253c53c53c53c53c53c78659249c49c49c49c1fc1fc1fc1fc5e55c86046046046046044e25fe5be5be5be5be5164d84d244244244244244244271145246a46a46a46a1d21d21d21d24804834924924924924924e24924834834834834304ba430",
+		"1e82b24655375378215cd2a03463463b85372a03b82a02855523f04fd5325575275504ae5655502a02a053753753744d7435b45645c65d34d24a05ed61c2644a758549a7195fd62353c62356653f5205ed59d7eb5ae5825403462853465374dd3d849050e48b50e4a731c5024e72242244a823474d4dd4cd5055063534603254dd48269f47d49f46034623d3465371e82b253753753753723d5393d870900056f5370005903d83b85370000003d852d5392a03d800000056f6f67417c244d5b45b45b45b45b45b47e35c64d24d24d24d226426426426460d5fd6236236236236235376195ed5ed5ed5ed58253a54d49049049049049049073e48b4a74a74a74a72242242242244d14dd4cd4cd4cd4cd4cd5374cd4dd4dd4dd4dd49f50549f",
+	},
+	{
+		"1ee23a3814d04d070156f21e2c42c43764d020b38420b2364d137f4944c54e64b44e14564dc4e120b20b4d04d04d03e17155244fb57e58b4814515b85ae1e240c4fb4486bc5ae5eb4cc5eb4f24d64cb5a552277b52b4fc5082c42362c44d04623d242449f43049f44829b4954701b91b740f1c16a846246f4974952bb3e629c46240c5e83e940f4002c41d02c44d01ee23a4d04d04d04d01d048b3d26e30005094d000053c3d23764d00000003d24a948b20b3d20000005095dd61f69f3e152452452452452452477957e4814814814811e21e21e21e25c55ae5eb5eb5eb5eb5eb4d05e55a55a55a55a54fc4c74a44244244244244244246eb4304484484484481b91b91b91b946746246f46f46f46f46f4d046f46246246246240f49740f",
+		"1c52994295225267d55b227532a32a3a152626739d26727053f3db4e451953e50e53b49954a53b26726752652652643c72a59b5455b25b64b44825d75fd24548d56447b6fd5de60d51b60c5465244fe5ce5837d059356852432a27032a5264be3d24754ee4714ed48b2fd4e34ca2082074832157264be4b14e64e632b4413044be46267e45e47d43d32a21c32a5261c529952652652652621c5273d26ee0005565260005683d23a15260000003d25145272673d20000005566ad6f577443c59b59b59b59b59b59b7d15b24b44b44b44b42452452452455ec5de60d60d60d60d60d5266035ce5ce5ce5ce56852952c47547547547547547572247148b48b48b48b2082082082084b74be4b14b14b14b14b15264b14be4be4be4be47d4e647d",
+	},
+	{
+		"1c023e3564f24f26935762242b02b03504f21d438a1d42584f63a84a34d84f24ca50c47c4e850c1d41d44f24f24f240671b5314f259958a4874555c35b41e84124ea44e6c25b45f64bb5f64e74db4c25ae52878053050250b2b02582b04f245341c42048a41e48a43528a48046c1c21c03fe1be68945345b4814802933d52854533f95d53db4003da2b01d62b04f21c023e4f24f24f24f21d64a441c6e300050f4f200051441c3504f200000041c4b54a41d441c00000050f5845bf6304065315315315315315317a95994874874874871e81e81e81e85b85b45f65f65f65f65f64f25f15ae5ae5ae5ae5024ec46b4204204204204204206cd41e4354354354351c21c21c21c247145345b45b45b45b45b4f245b453453453453400481400",
+		"1b12a43c153854973b5b924532a32a3b45492093a320928855b3f34ef52654a51c5544b054d5542092095495495494617365a653a5cf5b64b247f5ed5f223a4935564747005d362150d62153b5294ec5c55897d559856e52832a28832a5494b841c47d4e24784e048d2f54db4c920920846a20c7044b84b14db4da30543a2f44b845666e45546c42732a20b32a5491b12a454954954954920b54741c6f100056154900054341c3b454900000041c52054720941c00000056161e65d6d44615a65a65a65a65a65a67f45cf4b24b24b24b223a23a23a23a5dd5d36216216216216215496185c55c55c55c556e54e51e47d47d47d47d47d47d72447848d48d48d48d2092092092094bd4b84b14b14b14b14b15494b14b84b84b84b846c4db46c",
+	},
+}
+
 // Helvetica has the pairs of Arial here, and Times those of Times New Roman.
 var kernRows = [nFamilies][2]string{
 	arial:         {"f’025r’04cΎΐ0aaΎϊ062Γΐ0a4Γϊ058Τΐ0bcΤϊ0bcΥΐ0bcΥϊ079Ϋΐ0aaΫϊ062АД044АЛ02dАа017Аф017Аэ02dДУ017Дз044До017Ду02dЖТ017ЖУ02dЖЪ02dЖа017КУ017Лб017Лу017Ма017Ме017Мо017Мс017Му017Мэ017Са017Сж02dТЖ017Ца02dЩа017Щу02dЭж017дэ017жб017жу017жъ02dка02dкб02dке017кз017кл017ко017кс017кт017ку017кэ017ло017му017сж017со017сэ017тж044ту017у»017уб017уж017щу017эе017эо017", "f’025r’04cΎΐ100Ύϊ05cΓϊ05eΤΐ0f2Τϊ05cΥΐ100Υϊ05cΫΐ100Ϋϊ05cАД04cАЛ019Аа019Аэ019ДЗ019ДУ019Де019Дз033До019Ду019ЖЗ019ЖТ033ЖУ033ЖЧ019ЖЪ04cЖа019КЗ04cКТ033КУ033КЧ033КЭ019Ка019Кз019Ла033Ма019Са019Сж019ТЖ033Ца04cЦе019Цо019Ща019Эж019Юж019аз019дз019ду019жа019жз019кл019са019тж019ту033у»033уж019ут019ух019ху019ца019цз019ща019"},
@@ -156,6 +177,7 @@ var kernRows = [nFamilies][2]string{
 	tahoma:        {"(T014(j031B-00aBC00aBG00aBO00aBQ00aBa00aBe00aBh00cBi00aBj00aBl00cBo00aBr00aBu00aBw00aBy002B–00aB—00aF?037FT01dLJ05ePY012Sc004Se004So004Sq006T)014T?037T]014T}014[T014[j031f\"056f'056f)064f*044f?073f\\05ef]064f}064fî079f’044f”044gj00cif004ii002il002it004lf002li002ll006lt004lî00alï00ar’01dr”01dt’012t”012v’01fw’014y’01f{T014{j031¿J01fí’014îl00aïf00eïl00a‘“029’2014’3014’500a’7029’8014’9014’S014’T068’V05e’W037’Y068’h029’i029’l029’t027’ì050’î0a0’ï0a0’‘0b4’“0b4’”029“‘029”T068”V05e”W037”Y068”t027”’029", ""},
 	trebuchet:     {"", "vi040"},
 	helveticaNeue: {"f’025rn025ď#073ď;06bď^098ďd09eďg094ďh094ľ#071ľ;069ľ^096ľd09cľg092ľh092ť#00bť;003ť^030ťd036ťg02cťh02c", "fi029fl029f’025rn025ď#0deď;0f6ď^113ďd113ďg0f0ďh10bľ#0d3ľ;0ecľ^109ľd109ľg0e8ľh100ť#065ť;07dť^09aťd09aťg086ťh092"},
+	sanFrancisco:  {"&A028&B032&D032&E032&F032&H032&I032&J01e&K032&L032&M032&N032&P032&R032&À028&Á028&Â028&Ã028&Ä028&Å028&È032&É032&Ê032&Ë032&Ì032&Í032&Î032&Ï032&Ñ032&Þ032(j03c*Ð046,/050,5014,9014./050.5014.9014/T01e0\\03c3\\01e5\\01e6\\01e770287\\0288\\01e9\\03c:200a;200aBÐ03cC\\01eE\\028F\\014Fì046Fî046Fï046H\\028I\\028J\\028M\\028N\\028P\\01ePf032Pt032Pv028Py028Pý028Pÿ028Rf014Rt032T\\028Tì078Tî078Tï078U\\028V\\028Vì06eVî06eVï06eW\\028Wì050Wî050Wï050X\\014Y\\01e[j03c\\,050\\.050\\j03c^Ð046_j0a0_p014_v028_y028_ý028cf028ct014dì028fY01efÝ01eg_03clì028q_03cr?028rf03crm014rn014rp014rr014rt032rv01ery01erñ014rý01euf01exf028{j03c°Ð046·Ð028Ç\\01eÈ\\028É\\028Ê\\028Ë\\028Ì\\028Í\\028Î\\028Ï\\028Ñ\\028Ù\\028Ú\\028Û\\028Ü\\028Ý\\01eçf028çt014íT078íV06eíW050îT078îV06eîW050ïT078ïV06eïW050ùf01eúf01eûf01eüf01e", "\"\"00f\"'00f\"*00f\"^00f\"f00f\"v00f\"w00f\"y00f\"°00f\"ý00f\"ÿ00f&A014&B019&D019&E019&F019&H019&I019&J00f&K019&L019&M019&N019&P019&R019&À014&Á014&Â014&Ã014&Ä014&Å014&È019&É019&Ê019&Ë019&Ì019&Í019&Î019&Ï019&Ñ019&Þ019'\"00f''00f'*00f'^00f'f00f'v00f'w00f'y00f'°00f'ý00f'ÿ00f(j037*\"00f*'00f**01e*^01e*°01e*Ð023,/055,4014./055.4014/100a/7014/B00a/C00a/D00a/E00a/F00a/G00a/H00a/I00a/K00a/L00a/M00a/N00a/O00a/P00a/Q00a/R00a/T01e/U00f/V00a/W00f/X00f/Y00f/b00a/f00f/h00a/i046/k00a/l00a/v00a/w00f/y00a/Ç00a/È00a/É00a/Ê00a/Ë00a/Ì00a/Í00a/Î00a/Ï00a/Ñ00a/Ò00a/Ó00a/Ô00a/Õ00a/Ö00a/Ø00a/Ù00f/Ú00f/Û00f/Ü00f/Ý00f/Þ00a/ß00a/í046/ý00a/þ00a/ÿ00a0\\0283\\00f4&00f5\\00f6\\00f770287\\0288\\00f9\\028:2005;2005BJ00aBÐ03cC0005C4005C6005C\\019Cv00fCw00fCy00fCý00fCÿ00fD\\00aE\\01eF\\014Fì023Fî023Fï023G:005G;005G\\00aH1005H4005H\\01eI1005I4005I\\01eJ\\01eM1005M4005M\\01eN1005N4005N\\01eO\\00aP\\014Pf032Pt028Pv014Py014Pý014Pÿ014Q\\00aRf00aRt019T\\01eTì073Tî073Tï073U\\01eV\\028Vì037Vî037Vï037W\\028Wì028Wî028Wï028X\\01eY\\023[j037\\,055\\.055\\200a\\8005\\A00a\\b00a\\h00a\\i03c\\j05f\\k00a\\l00a\\m00a\\n00a\\p00a\\r00a\\µ00a\\À00a\\Á00a\\Â00a\\Ã00a\\Ä00a\\Å00a\\ß00a\\í03c\\ñ00a\\þ00a^\"00f^'00f^*01e^^01e^°01e^Ð023_j0aa_p027_v028_y028_ý028a/00ac/00acf014ct00ad\\00adì014e/00afY00ff\\00fff00aft00afÝ00fg/00ag_028gj028h/00ai/032i\\046j/032j\\046k/00ak\\00ak¿00al\\00alì02dm/00an/00aq/00aq_028qj028r?023r\\00arf02drm00arn00arp00arr00art028rv023rw00fry023rñ00arý023rÿ00fsJ005tf00att00au/00auf019v\"00fv'00fv\\00avf014vv00fvw00fvx00fvy00fvý00fvÿ00fw\"00fw'00fw\\00fwf019wv00fwy00fwý00fwÿ00fxf023xv00fxy00fxý00fxÿ00fy\"00fy'00fy\\00ayf014yv00fyw00fyx00fyy00fyý00fyÿ00f{j037°\"00f°'00f°*01e°^01e°°01e°Ð023·Ð019¿j028Ç0005Ç4005Ç6005Ç\\019Çv00fÇw00fÇy00fÇý00fÇÿ00fÈ\\01eÉ\\01eÊ\\01eË\\01eÌ1005Ì4005Ì\\01eÍ1005Í4005Í\\01eÎ1005Î4005Î\\01eÏ1005Ï4005Ï\\01eÐ\\00aÑ1005Ñ4005Ñ\\01eÒ\\00aÓ\\00aÔ\\00aÕ\\00aÖ\\00aØ\\00aÙ\\01eÚ\\01eÛ\\01eÜ\\01eÝ\\023à/00aá/00aâ/00aã/00aä/00aå/00aæ/00aç/00açf014çt00aè/00aì/032ì\\046íT073íV037íW028îT073îV037îW028ïT073ïV037ïW028ñ/00aù/00aùf019ú/00aúf019û/00aûf019ü/00aüf019ý\"00fý'00fý\\00aýf014ýv00fýw00fýx00fýy00fýý00fÿ\"00fÿ'00fÿ\\00aÿf014ÿv00fÿw00fÿx00fÿy00fÿý00f"},
 }
 
 // tightPairs is the pairs of small letters that a font of the table pulls closer together than
@@ -171,6 +193,7 @@ var (
 		return m
 	}()
 	advances = readAdvances()
+	sfRows   = readSFRows()
 	kerns    = readKerns()
 	tight    = func() map[[2]rune]bool {
 		m, pair := map[[2]rune]bool{}, []rune(tightPairs)
@@ -204,6 +227,66 @@ func readAdvances() (out [nFamilies][2][nSigns]uint16) {
 		}
 	}
 	return out
+}
+
+// readSFRows unpacks the optical-size advance rows for San Francisco.
+func readSFRows() (out [3][2][nSigns]uint16) {
+	for s, rows := range sfSizeRows {
+		for b, row := range rows {
+			for i := 0; i+3 <= len(row); i += 3 {
+				n, _ := strconv.ParseUint(row[i:i+3], 16, 16)
+				out[s][b][i/3] = uint16(n)
+			}
+		}
+	}
+	return out
+}
+
+// advanceRange returns the [lo, hi] advance width in 2048ths of an em for glyph index at in
+// family f, weight b, at font size font px. For San Francisco it selects the measured optical
+// size bounds (SF Text tracking below 17px, SF Display rows at 20px and 28px).
+func advanceRange(f family, b, at int, font float64) (lo, hi int) {
+	if f != sanFrancisco {
+		a := int(advances[f][b][at])
+		return a, a
+	}
+	base := int(sfRows[0][b][at])
+	if base == 0 {
+		return 0, 0
+	}
+	r20, r28 := int(sfRows[1][b][at]), int(sfRows[2][b][at])
+	switch {
+	case font < 10:
+		return base + 64, base + 122
+	case font == 10:
+		return base + 64, base + 64
+	case font < 11:
+		return base + 52, base + 64
+	case font == 11:
+		return base + 52, base + 52
+	case font < 13:
+		return base + 28, base + 52
+	case font == 13:
+		return base + 28, base + 28
+	case font < 16:
+		return base, base + 28
+	case font == 16:
+		return base, base
+	case font <= 17:
+		return base - 12, base
+	case font < 20:
+		return min(base-12, r20), max(base, r20)
+	case font == 20:
+		return r20, r20
+	case font < 28:
+		return min(r20, r28), max(r20, r28)
+	case font == 28:
+		return r28, r28
+	case font <= 48:
+		return r28 - 13, r28
+	default:
+		return r28 - 40, r28
+	}
 }
 
 // readKerns unpacks the pairs: two letters and three hex digits each.
@@ -317,6 +400,9 @@ type typeface struct {
 	cases   uint8 // caseKept and so on
 	odd     bool  // the lines break in a way that is not worked out here
 	mono    bool  // every letter can be as wide as the next
+	brought bool  // declared by an @font-face rule
+	wide    bool  // @font-face size-adjust > 125% or unreadable
+	tall    bool  // @font-face line metric overrides exceed normalLine or are unreadable
 }
 
 // or is what holds when the style is t or u.
@@ -334,6 +420,7 @@ func (t typeface) or(u typeface) typeface {
 		t.cases = max(caseAny, t.cases, u.cases)
 	}
 	t.set, t.weights, t.odd, t.mono = t.set|u.set, t.weights|u.weights, t.odd || u.odd, t.mono || u.mono
+	t.brought, t.wide, t.tall = t.brought || u.brought, t.wide || u.wide, t.tall || u.tall
 	return t
 }
 
@@ -417,7 +504,8 @@ func (c *computed) fonts() families {
 func (c *computed) inTable() families {
 	t := &c.typeface
 	if c.sheet == nil || c.sheet.reflows || c.sheet.tooBig || t.weights == 0 || t.cases == caseOdd ||
-		c.space != spaceNormal || c.fontUnknown || c.masked || math.IsInf(c.spacing, 0) || c.scaled ||
+		t.wide || (t.tall && !c.lineSaid) ||
+		c.space != spaceNormal || c.fontUnknown || c.masked || math.IsInf(c.spacing, 0) || math.IsInf(c.wordSpace, 0) || c.scaled ||
 		(t.slanted && t.set&^sameSlanted != 0) || (t.weights&weightBetween != 0 && t.set&moreWeights != 0) ||
 		(t.weights&weightBold != 0 && t.set&noBold != 0) {
 		return 0
@@ -442,7 +530,11 @@ func (c *computed) oneLine(s string, n int, first float64) float64 {
 		if shifts(s[:n+i], r) {
 			first += signWidth * c.font
 		}
-		first += max(c.typeface.most(r, runeWidth(r)), wideLetters*runeWidth(r))*c.font + max(0, c.spacing)
+		extra := max(0, c.spacing)
+		if r == ' ' || r == 0xA0 || r < utf8.RuneSelf && cssSpace(byte(r)) {
+			extra += max(0, c.wordSpace)
+		}
+		first += max(c.typeface.most(r, runeWidth(r)), wideLetters*runeWidth(r))*c.font + extra
 	}
 	return first
 }
@@ -463,6 +555,8 @@ var lineParts = [...]struct {
 	// Helvetica Neue counts in 1000ths of the font size, and its bold letters reach further.
 	{helveticaNeue, 952 * 2.048, 213 * 2.048, 28 * 2.048, false, weightRegular},
 	{helveticaNeue, 975 * 2.048, 217 * 2.048, 29 * 2.048, false, weightBold},
+	// San Francisco (.SFNS-Regular / .SFNS-Bold) measured via macOS CoreText.
+	{sanFrancisco, 1980, 432, 0, false, 0},
 }
 
 // strut is the font of the block a text is in. Each line of the block is at least as high as
@@ -599,7 +693,7 @@ func (t *typeface) most(r rune, w float64) float64 {
 // tuck is how much closer the letters a and b can stand than their widths say, in parts of
 // the font size: a font pulls some pairs together, small letters less than others. A space or
 // the start of the text is 0. The fonts in the table all stay within this.
-func tuck(a, b rune, small bool) float64 {
+func tuck(a, b rune, small, sf bool) float64 {
 	switch gapA, gapB := a == 0 || a == ' ' || a == 0xA0, b == 0 || b == ' ' || b == 0xA0; {
 	case gapA && gapB:
 		return 0.08
@@ -617,6 +711,8 @@ func tuck(a, b rune, small bool) float64 {
 			return 0.055
 		case tight[[2]rune{a, b}]:
 			return 0.09
+		case sf:
+			return 0.037 // covers bold San Francisco pairs up to -75/2048
 		}
 		return 0.032
 	}
@@ -645,6 +741,10 @@ func (c *computed) widths(s string, prev rune, ends bool, set families, e *exten
 			}
 		}
 		lo := math.MaxInt
+		ws := 0.0
+		if r == ' ' || r == 0xA0 {
+			ws = max(0, c.wordSpace)
+		}
 		for f := family(0); f < nFamilies; f++ {
 			if set&(1<<f) == 0 {
 				continue
@@ -655,23 +755,23 @@ func (c *computed) widths(s string, prev rune, ends bool, set families, e *exten
 					continue
 				}
 				for k, form := range forms[:n] {
-					a := int(advances[f][b][at[k]])
-					if a == 0 {
+					aLo, aHi := advanceRange(f, b, at[k], c.font)
+					if aHi == 0 {
 						return 0, i
 					}
-					lo = min(lo, a)
+					lo = min(lo, aLo)
 					for _, p := range was[:nWas] {
-						hi = max(hi, a+int(kerns[f][b][[2]rune{p, form}]))
+						hi = max(hi, aHi+int(kerns[f][b][[2]rune{p, form}]))
 					}
 				}
 			}
-			e.hi[f] += float64(hi)*scale + c.spacing
+			e.hi[f] += float64(hi)*scale + c.spacing + ws
 		}
-		e.lo += float64(lo)*scale + c.spacing - tuck(prev, r, small)*c.font
+		e.lo += float64(lo)*scale + c.spacing + ws - tuck(prev, r, small, set&(1<<sanFrancisco) != 0)*c.font
 		prev, was, nWas = r, forms, n
 	}
 	if ends {
-		e.lo -= tuck(prev, 0, small) * c.font
+		e.lo -= tuck(prev, 0, small, set&(1<<sanFrancisco) != 0) * c.font
 	}
 	return prev, len(s)
 }
@@ -679,14 +779,16 @@ func (c *computed) widths(s string, prev rune, ends bool, set families, e *exten
 // gaps sets how wide a space is before a word in the fonts of set, and returns the least.
 func (c *computed) gaps(set families, e *extent) float64 {
 	lo := math.MaxInt
+	ws := max(0, c.wordSpace)
 	for f := family(0); f < nFamilies; f++ {
 		hi := 0
 		for b := range 2 {
 			if set&(1<<f) != 0 && c.typeface.weights&(1<<b) != 0 {
-				lo, hi = min(lo, int(advances[f][b][0])), max(hi, int(advances[f][b][0]))
+				aLo, aHi := advanceRange(f, b, 0, c.font)
+				lo, hi = min(lo, aLo), max(hi, aHi)
 			}
 		}
-		e.gap[f] = max(0, float64(hi)*c.font/unitsPerEm+c.spacing)
+		e.gap[f] = max(0, float64(hi)*c.font/unitsPerEm+c.spacing+ws)
 	}
-	return max(0, float64(lo)*c.font/unitsPerEm+c.spacing)
+	return max(0, float64(lo)*c.font/unitsPerEm+c.spacing+ws)
 }

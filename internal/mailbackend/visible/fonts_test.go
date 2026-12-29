@@ -720,3 +720,111 @@ func TestHTMLGivesEachWeightOfAFontItsRoom(t *testing.T) {
 	checkBoxes(t, false, []boxCase{{"between regular and bold", box(320, "500")}, {"bold", box(320, "bold")}})
 	checkBoxes(t, true, []boxCase{{"regular", box(320, "400")}, {"bold in a wider box", box(340, "bold")}})
 }
+
+// Guard against runaway growth of the embedded font width and kerning tables.
+func TestFontTableSizeGuard(t *testing.T) {
+	total := 0
+	for _, rows := range fontRows {
+		for _, r := range rows {
+			total += len(r)
+		}
+	}
+	for _, rows := range kernRows {
+		for _, r := range rows {
+			total += len(r)
+		}
+	}
+	for _, rows := range sfSizeRows {
+		for _, r := range rows {
+			total += len(r)
+		}
+	}
+	const maxBytes = 64 * 1024
+	if total > maxBytes {
+		t.Fatalf("total font table size %d bytes exceeds cap %d bytes", total, maxBytes)
+	}
+}
+
+// San Francisco (-apple-system / BlinkMacSystemFont) widths vary by optical size.
+func TestSanFranciscoOpticalSizesAndFallbacks(t *testing.T) {
+	// Font-family resolution: -apple-system and BlinkMacSystemFont resolve to sanFrancisco,
+	// while Segoe UI and unknown fonts stay on the safe estimate (0).
+	for v, want := range map[string]families{
+		"-apple-system, sans-serif":                     1<<sanFrancisco | sansFonts,
+		"BlinkMacSystemFont, sans-serif":                1<<sanFrancisco | sansFonts,
+		"-apple-system, BlinkMacSystemFont, sans-serif": 1<<sanFrancisco | sansFonts,
+		`"Segoe UI", sans-serif`:                        0,
+		"-apple-system, 'Segoe UI', sans-serif":         0,
+		"Roboto, sans-serif":                            0,
+	} {
+		if got := fontList(strings.ToLower(v)); got != want {
+			t.Errorf("fontList(%q) = %b, want %b", v, got, want)
+		}
+	}
+
+	// Measured CoreText widths for San Francisco across optical sizes 11, 13, 16, 20, 28 px.
+	for _, w := range []struct {
+		weight uint8
+		size   float64
+		word   string
+		px     float64
+	}{
+		{weightRegular, 11, "Thank", 32.23}, {weightRegular, 11, "Bestellung", 55.17},
+		{weightRegular, 13, "Thank", 37.32}, {weightRegular, 13, "Bestellung", 63.67},
+		{weightRegular, 16, "Thank", 44.84}, {weightRegular, 16, "Bestellung", 76.18},
+		{weightRegular, 16, "warehouse", 78.89}, {weightRegular, 16, "følge", 36.27},
+		{weightRegular, 20, "Thank", 54.50}, {weightRegular, 20, "Bestellung", 91.97},
+		{weightRegular, 28, "Thank", 75.67}, {weightRegular, 28, "Bestellung", 126.79},
+		{weightBold, 11, "Thank", 34.54}, {weightBold, 11, "Bestellung", 59.58},
+		{weightBold, 13, "Thank", 40.05}, {weightBold, 13, "Bestellung", 68.88},
+		{weightBold, 16, "Thank", 48.20}, {weightBold, 16, "Bestellung", 82.59},
+		{weightBold, 16, "warehouse", 85.06}, {weightBold, 16, "YOU", 34.47},
+		{weightBold, 20, "Thank", 58.71}, {weightBold, 20, "Bestellung", 100.22},
+		{weightBold, 28, "Thank", 81.62}, {weightBold, 28, "Bestellung", 139.38},
+	} {
+		c := computed{font: w.size, typeface: typeface{set: 1 << sanFrancisco, weights: w.weight}}
+		var e extent
+		_, known := c.widths(w.word, 0, true, c.typeface.set, &e)
+		ok := known == len(w.word)
+		if got := e.hi[sanFrancisco]; !ok || got < w.px-0.02 || got > w.px+1.0 || e.lo > w.px+0.02 || e.lo < w.px*0.7 {
+			t.Errorf("%s in SF weight %d at %v px: %v to %v px (known %v), want %v", w.word, w.weight, w.size, e.lo, got, ok, w.px)
+		}
+	}
+
+	// Excluded characters and non-Latin-1 scripts fall back safely (not known).
+	c := computed{font: 16, typeface: typeface{set: 1 << sanFrancisco, weights: weightRegular}}
+	var e extent
+	for _, word := range []string{"1\u00b2", "a\u00aa", "Спасибо", "παραγγελία", "你好"} {
+		if _, known := c.widths(word, 0, true, c.typeface.set, &e); known == len(word) {
+			t.Errorf("%s in SF unexpectedly had a known width", word)
+		}
+	}
+
+	// Slanted and intermediate weights fall back safely.
+	sheet := newSheet()
+	for _, f := range []typeface{
+		{set: 1 << sanFrancisco, weights: weightRegular, slanted: true},
+		{set: 1 << sanFrancisco, weights: weightRegular | weightBetween},
+	} {
+		cf := computed{font: 16, sheet: sheet, typeface: f}
+		if cf.inTable() != 0 {
+			t.Errorf("SF face %+v unexpectedly stayed in table", f)
+		}
+	}
+
+	// End-to-end check at multiple sizes for -apple-system and fallback controls.
+	for _, size := range []int{11, 16, 28} {
+		t.Run(fmt.Sprintf("apple-system %dpx keeps text", size), func(t *testing.T) {
+			src := fmt.Sprintf(`<div style="overflow:hidden;width:300px;height:%dpx;font:%dpx/%dpx -apple-system,Arial,sans-serif">Thank you for your order</div>`,
+				size*4, size, size+6)
+			got, removed := HTML(src)
+			if got != "Thank you for your order" || removed {
+				t.Errorf("HTML = %q, removed %v; want kept without flag", got, removed)
+			}
+		})
+	}
+	// Line height from CoreText ascent+descent (1980+432)/2048 ≈ 1.1777em.
+	if r := reachOf(1<<sanFrancisco, 16, weightRegular); r.lo > 19 || r.hi < 19 || r.hi > 20 {
+		t.Errorf("SF at 16px line height %v..%v, want ~19px", r.lo, r.hi)
+	}
+}

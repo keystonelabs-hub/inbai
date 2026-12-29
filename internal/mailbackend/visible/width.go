@@ -938,7 +938,7 @@ func widerDecl(name, val string) string {
 		if val != "none" && val != "normal" {
 			return wider + " " + reflows
 		}
-	case "word-spacing", "font-size-adjust", "font-stretch", "font-width", "font-variation-settings":
+	case "font-size-adjust", "font-stretch", "font-width", "font-variation-settings":
 		if val != "normal" && val != "none" && val != "100%" && !isZero(val) {
 			return wider + " " + reflows
 		}
