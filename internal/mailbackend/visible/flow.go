@@ -124,6 +124,10 @@ type flow struct {
 	legendTop  float64 // fieldset outer top edge (before border-top and padding-top)
 	legendRim  float64 // fieldset border-top width
 	legendPad  float64 // fieldset padding-top width
+	insideMark float64 // pending list-style-position:inside marker width on an <li> before text or a block child
+	insideH    float64 // line height of that marker
+	insideBy   rates   // line-height rate of that marker
+	insideSrc  *byte   // computed.lineSrc of that marker
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -245,6 +249,12 @@ func (f *flow) firstLine(h float64) {
 
 // newline ends the current line, if there is something on it.
 func (f *flow) newline() {
+	if f.insideMark > 0 && f.line == 0 {
+		f.settle()
+		f.grow(f.insideBy, f.insideSrc)
+		f.line = max(f.line, f.insideH)
+	}
+	f.insideMark = 0
 	f.firstLine(f.line)
 	if f.lateUnsure {
 		f.yBy = f.yBy.plus(unknownMore)
@@ -369,6 +379,7 @@ func (f *flow) put(w, most, h float64, wraps bool, by rates, src *byte, exact bo
 		f.x += f.lead
 	}
 	f.lead = 0
+	f.insideMark = 0
 	f.grow(by, src)
 	f.line = max(f.line, h)
 	x = f.x
@@ -1376,6 +1387,22 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	f.clearInner(c, pClearFirst)
 	f.x, f.xBy = f.x+c.indent, f.xBy.plus(c.rate(pTextIndent, false))
+	if p.before.on && (tag == "ul" || tag == "ol" || tag == "menu" || tag == "dir") &&
+		((!f.rtl && c.pad(pPadLeft) > 0 && f.cut.right < infinite && f.cut.right-f.left < edgeRoom) ||
+			(f.rtl && c.pad(pPadRight) > 0 && f.cut.left > -infinite && f.left+f.width-f.cut.left < edgeRoom)) {
+		f.xBy = f.xBy.plus(unknownMore)
+		f.leftBy = f.leftBy.plus(unknownMore)
+	}
+	if p.before.on {
+		if markW, markBy, markUnsure := c.insideMarker(tag); markUnsure {
+			f.xBy = f.xBy.plus(unknownMore)
+			f.yBy = f.yBy.plus(unknownMore)
+		} else if markW > 0 {
+			f.x, f.xBy = f.x+markW, f.xBy.plus(markBy)
+			h, _, by := c.line(c.fonts())
+			f.insideMark, f.insideH, f.insideBy, f.insideSrc = markW, h, by, c.lineSrc
+		}
+	}
 	return p
 }
 
@@ -1415,11 +1442,18 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	}
 	under := !item && !p.stack && f.endsAbove(c, tag, p)
 	farBy := f.xBy.since(p.xBy).or(rates{}) // of how far the last line reaches into the box
-	f.finish(c, &p)
 	shift := 0.0
 	if c.own[pPosition] == "relative" {
 		shift = c.offset()
 	}
+	if c.hasListMarker(tag) && !f.later && f.line == 0 && f.low <= f.y && f.y == p.y+shift+c.pad(pPadTop) {
+		h, _, by := c.line(c.fonts())
+		f.settle()
+		f.grow(by, c.lineSrc)
+		f.line = max(f.line, h)
+	}
+	f.insideMark = 0
+	f.finish(c, &p)
 	if p.open && !f.open {
 		p.y, p.yBy, p.inBy = p.y+c.zoomedBy(f.top-shift-p.y), p.yBy.plus(f.topBy.since(p.inBy)), f.topBy
 	}
@@ -1653,6 +1687,7 @@ func (f *flow) slack(c *computed, h float64) float64 {
 
 // br ends a line that is at least h high. by and src are for grow.
 func (f *flow) br(h float64, by rates, src *byte) {
+	f.insideMark = 0
 	if f.line == 0 {
 		f.settle()
 	}

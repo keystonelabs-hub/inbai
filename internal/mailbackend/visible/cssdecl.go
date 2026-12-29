@@ -125,6 +125,8 @@ const (
 	pSecurity
 	pScheme
 	pCaptionSide
+	pListStyleType
+	pListStylePosition
 	nProps
 )
 
@@ -238,8 +240,11 @@ var longhands = map[string][]prop{
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
 	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
-	"table-layout":  {pTableLayout},
-	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
+	"table-layout":        {pTableLayout},
+	"list-style":          {pListStyleType, pListStylePosition},
+	"list-style-type":     {pListStyleType},
+	"list-style-position": {pListStylePosition},
+	"align-content":       {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
 	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
@@ -483,7 +488,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return lineDecls(out, name, val)
 	}
-	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns) {
+	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns || props[0] == pListStyleType || props[0] == pListStylePosition) {
 		out = append(out, decl{p: pWider, v: v})
 	}
 	important := false
@@ -663,6 +668,19 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "table-layout":
 		if plainWords["table-layout"][val] {
 			add(pTableLayout, val)
+		}
+	case "list-style-position":
+		if val == "inside" || val == "outside" {
+			add(pListStylePosition, val)
+		}
+	case "list-style-type":
+		if lt, ok := parseListStyleType(raw); ok {
+			add(pListStyleType, lt)
+		}
+	case "list-style":
+		if lt, lp, ok := parseListStyle(raw); ok {
+			add(pListStyleType, lt)
+			add(pListStylePosition, lp)
 		}
 	case "line-clamp":
 		first, _, _ := strings.Cut(val, " ")
@@ -1452,4 +1470,109 @@ func fontShorthand(f []string) (size, line string, at int, ok bool) {
 		return size, line, i, true
 	}
 	return "", "", 0, false
+}
+
+var listBulletWords = words("disc circle square")
+var listDecimalWords = words("decimal decimal-leading-zero")
+var listAlphaWords = words("lower-alpha upper-alpha lower-latin upper-latin")
+var listRomanWords = words("lower-roman upper-roman")
+
+// parseListStyleType parses a list-style-type value from raw CSS text (preserving quoted
+// strings). Empty string markers return "none"; other quoted strings carry a "str:" prefix;
+// symbols(...) and unknown identifiers return opaqueValue so callers stay conservative.
+func parseListStyleType(raw string) (string, bool) {
+	s := cssTrim(unescape(raw))
+	if s == "" {
+		return "", false
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		if skipString(s, 0) != len(s) {
+			return "", false
+		}
+		text := unquote(s[1 : len(s)-1])
+		if text == "" {
+			return "none", true
+		}
+		return "str:" + text, true
+	}
+	low := asciiLower(s)
+	if low == "none" || listBulletWords[low] || listDecimalWords[low] || listAlphaWords[low] || listRomanWords[low] {
+		return low, true
+	}
+	if strings.HasPrefix(low, "symbols(") {
+		return opaqueValue, true
+	}
+	if validName(low) {
+		return opaqueValue, true
+	}
+	return "", false
+}
+
+// parseListStyle parses the list-style shorthand into (type, position, ok).
+// Omitted sub-properties reset to their initial values ("disc" and "outside").
+func parseListStyle(raw string) (lt, lp string, ok bool) {
+	s := cssTrim(unescape(raw))
+	if s == "" {
+		return "", "", false
+	}
+	toks := cssWords(s, "")
+	if len(toks) == 0 || len(toks) > 3 {
+		return "", "", false
+	}
+	hasType, hasPos, hasImg := false, false, false
+	noneCount := 0
+	lt, lp = "disc", "outside"
+	for _, tok := range toks {
+		if tok[0] == '"' || tok[0] == '\'' {
+			if hasType {
+				return "", "", false
+			}
+			parsed, good := parseListStyleType(tok)
+			if !good {
+				return "", "", false
+			}
+			lt, hasType = parsed, true
+			continue
+		}
+		low := asciiLower(tok)
+		switch {
+		case low == "none":
+			noneCount++
+			if noneCount > 2 {
+				return "", "", false
+			}
+		case low == "inside" || low == "outside":
+			if hasPos {
+				return "", "", false
+			}
+			lp, hasPos = low, true
+		case strings.Contains(low, "(") && !strings.HasPrefix(low, "symbols("):
+			if hasImg {
+				return "", "", false
+			}
+			if rest, good, _ := readImage(low, false); !good || rest != "" {
+				return "", "", false
+			}
+			hasImg = true
+			if isGradient(low) {
+				lt, hasType = opaqueValue, true
+			}
+		default:
+			if hasType {
+				return "", "", false
+			}
+			parsed, good := parseListStyleType(tok)
+			if !good {
+				return "", "", false
+			}
+			lt, hasType = parsed, true
+		}
+	}
+	if noneCount == 2 && (hasType || hasImg) {
+		return "", "", false
+	}
+	if noneCount > 0 && !hasType {
+		lt = "none"
+	}
+	return lt, lp, true
 }

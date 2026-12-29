@@ -315,6 +315,9 @@ type walker struct {
 	// The style of the element being read, and of each one around it, by depth. The place
 	// is used again for the next element, because a style is large.
 	styles *[maxDepth + 1]*computed
+
+	listNum  int // next ordinal for an item in the current list
+	listStep int // +1 for normal lists, -1 for reversed <ol>, 0 outside a list
 }
 
 // link is an a element with an address that can be shown.
@@ -348,7 +351,9 @@ func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred, own b
 		if !ok || !mayAsk(style) {
 			continue
 		}
-		for _, d := range all.define(parseDecls(stripComments(style), nil)) {
+		cleaned := stripComments(style)
+		all.scanCounters(cleaned)
+		for _, d := range all.define(parseDecls(cleaned, nil)) {
 			ask.add(d)
 		}
 	}
@@ -398,7 +403,7 @@ func mayAsk(s string) bool {
 	for _, name := range [...]string{"color-scheme", "inset", "overflow", "contain", "content-visibility",
 		"text-transform", "font-variant", "font-stretch", "font-size-adjust", "word-spacing",
 		"font-feature", "font-variation", "font-width", "word-break", "line-break", "hyphens", "initial-letter", "inside", "text-wrap-style",
-		"text-emphasis", "columns", "column-", "logical-width", "border-inline-end", "border-end"} {
+		"text-emphasis", "columns", "column-", "logical-width", "border-inline-end", "border-end", "counter-"} {
 		if strings.Contains(s, name) {
 			return true
 		}
@@ -1083,6 +1088,56 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			}
 		}
 	}
+	if n.Data == "li" {
+		if v, ok := attrOf(n, "value"); ok {
+			if num, err := parseListInt(v); err == nil {
+				c.listNum = num
+				if w.listStep != 0 {
+					w.listNum = num + w.listStep
+				}
+			} else if w.listStep != 0 {
+				c.listNum = w.listNum
+				w.listNum += w.listStep
+			}
+		} else if w.listStep != 0 {
+			c.listNum = w.listNum
+			w.listNum += w.listStep
+		} else {
+			c.listNum = 1
+		}
+	} else if c.isListItem(n.Data) {
+		if w.listStep != 0 {
+			c.listNum = w.listNum
+			w.listNum += w.listStep
+		} else {
+			c.listNum = 1
+		}
+	}
+	if n.Data == "ol" || n.Data == "ul" || n.Data == "menu" || n.Data == "dir" {
+		oldNum, oldStep := w.listNum, w.listStep
+		defer func() { w.listNum, w.listStep = oldNum, oldStep }()
+		if n.Data == "ol" {
+			w.listStep = 1
+			if _, rev := attrOf(n, "reversed"); rev {
+				w.listStep = -1
+			}
+			if v, ok := attrOf(n, "start"); ok {
+				if num, err := parseListInt(v); err == nil {
+					w.listNum = num
+				} else if w.listStep == -1 {
+					w.listNum = countListItems(n)
+				} else {
+					w.listNum = 1
+				}
+			} else if w.listStep == -1 {
+				w.listNum = countListItems(n)
+			} else {
+				w.listNum = 1
+			}
+		} else {
+			w.listNum, w.listStep = 1, 1
+		}
+	}
 	at := w.flow.enter(c, n.Data, item)
 	if c.kids == kidsRow || c.grid() {
 		w.container = newContainerCtx(n, c)
@@ -1157,6 +1212,16 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		h, _, by := c.line(c.fonts())
 		w.flow.br(h, by, c.lineSrc)
 	}
+	var beforeBox, afterBox addedBox
+	if w.flow.on && w.sheet.hasAdded {
+		beforeBox, afterBox = w.addedBoxes(n, c)
+		if beforeBox.present {
+			w.flow.applyAdded(beforeBox, c)
+		}
+		if afterBox.present && afterBox.unsure && w.flow.push > 0 {
+			w.flow.xBy = w.flow.xBy.plus(unknownMore)
+		}
+	}
 	for ch := n.FirstChild; ch != nil && !w.m.spent && !w.reread.stops(); ch = ch.NextSibling {
 		if shadow {
 			w.drop(ch)
@@ -1185,6 +1250,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.settle()
 		w.flow.y += w.cols.rowSpace
 		w.flow.low = max(w.flow.low, w.flow.y)
+	}
+	if afterBox.present {
+		w.flow.applyAdded(afterBox, c)
 	}
 	w.size(n, c, item, at)
 	leave(w.flow.leave(c, n.Data, item, at))

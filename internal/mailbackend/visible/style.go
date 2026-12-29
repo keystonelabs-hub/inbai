@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -264,6 +265,9 @@ type computed struct {
 	tableHidden [2][2]bool    // whether a collapsed table has border-style: hidden on each side
 	rise        rise          // where what is in a cell of a table stands in a row that is higher
 	captionDown bool          // caption-side: bottom or block-end
+	listPos     uint8         // list-style-position: outside, inside, or unsure
+	listType    string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
+	listNum     int           // item ordinal inside an <ol>/<ul>
 	wideUnsure  bool          // a table cell whose table may be wider than its written width
 	maybe       *leeway       // what a rule that may or may not apply can change, or nil
 
@@ -281,6 +285,12 @@ func (t theme) isDark() bool { return t.on && t.dark && (t.asked || !t.light) }
 
 // kids says how a box lays out the elements in it.
 type kids uint8
+
+const (
+	listPosOutside uint8 = iota
+	listPosInside
+	listPosUnsure
+)
 
 const (
 	kidsFlow  kids = iota // as text and blocks
@@ -303,6 +313,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
+		s.listPos, s.listType, s.listNum = 0, "", 0
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
@@ -527,8 +538,12 @@ func (w *walker) hints(n *html.Node, p *props) {
 				set(pWidth, d)
 			}
 		}
-	case "ul", "ol", "menu", "dir":
+	case "ul", "menu", "dir":
 		set(pPadLeft, "40px")
+		set(pListStyleType, "disc")
+	case "ol":
+		set(pPadLeft, "40px")
+		set(pListStyleType, "decimal")
 	case "blockquote", "figure":
 		set(pMarginLeft, "40px")
 		set(pMarginRight, "40px")
@@ -585,6 +600,22 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.captionDown = false
 	case v.v == "bottom", v.v == "block-end":
 		c.captionDown = true
+	}
+	switch v := p[pListStylePosition]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	case v.v == "inside":
+		c.listPos = listPosInside
+	case v.v == "outside", v.v == "initial":
+		c.listPos = listPosOutside
+	case v.v == opaqueValue:
+		c.listPos = listPosUnsure
+	}
+	switch v := p[pListStyleType]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	case v.v == "initial":
+		c.listType = "disc"
+	default:
+		c.listType = v.v
 	}
 
 	switch part := partOf(n.Data, c.own[pDisplay]); {
@@ -1726,3 +1757,134 @@ func onlyText(n *html.Node) bool {
 // severalColumns is the value of pColumns and pGridColumns when boxes or lines can stand
 // beside each other in columns.
 const severalColumns = "several"
+
+func (c *computed) isListItem(tag string) bool {
+	return layoutOf(tag, c.own[pDisplay]) == layoutItem
+}
+
+func (c *computed) hasListMarker(tag string) bool {
+	return c.isListItem(tag) && c.listType != "none"
+}
+
+// insideMarker returns the conservative width of a list-style-position: inside marker at
+// the start of a list item's first line. unsure is true when the marker width cannot be
+// bounded safely (var(), @counter-style, long or unmeasurable string markers, or unknown
+// counter styles).
+func (c *computed) insideMarker(tag string) (w float64, by rates, unsure bool) {
+	if !c.hasListMarker(tag) || c.listPos == listPosOutside {
+		return 0, rates{}, false
+	}
+	if c.listPos == listPosUnsure {
+		return 0, rates{}, true
+	}
+	if c.sheet != nil && c.sheet.counterStyle {
+		return 0, rates{}, true
+	}
+	lt := c.listType
+	if lt == "" || listBulletWords[lt] {
+		return 1.4 * c.font, c.fontBy.times(1.4, 1.4), false
+	}
+	if listDecimalWords[lt] {
+		digits := intChars(c.listNum)
+		if lt == "decimal-leading-zero" && digits < 2 {
+			digits = 2
+		}
+		em := float64(digits)*0.75 + 0.95
+		return em * c.font, c.fontBy.times(em, em), false
+	}
+	if listAlphaWords[lt] {
+		n := max(1, c.listNum)
+		letters := 0
+		for n > 0 {
+			letters++
+			n = (n - 1) / 26
+		}
+		em := float64(letters)*0.95 + 0.95
+		return em * c.font, c.fontBy.times(em, em), false
+	}
+	if listRomanWords[lt] {
+		n := c.listNum
+		if n <= 0 || n > 3999 {
+			return 0, rates{}, true
+		}
+		chars := max(3, intChars(n)*2+2)
+		em := float64(chars)*0.9 + 0.9
+		return em * c.font, c.fontBy.times(em, em), false
+	}
+	if s, ok := strings.CutPrefix(lt, "str:"); ok {
+		if s == "" {
+			return 0, rates{}, false
+		}
+		if utf8.RuneCountInString(s) > 4 {
+			return 0, rates{}, true
+		}
+		caps := c.sheet != nil && c.sheet.capitals
+		em := 0.0
+		for _, r := range s {
+			m, good := widest(r, caps)
+			if !good {
+				return 0, rates{}, true
+			}
+			em += m
+		}
+		return em * c.font, c.fontBy.times(em, em), false
+	}
+	return 0, rates{}, true
+}
+
+func intChars(n int) int {
+	chars := 1
+	if n < 0 {
+		chars++
+		u := uint64(-(n + 1)) + 1
+		for u >= 10 {
+			chars++
+			u /= 10
+		}
+		return chars
+	}
+	for n >= 10 {
+		chars++
+		n /= 10
+	}
+	return chars
+}
+
+func parseListInt(s string) (int, error) {
+	s = strings.TrimLeft(s, " \t\n\f\r")
+	end := 0
+	if end < len(s) && (s[end] == '+' || s[end] == '-') {
+		end++
+	}
+	start := end
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	if end == start {
+		return 0, strconv.ErrSyntax
+	}
+	return strconv.Atoi(s[:end])
+}
+
+func countListItems(ol *html.Node) int {
+	count := 0
+	visited := 0
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		for ch := n.FirstChild; ch != nil && visited < 10000; ch = ch.NextSibling {
+			visited++
+			if ch.Type != html.ElementNode {
+				continue
+			}
+			switch ch.Data {
+			case "li":
+				count++
+			case "ol", "ul", "menu", "dir":
+			default:
+				walk(ch)
+			}
+		}
+	}
+	walk(ol)
+	return count
+}
