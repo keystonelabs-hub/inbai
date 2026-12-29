@@ -1104,6 +1104,9 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 		minW = min(minW, max(0, mw))
 	}
 	if w.flow.on {
+		if c.auto(pHeight) {
+			w.flow.bottomUnsure = true
+		}
 		_, intH, unsureW, unsureH := formControlSize(n, c)
 		padY := c.pad(pPadTop) + c.pad(pPadBottom)
 		if unsureH {
@@ -1407,6 +1410,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			c.linePx, c.lineTimes, c.lineSaid = w.selectRowH, 0, true
 		}
 		c.minH = max(c.minH, w.selectRowH)
+	}
+	if w.flow.on && (n.Data == "ruby" || n.Data == "rt" || n.Data == "rtc" || n.Data == "rb") {
+		w.flow.bottomUnsure = true
 	}
 	if w.reread.starts(n, c, item) && !w.blank && !w.sizing {
 		w.again(n, c, alts, item, open, depth)

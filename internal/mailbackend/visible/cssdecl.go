@@ -85,6 +85,7 @@ const (
 	pColumns     // set to severalColumns when text is set in columns
 	pGridColumns // the same for a grid
 	pGridTracks  // raw grid-template-columns tracks when simple enough to solve
+	pGridRows    // explicit grid-template-rows or grid-auto-rows when set
 	pIntrinsic   // the height of a box that counts as empty
 	pOldBox      // set to oldBox by the display value that line-clamp needs
 	pOrient
@@ -236,6 +237,7 @@ var longhands = map[string][]prop{
 	"columns": {pColumns}, "column-count": {pColumns}, "column-width": {pColumns},
 	"-webkit-columns": {pColumns}, "-webkit-column-count": {pColumns}, "-webkit-column-width": {pColumns},
 	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
+	"grid-template-rows": {pGridRows}, "grid-auto-rows": {pGridRows},
 	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
@@ -599,6 +601,13 @@ func appendDecl(out []decl, chunk string) []decl {
 	case "overflow-x", "overflow-y":
 		if overflowWords[val] {
 			add(props[0], val)
+		}
+	case "grid-template-rows", "grid-auto-rows":
+		switch val {
+		case "auto", "none", "initial", "unset", "revert", "revert-layer":
+			add(pGridRows, "")
+		default:
+			add(pGridRows, val)
 		}
 	case "columns", "column-count", "column-width", "-webkit-columns", "-webkit-column-count", "-webkit-column-width",
 		"grid", "grid-template", "grid-template-columns":

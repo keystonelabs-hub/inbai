@@ -115,22 +115,24 @@ type flow struct {
 	// hasSide is true when side padding, margin, or border reduced the room inside a cutting
 	// box. With a brought font, pairWide/pairWords track whether two words surely fit by
 	// widest-letter bounds; if not, lateUnsure makes later lines vertically uncertain.
-	hasSide    bool
-	lateUnsure bool
-	pairWide   float64
-	pairWords  int
-	boxH       float64 // height of an inline box on the current line waiting for text baseline alignment
-	legendSet  bool    // inside a fieldset waiting for its first in-flow legend child
-	legendTop  float64 // fieldset outer top edge (before border-top and padding-top)
-	legendRim  float64 // fieldset border-top width
-	legendPad  float64 // fieldset padding-top width
-	insideMark float64 // pending list-style-position:inside marker width on an <li> before text or a block child
-	insideH    float64 // line height of that marker
-	insideBy   rates   // line-height rate of that marker
-	insideSrc  *byte   // computed.lineSrc of that marker
-	slimCutX   float64 // inner right edge of an enclosing overflow-x clipping box on a narrow screen, or infinite
-	slimExtra  float64 // extra height added by narrow-screen wrapping inside a vertically clipping box
-	narrowClip bool    // text visible on desktop is cut off on a narrow screen (keeps text, sets removed)
+	hasSide      bool
+	lateUnsure   bool
+	pairWide     float64
+	pairWords    int
+	boxH         float64 // height of an inline box on the current line waiting for text baseline alignment
+	legendSet    bool    // inside a fieldset waiting for its first in-flow legend child
+	legendTop    float64 // fieldset outer top edge (before border-top and padding-top)
+	legendRim    float64 // fieldset border-top width
+	legendPad    float64 // fieldset padding-top width
+	insideMark   float64 // pending list-style-position:inside marker width on an <li> before text or a block child
+	insideH      float64 // line height of that marker
+	insideBy     rates   // line-height rate of that marker
+	insideSrc    *byte   // computed.lineSrc of that marker
+	slimCutX     float64 // inner right edge of an enclosing overflow-x clipping box on a narrow screen, or infinite
+	slimExtra    float64 // extra height added by narrow-screen wrapping inside a vertically clipping box
+	narrowClip   bool    // text visible on desktop is cut off on a narrow screen (keeps text, sets removed)
+	bottomUnsure bool    // bottom edge of the box without explicit height cannot be trusted for placed text
+	rowTall      float64 // explicit height or min-height of an enclosing flex container (for margin-top:auto)
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -1191,11 +1193,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	default:
+		hadLine := f.line > 0
 		f.newline()
 		p.before.taken, p.before.cover, p.before.reach = f.taken, f.cover, f.reach
 		if p.stack {
 			f.settle()
 			p.before = *f
+			if hadLine {
+				f.later = true
+			}
 			if f.later {
 				f.y, f.yBy = f.y+f.gapY, f.yBy.plus(f.gapYBy)
 			}
@@ -1259,6 +1265,13 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	if c.maybe != nil {
 		f.yBy[2] = f.yBy[2].plus(c.maybe.down)
+	}
+	if (item || p.stack) && c.own[pMarginTop] == "auto" && p.before.rowTall > 0 {
+		if p.before.rowTall >= unknownPx {
+			f.yBy = f.yBy.plus(unknownMore)
+		} else if more := p.before.rowTall - c.lineHeight(); more > 0 {
+			f.yBy[2].hi += more
+		}
 	}
 	if p.before.on {
 		sure, cut := !p.side && c.plainMove(), noEdges
@@ -1379,6 +1392,17 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.hug = f.push > 0 && c.flex()
 	f.start, f.startBy, f.row = f.y, f.yBy, c.grid() && c.own[pGridColumns] == severalColumns
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
+	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||
+		(c.own[pZoom] != "" && ratio(c.own[pZoom], 1) != 1)
+	f.rowTall = 0
+	if c.flex() {
+		padY := c.pad(pPadTop) + c.pad(pPadBottom)
+		if c.opaque(pHeight) || c.opaque(pMinHeight) || strings.Contains(c.own[pHeight]+c.own[pMinHeight], "%") {
+			f.rowTall = unknownPx
+		} else if c.minH > padY {
+			f.rowTall = c.minH - padY
+		}
+	}
 	if c.kids != kidsFlow {
 		f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.gap(pGapX), c.gap(pGapY), c.rate(pGapX, false), c.rate(pGapY, false)
 	}
@@ -1511,10 +1535,13 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	}
 	floats, loose := f.floats, f.loose || (p.holds && len(f.floats) > 0) || wideBy.unknown()
 	rough, drawn, deep, deepBy, first := f.rough, f.drawn, f.deep, f.deepBy, f.first
-	narrowClip, slimExtra := f.narrowClip, f.slimExtra
+	narrowClip, slimExtra, bottomUnsure := f.narrowClip, f.slimExtra, f.bottomUnsure
 	cover := c.covers(f.cover-p.before.cover, high.px) * c.scale()
 	*f = p.before
 	f.narrowClip = f.narrowClip || narrowClip
+	if c.auto(pHeight) && bottomUnsure {
+		f.bottomUnsure = true
+	}
 	if (!c.hard(pOverflowY) || c.maxH >= infinite) && !p.side {
 		f.slimExtra = max(f.slimExtra, slimExtra)
 	}
@@ -2445,6 +2472,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		f.cover += more
 	default:
 		f.reach = max(f.reach, f.y+h+more)
+	}
+	if n.Data == "img" && c.imgHeightUnsure() {
+		f.bottomUnsure = true
 	}
 	return seen
 }

@@ -219,6 +219,9 @@ func (f flow) found(c *computed, p *place) *found {
 		h.down, from = f.top-shift-p.y, f.topBy
 	}
 	h.high = c.fit(tall{f.y - shift - p.y - h.down + c.pad(pPadBottom), f.yBy.since(from).plus(c.rate(pPadBottom, false))})
+	if f.bottomUnsure && c.auto(pHeight) {
+		h.high.by = h.high.by.plus(unknownRates)
+	}
 	h.cover = c.covers(f.cover-p.before.cover, h.high.px)
 	return h
 }
@@ -229,9 +232,28 @@ func (c *computed) covers(more, high float64) float64 {
 	return max(0, min(more, c.maxH-high))
 }
 
+// imgHeightUnsure is true when an image has no definite height and no explicit width
+// (or a variable/percentage height or unknown aspect-ratio) to bound a cutting box's bottom.
+func (c *computed) imgHeightUnsure() bool {
+	if _, set := c.size(pHeight); set {
+		return false
+	}
+	if c.opaque(pHeight) || strings.Contains(c.own[pHeight], "%") {
+		return true
+	}
+	if _, sure := c.shape(); !sure {
+		return true
+	}
+	_, wSet := c.px(pWidth, c.room)
+	return wSet != lenKnown && c.own[pMaxWidth] == ""
+}
+
 // cover is how much higher a picture can be than h and by say, which image has worked out. A
 // picture that has no height here can be a tall one.
 func (c *computed) cover(w, h float64, by rates) float64 {
+	if c.imgHeightUnsure() {
+		return 0
+	}
 	most := infinite
 	if v, ok := c.size(pMaxHeight); ok {
 		most = max(0, v)
