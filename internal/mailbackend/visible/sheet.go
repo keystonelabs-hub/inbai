@@ -63,10 +63,13 @@ type sheet struct {
 	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them
 
-	capitals     bool // a style turns small letters into large ones
-	widens       bool // a style can make text wider, or add something, in a way that is not worked out here
-	reflows      bool // a style can change how wide the letters of a font are, or where a line of them breaks
-	counterStyle bool // a @counter-style rule is declared in the message
+	capitals     bool        // a style turns small letters into large ones
+	widens       bool        // a style can make text wider, or add something, in a way that is not worked out here
+	reflows      bool        // a style can change how wide the letters of a font are, or where a line of them breaks
+	counterStyle bool        // a @counter-style rule is declared in the message
+	hasAdded     bool        // a ::before or ::after rule was parsed
+	added        *addedIndex // indexed ::before/::after rules
+	counterWidth int         // maximum decimal counter character width seen in counter-reset/set/increment
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
 }
@@ -387,7 +390,20 @@ func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nest int) {
 	var nested []nestedRule
 	sh.rules++
-	r := &rule{decls: sh.define(parseDecls(body, &nested)), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
+	decls := parseDecls(body, &nested)
+	allPseudo := len(sels) > 0
+	anyPseudo := false
+	for _, s := range sels {
+		if s.side == pClearFirst || s.side == pClearLast {
+			anyPseudo = true
+		} else {
+			allPseudo = false
+		}
+	}
+	if allPseudo {
+		decls = stripPseudoContentReflow(decls, body)
+	}
+	r := &rule{decls: sh.define(decls), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky = r.quirky || d.quirk
 	}
@@ -404,6 +420,9 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 				sh.index(&own, &of)
 			}
 		}
+	}
+	if anyPseudo {
+		sh.addPseudo(sels, body, r)
 	}
 	for _, n := range nested {
 		inner := strings.TrimLeft(n.prelude, cssSpaces+commentMark)

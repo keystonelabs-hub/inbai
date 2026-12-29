@@ -1210,6 +1210,16 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		h, _, by := c.line(c.fonts())
 		w.flow.br(h, by, c.lineSrc)
 	}
+	var beforeBox, afterBox addedBox
+	if w.flow.on && w.sheet.hasAdded {
+		beforeBox, afterBox = w.addedBoxes(n, c)
+		if beforeBox.present {
+			w.flow.applyAdded(beforeBox, c)
+		}
+		if afterBox.present && afterBox.unsure && w.flow.push > 0 {
+			w.flow.xBy = w.flow.xBy.plus(unknownMore)
+		}
+	}
 	for ch := n.FirstChild; ch != nil && !w.m.spent && !w.reread.stops(); ch = ch.NextSibling {
 		if shadow {
 			w.drop(ch)
@@ -1238,6 +1248,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.settle()
 		w.flow.y += w.cols.rowSpace
 		w.flow.low = max(w.flow.low, w.flow.y)
+	}
+	if afterBox.present {
+		w.flow.applyAdded(afterBox, c)
 	}
 	w.size(n, c, item, at)
 	leave(w.flow.leave(c, n.Data, item, at))
