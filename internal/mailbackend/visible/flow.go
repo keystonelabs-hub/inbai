@@ -1889,8 +1889,14 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	under := !item && !p.stack && f.endsAbove(c, tag, p)
 	farBy := f.xBy.since(p.xBy).or(rates{}) // of how far the last line reaches into the box
 	shift := 0.0
+	shiftX := 0.0
 	if c.own[pPosition] == "relative" {
 		shift = c.offset()
+		if v, state := c.px(pLeft, c.room); state == lenKnown {
+			shiftX = v
+		} else {
+			shiftX = -c.pad(pRight)
+		}
 	}
 	if c.hasListMarker(tag) && !f.later && f.line == 0 && f.low <= f.y && f.y == p.y+shift+c.pad(pPadTop) {
 		h, _, by := c.line(c.fonts())
@@ -1933,7 +1939,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	width, state := c.px(pWidth, limited(p.before.width/c.scale()))
 	wideBy := c.rate(pWidth, false)
 	if state != lenKnown {
-		width = f.far - p.x + c.pad(pPadRight)
+		width = max(0, f.far-shiftX-p.x+c.pad(pPadRight))
 		wideBy = farBy.plus(c.rate(pPadRight, false))
 	}
 	width = c.zoomedBy(width)

@@ -241,7 +241,9 @@ type computed struct {
 	// it is. See width.go.
 	box, pos    span
 	around, out *span
-	up          float64       // how far it and the boxes around it are moved up
+	up           float64       // how far it and the boxes around it are moved up
+	parentShiftX float64       // plain horizontal offset inherited from ancestors
+	shiftX       float64       // parentShiftX plus this element's plain horizontal offset
 	odd         bool          // something not read here can move it, or one around it
 	mixed       bool          // it may have more than one style
 	vague       bool          // it or one around it may
@@ -943,6 +945,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
 		c.indent, _ = c.px(pTextIndent, c.wide)
 	}
+	c.parentShiftX, c.shiftX = parent.shiftX, parent.shiftX
 	c.around, c.out = &parent.box, &parent.pos
 	c.known(n, parent, parent.kids != kidsFlow, floated, pulled)
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
@@ -950,6 +953,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
+	c.shiftX = c.nextShiftX()
 	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
 	c.faces(n.Data)
@@ -1316,6 +1320,19 @@ func (c *computed) hides(clips, inClip bool) bool {
 			c.kept = true
 		}
 	}
+	if !c.placed && own[pLeft] == "" && own[pRight] == "" &&
+		(own[pTransform] == "" || own[pTransform] == "none") &&
+		(own[pTranslate] == "" || own[pTranslate] == "none") &&
+		!mathPart(own[pMarginLeft]) && !asksWindow(own[pMarginLeft]) {
+		baseX := c.parentShiftX
+		if w, ok := c.size(pWidth); ok {
+			if c.when(pMarginLeft, func(v float64) bool { return v+baseX <= farBefore || (w > 0 && v+w+baseX <= 0) }, mailWidth) {
+				return true
+			}
+		} else if !inClip && c.when(pMarginLeft, func(v float64) bool { return v+baseX <= farBefore }, mailWidth) {
+			return true
+		}
+	}
 	if c.when(pPadTop, func(v float64) bool { return v >= farAfter }, mailWidth) {
 		return true
 	}
@@ -1668,6 +1685,17 @@ func (c *computed) transformedAway(transform string) bool {
 	if hasOwnH && c.own[pBoxSizing] != "border-box" {
 		ownH += c.pad(pPadTop) + c.pad(pPadBottom)
 	}
+	baseX := c.parentShiftX
+	if ml, ok := c.size(pMarginLeft); ok && ml > 0 {
+		baseX += ml
+	}
+	if pos := c.own[pPosition]; pos == "relative" || pos == "absolute" {
+		if lv, ok := c.size(pLeft); ok {
+			baseX += lv
+		} else if rv, ok := c.size(pRight); ok {
+			baseX -= rv
+		}
+	}
 	far := func(args []string, axis int) bool {
 		for i, a := range args {
 			if i > 1 {
@@ -1701,6 +1729,12 @@ func (c *computed) transformedAway(transform string) bool {
 				}
 				if ok && (l.v-d <= farMargin || l.v+d >= farAfter) {
 					return true
+				}
+				if ok && !l.pct && axis+i == 0 && !c.drawn.turned && l.v < 0 {
+					net := baseX + c.drawn.by[0]
+					if net-d <= farBefore || (hasOwnW == lenKnown && ownW > 0 && net+ownW+d <= 0) {
+						return true
+					}
 				}
 				if !l.pct || !strings.Contains(a, "(") {
 					break
@@ -1906,6 +1940,9 @@ func (c *computed) transformedAway(transform string) bool {
 					return true
 				}
 			}
+			if m[at[4]] < 0 && baseX+c.drawn.by[0]+m[at[4]] <= farBefore {
+				return true
+			}
 			for i, scale := range []float64{m[at[0]], m[at[3]]} {
 				c.drawn.move(i, m[at[4+i]])
 				c.drawn.times[i] = limited(c.drawn.times[i] * scale)
@@ -2029,6 +2066,36 @@ func parseRotate(f []string) (rx, ry, rz, deg float64, ok bool) {
 func validRotate(f []string) bool {
 	_, _, _, _, ok := parseRotate(f)
 	return ok
+}
+
+// nextShiftX returns the plain horizontal offset passed down to child elements.
+func (c *computed) nextShiftX() float64 {
+	x := c.parentShiftX
+	if ml, ok := c.size(pMarginLeft); ok {
+		x += ml
+	}
+	if pos := c.own[pPosition]; pos == "relative" || pos == "absolute" {
+		if lv, ok := c.size(pLeft); ok {
+			x += lv
+		} else if rv, ok := c.size(pRight); ok {
+			x -= rv
+		}
+	}
+	if !c.drawn.turned {
+		x += c.drawn.by[0]
+	}
+	return x
+}
+
+// zeroSized reports whether an element is explicitly sized to 0 width or 0 height.
+func (c *computed) zeroSized() bool {
+	if w, ok := c.size(pWidth); ok && w <= 0 {
+		return true
+	}
+	if h, ok := c.size(pHeight); ok && h <= 0 {
+		return true
+	}
+	return false
 }
 
 // oldBox is the value of pOldBox for the kind of flex box that line-clamp works in.

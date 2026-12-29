@@ -684,7 +684,7 @@ func unshown(c, root *html.Node) bool {
 // beside notes what an element with style c can do to the place of what comes after it.
 func (w *walker) beside(c *computed) {
 	w.floated = w.floated || c.floats()
-	w.led = w.led || c.own[pFloat] == "left"
+	w.led = w.led || (c.own[pFloat] == "left" && !c.zeroSized())
 	for _, p := range []prop{pMarginTop, pMarginBottom} {
 		if c.own[p] != "" && !w.pulled {
 			v, _ := c.px(p, c.room)
@@ -920,7 +920,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		if !skip {
 			w.drop(n)
 			w.floated = true
-			w.led = w.led || n.Namespace != "" || dropTags[n.Data]
+			w.led = w.led || ((n.Namespace != "" || dropTags[n.Data]) && !tinyImage(n) && !zeroStyleSize(n))
 		}
 		return
 	}
@@ -1945,6 +1945,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			if visibleText(s) {
 				w.removed = true
 				w.cuts++
+				w.out.clipped = true
 			}
 			w.out.space()
 			return
@@ -2106,7 +2107,11 @@ type writer struct {
 	gap     byte   // a space or a tab owed, or 0
 	prefix  string // a list marker owed
 	started bool
+	clipped bool       // a word on the current line was clipped by flow
+	clips   []clipLine // line-byte ranges marked clipped for multi-view matching
 }
+
+type clipLine struct{ start, end int }
 
 func (w *writer) brk(n int) {
 	w.breaks = max(w.breaks, n)
@@ -2128,9 +2133,17 @@ func (w *writer) space() {
 func (w *writer) flush() {
 	lineStart := !w.started || w.breaks > 0
 	if w.started {
+		if lineStart && w.clipped {
+			w.clips = append(w.clips, clipLine{len(w.b), len(w.b)})
+			w.clipped = false
+		}
 		w.b = append(w.b, "\n\n"[:w.breaks]...)
 	}
 	w.breaks, w.started = 0, true
+	if w.clipped {
+		w.clips = append(w.clips, clipLine{len(w.b), len(w.b) + 1})
+		w.clipped = false
+	}
 	switch {
 	case w.prefix != "":
 		w.b = append(w.b, w.prefix...)

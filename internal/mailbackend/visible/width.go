@@ -527,7 +527,7 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 		if !c.hard(pOverflowX) { // it can be scrolled to what is past the end
 			to = infinite
 		}
-		cuts := c.hard(pOverflowX) || (c.shows.cuts && from <= c.shows.from)
+		cuts := c.hard(pOverflowX) || c.cuts() || (c.shows.cuts && from <= c.shows.from)
 		c.shows = sight{max(from, c.shows.from), min(to, c.shows.to), max(b.err, c.shows.err), cuts}
 	}
 	if placing {
@@ -555,6 +555,8 @@ func leads(n *html.Node) bool {
 	for range maxLeads {
 		switch prev := n.PrevSibling; {
 		case prev != nil && (prev.Type == html.CommentNode || prev.Type == html.TextNode && cssTrim(prev.Data) == ""):
+			n = prev
+		case prev != nil && prev.Type == html.ElementNode && (tinyImage(prev) || (zeroStyleSize(prev) && prev.FirstChild == nil) || (prev.Data == "span" && prev.FirstChild == nil && !roomy(prev))):
 			n = prev
 		case prev != nil:
 			return prev.Type == html.ElementNode && (prev.Data == "br" || endsLine(prev))
@@ -681,16 +683,35 @@ func widens(n *html.Node) bool {
 // its style attribute say.
 func roomy(n *html.Node) bool {
 	if _, class := attrOf(n, "class"); class || !plainTags[n.Data] {
-		return !tinyImage(n)
+		return !tinyImage(n) && !zeroStyleSize(n)
 	}
 	style, _ := attrOf(n, "style")
 	if len(style) > maxPlainStyle {
 		return true
 	}
+	if zeroStyleSize(n) && n.FirstChild == nil {
+		return false
+	}
 	style = asciiLower(style)
 	for _, name := range [...]string{"display", "float", "width", "margin", "padding"} {
 		if strings.Contains(style, name) {
 			return true
+		}
+	}
+	return false
+}
+
+// zeroStyleSize reports whether an element's inline style explicitly sets width or height to 0.
+func zeroStyleSize(n *html.Node) bool {
+	style, ok := attrOf(n, "style")
+	if !ok {
+		return false
+	}
+	for _, d := range parseDecls(stripComments(style), nil) {
+		if d.p == pWidth || d.p == pHeight {
+			if l, ok := evalLength(d.v, lenCtx{16, 100, 16, nil}); ok && l.v <= 0 && !strings.Contains(d.v, "(") {
+				return true
+			}
 		}
 	}
 	return false
@@ -746,7 +767,7 @@ func (c *computed) place(b, in *span, s *shift, free float64, parent *computed, 
 		moved = true
 	}
 	out, past := last+b.err <= -endRoom, float64(endRoom)
-	if c.shows.cuts && !c.outOfFlow() && c.starts != parent.starts {
+	if c.shows.cuts && c.own[pPosition] != "fixed" && c.starts != parent.starts {
 		// Each word in a block is judged by itself against that edge: see flow. The block as a
 		// whole is out of sight only when a good part of it is.
 		out, past = out && c.shows.from < -thinBorder, max(endRoom, 0.4*b.wide)

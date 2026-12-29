@@ -421,3 +421,51 @@ func TestCuttingBoxesWithoutHeightAndEdges(t *testing.T) {
 		}
 	})
 }
+
+func TestTightThresholdAndMovedBoxEdgeCases(t *testing.T) {
+	for _, row := range []offsetRow{
+		{"known-width negative margin-left past -100px", `<div style="width:200px;margin-left:-150px">MARKER</div>`},
+		{"known-width negative margin-left past width", `<div style="width:80px;margin-left:-90px">MARKER</div>`},
+		{"negative translateX past -100px", `<div style="transform:translateX(-150px)">MARKER</div>`},
+		{"negative translate property past -100px", `<div style="translate:-150px">MARKER</div>`},
+		{"known-width negative translateX past width", `<div style="width:80px;transform:translateX(-90px)">MARKER</div>`},
+		{"left -60% hides text", `<div style="position:relative;left:-60%">MARKER</div>`},
+		{"empty zero-width float does not rescue shifted text", `<div style="float:left;width:0;height:0"></div><p style="position:relative;left:-80px">MARKER</p>`},
+		{"zero-width img does not rescue shifted text", `<img src="x" width="0" height="0" alt=""><b style="position:relative;left:-80px">MARKER</b>`},
+		{"zero-styled img does not rescue shifted text", `<img src="x" style="width:0;height:0" alt=""><b style="position:relative;left:-80px">MARKER</b>`},
+		{"zero-size svg does not rescue shifted text", `<svg width="0" height="0"></svg><p style="position:relative;left:-80px">MARKER</p>`},
+		{"empty span with width 0 does not rescue shifted text", `<span style="width:0"></span><b style="position:relative;left:-80px">MARKER</b>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	t.Run("absolute left -60px in cut box keeps visible tail", func(t *testing.T) {
+		text, removed := HTML(`<div style="position:relative;overflow:hidden;width:200px;height:60px"><div style="position:absolute;left:-60px">Order confirmed today</div></div>`)
+		if !removed || !strings.Contains(text, "confirmed today") || strings.Contains(text, "Order") {
+			t.Errorf("HTML = %q, %v; want \"confirmed today\", true", text, removed)
+		}
+	})
+	t.Run("relative left -60px in scrolling box keeps visible tail", func(t *testing.T) {
+		text, removed := HTML(`<div style="overflow:auto;width:200px"><div style="position:relative;left:-60px">Order confirmed today</div></div>`)
+		if !removed || !strings.Contains(text, "confirmed today") || strings.Contains(text, "Order") {
+			t.Errorf("HTML = %q, %v; want \"confirmed today\", true", text, removed)
+		}
+	})
+	t.Run("percent left -15% in centered max-width card keeps visible tail", func(t *testing.T) {
+		src := `<div style="max-width:600px;margin:0 auto;overflow:hidden"><p style="position:relative;left:-15%">Order confirmed today</p></div>`
+		text, removed := HTML(src)
+		if !removed || !strings.Contains(text, "today") || strings.Contains(text, "Order") {
+			t.Errorf("HTML = %q, %v; want visible tail \"today\" kept with removed=true", text, removed)
+		}
+	})
+	t.Run("inline-block beside cut-off inline-block stays visible", func(t *testing.T) {
+		text, removed := HTML(`<div style="overflow:hidden;width:200px"><div style="display:inline-block;position:relative;left:-150px">MARKER</div><div style="display:inline-block">visible</div></div>`)
+		if !removed || strings.Contains(text, "MARKER") || !strings.Contains(text, "visible") {
+			t.Errorf("HTML = %q, %v; want visible kept and MARKER dropped", text, removed)
+		}
+	})
+}
