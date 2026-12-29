@@ -1472,15 +1472,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		end, at, other := infinite, c.drawnBy(c.drawn, c.own[pTransform]), c.drawnBy(c.drawnMoz, c.own[pTransformMoz])
 		if other != at {
 			moz := *f
-			moz.drawnAt(other, sure)
+			moz.drawnAt(c, other, sure)
 			cut, end = moz.cut, moz.foot.y
 		}
 		if c.hasOriginAlt {
 			alt := *f
-			alt.drawnAt(c.drawnAlt, false)
+			alt.drawnAt(c, c.drawnAlt, false)
 			cut, end = cut.and(alt.cut), min(end, alt.foot.y)
 		}
-		f.drawnAt(at, sure)
+		f.drawnAt(c, at, sure)
 		f.cut, f.foot.y = f.cut.and(cut), min(f.foot.y, end)
 	}
 	p.inBy = f.yBy
@@ -1676,13 +1676,102 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	return p
 }
 
+// nonCenterOrigin reports whether a standard or prefixed transform-origin is explicitly set
+// to a value other than center (50% 50%).
+func (c *computed) nonCenterOrigin() bool {
+	if c == nil {
+		return false
+	}
+	nonCenter := func(v string) bool { return v != "" && v != "50%" }
+	return nonCenter(c.own[pOriginX]) || nonCenter(c.own[pOriginY]) ||
+		nonCenter(c.own[pOriginXAlt]) || nonCenter(c.own[pOriginYAlt])
+}
+
+// knownOriginPx returns the element-local transform-origin in px when both axes are known
+// without depending on an unknown auto height or conflicting vendor-prefixed origin.
+func (c *computed) knownOriginPx() (ox, oy float64, ok bool) {
+	if c == nil || c.hasOriginAlt {
+		return 0, 0, false
+	}
+	readAxis := func(s string, size float64, sizeOK bool) (float64, bool) {
+		if s == "" {
+			if !sizeOK {
+				return 0, false
+			}
+			return size * 0.5, true
+		}
+		l, valid := evalLength(s, lenCtx{c.font, size, c.rem, c.win})
+		if !valid || (l.pct && !sizeOK) {
+			return 0, false
+		}
+		return l.v, true
+	}
+	ownW, wState := c.px(pWidth, c.room)
+	wOK := wState == lenKnown && !c.wideBy.unknown()
+	if wOK && c.own[pBoxSizing] != "border-box" {
+		ownW += c.pad(pPadLeft) + c.pad(pPadRight)
+	}
+	ownH, hOK := c.size(pHeight)
+	if hOK && c.own[pBoxSizing] != "border-box" {
+		ownH += c.pad(pPadTop) + c.pad(pPadBottom)
+	}
+	ox, okX := readAxis(c.own[pOriginX], ownW, wOK)
+	oy, okY := readAxis(c.own[pOriginY], ownH, hOK)
+	return ox, oy, okX && okY
+}
+
 // drawnAt takes the box being read as drawn where d says. Seen from the box, the edges
 // around it lie as far the other way. Without sure, where the box stands before the move is
 // a guess, and a word must be inside the edges both before and after it.
-func (f *flow) drawnAt(d drawn, sure bool) {
-	if max(math.Abs(d.times[0]), math.Abs(d.times[1])) > maxScale && f.cut != noEdges {
-		f.cut = edges{infinite, -infinite, -infinite, infinite} // how much of it is in them is not worked out
-		return
+func (f *flow) drawnAt(c *computed, d drawn, sure bool) {
+	if f.cut != noEdges {
+		// Non-full turns and mirrors inside a cutting box are uncertain.
+		if d.bigTurn || d.times[0] < 0 || d.times[1] < 0 {
+			f.cut = edges{infinite, -infinite, -infinite, infinite}
+			return
+		}
+		// Unresolved percent translate inside a cutting box is uncertain, except
+		// horizontal -50% centering on a left:50% positioned box.
+		if d.pctUnsure {
+			centeredHalf := d.hasPctX && d.pctX < 0 && d.pctX >= -50 && c != nil && c.own[pPosition] == "absolute" && c.own[pLeft] == "50%" && (c.own[pTransform] == "" || !strings.Contains(asciiLower(c.own[pTransform]), "translatey"))
+			if !centeredHalf {
+				f.cut = edges{infinite, -infinite, -infinite, infinite}
+				return
+			}
+		}
+		sx, sy := d.times[0], d.times[1]
+		if max(sx, sy) > maxScale {
+			// For scale > 2 with a known explicit origin, inverse-map the cut box so a
+			// short word that clearly still fits from the box's origin is kept.
+			ox, oy, ok := c.knownOriginPx()
+			if !ok || sx <= 0 || sy <= 0 {
+				f.cut = edges{infinite, -infinite, -infinite, infinite}
+				return
+			}
+			left, right := f.cut.left, f.cut.right
+			top, bottom := f.cut.top, f.cut.bottom
+			if left > -infinite {
+				left = f.x + ox + (left-f.x-ox)/sx + edgeRoom
+			}
+			if right < infinite {
+				right = f.x + ox + (right-f.x-ox)/sx - edgeRoom
+			}
+			if top > -infinite {
+				top = f.y + oy + (top-f.y-oy)/sy
+			}
+			if bottom < infinite {
+				bottom = f.y + oy + (bottom-f.y-oy)/sy
+			}
+			f.cut = edges{top, right, bottom, left}
+			if !math.IsInf(f.foot.y, 1) {
+				f.foot.y = f.y + oy + (f.foot.y-f.y-oy)/sy
+			}
+			return
+		}
+		if (sx > 1 || sy > 1) && c.nonCenterOrigin() {
+			f.cut = edges{infinite, -infinite, -infinite, infinite}
+			return
+		}
 	}
 	x, y, was := d.by[0], d.by[1], f.cut
 	f.cut.left, f.cut.right, f.cutBy.held.x = f.cut.left-x, f.cut.right-x, f.cutBy.held.x-x
@@ -2146,17 +2235,68 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			switch {
 			case r == '\n' && c.space != spaceNormal:
 				f.br(h, by, c.lineSrc)
-			case known && f.line > 0 && !f.gap:
+			case r == '\t' && c.space == spacePre:
+				if f.line == 0 {
+					f.settle()
+					f.fonts, f.ahead = 0, 0
+					f.fit(0, 0, 0, h, h)
+					f.grow(by, c.lineSrc)
+					f.line = max(f.line, h)
+				}
+				if c.tabUnsure {
+					f.xBy = f.xBy.plus(unknownMore)
+				} else {
+					spW := c.font/4 + ws
+					spMax := c.font/4*wideLetters + ws
+					spRate := 0.25
+					switch {
+					case known && gap > 0:
+						spW, spMax = gap, gap
+					case c.typeface.mono:
+						spW, spMax, spRate = monoWidth*c.font+ws, monoWidth*c.font+ws, monoWidth
+					}
+					tabW, tabMax := c.tabPx, c.tabPx
+					if tabW <= 0 && c.tabSpaces > 0 {
+						tabW, tabMax = c.tabSpaces*spW, c.tabSpaces*spMax
+					}
+					if tabW > 0 {
+						pos := max(0, f.x-f.from())
+						step := tabW - math.Mod(pos, tabW)
+						if step < 0.001 {
+							step = tabW
+						}
+						stepMax := step
+						if tabMax > tabW {
+							posMax := max(0, f.wideX-f.from())
+							stepMax = tabMax - math.Mod(posMax, tabMax)
+							if stepMax < 0.001 {
+								stepMax = tabMax
+							}
+						}
+						f.x += step
+						f.wideX += stepMax
+						if stepMax > step {
+							f.xBy[2].hi += stepMax - step
+						} else if c.tabPx == 0 {
+							f.xBy = f.xBy.plus(c.fontBy.times(c.tabSpaces*spRate, c.tabSpaces*spRate))
+						}
+					}
+				}
+			case known && (c.space == spacePre || (f.line > 0 && !f.gap)):
 				f.x, f.wideX, f.xBy = f.x+gap, f.wideX+gap, f.xBy.plus(c.fontBy.times(0.24, 0.36)).plus(wsBy)
 			case known || word.set != 0:
 			case c.space == spacePre || (f.line > 0 && !f.gap && (i == 0 || !cssSpace(s[i-1]))):
-				f.x, f.xBy = f.x+c.font/4+ws, f.xBy.plus(c.fontBy.times(0.25, 0.25)).plus(wsBy)
+				spW, spRate := c.font/4+ws, 0.25
+				if c.typeface.mono {
+					spW, spRate = monoWidth*c.font+ws, monoWidth
+				}
+				f.x, f.xBy = f.x+spW, f.xBy.plus(c.fontBy.times(spRate, spRate)).plus(wsBy)
 				// along adds the widest space before a word, and all that stands between
 				// two words as it is here.
 				if f.gap || r >= utf8.RuneSelf {
 					f.wideX -= c.font / 4 * (wideLetters - 1)
 				} else {
-					f.wideX += c.font/4 + ws
+					f.wideX += spW
 				}
 			}
 			if r >= utf8.RuneSelf {

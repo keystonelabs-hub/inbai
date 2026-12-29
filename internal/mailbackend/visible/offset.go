@@ -129,7 +129,7 @@ func (c *computed) faces(tag string) {
 		f.placed = f.own
 		c.places(tag)
 	default:
-		for _, p := range []prop{pPosition, pTransform, pTransformMoz, pTranslate, pScale, pFilter, pContain, pContentVisibility, pOdd} {
+		for _, p := range []prop{pPosition, pTransform, pTransformMoz, pTranslate, pScale, pRotate, pFilter, pContain, pContentVisibility, pOdd} {
 			if v := c.own[p]; v != "" && v != "none" && v != "static" {
 				f.placed |= f.own
 				c.places(tag)
@@ -154,7 +154,7 @@ func (c *computed) faces(tag string) {
 	}
 	c.cutsAcross(tag)
 	f.within = f.within || tag != "body" && tag != "html" && (clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint())
-	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" ||
+	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" || (c.own[pRotate] != "" && c.own[pRotate] != "none") ||
 		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
 }
 
@@ -516,7 +516,7 @@ func (c *computed) pullsBack(p prop) (px, pct float64) {
 	}
 	// A turned or mirrored box, one with a wide border, and one that lays its content out in its
 	// own way can have the text at the other side.
-	if c.own[pScale] != "" || c.own[pOdd] != "" || c.kids != kidsFlow {
+	if c.own[pScale] != "" || (c.own[pRotate] != "" && c.own[pRotate] != "none") || c.own[pOdd] != "" || c.kids != kidsFlow {
 		return 0, 0
 	}
 	for _, q := range []prop{margin, pad} {

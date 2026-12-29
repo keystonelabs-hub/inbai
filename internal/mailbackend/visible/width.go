@@ -363,7 +363,7 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 	}
 	position := c.own[pPosition]
 	placing := position != "" && position != "static"
-	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale, pFilter, pContain, pContentVisibility} {
+	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale, pRotate, pFilter, pContain, pContentVisibility} {
 		placing = placing || (c.own[p] != "" && c.own[p] != "none")
 	}
 	if position == "absolute" || position == "fixed" {
@@ -380,7 +380,7 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 	kind := layoutOf(tag, c.own[pDisplay])
 	switch {
 	case position != "" && position != "static" && position != "relative" && position != "absolute",
-		c.own[pTransform] != "", c.own[pTransformMoz] != "", c.own[pTranslate] != "", c.own[pScale] != "", first == "contents",
+		c.own[pTransform] != "", c.own[pTransformMoz] != "", c.own[pTranslate] != "", c.own[pScale] != "", (c.own[pRotate] != "" && c.own[pRotate] != "none"), first == "contents",
 		item, c.floats(), kind == layoutCell, strings.Contains(first, "table"), first == "" && tableTags[tag]:
 		return
 	}
@@ -594,7 +594,7 @@ func (c *computed) rides(n *html.Node, parent *computed, item bool) bool {
 		state == lenNone && (pos != "relative" || right < 0):
 		return false
 	}
-	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale} {
+	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale, pRotate} {
 		if c.own[p] != "" && c.own[p] != "none" {
 			return false
 		}
@@ -907,7 +907,8 @@ func (c *computed) leaves(clips bool) bool {
 	v, _ := c.px(pTextIndent, 100)
 	return v < 0 || (c.own[pTransform] != "" && c.own[pTransform] != "none") ||
 		(c.own[pTransformMoz] != "" && c.own[pTransformMoz] != "none") ||
-		(c.own[pTranslate] != "" && c.own[pTranslate] != "none")
+		(c.own[pTranslate] != "" && c.own[pTranslate] != "none") ||
+		(c.own[pRotate] != "" && c.own[pRotate] != "none")
 }
 
 const (

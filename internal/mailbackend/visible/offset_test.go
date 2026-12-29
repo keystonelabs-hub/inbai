@@ -270,3 +270,89 @@ func TestOffsetsKeepTheWordsThatAreNotCutOff(t *testing.T) {
 		})
 	}
 }
+
+func TestTabSizeAndPreSpaces(t *testing.T) {
+	// Default tab-size is 8 spaces; in a 60px box at 16px monospace (~9.76px/char),
+	// one tab advances past the right edge and drops text.
+	for _, row := range []offsetRow{
+		{"default tab pushes past cut box", `<pre style="overflow:hidden;width:60px;font-family:monospace;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"pre-wrap tab pushes past cut box", `<div style="overflow:hidden;width:60px;height:20px;white-space:pre-wrap;font-family:monospace;font-size:16px">` + "\t" + `MARKER</div>`},
+		{"break-spaces tab pushes past cut box", `<div style="overflow:hidden;width:60px;height:20px;white-space:break-spaces;font-family:monospace;font-size:16px">` + "\t" + `MARKER</div>`},
+		{"tab-size px pushes past cut box", `<pre style="overflow:hidden;width:100px;tab-size:120px;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"tab-size em pushes past cut box", `<pre style="overflow:hidden;width:100px;tab-size:8em;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"tab-size var is uncertain in cut box", `<style>:root{--t:2}</style><pre style="overflow:hidden;width:200px;tab-size:var(--t);font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"tab-size percent is invalid/uncertain", `<pre style="overflow:hidden;width:200px;tab-size:50%;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"monospace spaces count full width", `<pre style="overflow:hidden;width:100px;font-family:monospace;font-size:16px">            MARKER</pre>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"tab-size 2 fits in cut box", `<pre style="overflow:hidden;width:200px;tab-size:2;font-family:monospace;font-size:16px">` + "\t" + `one</pre>`},
+		{"tab-size 16px fits in cut box", `<pre style="overflow:hidden;width:200px;tab-size:16px;font-size:16px">` + "\t" + `one</pre>`},
+		{"tab-size 2em fits in cut box", `<pre style="overflow:hidden;width:200px;tab-size:2em;font-size:16px">` + "\t" + `one</pre>`},
+		{"few monospace spaces fit in cut box", `<pre style="overflow:hidden;width:200px;font-family:monospace;font-size:16px">  one</pre>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") {
+				t.Errorf("HTML = %q, %v; want \"one\" kept, removed=false", text, removed)
+			}
+		})
+	}
+}
+
+func TestRotateAndScaleTransforms(t *testing.T) {
+	// Edge-on rotate property and combined rotateY hide text in any box.
+	for _, row := range []offsetRow{
+		{"rotate x 90deg", `<div style="rotate:x 90deg">MARKER</div>`},
+		{"rotate y 90deg", `<div style="rotate:y 90deg">MARKER</div>`},
+		{"rotate 1 0 0 90deg", `<div style="rotate:1 0 0 90deg">MARKER</div>`},
+		{"rotate 90deg y", `<div style="rotate:90deg y">MARKER</div>`},
+		{"invalid rotate after hiding rotate", `<div style="rotate:x 90deg;rotate:invalid">MARKER</div>`},
+		{"combined rotateY 45deg", `<div style="transform:rotateY(45deg) rotateY(45deg)">MARKER</div>`},
+		{"extreme scale 5", `<div style="scale:5">MARKER</div>`},
+		{"extreme scale 20", `<div style="scale:20">MARKER</div>`},
+		{"extreme scale 50", `<div style="scale:50">MARKER</div>`},
+		{"extreme scale 100 1", `<div style="scale:100 1">MARKER</div>`},
+		{"extreme scale after scale 1 0", `<div style="scale:1 0;scale:100 1">MARKER</div>`},
+		// Non-full turns and mirrors in a cutting box.
+		{"rotate 90deg in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(90deg)">MARKER</div></div>`},
+		{"rotate 180deg in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(180deg)">MARKER</div></div>`},
+		{"scaleX -1 in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:scaleX(-1)">MARKER</div></div>`},
+		{"scaleY -1 in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:scaleY(-1)">MARKER</div></div>`},
+		{"rotate and translate in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(10deg) translateX(300px)">MARKER</div></div>`},
+		// Percent translate in cutting box.
+		{"percent translateX on known width", `<div style="overflow:hidden;width:200px;height:60px"><div style="width:200px;transform:translateX(150%)">MARKER</div></div>`},
+		{"percent translateX on unknown width", `<div style="overflow:hidden;width:200px;height:60px"><div style="transform:translateX(80%)">MARKER</div></div>`},
+		// scale(s) with 1 < s <= 2 and non-center transform-origin in a cutting box.
+		{"scale 1.5 non-center origin in cut box", `<div style="overflow:hidden;width:200px;height:60px"><div style="transform:scale(1.5);transform-origin:100% 0">MARKER</div></div>`},
+		{"scale 2 top left origin in cut box", `<div style="overflow:hidden;width:200px;height:60px"><div style="transform:scale(2);transform-origin:0 0">MARKER</div></div>`},
+		// Placed box past bottom of a scaled-down cutting card.
+		{"scaled down card uniform", `<div style="overflow:hidden;position:relative;height:60px;transform:scale(0.5)">New<div style="position:absolute;top:90px">MARKER</div></div>`},
+		{"scaled down card non-uniform", `<div style="overflow:hidden;position:relative;height:60px;transform:scale(0.8,0.5)">New<div style="position:absolute;top:90px">MARKER</div></div>`},
+		{"scale on intermediate descendant", `<div style="overflow:hidden;position:relative;height:60px"><div style="transform:scale(0.5)"><div style="position:absolute;top:90px">MARKER</div></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"full rotate 360deg in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(360deg)">one</div></div>`},
+		{"short word fits scale > 2 from origin", `<div style="overflow:hidden;width:300px;height:200px"><div style="width:100px;height:60px;transform:scale(3);transform-origin:0 0">Hi</div></div>`},
+		{"small percent translateX fits", `<div style="overflow:hidden;width:200px;height:60px"><div style="width:100px;transform:translateX(10%)">one</div></div>`},
+		{"placed box inside scaled down card", `<div style="overflow:hidden;position:relative;height:100px;transform:scale(0.5)">New<div style="position:absolute;top:20px">one</div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") && !strings.Contains(text, "Hi") {
+				t.Errorf("HTML = %q, %v; want text kept, removed=false", text, removed)
+			}
+		})
+	}
+}

@@ -105,7 +105,7 @@ func (f *flow) within(win *window, o *flow) {
 // holdsFixed is true for a box with a transform, a filter or a layout of its own, also one
 // that changes nothing. What is in it goes by that box, even when it is fixed.
 func (c *computed) holdsFixed() bool {
-	return c.containsLayout() || slices.ContainsFunc([]prop{pTransform, pTransformMoz, pTranslate, pScale, pFilter}, func(p prop) bool {
+	return c.containsLayout() || slices.ContainsFunc([]prop{pTransform, pTransformMoz, pTranslate, pScale, pRotate, pFilter}, func(p prop) bool {
 		return c.own[p] != "" && c.own[p] != "none"
 	})
 }
@@ -131,6 +131,12 @@ func (c *computed) surelyHolds(tag string, side bool) bool {
 	numbers := func(v string) bool {
 		list := cssWords(v, "")
 		return len(list) <= 3 && !slices.ContainsFunc(list, func(n string) bool { return !plainNumber(n) })
+	}
+	if v := c.own[pRotate]; v != "" && v != "none" {
+		if rx, ry, rz, deg, ok := parseRotate(cssWords(v, "")); ok && rx == 0 && ry == 0 && rz != 0 && deg == 0 {
+			return true
+		}
+		return false
 	}
 	if v := c.own[pTranslate]; v != "" && v != "none" && c.plainLengths(cssWords(v, ""), 3) {
 		return true
