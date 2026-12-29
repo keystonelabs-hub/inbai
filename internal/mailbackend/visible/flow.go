@@ -128,6 +128,9 @@ type flow struct {
 	insideH    float64 // line height of that marker
 	insideBy   rates   // line-height rate of that marker
 	insideSrc  *byte   // computed.lineSrc of that marker
+	slimCutX   float64 // inner right edge of an enclosing overflow-x clipping box on a narrow screen, or infinite
+	slimExtra  float64 // extra height added by narrow-screen wrapping inside a vertically clipping box
+	narrowClip bool    // text visible on desktop is cut off on a narrow screen (keeps text, sets removed)
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -1123,7 +1126,7 @@ func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	p := place{before: *f}
-	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && c.found == nil) {
+	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && c.found == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still())) {
 		if f.on {
 			f.clearInner(c, pClearFirst)
 			in, by := c.beside(tag, pMarginLeft, pPadLeft)
@@ -1137,7 +1140,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	p.boxed = true
 	if !f.on {
-		*f = flow{on: true, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, deep: -infinite, first: -infinite, reach: -infinite}
+		*f = flow{on: true, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, deep: -infinite, first: -infinite, reach: -infinite}
 		f.origin.cut, f.still.cut = noEdges, noEdges
 	}
 	p.side = !c.outOfFlow() && (item || f.sideways(c, tag))
@@ -1292,6 +1295,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.cutBy.held.x, f.cutBy.held.w, f.cutBy.held.by = f.x, least, f.xBy
 		}
 	}
+	if c.hard(pOverflowX) && c.slim < c.wide && c.win.still() {
+		f.slimCutX = min(f.slimCutX, f.x+c.pad(pPadLeft)+c.slim+c.pad(pPadRight)-c.rims.right)
+	}
 	f.shutAt(c)
 	if pos, still := c.own[pPosition], c.holdsFixed(); still || pos != "" && pos != "static" {
 		at := *f
@@ -1365,6 +1371,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.shared = f.shared || p.before.on && !clips && f.cut.bottom >= infinite
 	}
 	f.push, f.rtl, f.end = c.push(), c.rtl, f.left+c.wide
+	if c.hard(pOverflowY) && c.maxH < infinite {
+		f.slimExtra = 0
+	}
 	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
 	f.lateUnsure, f.pairWide, f.pairWords, f.boxH = false, 0, 0, 0
 	f.hug = f.push > 0 && c.flex()
@@ -1435,9 +1444,9 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		}
 		return in
 	case !p.before.on || c.outOfFlow():
-		under := f.endsAbove(c, tag, p)
+		under, narrowClip := f.endsAbove(c, tag, p), f.narrowClip
 		*f = p.before
-		f.under = under
+		f.under, f.narrowClip = under, f.narrowClip || narrowClip
 		return in
 	}
 	under := !item && !p.stack && f.endsAbove(c, tag, p)
@@ -1502,8 +1511,13 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	}
 	floats, loose := f.floats, f.loose || (p.holds && len(f.floats) > 0) || wideBy.unknown()
 	rough, drawn, deep, deepBy, first := f.rough, f.drawn, f.deep, f.deepBy, f.first
+	narrowClip, slimExtra := f.narrowClip, f.slimExtra
 	cover := c.covers(f.cover-p.before.cover, high.px) * c.scale()
 	*f = p.before
+	f.narrowClip = f.narrowClip || narrowClip
+	if (!c.hard(pOverflowY) || c.maxH >= infinite) && !p.side {
+		f.slimExtra = max(f.slimExtra, slimExtra)
+	}
 	if p.isLegend {
 		legendH := end - p.before.legendTop
 		f.y = p.before.legendTop + max(p.before.legendRim, legendH) + p.before.legendPad
@@ -1733,6 +1747,53 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	from, shown, slack := 0, true, f.slack(c, h)
 	var top tall // the middle of the first word of the piece
 	at := f.left + (f.end-f.left)*f.push
+	trackSlimY := emit != nil && f.cut.bottom < infinite && f.slim < f.width && !c.nowrap
+	slimRoom := max(1, f.slim-f.taken.left-f.taken.right)
+	slimLineX, slimLines, deskLines := max(0, f.x-f.from()), 1, 1
+	slimGap := 0.0
+	if f.line > 0 {
+		slimGap = c.font / 4
+	}
+	noteSlim := func(x, y, width float64, piece string, wrapped bool) {
+		if emit == nil || !visibleText(piece) {
+			return
+		}
+		if f.slimCutX < infinite {
+			switch {
+			case c.nowrap || c.space == spacePre:
+				if x+width > f.slimCutX+edgeRoom {
+					f.narrowClip = true
+				}
+			case f.left > f.slimCutX+edgeRoom:
+				if x+width/2 > f.slimCutX+edgeRoom {
+					f.narrowClip = true
+				}
+			default:
+				if !strings.ContainsRune(piece, '/') && width > slimRoom+edgeRoom {
+					f.narrowClip = true
+				}
+			}
+		}
+		if trackSlimY {
+			if wrapped {
+				deskLines++
+			}
+			if slimLineX > 0 && slimLineX+slimGap+width > slimRoom {
+				slimLines++
+				slimLineX = 0
+			} else if slimLineX > 0 {
+				slimLineX += slimGap
+			}
+			slimLineX += width
+			slimGap = c.font / 4
+			if slimLines > deskLines {
+				extra := float64(slimLines-deskLines) * h
+				if y+h/2-slack+f.slimExtra+extra >= f.cut.bottom {
+					f.narrowClip = true
+				}
+			}
+		}
+	}
 	// see ends a piece before the word at start, which is at x and y, when that word can be
 	// seen and the words before it cannot, or the other way round.
 	see := func(start int, x, y, width, middle float64, odd bool, xBy rates) {
@@ -1862,6 +1923,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					}
 					if emit != nil {
 						see(i, x, y, lo, middle, false, xBy)
+						if shown {
+							noteSlim(x, y, lo, s[i:j], !first && canWrap && x == f.from())
+						}
 					}
 					i = j
 				}
@@ -1958,7 +2022,13 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		f.gap = breakAfter
 		if emit != nil {
 			see(start, x, y, width, middle, odd, xBy)
+			if shown {
+				noteSlim(x, y, width, s[start:i], canWrap && !first && x == f.from())
+			}
 		}
+	}
+	if trackSlimY && slimLines > deskLines {
+		f.slimExtra += float64(slimLines-deskLines) * h
 	}
 	if emit != nil {
 		f.piece = top

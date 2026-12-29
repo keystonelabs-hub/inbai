@@ -1772,6 +1772,9 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 	}
 	if w.flow.on {
 		w.flow.anyWay(n.Data, c, show)
+		if !w.blank && !w.sizing && !w.reread.sizes && w.flow.narrowClip {
+			w.removed = true
+		}
 	} else {
 		show(n.Data, true)
 	}
