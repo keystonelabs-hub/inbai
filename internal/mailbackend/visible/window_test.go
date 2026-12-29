@@ -229,3 +229,121 @@ func TestHTMLReadsBoxesInAnyOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestHTMLNonCollapsibleSpaceLines(t *testing.T) {
+	// Lines containing only non-collapsible spaces keep their full line height.
+	for _, sp := range []struct{ name, ch string }{
+		{"nbsp", "\u00a0"},
+		{"ogham", "\u1680"},
+		{"en quad", "\u2000"},
+		{"em space", "\u2003"},
+		{"thin space", "\u2009"},
+		{"hair space", "\u200a"},
+		{"narrow nbsp", "\u202f"},
+		{"medium math", "\u205f"},
+		{"ideographic", "\u3000"},
+	} {
+		t.Run(sp.name+" cuts off below", func(t *testing.T) {
+			src := `<div style="overflow:hidden;height:20px;font:16px/20px Arial"><div>` + sp.ch + `</div><div>MARKER</div></div>`
+			got, removed := HTML(src)
+			if strings.Contains(got, "MARKER") || !removed {
+				t.Errorf("HTML = %q, removed %v; want MARKER dropped with removed=true", got, removed)
+			}
+		})
+	}
+	// Line height modes: px, unitless, %, normal, and unknown (var()).
+	for _, tc := range []struct {
+		name, lh, height, inner string
+		shown                   bool
+	}{
+		{"px fits", "20px", "40px", "<div>&emsp;</div><div>MARKER</div>", true},
+		{"px cuts", "20px", "20px", "<div>&emsp;</div><div>MARKER</div>", false},
+		{"unitless cuts", "1.5", "22px", "<div>&emsp;</div><div>MARKER</div>", false},
+		{"unitless fits", "1.5", "50px", "<div>&emsp;</div><div>MARKER</div>", true},
+		{"percent cuts", "150%", "22px", "<div>&emsp;</div><div>MARKER</div>", false},
+		{"normal cuts", "normal", "16px", "<div>&emsp;</div><div>MARKER</div>", false},
+		{"unknown var cuts", "var(--lh)", "100px", "<div>&emsp;</div><div>MARKER</div>", false},
+		{"inline-grid nbsp cuts", "20px", "20px", `<div style="display:inline-grid"><span style="font-size:0">&nbsp;</span></div><div>MARKER</div>`, false},
+		{"inline-grid nbsp fits", "20px", "40px", `<div style="display:inline-grid"><span style="font-size:0">&nbsp;</span></div><div>MARKER</div>`, true},
+		{"same line not double counted", "20px", "40px", `&emsp;hello<br>MARKER`, true},
+		{"empty line collapses", "20px", "20px", `<div></div><div>MARKER</div>`, true},
+		{"plain spaces collapse", "20px", "20px", "<div>   \t\n  </div><div>MARKER</div>", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := `<div style="overflow:hidden;height:` + tc.height + `;font-family:Arial;font-size:16px;line-height:` + tc.lh + `">` + tc.inner + `</div>`
+			got, removed := HTML(src)
+			if has := strings.Contains(got, "MARKER"); has != tc.shown || removed == tc.shown {
+				t.Errorf("HTML = %q, removed %v; want MARKER shown=%v", got, removed, tc.shown)
+			}
+		})
+	}
+}
+
+func TestHTMLWordBesideButton(t *testing.T) {
+	// A button of height 40px beside a 20px text line must not double-count 40px both above
+	// and below the baseline (visible text below at height 75px stays), while still dropping
+	// text that could be cut off when height is 55px.
+	for _, tc := range []struct {
+		name, src string
+		shown     bool
+	}{
+		{"word before button fits", `<div style="overflow:hidden;width:300px;height:75px;font:16px/20px Arial">hello <button style="height:40px">Go</button><div>MARKER</div></div>`, true},
+		{"button before word fits", `<div style="overflow:hidden;width:300px;height:75px;font:16px/20px Arial"><button style="height:40px">Go</button> hello<div>MARKER</div></div>`, true},
+		{"word before button cuts", `<div style="overflow:hidden;width:300px;height:55px;font:16px/20px Arial">hello <button style="height:40px;overflow:hidden"></button><div>MARKER</div></div>`, false},
+		{"button before word cuts", `<div style="overflow:hidden;width:300px;height:55px;font:16px/20px Arial"><button style="height:40px;overflow:hidden"></button> hello<div>MARKER</div></div>`, false},
+		{"vertical-align top fits", `<div style="overflow:hidden;width:300px;height:60px;font:16px/20px Arial">hello <button style="height:40px;vertical-align:top">Go</button><div>MARKER</div></div>`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := HTML(tc.src)
+			if has := strings.Contains(got, "MARKER"); has != tc.shown || removed == tc.shown {
+				t.Errorf("HTML = %q, removed %v; want MARKER shown=%v", got, removed, tc.shown)
+			}
+		})
+	}
+}
+
+func TestHTMLLineHeightVW(t *testing.T) {
+	for _, tc := range []struct {
+		name, src string
+		want      string
+		removed   bool
+	}{
+		{
+			"vw fits at all evaluated widths",
+			`<div style="overflow:hidden;width:300px;height:200px;line-height:5vw"><div>one</div><div>two</div></div>`,
+			"one\ntwo",
+			false,
+		},
+		{
+			"calc with vw fits at all evaluated widths",
+			`<div style="overflow:hidden;width:300px;height:120px;line-height:calc(16px + 2vw)"><div>one</div><div>two</div></div>`,
+			"one\ntwo",
+			false,
+		},
+		{
+			"vw cuts off second line at wide width",
+			`<div style="overflow:hidden;width:300px;height:100px;line-height:5vw"><div>one</div><div>two</div></div>`,
+			"one",
+			true,
+		},
+		{
+			"calc with vw cuts off second line at wide width",
+			`<div style="overflow:hidden;width:300px;height:60px;line-height:calc(10px + 3vw)"><div>one</div><div>two</div></div>`,
+			"one",
+			true,
+		},
+		{
+			"vw too tiny at narrow width hides text",
+			`<div style="overflow:hidden;width:300px;height:100px;line-height:1vw"><div>one</div></div>`,
+			"",
+			true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := HTML(tc.src)
+			if got != tc.want || removed != tc.removed {
+				t.Errorf("HTML = %q, removed %v; want %q, %v", got, removed, tc.want, tc.removed)
+			}
+		})
+	}
+}

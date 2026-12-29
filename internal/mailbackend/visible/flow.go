@@ -119,6 +119,7 @@ type flow struct {
 	lateUnsure bool
 	pairWide   float64
 	pairWords  int
+	boxH       float64 // height of an inline box on the current line waiting for text baseline alignment
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -248,7 +249,7 @@ func (f *flow) newline() {
 	f.cover, f.reach = f.cover+max(0, f.reach-f.y), -infinite
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc = f.yBy.plus(f.lineBy), rates{}, false, nil
-	f.more, f.part = 0, 0
+	f.more, f.part, f.boxH = 0, 0, 0
 }
 
 // grow makes the line as high as something whose height moves as fast as by. src is the
@@ -1333,7 +1334,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	f.push, f.rtl, f.end = c.push(), c.rtl, f.left+c.wide
 	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
-	f.lateUnsure, f.pairWide, f.pairWords = false, 0, 0
+	f.lateUnsure, f.pairWide, f.pairWords, f.boxH = false, 0, 0, 0
 	f.hug = f.push > 0 && c.flex()
 	f.start, f.startBy, f.row = f.y, f.yBy, c.grid() && c.own[pGridColumns] == severalColumns
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
@@ -1503,11 +1504,28 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	}
 	switch {
 	case layoutOf(tag, c.own[pDisplay]) == layoutBox:
-		f.line = max(f.line, end+below-f.y)
+		wasLine := f.line
+		boxH := max(0, end+below-f.y)
+		f.line = max(f.line, boxH)
 		f.grow(endBy.plus(belowBy).since(f.yBy), nil)
+		extra := 0.0
 		if in.first < 0 && !item && !math.IsInf(in.first, -1) {
 			// The letters around it stand as high as the ones in it that stick out above it.
-			f.lineBy[2].hi += c.lineHeight()/4 - in.first
+			extra = c.lineHeight()/4 - in.first
+		}
+		if va := c.own[pVAlign]; !item && boxH > 0 && va != "top" && va != "bottom" {
+			if wasLine > 0 {
+				// A baseline in [0, boxH] can make the line at most max(wasLine, boxH+ascent),
+				// never boxH above plus boxH below the baseline at once.
+				if b := max(0, boxH+0.85*wasLine-f.line); b > extra {
+					extra = b
+				}
+			} else if f.boxH == 0 {
+				f.boxH = boxH
+			}
+		}
+		if extra > 0 {
+			f.lineBy[2].hi += extra
 		}
 	default:
 		f.cells = !item && !c.floats()
@@ -1617,7 +1635,7 @@ func (f *flow) br(h float64, by rates, src *byte) {
 		f.yBy = f.yBy.plus(unknownMore)
 	}
 	f.x, f.y, f.line, f.xBy, f.taken = f.left, f.y+max(f.line, h), 0, f.leftBy, beside{}
-	f.yBy, f.lineBy, f.lined, f.lineSrc, f.more = f.yBy.plus(f.lineBy), rates{}, false, nil, 0
+	f.yBy, f.lineBy, f.lined, f.lineSrc, f.more, f.boxH = f.yBy.plus(f.lineBy), rates{}, false, nil, 0, 0
 }
 
 // off is true when something at x and y, w wide and h high, is cut off. slack is how much
@@ -1689,6 +1707,22 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		r, n := utf8.DecodeRuneInString(s[i:])
 		// A space that no line ends at is a letter of the word, when its width is known.
 		if unicode.IsSpace(r) && (word.set == 0 || r != 0xA0) {
+			if nonCollapsibleSpace(r) {
+				if f.cells {
+					f.newline()
+				}
+				lh := h
+				if lh == 0 && !c.lineSaid && c.block.font > 0 {
+					lh = c.block.font * normalLine
+				}
+				if f.line == 0 {
+					f.settle()
+					f.fonts, f.ahead = 0, 0
+					f.fit(0, 0, 0, lh, lh)
+				}
+				f.grow(by, c.lineSrc)
+				f.line = max(f.line, lh)
+			}
 			if i+n == len(s) && f.line > 0 {
 				f.thinLines(c, high, 1) // what comes next can be on the line below
 			}
@@ -1740,6 +1774,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					most := max(lo, part.most())
 					first, xBy := f.line == 0, f.xBy
 					x, y := f.put(lo, lo, h, true, by, c.lineSrc, true)
+					f.alignBox(h)
 					if k == 0 {
 						f.along(&word, lo, h, high)
 					}
@@ -1821,6 +1856,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			most = c.oneLine(s[start:], i-start, most) // the whole line goes where its first word goes
 		}
 		x, y := f.put(width, most, h, !c.nowrap, by, c.lineSrc, false)
+		f.alignBox(h)
 		// A word that can wrap is on its line, whose start is what moves with the window.
 		middle := x + width/2
 		if !c.nowrap && !first {
@@ -1855,6 +1891,25 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		f.piece = top
 		emit(s[from:], shown)
 	}
+}
+
+// alignBox adds the worst-case baseline offset when text of height h shares a line with an
+// inline box of height f.boxH that appeared earlier on the line. The line is at most
+// max(h, f.boxH+ascent), never f.boxH above plus f.boxH below the baseline at once.
+func (f *flow) alignBox(h float64) {
+	if f.boxH > 0 && h > 0 {
+		if b := max(0, f.boxH+0.85*h-max(f.line, h)); b > 0 {
+			f.lineBy[2].hi += b
+		}
+		f.boxH = 0
+	}
+}
+
+// nonCollapsibleSpace reports whether r is a Unicode space that CSS does not collapse at line
+// start or into nothing, so a line containing only such spaces keeps its full line height.
+func nonCollapsibleSpace(r rune) bool {
+	return r == 0x00A0 || r == 0x1680 || (r >= 0x2000 && r <= 0x200A) ||
+		r == 0x202F || r == 0x205F || r == 0x3000
 }
 
 // thinLines notes that what comes next can be n lines further down than it is read here, in
