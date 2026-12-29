@@ -63,7 +63,7 @@ Before init starts Stalwart, it checks that no other program holds the recovery 
 
 The stack publishes no SMTP submission port, because agents send through the API. `--submission-port` is deprecated and ignored. Init prints a notice when it is given.
 
-`--stack-dir` chooses another directory for the Compose files.
+`--stack-dir` chooses another directory for the Compose files. On a rerun whose config already has a domain, init accepts another `--stack-dir` when that folder has no `.env` yet, or when it is the same stack moved to a new path (its `.env` has the PostgreSQL password from `config.json`). When that folder already holds the `.env` of another stack, init stops (exit 2, nothing changed), also with `--new-install`.
 
 ### Checks before a public install
 
@@ -222,7 +222,7 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 When the stack folder belongs to a finished install and the config file is not there, or has no domain in it, init stops (exit 2, nothing written). It names the stack folder and the config it looked for, and the config that the systemd service uses when that is another file. Then do one of these:
 
 - **Run init for the install that is there:** give its config file with `--config` or `INBAI_CONFIG`.
-- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. The new config does not list the kept inboxes, but the message commands find them on the server: see [Which address you can use](#which-address-you-can-use). `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
+- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. When Docker's containers for the project belong to a stack in another folder, init stops and names that folder instead, because its database has another password. The new config does not list the kept inboxes, but the message commands find them on the server: see [Which address you can use](#which-address-you-can-use). `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
 
 In Docker mode, init also asks Docker for the volumes `<project>_stalwart` and `<project>_postgres`. The project is `COMPOSE_PROJECT_NAME` from the environment, else from `.env` in the stack folder, else `inbai`. When a volume exists but the stack folder has no stack of that project, another install has the data. Init then stops, also with `--new-install`, because a new stack does not have the password of that database. Do one of these:
 

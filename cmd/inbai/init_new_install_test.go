@@ -48,7 +48,7 @@ func fakeContainers(t *testing.T, err error, folders []string, volumes ...string
 		}
 		asked++
 		switch {
-		case slices.Equal(args, askContainers("inbai")):
+		case len(args) == 6 && slices.Equal(args, askContainers(strings.TrimPrefix(args[3], "label=com.docker.compose.project="))):
 			writef(out, "%s\n", strings.Join(folders, "\n"))
 		case slices.Equal(args, []string{"volume", "ls", "--quiet"}):
 			writef(out, "%s\n", strings.Join(volumes, "\n"))
@@ -961,5 +961,260 @@ func TestInitExternalStopsWhenSystemdDoesNotSayWhichConfigTheServiceUses(t *test
 	code := run(args, &stdout, &stderr, recoveryEnv)
 	if want := "Init could not find out which config the inbaid service of this host uses: "; code != 2 || st.apiKeys != 0 || !strings.Contains(stderr.String(), want) {
 		t.Fatalf("exit %d, %d API keys, stderr lacks %q:\n%s", code, st.apiKeys, want, stderr.String())
+	}
+}
+
+func TestInitWithTheConfigOfOneInstallAndTheStackOfAnother(t *testing.T) {
+	fakeCompose(t, "")
+	cfgA := filepath.Join(t.TempDir(), "config.json")
+	if code, out, errOut := initOut(t, cfgA); code != 0 {
+		t.Fatalf("install A exit %d: %s%s", code, out, errOut)
+	}
+	stackA := filepath.Join(filepath.Dir(cfgA), "stack")
+
+	cfgB := filepath.Join(t.TempDir(), "config.json")
+	if code, out, errOut := initOut(t, cfgB, "--domain", "other.org"); code != 0 {
+		t.Fatalf("install B exit %d: %s%s", code, out, errOut)
+	}
+	stackB := filepath.Join(filepath.Dir(cfgB), "stack")
+
+	noDB := filepath.Join(t.TempDir(), "nodb.json")
+	writeStored(t, noDB, storedConfig{File: config.File{Domain: "example.com", StackDir: stackA}})
+
+	noPWStack := filepath.Join(t.TempDir(), "nopw-stack")
+	if err := os.MkdirAll(noPWStack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noPWStack, ".env"), []byte("COMPOSE_PROJECT_NAME=inbai\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		cfg   string
+		stack string
+		extra []string
+	}{
+		{"default rerun", cfgA, stackB, nil},
+		{"with --new-install", cfgA, stackB, []string{"--new-install"}},
+		{"with --public", cfgA, stackB, []string{"--public"}},
+		{"with --local", cfgA, stackB, []string{"--local"}},
+		{"with --json", cfgA, stackB, []string{"--json"}},
+		{"config without databaseUrl", noDB, stackB, []string{"--new-install"}},
+		{"stack .env without PG_PASSWORD", cfgA, noPWStack, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeA := stackSnapshot(t, cfgA)
+			beforeB := stackSnapshot(t, cfgB)
+			beforeCfg := readFile(t, tc.cfg)
+			calls := fakeCompose(t, "")
+			st := &recoveryState{keySecret: "second"}
+			recovery := fakeRecovery(t, st)
+			args := append([]string{"init", "--config", tc.cfg, "--stack-dir", tc.stack, "--recovery-port", portOf(recovery.URL)}, tc.extra...)
+			var stdout, stderr bytes.Buffer
+			code := run(args, &stdout, &stderr, noEnv)
+			if code != 2 || stdout.Len() != 0 {
+				t.Fatalf("exit %d, stdout %q, stderr %s", code, stdout.String(), stderr.String())
+			}
+			for _, want := range []string{
+				"init: " + tc.cfg + " belongs to the stack in " + stackA + ", and " + tc.stack + " already holds another stack.\n",
+				"--config or INBAI_CONFIG",
+				"leave out --stack-dir",
+				"Nothing was written or changed.\n",
+			} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr lacks %q:\n%s", want, stderr.String())
+				}
+			}
+			assertNoSecrets(t, cfgA, stderr.String())
+			assertNoSecrets(t, cfgB, stderr.String())
+			if len(*calls) != 0 || st.apiKeys != 0 || st.operatorSecret() != "" {
+				t.Errorf("ran docker compose %+v or touched Stalwart (apiKeys=%d)", *calls, st.apiKeys)
+			}
+			if !maps.Equal(beforeA, stackSnapshot(t, cfgA)) || !maps.Equal(beforeB, stackSnapshot(t, cfgB)) || readFile(t, tc.cfg) != beforeCfg {
+				t.Error("init changed a file")
+			}
+		})
+	}
+}
+
+func TestInitWithAStackFolderThatMoved(t *testing.T) {
+	fakeCompose(t, "")
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if code, out, errOut := initOut(t, cfgPath); code != 0 {
+		t.Fatalf("first init exit %d: %s%s", code, out, errOut)
+	}
+	before, err := readStoredConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStack := filepath.Join(filepath.Dir(cfgPath), "stack")
+	movedStack := filepath.Join(t.TempDir(), "moved-stack")
+	if err := os.Rename(oldStack, movedStack); err != nil {
+		t.Fatal(err)
+	}
+	pwBefore := readEnvValue(filepath.Join(movedStack, ".env"), "PG_PASSWORD")
+	if code, out, errOut := initOut(t, cfgPath, "--stack-dir", movedStack); code != 0 {
+		t.Fatalf("moved init exit %d: %s%s", code, out, errOut)
+	}
+	after, err := readStoredConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.StackDir != movedStack {
+		t.Fatalf("stackDir %q, want %q", after.StackDir, movedStack)
+	}
+	if after.APIKey != before.APIKey || after.OperatorPassword != before.OperatorPassword || after.OperatorToken != before.OperatorToken {
+		t.Error("init replaced a stored credential")
+	}
+	if got := readEnvValue(filepath.Join(movedStack, ".env"), "PG_PASSWORD"); got != pwBefore {
+		t.Errorf("PG_PASSWORD changed in moved stack")
+	}
+}
+
+// A drop-in can pass --config in ExecStart= while the packaged unit's Environment=INBAI_CONFIG=
+// names a file that does not exist. Both public and external init must see the real config.
+func TestInitSeesTheConfigThatExecStartNames(t *testing.T) {
+	systemdEscape := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
+	other := filepath.Join(t.TempDir(), "active-config.json")
+	missing := filepath.Join(t.TempDir(), "missing-config.json")
+	writeStored(t, other, storedConfig{File: config.File{Domain: "example.com"}})
+	shown := "Environment=INBAI_CONFIG=" + systemdEscape(missing) + "\nEnvironmentFiles=\n" +
+		"ExecStart={ path=/usr/local/bin/inbaid ; argv[]=/usr/local/bin/inbaid serve --config \"" + systemdEscape(other) + "\" ; ignore_errors=no }\n"
+
+	for _, public := range []bool{true, false} {
+		name := "external"
+		if public {
+			name = "public"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := fakeServiceHostValue("linux", &fakeRun{exact: map[string]string{
+				showSocket: heldBySystemd("127.0.0.1:8787"),
+				showConfig: shown,
+			}})
+			h.isFile = func(p string) bool {
+				_, err := os.Stat(p)
+				return p == serviceUnitPath || err == nil
+			}
+			useServiceHost(t, h)
+			calls := fakeCompose(t, "")
+			st := &recoveryState{keySecret: "shown-once"}
+			recovery := fakeRecovery(t, st)
+			cfgPath := filepath.Join(t.TempDir(), "config.json")
+			var stdout, stderr bytes.Buffer
+			var code int
+			if public {
+				https := fakeHTTPS(t, func(string) int { return http.StatusOK }, nil)
+				code = run(dockerInitArgs(cfgPath, recovery, https, "--public"), &stdout, &stderr, noEnv)
+			} else {
+				code = run([]string{"init", "--domain", "example.com", "--config", cfgPath, "--url", recovery.URL}, &stdout, &stderr, recoveryEnv)
+			}
+			wantHead := "init: this host has an install that " + cfgPath + " does not describe.\n"
+			if public {
+				wantHead = "init: this public install would replace the inbaid service of this host.\n"
+			}
+			for _, want := range []string{
+				wantHead,
+				"The inbaid service of this host uses " + other + ".\n",
+				"Nothing was written or changed.\n",
+			} {
+				if code != 2 || !strings.Contains(stderr.String(), want) {
+					t.Fatalf("exit %d, stderr lacks %q:\n%s", code, want, stderr.String())
+				}
+			}
+			if len(*calls) != 0 || st.apiKeys != 0 {
+				t.Errorf("ran docker compose %+v or made %d API keys", *calls, st.apiKeys)
+			}
+		})
+	}
+}
+
+// When the config path that the unit actually resolves to does not exist on disk, the unit is left
+// over from a removed install and does not block a new init.
+func TestInitWithAUnitWhoseConfigIsGone(t *testing.T) {
+	systemdEscape := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
+	existing := filepath.Join(t.TempDir(), "other.json")
+	writeStored(t, existing, storedConfig{File: config.File{Domain: "example.com"}})
+	gone := filepath.Join(t.TempDir(), "gone.json")
+
+	for caseName, shown := range map[string]string{
+		"INBAI_CONFIG gone": "Environment=INBAI_CONFIG=\"" + systemdEscape(gone) + "\"\nEnvironmentFiles=\n" +
+			"ExecStart={ path=/usr/local/bin/inbaid ; argv[]=/usr/local/bin/inbaid serve --config ${INBAI_CONFIG} ; ignore_errors=no }\n",
+		"ExecStart --config gone while INBAI_CONFIG exists": "Environment=INBAI_CONFIG=\"" + systemdEscape(existing) + "\"\nEnvironmentFiles=\n" +
+			"ExecStart={ path=/usr/local/bin/inbaid ; argv[]=/usr/local/bin/inbaid serve --config \"" + systemdEscape(gone) + "\" ; ignore_errors=no }\n",
+	} {
+		for _, public := range []bool{true, false} {
+			mode := "external"
+			if public {
+				mode = "public"
+			}
+			t.Run(caseName+" "+mode, func(t *testing.T) {
+				h := fakeServiceHostValue("linux", &fakeRun{exact: map[string]string{
+					showSocket: heldBySystemd("127.0.0.1:8787"),
+					showConfig: shown,
+				}})
+				h.isFile = func(p string) bool {
+					_, err := os.Stat(p)
+					return p == serviceUnitPath || err == nil
+				}
+				useServiceHost(t, h)
+				fakeCompose(t, "")
+				cfgPath := filepath.Join(t.TempDir(), "config.json")
+				if public {
+					if code, _, errOut := initOut(t, cfgPath, "--public"); code != 0 {
+						t.Fatalf("exit %d: %s", code, errOut)
+					}
+					return
+				}
+				recovery := fakeRecovery(t, &recoveryState{keySecret: "shown-once"})
+				var stdout, stderr bytes.Buffer
+				if code := run([]string{"init", "--domain", "example.com", "--config", cfgPath, "--url", recovery.URL}, &stdout, &stderr, recoveryEnv); code != 0 {
+					t.Fatalf("exit %d: %s", code, stderr.String())
+				}
+			})
+		}
+	}
+}
+
+func TestInitNewInstallOnAFinishedStackAsksDockerForTheFolder(t *testing.T) {
+	other := t.TempDir()
+	const belongs = "init: the project inbai in Docker belongs to the stack in "
+	noAnswer := errors.New("cannot connect to the Docker daemon")
+	for _, tc := range []struct {
+		name    string
+		folders func(stack string) []string
+		err     error
+		code    int
+		says    string
+	}{
+		{name: "another folder", folders: func(string) []string { return []string{other} }, code: 2, says: belongs + other + ", not to the one in "},
+		{name: "another folder that is gone", folders: func(string) []string { return []string{filepath.Join(other, "gone")} }, code: 2, says: "That folder does not exist any more."},
+		{name: "this folder", folders: func(stack string) []string { return []string{stack} }},
+		{name: "no container", folders: func(string) []string { return nil }},
+		{name: "Docker does not answer", folders: func(string) []string { return nil }, err: noAnswer, code: 2, says: "init: could not ask Docker which folder the containers of the project inbai belong to: cannot connect to the Docker daemon.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeCompose(t, "")
+			cfgPath, stack := finishedInstall(t)
+			before := stackSnapshot(t, cfgPath)
+			calls := fakeCompose(t, "")
+			asked := fakeContainers(t, tc.err, tc.folders(stack), "inbai_postgres", "inbai_stalwart")
+			code, out, errOut := initOut(t, cfgPath, "--new-install")
+			if code != tc.code || *asked != 1 || !strings.Contains(errOut, tc.says) {
+				t.Fatalf("exit %d, want %d; asked %d; stderr %s", code, tc.code, *asked, errOut)
+			}
+			if tc.code == 0 {
+				if hasMark(t, stack) {
+					t.Error("finished stack received first-init mark")
+				}
+				return
+			}
+			if len(*calls) != 0 || out != "" || !maps.Equal(before, stackSnapshot(t, cfgPath)) {
+				t.Errorf("init ran docker compose %+v, printed %q or changed a file", *calls, out)
+			}
+			if strings.Contains(errOut, "give --new-install") || !strings.HasSuffix(errOut, "Nothing was written or changed.\n") {
+				t.Errorf("stderr %s", errOut)
+			}
+		})
 	}
 }
