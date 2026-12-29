@@ -41,14 +41,41 @@ type pval struct {
 	v     string
 	prio  uint64
 	set   bool
-	old   bool // see decl
-	doubt bool // see decl
+	old   bool  // see decl
+	doubt bool  // see decl
+	log   uint8 // see decl
 }
 
 type props [nProps]pval
 
 // rulePrio orders rules by specificity and then by place in the message.
 func rulePrio(rs ruleSel) uint64 { return uint64(rs.s.spec)<<32 | uint64(rs.r.order) }
+
+// lineStyleFor returns the border style property corresponding to a border width property.
+func lineStyleFor(p prop) (prop, bool) {
+	switch p {
+	case pLineTop:
+		return pDrawTop, true
+	case pLineRight:
+		return pDrawRight, true
+	case pLineBottom:
+		return pDrawBottom, true
+	case pLineLeft:
+		return pDrawLeft, true
+	}
+	return 0, false
+}
+
+// mergeAlt joins possible values of a doubtful background property, keeping up to four.
+func mergeAlt(a, b string) string {
+	parts := strings.Split(a, "|")
+	for _, p := range strings.Split(b, "|") {
+		if !slices.Contains(parts, p) && len(parts) < 4 {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "|")
+}
 
 // apply lets decls win over what p has when they come later or weigh more. The
 // declarations that are valid only as a quirk are used when quirks is true. When the one that
@@ -65,12 +92,29 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 		cur := &p[d.p]
 		// A browser that knows the plain name leaves the old ones out, in whatever rule they are.
 		if !cur.set || cur.old && !d.old || cur.old == d.old && pr >= cur.prio {
-			if d.doubt && cur.set {
-				d.v = widerLine(cur.v, d.v)
+			if d.doubt {
+				if d.p == pBgColour || d.p == pBgImage {
+					prev := ""
+					if cur.set {
+						prev = cur.v
+					}
+					d.v = mergeAlt(prev, d.v)
+				} else if cur.set {
+					d.v = widerLine(cur.v, d.v)
+				} else if style, isLine := lineStyleFor(d.p); isLine && p[style].set {
+					if s := p[style].v; s != "" && s != "none" && s != "hidden" && s != mayDraw {
+						// A doubtful zero border over an explicit drawn style may fall back to medium (3px).
+						d.v = widerLine(d.v, lineWidths["medium"])
+					}
+				}
 			}
-			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt}
+			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log}
 		} else if cur.doubt {
-			cur.v = widerLine(cur.v, d.v)
+			if d.p == pBgColour || d.p == pBgImage {
+				cur.v = mergeAlt(cur.v, d.v)
+			} else {
+				cur.v = widerLine(cur.v, d.v)
+			}
 		}
 	}
 }
@@ -132,7 +176,8 @@ type computed struct {
 	link         rgba // the colour of a link without its own colour
 	bg           rgba // the nearest background colour under the text
 	bgKnown      bool
-	inClip       bool // this element or one around it clips what overflows
+	bgAlt        string // extra background colours a browser may paint ("|"-separated hex specs)
+	inClip       bool   // this element or one around it clips what overflows
 	space        uint8
 	rem          float64 // the font size of the html element in px
 	remUnknown   bool
@@ -154,6 +199,8 @@ type computed struct {
 	scaled            bool    // a zoom makes it or an element around it larger or smaller than its lengths say
 	nowrap            bool    // lines end only at a line break
 	drawn, drawnMoz   drawn   // where a transform draws it, and where it does with pTransformMoz
+	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
+	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
@@ -209,9 +256,12 @@ type computed struct {
 	off         bool          // its place is known to be off the screen in some window
 	kept        bool          // it or one around it is shown only because of that
 	rims        rims          // how wide its borders are: see border.go
+	lineDoubt   [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
 	collapses   bool          // the borders of the cells in this table are drawn as one
+	vertical    bool          // writing-mode has vertical lines
 	ends        [2][2]bool    // where a cell stands in such a table
 	lines       [2][2]float64 // how wide the borders are that such a table has itself
+	tableHidden [2][2]bool    // whether a collapsed table has border-style: hidden on each side
 	rise        rise          // where what is in a cell of a table stands in a row that is higher
 	captionDown bool          // caption-side: bottom or block-end
 	wideUnsure  bool          // a table cell whose table may be wider than its written width
@@ -251,10 +301,10 @@ func (c *computed) sameText(o *computed) bool {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
-		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.shut = rates{}, rates{}, drawn{}, drawn{}, shutNone
+		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
-		s.vague, s.capped, s.rims, s.lines, s.ends, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, false, 0, 0
+		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
@@ -282,10 +332,17 @@ func textHidden(c *computed) bool {
 	if hidden || colour.a < minAlpha {
 		return true
 	}
-	if !c.bgKnown {
-		return false
+	if c.bgKnown && contrast(over(colour, c.bg), c.bg) < minContrast {
+		return true
 	}
-	return contrast(over(colour, c.bg), c.bg) < minContrast
+	if c.bgAlt != "" {
+		for _, alt := range strings.Split(c.bgAlt, "|") {
+			if bg, kind := parseColour(alt); kind == colourValue && contrast(over(colour, bg), bg) < minContrast {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var uaFontSize = map[string]string{
@@ -411,8 +468,8 @@ func (w *walker) hints(n *html.Node, p *props) {
 	case "dialog":
 		if _, open := attrOf(n, "open"); !open {
 			set(pDisplay, "none")
-			set(pPosition, "absolute")
 		}
+		set(pPosition, "absolute")
 	case "center":
 		set(pTextAlign, "center")
 	case "nobr":
@@ -508,11 +565,19 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if v := p[pPosition]; v.set && c.own[pPosition] == "" && !strings.HasPrefix(v.v, "revert") {
 		c.own[pPosition] = "static" // not the same as no position for an element a browser places
 	}
+	for i, line := range [...]prop{pLineTop, pLineRight, pLineBottom, pLineLeft} {
+		if p[line].v == "inherit" {
+			c.lineDoubt[i] = parent.lineDoubt[i]
+		} else {
+			c.lineDoubt[i] = p[line].doubt
+		}
+	}
 	p.unsureLines(&c)
 
 	if kind, _ := attrOf(n, "type"); n.Data == "input" && strings.EqualFold(kind, "hidden") {
 		c.own[pDisplay] = "none" // no style changes that
 	}
+	rawDisplay := c.own[pDisplay]
 	c.blockify(n.Data, parent)
 	switch v := p[pCaptionSide]; {
 	case !v.set, v.v == "inherit", v.v == "revert", v.v == "revert-layer":
@@ -522,6 +587,18 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.captionDown = true
 	}
 
+	switch part := partOf(n.Data, c.own[pDisplay]); {
+	case part == partRow, part == partRows,
+		n.Data == "col", n.Data == "colgroup",
+		rawDisplay == "table-column", rawDisplay == "table-column-group":
+		for _, pr := range []prop{pPadTop, pPadRight, pPadBottom, pPadLeft, pMarginTop, pMarginRight, pMarginBottom, pMarginLeft} {
+			c.own[pr] = ""
+		}
+	case part == partTable && c.own[pCollapse] == "collapse":
+		for _, pr := range []prop{pPadTop, pPadRight, pPadBottom, pPadLeft} {
+			c.own[pr] = ""
+		}
+	}
 	c.zoom, c.maybe, c.rise = 0, nil, riseOf(n.Data, c.own[pVAlign], parent)
 
 	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
@@ -541,7 +618,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pLetterSpacing]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	case v.v == opaqueValue:
 		c.spacing, c.spacingBy = math.Inf(-1), rates{}
 	default:
@@ -569,7 +646,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pSecurity]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	default:
 		c.masked = v.v != "none" && v.v != "initial"
 	}
@@ -590,7 +667,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.alpha = parent.alpha * math.Max(0, math.Min(1, ratio(c.own[pOpacity], 1)))
 
 	switch v := p[pLineHeight]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 		if ownFont && c.lineTimes > 0 { // the line is as high as this font asks
 			c.lineSrc = c.lineBy().source()
 		}
@@ -613,7 +690,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pVisibility]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	default:
 		c.collapsed = v.v == "collapse" || v.v == opaqueValue
 		c.invisible = v.v == "hidden" || v.v == "collapse" || v.v == opaqueValue
@@ -627,7 +704,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 	switch v := p[pColour]; {
-	case !v.set, v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 		if _, href := attrOf(n, "href"); href && n.Data == "a" {
 			c.colour, c.colourHidden = parent.link, false
 			if c.dark && c.colour == linkBlue {
@@ -647,7 +724,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := p[pFill]; {
-	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	case v.v == "initial", v.v == "currentcolor":
 		c.fillSet, c.fillHidden = false, false
 	case v.v == opaqueValue:
@@ -673,6 +750,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if v := p[pWhiteSpace]; v.set && !globalWords[v.v] {
 		c.nowrap = v.v == "nowrap" || v.v == "pre"
 		c.ways = otherWays(was, v.v)
+	} else if v.set && v.v == "initial" {
+		c.nowrap, c.ways = false, 0
 	} else if !v.set && preTags[n.Data] && n.Data != "textarea" {
 		c.nowrap, c.ways = true, 0
 	}
@@ -684,6 +763,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 		c.nowrap = v.v == "nowrap"
 		c.typeface.odd = v.v != "nowrap" && v.v != "wrap" // the lines can be made as long as each other
+	} else if v.set && v.v == "initial" {
+		c.nowrap, c.ways, c.typeface.odd = false, 0, false
 	}
 	if _, ok := attrOf(n, "nowrap"); ok && (n.Data == "td" || n.Data == "th") {
 		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
@@ -697,40 +778,100 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	case !v.set && n.Data == "th" && c.align == "":
 		c.align = "center"
 	}
-	c.face(n.Data, p)
-
-	paint := func(col rgba) {
-		switch {
-		case col.a >= 1:
-			c.bg, c.bgKnown = col, true
-		case col.a > 0 && c.bgKnown:
-			c.bg = over(col, c.bg)
-		}
-	}
-	switch v := c.own[pBgColour]; v {
-	case "", "transparent":
-	case opaqueValue:
-		c.bgKnown = false
-	case "currentcolor":
-		if c.colourHidden {
-			c.bgKnown = false
-		} else {
-			paint(c.colour)
-		}
+	switch v := p[pTurned]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	case v.v == "horizontal-tb", v.v == "initial":
+		c.vertical = false
 	default:
-		if col, kind := c.parse(v); kind == colourValue {
-			paint(col)
-		}
+		c.vertical = true
 	}
-	switch v := c.own[pBgImage]; {
-	case v == bgGradient || v == opaqueValue:
-		c.bgKnown = false
-	case strings.HasPrefix(v, bgFlat):
-		if col, kind := c.parse(v[len(bgFlat):]); kind == colourValue {
-			paint(col)
-		} else {
+	c.face(n.Data, p)
+	c.applyLogical(p)
+
+	paintBg := func(base rgba, baseKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
+		bg, known, opaque := base, baseKnown, false
+		paint := func(col rgba) {
+			switch {
+			case col.a >= 1:
+				bg, known, opaque = col, true, true
+			case col.a > 0 && known:
+				bg = over(col, bg)
+			}
+		}
+		switch colSpec {
+		case "", "transparent":
+		case opaqueValue:
+			known = false
+		case "currentcolor":
+			if c.colourHidden {
+				known = false
+			} else {
+				paint(c.colour)
+			}
+		default:
+			if col, kind := c.parse(colSpec); kind == colourValue {
+				paint(col)
+			}
+		}
+		switch {
+		case imgSpec == bgGradient || imgSpec == opaqueValue:
+			known, opaque = false, false
+		case strings.HasPrefix(imgSpec, bgFlat):
+			if col, kind := c.parse(imgSpec[len(bgFlat):]); kind == colourValue {
+				paint(col)
+			} else {
+				known, opaque = false, false
+			}
+		}
+		return bg, known, opaque
+	}
+	colSpecs := strings.Split(c.own[pBgColour], "|")
+	imgSpecs := strings.Split(c.own[pBgImage], "|")
+	if len(colSpecs) == 1 && len(imgSpecs) == 1 {
+		var opaque bool
+		c.bg, c.bgKnown, opaque = paintBg(c.bg, c.bgKnown, colSpecs[0], imgSpecs[0])
+		if opaque {
+			c.bgAlt = ""
+		}
+	} else {
+		baseBg, baseKnown := c.bg, c.bgKnown
+		var alts []string
+		addAlt := func(col rgba) {
+			s := hexString(col)
+			if !slices.Contains(alts, s) && len(alts) < 4 {
+				alts = append(alts, s)
+			}
+		}
+		firstSet := false
+		for _, cs := range colSpecs {
+			for _, is := range imgSpecs {
+				bg, known, _ := paintBg(baseBg, baseKnown, cs, is)
+				if known {
+					if !firstSet {
+						c.bg, c.bgKnown, firstSet = bg, true, true
+					} else if bg != c.bg {
+						addAlt(bg)
+					}
+				}
+			}
+		}
+		if !firstSet {
 			c.bgKnown = false
 		}
+		if parent.bgAlt != "" {
+			for _, prev := range strings.Split(parent.bgAlt, "|") {
+				if pcol, kind := parseColour(prev); kind == colourValue {
+					for _, cs := range colSpecs {
+						for _, is := range imgSpecs {
+							if bg, known, _ := paintBg(pcol, true, cs, is); known && (!firstSet || bg != c.bg) {
+								addAlt(bg)
+							}
+						}
+					}
+				}
+			}
+		}
+		c.bgAlt = strings.Join(alts, "|")
 	}
 
 	c.root = n.Data == "fieldset" || c.own[pColumns] != ""
@@ -765,11 +906,65 @@ func wideMargin(n *html.Node, attr string) bool {
 
 func clipping(v string) bool { return v != "" && v != "visible" }
 
+// applyLogical resolves logical block/inline properties against the element's writing mode and direction.
+func (c *computed) applyLogical(p *props) {
+	if c.vertical {
+		for pr := range firstInherited {
+			if p[pr].log == 0 || !p[pr].set {
+				continue
+			}
+			switch pr {
+			case pDrawTop, pDrawRight, pDrawBottom, pDrawLeft:
+				c.own[pr] = mayDraw
+			default:
+				c.own[pr] = opaqueValue
+			}
+		}
+		return
+	}
+	swap := func(a, b prop) {
+		aLog := p[a].log&(logInlineStart|logInlineEnd) != 0
+		bLog := p[b].log&(logInlineStart|logInlineEnd) != 0
+		if !aLog && !bLog {
+			return
+		}
+		if c.facing.own == eitherWay {
+			if aLog {
+				c.own[a] = opaqueValue
+			}
+			if bLog {
+				c.own[b] = opaqueValue
+			}
+			return
+		}
+		if c.facing.own != rightToLeft {
+			return
+		}
+		origA, origB := c.own[a], c.own[b]
+		if aLog && (p[a].prio >= p[b].prio || !bLog) {
+			c.own[b] = origA
+			if !bLog {
+				c.own[a] = ""
+			}
+		}
+		if bLog && (p[b].prio >= p[a].prio || !aLog) {
+			c.own[a] = origB
+			if !aLog {
+				c.own[b] = ""
+			}
+		}
+	}
+	swap(pPadLeft, pPadRight)
+	swap(pMarginLeft, pMarginRight)
+	swap(pLineLeft, pLineRight)
+	swap(pDrawLeft, pDrawRight)
+}
+
 // fontSize works out the font size of an element in px. by is how fast it moves with the
 // window, and own is true when the element has a size of its own.
 func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, by rates, own bool) {
 	s := v.v
-	if !v.set || s == "revert" || s == "revert-layer" {
+	if !v.set || s == "revert" || s == "revert-layer" || s == "revert-rule" {
 		s = uaFontSize[tag]
 	}
 	switch s {
@@ -1011,12 +1206,16 @@ func (c *computed) hides(clips, inClip bool) bool {
 		return true
 	}
 
+	// Extreme line-height pushes text far down even without a clipping box.
+	if !c.lineTiny && (c.linePx-c.win.dip(c.linePxBy) >= farAfter || c.lineTimes*c.font >= farAfter) {
+		return true
+	}
 	// An indent of -100% is as far off as one of -100px. One of 100% is off only when the
-	// box clips it.
+	// box clips it, while an extreme percentage pushes text off-screen even without clipping.
 	if c.when(pTextIndent, func(v float64) bool { return v <= farBefore }, 100) {
 		return true
 	}
-	if v, state := c.px(pTextIndent, 0); state == lenKnown && v+c.reach(pTextIndent) >= farAfter {
+	if c.when(pTextIndent, func(v float64) bool { return v >= farAfter }, mailWidth) {
 		return true
 	}
 	if v, state := c.px(pTextIndent, farAfter); state == lenKnown && v+c.reach(pTextIndent) >= farAfter && (clips || inClip) {
@@ -1277,7 +1476,85 @@ func (c *computed) transformHides() bool {
 		hides = c.transformedAway(v)
 		c.drawn, c.drawnMoz = c.drawnMoz, c.drawn
 	}
+	if !hides {
+		hides = c.originHides()
+	}
 	return hides
+}
+
+// originHides checks whether a standard or vendor-prefixed transform-origin shifts a scaled
+// box off-screen (or past the clipping edges). Pure translations do not depend on the origin.
+func (c *computed) originHides() bool {
+	c.hasOriginAlt = false
+	sx, sy := c.drawn.times[0], c.drawn.times[1]
+	scaled := sx != 1 || sy != 1
+	if !scaled && !c.drawn.turned {
+		return false
+	}
+	oxStd, oyStd := c.own[pOriginX], c.own[pOriginY]
+	oxAlt, oyAlt := c.own[pOriginXAlt], c.own[pOriginYAlt]
+	if oxStd == "" && oyStd == "" && oxAlt == "" && oyAlt == "" {
+		return false
+	}
+	if oxStd == opaqueValue || oyStd == opaqueValue || oxAlt == opaqueValue || oyAlt == opaqueValue {
+		return true
+	}
+	shift := func(oxStr, oyStr string) (dx, dy float64, off bool) {
+		if oxStr == "" {
+			oxStr = "50%"
+		}
+		if oyStr == "" {
+			oyStr = "50%"
+		}
+		ox := c.wide * 0.5
+		if l, ok := evalLength(oxStr, lenCtx{c.font, c.wide, c.rem, c.win}); ok {
+			ox = l.v
+		}
+		oy := 0.0
+		if l, ok := evalLength(oyStr, lenCtx{c.font, max(c.minH, 0), c.rem, c.win}); ok && !l.pct {
+			oy = l.v
+		}
+		if !c.drawn.turned {
+			dx = limited(ox * (1 - sx))
+			dy = limited(oy * (1 - sy))
+			if dx <= farMargin || dx >= farAfter || dy <= farMargin || dy >= farAfter {
+				return dx, dy, true
+			}
+		}
+		return dx, dy, false
+	}
+	if oxStd != "" || oyStd != "" {
+		dx, dy, off := shift(oxStd, oyStd)
+		if off {
+			return true
+		}
+		c.drawn.by[0] = limited(c.drawn.by[0] + dx)
+		c.drawn.by[1] = limited(c.drawn.by[1] + dy)
+	}
+	if oxAlt != "" || oyAlt != "" {
+		ax, ay := oxAlt, oyAlt
+		if ax == "" {
+			ax = oxStd
+		}
+		if ay == "" {
+			ay = oyStd
+		}
+		dx, dy, off := shift(ax, ay)
+		if off {
+			return true
+		}
+		alt := c.drawn
+		if oxStd != "" || oyStd != "" {
+			sdx, sdy, _ := shift(oxStd, oyStd)
+			alt.by[0] = limited(alt.by[0] - sdx + dx)
+			alt.by[1] = limited(alt.by[1] - sdy + dy)
+		} else {
+			alt.by[0] = limited(alt.by[0] + dx)
+			alt.by[1] = limited(alt.by[1] + dy)
+		}
+		c.drawnAlt, c.hasOriginAlt = alt, alt != c.drawn
+	}
+	return false
 }
 
 // transformedAway is true when a box with this transform is not seen. It sets c.drawn.

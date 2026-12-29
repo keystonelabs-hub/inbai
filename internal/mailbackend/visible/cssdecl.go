@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -39,6 +40,10 @@ const (
 	pMarginTop
 	pTransform
 	pTransformMoz // the same in a mail app that also reads it under the name -moz-transform
+	pOriginX
+	pOriginY
+	pOriginXAlt
+	pOriginYAlt
 	pScale
 	pTranslate
 	pClip
@@ -130,9 +135,47 @@ type decl struct {
 	p         prop
 	v         string
 	important bool
-	quirk     bool // valid only in a mail app that reads the message the way old pages are read
-	old       bool // under a name only old browsers read, so the one beside it with the plain name wins
-	doubt     bool // a browser may drop it, and then an earlier one holds
+	quirk     bool  // valid only in a mail app that reads the message the way old pages are read
+	old       bool  // under a name only old browsers read, so the one beside it with the plain name wins
+	doubt     bool  // a browser may drop it, and then an earlier one holds
+	log       uint8 // logical axis flags: see logBlock and friends
+}
+
+const (
+	logBlock uint8 = 1 << iota
+	logInline
+	logInlineStart
+	logInlineEnd
+)
+
+// logicalAxis returns the logical axis flag for a CSS property name before alias expansion.
+func logicalAxis(name string) uint8 {
+	switch name {
+	case "block-size", "max-block-size", "min-block-size", "contain-intrinsic-block-size",
+		"margin-block", "margin-block-start", "margin-block-end", "-webkit-margin-before", "-webkit-margin-after",
+		"padding-block", "padding-block-start", "padding-block-end",
+		"border-block", "border-block-width", "border-block-style",
+		"border-block-start", "border-block-start-width", "border-block-start-style",
+		"border-block-end", "border-block-end-width", "border-block-end-style",
+		"-webkit-border-before", "-webkit-border-before-width", "-webkit-border-before-style",
+		"-webkit-border-after", "-webkit-border-after-width", "-webkit-border-after-style":
+		return logBlock
+	case "inline-size", "max-inline-size", "min-inline-size",
+		"margin-inline", "padding-inline",
+		"border-inline", "border-inline-width", "border-inline-style":
+		return logInline
+	case "margin-inline-start", "-webkit-margin-start", "padding-inline-start",
+		"border-inline-start", "border-inline-start-width", "border-inline-start-style",
+		"-webkit-border-start", "-webkit-border-start-width", "-webkit-border-start-style",
+		"-moz-border-start", "-moz-border-start-width", "-moz-border-start-style":
+		return logInlineStart
+	case "margin-inline-end", "-webkit-margin-end", "padding-inline-end",
+		"border-inline-end", "border-inline-end-width", "border-inline-end-style",
+		"-webkit-border-end", "-webkit-border-end-width", "-webkit-border-end-style",
+		"-moz-border-end", "-moz-border-end-width", "-moz-border-end-style":
+		return logInlineEnd
+	}
+	return 0
 }
 
 // nestedRule is a style rule written inside another rule.
@@ -171,7 +214,12 @@ var longhands = map[string][]prop{
 	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
 	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
 	"transform": {pTransform, pTransformMoz}, "-moz-transform": {pTransformMoz}, "scale": {pScale}, "translate": {pTranslate},
-	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
+	"transform-origin":           {pOriginX, pOriginY},
+	"-webkit-transform-origin":   {pOriginXAlt, pOriginYAlt},
+	"-moz-transform-origin":      {pOriginXAlt, pOriginYAlt},
+	"-webkit-transform-origin-x": {pOriginXAlt},
+	"-webkit-transform-origin-y": {pOriginYAlt},
+	"clip":                       {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
 	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
 	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
@@ -240,13 +288,19 @@ var plainWords = map[string]map[string]bool{
 }
 
 var (
-	globalWords  = words("inherit initial unset revert revert-layer")
+	globalWords  = words("inherit initial unset revert revert-layer revert-rule")
 	displayWords = words("none block inline inline-block flex inline-flex grid inline-grid table inline-table " +
 		"table-row table-cell table-row-group table-header-group table-footer-group table-column " +
 		"table-column-group table-caption list-item contents flow-root flow ruby ruby-base ruby-text " +
 		"ruby-base-container ruby-text-container math")
-	overflowWords = words("visible hidden clip scroll auto overlay")
-	sizeWords     = words("auto none min-content max-content fit-content stretch intrinsic min-intrinsic " +
+	// Display values that browsers disagree on. They do not override an earlier display:none.
+	someDisplayWords = words("ruby ruby-base ruby-text ruby-base-container ruby-text-container math")
+	overflowWords    = words("visible hidden clip scroll auto overlay")
+	sizeWords        = words("auto none min-content max-content fit-content stretch intrinsic min-intrinsic " +
+		"-webkit-fill-available -moz-available -webkit-min-content -webkit-max-content -webkit-fit-content " +
+		"-moz-min-content -moz-max-content -moz-fit-content")
+	// Size keywords that browsers disagree on. Treated as unknown so they cannot override height:0.
+	someSizeWords = words("stretch intrinsic min-intrinsic " +
 		"-webkit-fill-available -moz-available -webkit-min-content -webkit-max-content -webkit-fit-content " +
 		"-moz-min-content -moz-max-content -moz-fit-content")
 	fontSizeWords = map[string]float64{
@@ -381,6 +435,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		return out
 	}
 	name = asciiLower(name)
+	log := logicalAxis(name)
 	old := name == "-ms-transform" || name == "-o-transform"
 	if to, ok := aliases[name]; ok {
 		name = to
@@ -395,8 +450,19 @@ func appendDecl(out []decl, chunk string) []decl {
 				p = pOddLine
 			}
 			out = append(out, decl{p: p, v: v})
-			if strings.HasSuffix(name, "writing-mode") {
-				out = append(out, decl{p: pTurned, v: v})
+		}
+		if strings.HasSuffix(name, "writing-mode") {
+			if wm, _, ok := plainValue(val); ok {
+				switch wm {
+				case "horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr":
+					out = append(out, decl{p: pTurned, v: wm})
+				default:
+					if globalWords[wm] {
+						out = append(out, decl{p: pTurned, v: wm})
+					} else if v := oddDecl(name, val); v != "" {
+						out = append(out, decl{p: pTurned, v: v})
+					}
+				}
 			}
 		}
 		if v := widerDecl(name, val); v != "" {
@@ -431,15 +497,22 @@ func appendDecl(out []decl, chunk string) []decl {
 	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
 	quirk := false
+	doubt := false
 	add := func(p prop, v string) {
-		out = append(out, decl{p: p, v: v, important: important, quirk: quirk, old: old})
+		out = append(out, decl{p: p, v: v, important: important, quirk: quirk, old: old, doubt: doubt, log: log})
 	}
-	if val == "" || notValid(val) {
+	trailingEsc := name == "font" && hasTrailingEscape(raw) && strings.HasSuffix(val, "\uFFFD") &&
+		!strings.Contains(val[:len(val)-len("\uFFFD")], "\uFFFD")
+	if val == "" || (notValid(val) && !trailingEsc) {
 		if val != "" && (name == "font-family" || name == "font") {
 			add(pFontFamily, opaqueValue) // the name of a font can be written with any escape
 		}
 		return out
 	}
+	if hasFunc(val, "-moz-calc") {
+		return out // refused by all browsers, so an earlier valid declaration holds
+	}
+	webkitCalc := hasFunc(val, "-webkit-calc")
 	// sized takes a length. A number without a unit is a length in px only in a mail app
 	// that reads the message the way old pages are read, so it is marked as a quirk.
 	sized := func(w string) (string, bool) {
@@ -456,6 +529,9 @@ func appendDecl(out []decl, chunk string) []decl {
 		val = "baseline" // or as many px above it
 	}
 	if isOpaque(val) || globalWords[val] {
+		if (props[0] == pBgColour || props[0] == pBgImage) && (webkitCalc || hasDoubtImage(val)) {
+			doubt = true
+		}
 		if isOpaque(val) {
 			val = opaqueValue
 			switch {
@@ -474,7 +550,11 @@ func appendDecl(out []decl, chunk string) []decl {
 	switch name {
 	case "display":
 		if validDisplay(f) {
-			add(pDisplay, val)
+			if slices.ContainsFunc(f, func(w string) bool { return someDisplayWords[w] }) {
+				add(pOdd, "odd")
+			} else {
+				add(pDisplay, val)
+			}
 			add(pOldBox, "")
 		} else {
 			add(pOdd, "odd")
@@ -593,7 +673,21 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "height", "max-height", "min-height", "width", "max-width", "min-width":
 		most := strings.HasPrefix(name, "max-")
-		if sizeWords[val] && (val != "none" || most) && (val != "auto" || !most) || strings.HasPrefix(val, "fit-content(") {
+		if strings.HasPrefix(val, "fit-content(") {
+			list, ok := funcList(val)
+			if !ok || len(list) != 1 || list[0].name != "fit-content" {
+				return out
+			}
+			arg := cssTrim(list[0].args)
+			if arg == "" || !validLength(arg) || belowZero(arg) {
+				return out
+			}
+			doubt = true
+			add(props[0], opaqueValue)
+		} else if someSizeWords[val] && (val != "none" || most) && (val != "auto" || !most) {
+			doubt = true
+			add(props[0], val)
+		} else if sizeWords[val] && (val != "none" || most) && (val != "auto" || !most) {
 			add(props[0], val)
 		} else if v, ok := sized(val); ok && !belowZero(val) {
 			add(props[0], v)
@@ -670,9 +764,19 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "text-indent":
 		size := ""
+		var hanging, eachLine bool
 		for _, w := range f {
 			switch {
-			case w == "hanging" || w == "each-line":
+			case w == "hanging":
+				if hanging {
+					return out
+				}
+				hanging = true
+			case w == "each-line":
+				if eachLine {
+					return out
+				}
+				eachLine = true
 			case size == "":
 				v, ok := sized(w)
 				if !ok {
@@ -695,10 +799,34 @@ func appendDecl(out []decl, chunk string) []decl {
 				add(p, val)
 			}
 		}
+	case "transform-origin", "-webkit-transform-origin", "-moz-transform-origin":
+		if ox, oy, ok := parseTransformOrigin(f); ok {
+			add(props[0], ox)
+			add(props[1], oy)
+			if name[0] == '-' {
+				add(pOdd, "odd")
+			}
+		}
+	case "-webkit-transform-origin-x", "-webkit-transform-origin-y":
+		if len(f) == 1 {
+			axisY := strings.HasSuffix(name, "-y")
+			if v, ok := originCoord(f[0], axisY); ok {
+				add(props[0], v)
+				add(pOdd, "odd")
+			}
+		}
 	case "scale", "translate":
 		ok := len(f) >= 1 && len(f) <= 3
-		for _, w := range f {
-			ok = ok && (name == "translate" && validLength(w) || name == "scale" && isShare(w))
+		for i, w := range f {
+			if name == "translate" {
+				if i == 2 {
+					ok = ok && validArg('l', w)
+				} else {
+					ok = ok && validLength(w)
+				}
+			} else {
+				ok = ok && isShare(w)
+			}
 		}
 		if ok || val == "none" {
 			add(props[0], val)
@@ -770,7 +898,9 @@ func appendDecl(out []decl, chunk string) []decl {
 			// the ones after it name the fonts. Which font a system font is, is not known.
 			family, weight, style := opaqueValue, "normal", "normal"
 			if at >= 0 {
-				if family = strings.Join(f[at+1:], " "); !validFontFamily(family) {
+				if family = strings.Join(f[at+1:], " "); trailingEsc {
+					family = opaqueValue
+				} else if !validFontFamily(family) {
 					return out
 				}
 			}
@@ -852,8 +982,12 @@ func appendDecl(out []decl, chunk string) []decl {
 		image, drawn, flat := false, false, ""
 		for i, layer := range splitTop(val, isComma) {
 			layer = cssTrim(layer)
-			if layer != "none" && !isImage(layer) {
-				return out
+			if layer != "none" {
+				rest, ok, layerDoubt := readImage(layer, false)
+				if !ok || rest != "" {
+					return out
+				}
+				doubt = doubt || layerDoubt
 			}
 			if colour, ok := flatGradient(layer); ok && i == 0 {
 				flat = colour
@@ -874,6 +1008,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			if last, ok = readBackLayer(layer); !ok || last.colour != "" && i < len(layers)-1 {
 				return out
 			}
+			doubt = doubt || last.doubt
 			if last.image != "" && last.image != "none" {
 				if one, ok := flatGradient(last.image); ok && !image {
 					flat = one
@@ -986,66 +1121,184 @@ func validAngle(w string) bool {
 	return false
 }
 
-// isImage is true for one image. What is in a gradient is not looked at, but there is something.
-func isImage(v string) bool {
-	rest, ok := readImage(v, false)
-	return ok && rest == ""
+// originCoord maps a single transform-origin coordinate word or length to a normalized value.
+func originCoord(w string, axisY bool) (string, bool) {
+	switch w {
+	case "center":
+		return "50%", true
+	case "left":
+		return "0%", !axisY
+	case "right":
+		return "100%", !axisY
+	case "top":
+		return "0%", axisY
+	case "bottom":
+		return "100%", axisY
+	}
+	if validLength(w) {
+		return w, true
+	}
+	return "", false
+}
+
+// parseTransformOrigin parses a 1-, 2-, or 3-value transform-origin into (x, y).
+func parseTransformOrigin(f []string) (x, y string, ok bool) {
+	if len(f) < 1 || len(f) > 3 {
+		return "", "", false
+	}
+	if len(f) == 3 && !validArg('l', f[2]) {
+		return "", "", false
+	}
+	if len(f) == 1 {
+		if f[0] == "top" || f[0] == "bottom" {
+			y, ok = originCoord(f[0], true)
+			return "50%", y, ok
+		}
+		x, ok = originCoord(f[0], false)
+		return x, "50%", ok
+	}
+	// Two values: allow vertical-first when the second is not also vertical.
+	a, b := f[0], f[1]
+	if (vertical[a] && !vertical[b]) || (horizontal[b] && !horizontal[a]) {
+		a, b = b, a
+	}
+	x, okX := originCoord(a, false)
+	y, okY := originCoord(b, true)
+	return x, y, okX && okY
+}
+
+// hasDoubtImage is true when v calls an image or gradient function whose support differs
+// across mail apps.
+func hasDoubtImage(v string) bool {
+	for _, fn := range []string{
+		"paint", "image", "image-set", "-webkit-image-set", "cross-fade", "-webkit-cross-fade",
+		"-webkit-gradient", "-webkit-linear-gradient", "-webkit-radial-gradient",
+		"-webkit-repeating-linear-gradient", "-webkit-repeating-radial-gradient",
+		"-moz-element", "-moz-linear-gradient", "-moz-radial-gradient",
+		"-moz-repeating-linear-gradient", "-moz-repeating-radial-gradient",
+	} {
+		if hasFunc(v, fn) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTrailingEscape is true when s ends with an odd number of backslashes.
+func hasTrailingEscape(s string) bool {
+	s = cssTrim(s)
+	n := 0
+	for i := len(s) - 1; i >= 0 && s[i] == '\\'; i-- {
+		n++
+	}
+	return n%2 == 1
 }
 
 // readImage reads the image at the start of v, and rest is what comes after it. Images can
 // stand in each other, and each part is read once, so a deep one takes no longer than a flat
-// one. set is true right inside an image-set, where a browser takes no other one.
-func readImage(v string, set bool) (rest string, ok bool) {
+// one. set is true right inside an image-set, where a browser takes no other one. doubt is true
+// when mail apps disagree on the image function.
+func readImage(v string, set bool) (rest string, ok, doubt bool) {
 	open := 0
 	for open < len(v) && nameChar(v[open]) {
 		open++
 	}
 	if open == len(v) || v[open] != '(' {
-		return "", false
+		return "", false, false
 	}
 	name := v[:open]
 	switch {
 	case name == "light-dark":
-		return readLightDark(v, func(v string) (string, bool) {
+		rest, ok = readLightDark(v, func(v string) (string, bool) {
 			if rest, ok := strings.CutPrefix(v, "none"); ok && (rest == "" || !nameChar(rest[0])) {
 				return rest, true
 			}
-			return readImage(v, false)
+			r, ok, d := readImage(v, false)
+			doubt = doubt || d
+			return r, ok
 		})
+		return rest, ok, doubt
 	case !imageFuncs[name] || set && strings.HasSuffix(name, "image-set"):
-		return "", false
+		return "", false, false
 	case strings.HasSuffix(name, "image-set"):
+		seenRes := map[string]bool{}
 		for rest = v[open:]; rest[0] != ')'; {
 			rest = strings.TrimLeft(rest[1:], cssSpaces)
 			if rest != "" && (rest[0] == '"' || rest[0] == '\'') {
 				rest = rest[skipString(rest, 0):]
-			} else if rest, ok = readImage(rest, true); !ok {
-				return "", false
+			} else if rest, ok, _ = readImage(rest, true); !ok {
+				return "", false, false
 			}
-			if rest = rest[argEnd(rest):]; rest == "" {
-				return "", false
+			end := argEnd(rest)
+			opts := cssWords(rest[:end], "")
+			var hasRes, hasType bool
+			resVal, typeVal := -1.0, ""
+			for _, o := range opts {
+				switch {
+				case strings.HasPrefix(o, "type(") && o[len(o)-1] == ')' && !hasType:
+					inner := cssTrim(o[len("type(") : len(o)-1])
+					if inner == "" || (inner[0] != '"' && inner[0] != '\'') || skipString(inner, 0) != len(inner) {
+						return "", false, false
+					}
+					hasType, typeVal = true, inner
+				case !hasRes:
+					r, rok := validImageSetRes(o)
+					if !rok {
+						return "", false, false
+					}
+					hasRes, resVal = true, r
+				default:
+					return "", false, false
+				}
+			}
+			if hasRes {
+				key := strconv.FormatFloat(resVal, 'g', -1, 64) + "|" + typeVal
+				if seenRes[key] {
+					return "", false, false
+				}
+				seenRes[key] = true
+			}
+			if rest = rest[end:]; rest == "" {
+				return "", false, false
 			}
 		}
-		return rest[1:], true
+		return rest[1:], true, true
 	}
 	end := blockEnd(v, open)
 	if end == len(v) {
-		return "", false
+		return "", false, false
 	}
 	inside, rest := v[open+1:end], v[end+1:]
 	if name == "url" {
 		addr := cssTrim(inside) // in quotes nothing stands beside them
-		return rest, addr == "" || addr[0] != '"' && addr[0] != '\'' || skipString(addr, 0) == len(addr)
+		return rest, addr == "" || addr[0] != '"' && addr[0] != '\'' || skipString(addr, 0) == len(addr), false
 	}
 	if isGradient(name) {
-		return rest, cssTrim(inside) != ""
+		ok, doubt := validGradient(name, inside)
+		return rest, ok, doubt
 	}
 	args, ok := commaList(inside)
-	if name == "image" && ok && len(args) == 1 {
-		_, kind := parseColour(args[0])
-		return rest, kind != colourBad
+	if !ok || len(args) == 0 {
+		return "", false, false
 	}
-	return rest, ok && len(args) > 0 && name != "image"
+	switch name {
+	case "image":
+		if len(args) != 1 {
+			return "", false, false
+		}
+		_, kind := parseColour(args[0])
+		return rest, kind != colourBad, true
+	case "paint":
+		return rest, validName(args[0]), true
+	case "cross-fade", "-webkit-cross-fade":
+		if len(args) < 2 {
+			return "", false, false
+		}
+		return rest, true, true
+	case "-moz-element":
+		return rest, true, true
+	}
+	return rest, true, false
 }
 
 // readLightDark reads the light-dark() at the start of v, which has two values that read takes

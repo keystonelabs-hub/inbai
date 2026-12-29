@@ -51,9 +51,10 @@ type sheet struct {
 	tooBig               bool
 	part                 int // the message part being parsed
 
-	conds []condition    // conds[always] always holds
-	known map[string]int // the index in conds of a media query list, or -1 when it never applies
-	inUse []*rule        // the rules in the index
+	conds     []condition               // conds[always] always holds
+	known     map[string]int            // the index in conds of a media query list, or -1 when it never applies
+	inUse     []*rule                   // the rules in the index
+	keyframes map[string][]keyframeStop // parsed @keyframes rules, sorted ascending by stop percentage
 
 	below  map[string]bool // the custom properties that can be below 0: see define
 	unread bool            // some can be set in a place that is not read
@@ -214,6 +215,15 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 		isFace = true
 		sh.addFontFace(body)
 		return 0, false
+	case "keyframes", "-webkit-keyframes", "-moz-keyframes":
+		if kname, _ := ident(cssTrim(spaced(rest))); kname != "" {
+			if stops := parseKeyframes(body); len(stops) > 0 {
+				if sh.keyframes == nil {
+					sh.keyframes = map[string][]keyframeStop{}
+				}
+				sh.keyframes[kname] = stops
+			}
+		}
 	}
 	return 0, false // @keyframes, @page and the like hold no style rules
 }

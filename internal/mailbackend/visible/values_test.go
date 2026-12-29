@@ -437,3 +437,98 @@ func TestDrawnLengthsStayFinite(t *testing.T) {
 		t.Errorf("wide %v, by %v; want %v", c.wide, d.by[0], mostNumber)
 	}
 }
+
+func TestBrowserDivergentAndInvalidValues(t *testing.T) {
+	// Invalid values are dropped so the earlier valid declaration holds.
+	for _, src := range []string{
+		"height:fit-content()",
+		"width:fit-content( )",
+		"width:fit-content(-10px)",
+		"text-indent:0 hanging hanging",
+		"text-indent:0 each-line each-line",
+		"translate:0 0 1%",
+		"opacity:calc(-moz-calc(50px))",
+		`opacity:calc(\-moz-calc(50px))`,
+		"background-image:linear-gradient(top, red, blue)",
+		"background-image:linear-gradient(to left right, red, blue)",
+		"background-image:linear-gradient(foo, red, blue)",
+		"background-image:linear-gradient(red, [blue])",
+		`background-image:linear-gradient(red, "blue")`,
+		"background-image:linear-gradient(10px, red, blue)",
+		"background-image:radial-gradient(foo, red, blue)",
+		"background-image:conic-gradient(from, red, blue)",
+		`background-image:image-set("a.png" 1x, "b.png" 1x)`,
+		`background-image:image-set("a.png" -1x)`,
+		"background-image:cross-fade(x)",
+		"background-image:-webkit-gradient(x)",
+	} {
+		if got := parseDecls(stripComments(src), nil); len(got) != 0 {
+			t.Errorf("%s = %v, want dropped", src, got)
+		}
+	}
+
+	// Valid earlier declarations hold when invalid ones follow.
+	for _, row := range []struct {
+		name, src, want string
+		removed         bool
+	}{
+		{"invalid opacity keeps visible", `<p style="opacity:1;opacity:calc(-moz-calc(50px))">Order summary</p>`, "Order summary", false},
+		{"invalid translate keeps visible", `<p style="translate:0 0;translate:0 0 1%">Order summary</p>`, "Order summary", false},
+		{"invalid text-indent hanging keeps visible", `<p style="text-indent:0;text-indent:20px hanging hanging">Order summary</p>`, "Order summary", false},
+		{"invalid text-indent each-line keeps visible", `<p style="text-indent:0;text-indent:20px each-line each-line">Order summary</p>`, "Order summary", false},
+		{"empty fit-content keeps height zero", `<div style="overflow:hidden;height:0;height:fit-content()">details</div><p>Summary</p>`, "Summary", true},
+		{"empty fit-content keeps height forty", `<div style="overflow:hidden;height:40px;height:fit-content()">Summary</div>`, "Summary", false},
+		// Browser-divergent display words cannot override display:none.
+		{"display ruby", `<div style="display:none;display:ruby">details</div><p>Summary</p>`, "Summary", true},
+		{"display ruby-base", `<div style="display:none;display:ruby-base">details</div><p>Summary</p>`, "Summary", true},
+		{"display ruby-text", `<div style="display:none;display:ruby-text">details</div><p>Summary</p>`, "Summary", true},
+		{"display ruby-base-container", `<div style="display:none;display:ruby-base-container">details</div><p>Summary</p>`, "Summary", true},
+		{"display ruby-text-container", `<div style="display:none;display:ruby-text-container">details</div><p>Summary</p>`, "Summary", true},
+		{"display math", `<div style="display:none;display:math">details</div><p>Summary</p>`, "Summary", true},
+		{"display ruby alone", `<div style="display:ruby">Summary</div>`, "Summary", false},
+		// Browser-divergent size keywords cannot override height:0 / max-height:0 / width:0.
+		{"height -moz-available", `<div style="overflow:hidden;height:0;height:-moz-available">details</div><p>Summary</p>`, "Summary", true},
+		{"height -moz-fit-content", `<div style="overflow:hidden;height:0;height:-moz-fit-content">details</div><p>Summary</p>`, "Summary", true},
+		{"height -moz-max-content", `<div style="overflow:hidden;height:0;height:-moz-max-content">details</div><p>Summary</p>`, "Summary", true},
+		{"height -webkit-fill-available", `<div style="overflow:hidden;height:0;height:-webkit-fill-available">details</div><p>Summary</p>`, "Summary", true},
+		{"height -webkit-fit-content", `<div style="overflow:hidden;height:0;height:-webkit-fit-content">details</div><p>Summary</p>`, "Summary", true},
+		{"height -webkit-max-content", `<div style="overflow:hidden;height:0;height:-webkit-max-content">details</div><p>Summary</p>`, "Summary", true},
+		{"width -webkit-min-content over zero", `<div style="overflow:hidden;width:0;width:-webkit-min-content">details</div><p>Summary</p>`, "Summary", true},
+		{"height intrinsic", `<div style="overflow:hidden;height:0;height:intrinsic">details</div><p>Summary</p>`, "Summary", true},
+		{"height min-intrinsic", `<div style="overflow:hidden;height:0;height:min-intrinsic">details</div><p>Summary</p>`, "Summary", true},
+		{"max-height stretch", `<div style="overflow:hidden;max-height:0;max-height:stretch">details</div><p>Summary</p>`, "Summary", true},
+		{"height fit-content length", `<div style="overflow:hidden;height:0;height:fit-content(40px)">details</div><p>Summary</p>`, "Summary", true},
+		// -webkit-calc standalone, nested, and escaped.
+		{"nested webkit-calc height", `<div style="overflow:hidden;height:0;height:calc(-webkit-calc(50px))">details</div><p>Summary</p>`, "Summary", true},
+		{"nested webkit-calc max-height", `<div style="overflow:hidden;max-height:0;max-height:calc(-webkit-calc(50px))">details</div><p>Summary</p>`, "Summary", true},
+		{"nested webkit-calc font-size", `<p style="font-size:0;font-size:calc(-webkit-calc(16px))">details</p><p>Summary</p>`, "Summary", true},
+		{"nested webkit-calc opacity", `<p style="opacity:0;opacity:calc(-webkit-calc(1))">details</p><p>Summary</p>`, "Summary", true},
+		{"escaped webkit-calc height", `<div style="overflow:hidden;height:0;height:\-webkit-calc(50px)">details</div><p>Summary</p>`, "Summary", true},
+		{"escaped nested webkit-calc", `<p style="opacity:0;opacity:calc(\-webkit-calc(1))">details</p><p>Summary</p>`, "Summary", true},
+		{"webkit-calc padding-top", `<div style="overflow:hidden;height:40px"><p style="padding-top:calc(-webkit-calc(50px))">details</p></div><p>Summary</p>`, "Summary", true},
+		{"webkit-calc margin-left", `<div style="overflow:hidden;width:100px"><p style="margin-left:calc(-webkit-calc(-200px))">details</p></div><p>Summary</p>`, "Summary", true},
+		{"webkit-calc text-indent", `<p style="text-indent:calc(-webkit-calc(-200px))">details</p><p>Summary</p>`, "Summary", true},
+		{"webkit-calc background keeps fallback", `<p style="color:#fff;background:#fff;background:rgb(-webkit-calc(0),0,0)">details</p><p>Summary</p>`, "Summary", true},
+		{"webkit-calc width fallback", `<div style="overflow:hidden;width:-webkit-calc(100% - 20px);width:calc(100% - 20px)">Summary</div>`, "Summary", false},
+		// Trailing backslash in font shorthand.
+		{"font zero trailing backslash", `<p style="font: 0 a\">details</p><p>Summary</p>`, "Summary", true},
+		{"font 16px trailing backslash", `<p style="font: 16px a\">Summary</p>`, "Summary", false},
+		// Extreme line-height and text-indent without overflow:hidden.
+		{"extreme line-height", `<p style="line-height:99999px">details</p><p>Summary</p>`, "Summary", true},
+		{"extreme text-indent pct", `<p style="text-indent:9999%">details</p><p>Summary</p>`, "Summary", true},
+		// Doubtful background images/gradients check both fallback and new background.
+		{"paint over white hides white text", `<div style="background:#fff;background:#000 paint(banner)"><p style="color:#fff">details</p></div><p>Summary</p>`, "Summary", true},
+		{"moz gradient over white hides white text", `<div style="background:#fff;background:#000 -moz-linear-gradient(red,blue)"><p style="color:#fff">details</p></div><p>Summary</p>`, "Summary", true},
+		{"image() over white hides white text", `<div style="background:#fff;background:#000 image(navy)"><p style="color:#fff">details</p></div><p>Summary</p>`, "Summary", true},
+		{"cross-fade over white hides white text", `<div style="background:#fff;background:#000 cross-fade(url(a.png),url(b.png))"><p style="color:#fff">details</p></div><p>Summary</p>`, "Summary", true},
+		{"image-set over white hides white text", `<div style="background:#fff;background:#000 image-set(url(a.png) 1x,url(b.png) 2x)"><p style="color:#fff">details</p></div><p>Summary</p>`, "Summary", true},
+		{"webkit-gradient over white hides white text", `<div style="background:#fff;background:#000 -webkit-gradient(linear,0 0,0 100%,from(red),to(blue))"><p style="color:#fff">details</p></div><p>Summary</p>`, "Summary", true},
+		{"paint over dark keeps white text", `<div style="background:#000;background:#111 paint(banner)"><p style="color:#fff">Summary</p></div>`, "Summary", false},
+		{"valid gradient over contrasting fallback", `<div style="background:#000;background-image:linear-gradient(#111,#333)"><p style="color:#fff">Summary</p></div>`, "Summary", false},
+	} {
+		text, removed := HTML(row.src)
+		if text = strings.Join(strings.Fields(text), " "); text != row.want || removed != row.removed {
+			t.Errorf("%s: got (%q, removed=%v), want (%q, removed=%v)", row.name, text, removed, row.want, row.removed)
+		}
+	}
+}

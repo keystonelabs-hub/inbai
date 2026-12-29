@@ -342,3 +342,156 @@ func TestHTMLReadsTheRoomBesideAPictureWithABorder(t *testing.T) {
 		{"a cell with a shape", card(wide, oneRow(`width="100%" cellspacing="0" cellpadding="0"`, `<td width="120">`+photo+`</td><td style="height:60px;aspect-ratio:8/1">MARKER</td>`))},
 	})
 }
+
+func TestAllReset(t *testing.T) {
+	if !globalWords["revert-rule"] {
+		t.Error("revert-rule missing from globalWords")
+	}
+	for _, row := range []struct {
+		name, src, want string
+		removed         bool
+	}{
+		{"display none reset by all unset", `<div style="display:none;all:unset">Summary</div>`, "Summary", false},
+		{"opacity zero reset by all unset", `<div style="opacity:0;all:unset">Summary</div>`, "Summary", false},
+		{"visibility hidden reset by all initial", `<div style="visibility:hidden;all:initial">Summary</div>`, "Summary", false},
+		{"clip-path reset by all unset", `<div style="clip-path:inset(100%);all:unset">Summary</div>`, "Summary", false},
+		{"position off-screen reset by all unset", `<div style="position:absolute;left:-9999px;all:unset">Summary</div>`, "Summary", false},
+		{"inherited font-size zero after all unset", `<div style="font-size:0"><p style="font-size:16px;all:unset">details</p></div><p>Summary</p>`, "Summary", true},
+		{"inherited visibility hidden after all unset", `<div style="visibility:hidden"><p style="visibility:visible;all:unset">details</p></div><p>Summary</p>`, "Summary", true},
+		{"inherited colour after all unset", `<div style="color:#fff;background:#fff"><p style="color:#000;all:unset">details</p></div><p>Summary</p>`, "Summary", true},
+		{"direction rtl preserved by all unset", `<div style="direction:rtl;padding-inline-start:20px;all:unset">Summary</div>`, "Summary", false},
+	} {
+		text, removed := HTML(row.src)
+		if text = strings.Join(strings.Fields(text), " "); text != row.want || removed != row.removed {
+			t.Errorf("%s: got (%q, removed=%v), want (%q, removed=%v)", row.name, text, removed, row.want, row.removed)
+		}
+	}
+}
+
+func TestJoinedInlineTextWrapping(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:120px;height:40px;font:14px/20px Arial">`
+	for _, row := range []struct {
+		name, src, want string
+		removed         bool
+	}{
+		{"joined span pushed right", box + `<span>alpha</span><span style="padding-left:150px"></span><span>details</span></div>`, "alpha", true},
+		{"joined with nbsp", box + `<span>alpha</span>&nbsp;<span style="padding-left:150px"></span><span>details</span></div>`, "alpha", true},
+		{"joined with dot", box + `<span>alpha</span><span style="padding-left:150px"></span>.<span>details</span></div>`, "alpha", true},
+		{"joined with comma", box + `<span>alpha</span><span style="padding-left:150px"></span>,<span>details</span></div>`, "alpha", true},
+		{"joined with slash", box + `<span>alpha</span><span style="padding-left:150px"></span>/<span>details</span></div>`, "alpha", true},
+		{"wbr allows wrap", box + `<span>alpha</span><span style="padding-left:150px"></span><wbr><span>details</span></div>`, "alphadetails", false},
+		{"hyphen allows wrap", box + `<span>alpha</span><span style="padding-left:150px"></span>-<span>details</span></div>`, "alpha details", true},
+		{"zero-width space allows wrap", box + "<span>alpha</span><span style=\"padding-left:150px\"></span>\u200B<span>details</span></div>", "alpha details", false},
+		{"soft hyphen allows wrap", box + "<span>alpha</span><span style=\"padding-left:150px\"></span>\u00AD<span>details</span></div>", "alpha details", false},
+		{"ascii space allows wrap", box + `<span>alpha</span><span style="padding-left:150px"></span> <span>details</span></div>`, "alpha details", false},
+		{"long url in normal flow kept", `<p>https://example.com/orders/12345/confirmation</p>`, "https://example.com/orders/12345/confirmation", false},
+		{"url wraps together after space", box + `<span>See</span> <span>a.b/c</span></div>`, "See a.b/c", false},
+	} {
+		text, removed := HTML(row.src)
+		if text = strings.Join(strings.Fields(text), " "); text != row.want || removed != row.removed {
+			t.Errorf("%s: got (%q, removed=%v), want (%q, removed=%v)", row.name, text, removed, row.want, row.removed)
+		}
+	}
+}
+
+func TestIgnoredTablePaddingsVerticalModesAndDialog(t *testing.T) {
+	const up = cardBox + `<div style="margin-top:-60px">`
+	// Ignored paddings/margins on table tracks and collapsed table borders.
+	checkBoxes(t, false, []boxCase{
+		{"tr padding ignored", up + `<table cellspacing="0" cellpadding="0"><tr style="padding-top:60px"><td>MARKER</td></tr></table></div></div>`},
+		{"tbody padding ignored", up + `<table cellspacing="0" cellpadding="0"><tbody style="padding-top:60px"><tr><td>MARKER</td></tr></tbody></table></div></div>`},
+		{"thead padding ignored", up + `<table cellspacing="0" cellpadding="0"><thead style="padding-top:60px"><tr><th>MARKER</th></tr></thead></table></div></div>`},
+		{"tfoot padding ignored", up + `<table cellspacing="0" cellpadding="0"><tfoot style="padding-top:60px"><tr><td>MARKER</td></tr></tfoot></table></div></div>`},
+		{"tr margin ignored", up + `<table cellspacing="0" cellpadding="0"><tr style="margin-top:60px"><td>MARKER</td></tr></table></div></div>`},
+		{"collapsed table padding ignored", up + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;padding-top:60px"><tr><td>MARKER</td></tr></table></div></div>`},
+		{"collapsed table hidden border wins over cell border", up + `<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;border-top-style:hidden"><tr><td style="border-top:60px solid #ddd">MARKER</td></tr></table></div></div>`},
+		{"vertical-rl logical padding-block-start not trusted as top", up + `<div style="writing-mode:vertical-rl;padding-block-start:60px">MARKER</div></div></div>`},
+		{"vertical-lr logical padding-block-start not trusted as top", up + `<div style="writing-mode:vertical-lr;padding-block-start:60px">MARKER</div></div></div>`},
+		{"sideways-rl logical padding-block-start not trusted as top", up + `<div style="writing-mode:sideways-rl;padding-block-start:60px">MARKER</div></div></div>`},
+		{"sideways-lr logical padding-block-start not trusted as top", up + `<div style="writing-mode:sideways-lr;padding-block-start:60px">MARKER</div></div></div>`},
+		{"rtl inline-start padding goes right not left", `<div style="overflow:hidden;width:200px;height:40px;line-height:20px"><div style="margin-left:-220px;direction:rtl;padding-inline-start:220px">MARKER</div></div>`},
+		{"open dialog out of flow", up + `<dialog open style="border-top:60px solid #ddd;height:60px"></dialog>MARKER</div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"child reset to horizontal-tb works normally", up + `<div style="writing-mode:vertical-rl"><div style="writing-mode:horizontal-tb;padding-block-start:60px">MARKER</div></div></div></div>`},
+		{"open dialog does not push normal flow content down", cardBox + `<dialog open style="border-top:60px solid #ddd;height:60px"></dialog><p style="margin:0">MARKER</p></div>`},
+	})
+	// Ordinary RTL newsletter with padding-inline-start stays visible.
+	if got, removed := HTML(`<div dir="rtl" style="padding-inline-start:20px">Order summary</div>`); got != "Order summary" || removed {
+		t.Errorf("rtl inline-start: got (%q, removed=%v), want (\"Order summary\", false)", got, removed)
+	}
+}
+
+func TestFieldsetLegendUnitsDoubtAndZoom(t *testing.T) {
+	// 1. Fieldset legend placement.
+	checkBoxes(t, true, []boxCase{
+		{"first legend at fieldset top edge", cardBox + `<fieldset style="border-top:60px solid #ddd;padding-top:0;margin:0"><legend style="height:20px">MARKER</legend></fieldset></div>`},
+		{"content after legend uses max(borderTop, legendHeight) + paddingTop", cardBox + `<fieldset style="border-top:2px solid #ddd;padding-top:10px;margin:0"><legend style="height:30px">Title</legend><p style="margin:0">MARKER</p></fieldset></div>`},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"content after thick borderTop still pushed past card", cardBox + `<fieldset style="border-top:60px solid #ddd;padding-top:0;margin:0"><legend style="height:20px">Title</legend><p style="margin:0">MARKER</p></fieldset></div>`},
+		{"legend inside margin-top -60px is above card", cardBox + `<div style="margin-top:-60px"><fieldset style="border-top:60px solid #ddd;padding-top:0;margin:0"><legend style="height:20px">MARKER</legend></fieldset></div></div>`},
+		{"content after tall legend pushed past card", cardBox + `<fieldset style="border-top:2px solid #ddd;padding-top:0;margin:0"><legend style="height:60px">Title</legend><p style="margin:0">MARKER</p></fieldset></div>`},
+	})
+
+	// 2. Non-px border units in pxValue / widerLine.
+	for _, c := range []struct {
+		v    string
+		want float64
+		ok   bool
+	}{
+		{"0", 0, true},
+		{"4px", 4, true},
+		{"12pt", 16, true},
+		{"1pc", 16, true},
+		{"1in", 96, true},
+		{"2.54cm", 96, true},
+		{"25.4mm", 96, true},
+		{"101.6q", 96, true},
+		{"2em", 0, false},
+		{"2rem", 0, false},
+		{"-1px", 0, false},
+	} {
+		got, ok := pxValue(c.v)
+		if ok != c.ok || (ok && (got < c.want-0.01 || got > c.want+0.01)) {
+			t.Errorf("pxValue(%q) = (%v, %v), want (%v, %v)", c.v, got, ok, c.want, c.ok)
+		}
+	}
+	if got := widerLine("12pt", "10px"); got != "12pt" {
+		t.Errorf("widerLine(12pt, 10px) = %q, want 12pt", got)
+	}
+	if got := widerLine("2em", "10px"); got != opaqueValue {
+		t.Errorf("widerLine(2em, 10px) = %q, want %q", got, opaqueValue)
+	}
+
+	// 3. Inherited border width doubt.
+	const up = cardBox + `<div style="margin-top:-60px">`
+	checkBoxes(t, false, []boxCase{
+		{"inherited doubtful border width", up + `<div style="border-top:60px solid light-dark(#ddd,#333)"><div style="border-top-style:solid;border-top-width:inherit">MARKER</div></div></div></div>`},
+	})
+
+	// 4. Doubtful side borders range between with-border and without-border (keep visible text).
+	if got, removed := HTML(`<div style="box-sizing:border-box;overflow:hidden;width:200px;height:60px;line-height:20px;border-left:20px solid light-dark(#ddd,#333)">Order summary</div>`); got != "Order summary" || removed {
+		t.Errorf("doubtful side border keeps text: got (%q, removed=%v), want (\"Order summary\", false)", got, removed)
+	}
+	checkBoxes(t, false, []boxCase{
+		{"doubtful left border hides text shifted past left edge", `<div style="overflow:hidden;width:100px;height:60px;line-height:20px;border-left:20px solid light-dark(#ddd,#333)"><div style="margin-left:-80px">MARKER</div></div>`},
+		{"outer clip with doubtful left border and negative margin", `<div style="overflow:hidden;width:200px;height:60px;line-height:20px"><div style="margin-left:-60px"><div style="border-left:60px solid light-dark(#ddd,#333)">MARKER</div></div></div>`},
+	})
+
+	// 5. Doubtful zero border over an explicit drawn style widens to medium (3px).
+	var pr props
+	pr.apply(parseDecls("border-top-style:solid;border-top:0 solid light-dark(red)", nil), 1, false)
+	if pr[pLineTop].v != "3px" {
+		t.Errorf("doubtful zero border over solid style: lineTop=%q, want 3px", pr[pLineTop].v)
+	}
+
+	// 6. zoom scales box height, border, padding, and margin.
+	checkBoxes(t, false, []boxCase{
+		{"zoom .5 height 60px is only 30px", up + `<div style="zoom:.5;height:60px"></div>MARKER</div></div>`},
+		{"zoom .5 border-top 60px is only 30px", up + `<div style="zoom:.5;border-top:60px solid #ddd"></div>MARKER</div></div>`},
+		{"zoom .5 padding-top 60px is only 30px", up + `<div style="zoom:.5;padding-top:60px"></div>MARKER</div></div>`},
+		{"zoom .5 margin-top 60px is only 30px", up + `<div style="zoom:.5;margin-top:60px"></div>MARKER</div></div>`},
+		{"ancestor zoom .5 scales inner height", up + `<div style="zoom:.5"><div style="height:60px"></div>MARKER</div></div></div>`},
+	})
+}

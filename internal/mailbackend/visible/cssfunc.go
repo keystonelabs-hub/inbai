@@ -255,3 +255,244 @@ func validDisplay(f []string) bool {
 	}
 	return outside <= 1 && inside <= 1 && item <= 1 && (item == 0 || flows) && len(f) > 0
 }
+
+var (
+	sideWords   = words("left right top bottom")
+	radialWords = words("circle ellipse closest-side closest-corner farthest-side farthest-corner")
+	// colourSpaceWords are valid CSS Color 4 interpolation colour spaces / hue methods.
+	colourSpaceWords = words("in srgb srgb-linear display-p3 a98-rgb prophoto-rgb rec2020 lab oklch oklab xyz xyz-d50 xyz-d65 hsl hwb lch shorter longer increasing decreasing hue")
+)
+
+// validGradient validates a gradient function's arguments. doubt is true for browser-divergent
+// prefixed gradients whose support differs across mail apps.
+func validGradient(name, inside string) (ok, doubt bool) {
+	inside = cssTrim(inside)
+	if inside == "" || strings.ContainsAny(inside, "[]{}\"'") {
+		return false, false
+	}
+	if strings.HasPrefix(name, "-moz-") {
+		// Legacy Mozilla gradient syntax: check it has comma-separated parts without brackets/quotes.
+		args, ok := commaList(inside)
+		return ok && len(args) >= 2, true
+	}
+	if name == "-webkit-gradient" {
+		args, ok := commaList(inside)
+		if !ok || len(args) < 3 {
+			return false, false
+		}
+		return args[0] == "linear" || args[0] == "radial", true
+	}
+	prefixed := strings.HasPrefix(name, "-webkit-")
+	args, ok := commaList(inside)
+	if !ok || len(args) < 2 {
+		return false, false
+	}
+	start := 0
+	base := strings.TrimPrefix(strings.TrimPrefix(name, "-webkit-"), "repeating-")
+	if first := cssWords(args[0], ""); !isStopColour(first[0]) {
+		switch base {
+		case "linear-gradient":
+			if !validLinearPrelude(first, prefixed) {
+				return false, false
+			}
+		case "radial-gradient":
+			if !validRadialPrelude(first) {
+				return false, false
+			}
+		case "conic-gradient":
+			if !validConicPrelude(first) {
+				return false, false
+			}
+		default:
+			return false, false
+		}
+		start = 1
+	}
+	if len(args)-start < 2 {
+		// At least two stops unless an opaque substitution could expand to multiple stops.
+		if !strings.Contains(inside, "var(") && !strings.Contains(inside, "env(") {
+			return false, false
+		}
+	}
+	conic := base == "conic-gradient"
+	stops := 0
+	for _, a := range args[start:] {
+		f := cssWords(a, "")
+		if len(f) == 0 {
+			return false, false
+		}
+		if !isStopOrHint(f, conic) {
+			return false, false
+		}
+		if len(f) > 1 || (!validStopPos(f[0], conic) && !isOpaque(f[0])) || isStopColour(f[0]) {
+			stops++
+		}
+	}
+	return stops > 0, prefixed
+}
+
+func isStopColour(w string) bool {
+	if isOpaque(w) {
+		return true
+	}
+	_, kind := parseColour(w)
+	return kind != colourBad
+}
+
+func validStopPos(w string, conic bool) bool {
+	if conic {
+		n, zero := cssNumber(w)
+		return (zero && n == 0) || validAngle(w) || (validLength(w) && strings.HasSuffix(w, "%"))
+	}
+	return validLength(w)
+}
+
+func isStopOrHint(f []string, conic bool) bool {
+	if len(f) == 0 || len(f) > 3 {
+		return false
+	}
+	if len(f) == 1 && (validStopPos(f[0], conic) || isOpaque(f[0])) {
+		return true
+	}
+	if !isStopColour(f[0]) {
+		return false
+	}
+	for _, w := range f[1:] {
+		if !validStopPos(w, conic) && !isOpaque(w) {
+			return false
+		}
+	}
+	return true
+}
+
+func validLinearPrelude(f []string, prefixed bool) bool {
+	if len(f) == 0 {
+		return false
+	}
+	// Strip optional "in <colorspace> ..." clause.
+	if in := slices.Index(f, "in"); in >= 0 {
+		if in+1 >= len(f) || !colourSpaceWords[f[in+1]] {
+			return false
+		}
+		for _, w := range f[in+1:] {
+			if !colourSpaceWords[w] {
+				return false
+			}
+		}
+		if f = f[:in]; len(f) == 0 {
+			return true
+		}
+	}
+	if len(f) == 1 {
+		n, zero := cssNumber(f[0])
+		if validAngle(f[0]) || (zero && n == 0) {
+			return true
+		}
+		return prefixed && (sideWords[f[0]] || f[0] == "center")
+	}
+	if f[0] == "to" && (len(f) == 2 || len(f) == 3) {
+		if !sideWords[f[1]] {
+			return false
+		}
+		if len(f) == 3 {
+			if !sideWords[f[2]] {
+				return false
+			}
+			if (horizontal[f[1]] && horizontal[f[2]]) || (vertical[f[1]] && vertical[f[2]]) {
+				return false
+			}
+		}
+		return true
+	}
+	if prefixed && len(f) == 2 && sideWords[f[0]] && sideWords[f[1]] {
+		return (!horizontal[f[0]] || !horizontal[f[1]]) && (!vertical[f[0]] || !vertical[f[1]])
+	}
+	return false
+}
+
+func validRadialPrelude(f []string) bool {
+	if len(f) == 0 {
+		return false
+	}
+	if in := slices.Index(f, "in"); in >= 0 {
+		if in+1 >= len(f) || !colourSpaceWords[f[in+1]] {
+			return false
+		}
+		for _, w := range f[in+1:] {
+			if !colourSpaceWords[w] {
+				return false
+			}
+		}
+		if f = f[:in]; len(f) == 0 {
+			return true
+		}
+	}
+	var at []string
+	if i := slices.Index(f, "at"); i >= 0 {
+		at, f = f[i+1:], f[:i]
+		if len(at) == 0 || len(at) > 4 || !validPlace(at) {
+			return false
+		}
+	}
+	if len(f) > 3 {
+		return false
+	}
+	for _, w := range f {
+		if !radialWords[w] && (!validLength(w) || belowZero(w)) {
+			return false
+		}
+	}
+	return len(f) > 0 || len(at) > 0
+}
+
+func validConicPrelude(f []string) bool {
+	if len(f) == 0 {
+		return false
+	}
+	if in := slices.Index(f, "in"); in >= 0 {
+		if in+1 >= len(f) || !colourSpaceWords[f[in+1]] {
+			return false
+		}
+		for _, w := range f[in+1:] {
+			if !colourSpaceWords[w] {
+				return false
+			}
+		}
+		if f = f[:in]; len(f) == 0 {
+			return true
+		}
+	}
+	var at []string
+	if i := slices.Index(f, "at"); i >= 0 {
+		at, f = f[i+1:], f[:i]
+		if len(at) == 0 || len(at) > 4 || !validPlace(at) {
+			return false
+		}
+	}
+	switch len(f) {
+	case 0:
+		return len(at) > 0
+	case 2:
+		n, zero := cssNumber(f[1])
+		return f[0] == "from" && (validAngle(f[1]) || (zero && n == 0))
+	}
+	return false
+}
+
+// validImageSetRes parses an image-set resolution token like 1x, 2dppx, 96dpi, 300dpcm.
+// It returns its value in dppx and false if invalid or negative.
+func validImageSetRes(w string) (float64, bool) {
+	if w == "" || belowZero(w) {
+		return 0, false
+	}
+	for _, u := range []struct {
+		name string
+		per  float64
+	}{{"dppx", 1}, {"dpcm", 96 / 2.54}, {"dpi", 96}, {"x", 1}} {
+		if num, ok := strings.CutSuffix(w, u.name); ok && num != "" {
+			v, ok := cssNumber(num)
+			return v / u.per, ok && v > 0
+		}
+	}
+	return 0, false
+}

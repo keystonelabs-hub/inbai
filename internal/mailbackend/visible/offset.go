@@ -94,7 +94,7 @@ func (c *computed) face(tag string, p *props) {
 	case v.set && strings.HasPrefix(v.v, "revert"):
 		c.facing.own = eitherWay
 	}
-	c.facing.turned = c.facing.turned || p[pTurned].set
+	c.facing.turned = c.vertical
 	if c.facing.own == rightToLeft {
 		c.own[pLeft], c.own[pRight] = c.own[pLeftRTL], c.own[pRightRTL]
 	}

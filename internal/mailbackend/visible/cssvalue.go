@@ -49,7 +49,14 @@ func isOpaque(v string) bool {
 	if strings.Contains(v, "cq") && hasUnit(v, containerUnits) {
 		return true
 	}
+	if hasFunc(v, "-webkit-calc") {
+		return true // not every browser knows this name, and one that does not drops the value
+	}
 	for i := 0; i < len(v); i++ {
+		if v[i] == '"' || v[i] == '\'' {
+			i = skipString(v, i) - 1
+			continue
+		}
 		if v[i] != '(' {
 			continue
 		}
@@ -60,8 +67,6 @@ func isOpaque(v string) bool {
 		switch name := v[j:i]; {
 		case opaqueFuncs[name]:
 			return true
-		case name == "-webkit-calc":
-			return true // not every browser knows this name, and one that does not drops the value
 		case mathFuncs[name]:
 			// Math that cannot be worked out here, such as a division by zero or
 			// "infinity", still has a value in a mail app. So does math whose result goes both
@@ -75,6 +80,27 @@ func isOpaque(v string) bool {
 				return true
 			}
 			i = p.i - 1
+		}
+	}
+	return false
+}
+
+// hasFunc is true when v calls the CSS function named target outside strings.
+func hasFunc(v, target string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] == '"' || v[i] == '\'' {
+			i = skipString(v, i) - 1
+			continue
+		}
+		if v[i] != '(' {
+			continue
+		}
+		j := i
+		for j > 0 && nameChar(v[j-1]) {
+			j--
+		}
+		if v[j:i] == target {
+			return true
 		}
 	}
 	return false
@@ -353,6 +379,10 @@ func unescape(s string) string {
 			r, n := escaped(s[i+1:])
 			i += n
 			letter := r < 0x80 && ((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_')
+			if r == '-' && i+1 < len(s) {
+				next := s[i+1]
+				letter = (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || next == '-' || next == '_' || next == '\\'
+			}
 			if !letter && r < 0x80 && (!hash || hexVal(byte(r)) < 0) {
 				r = utf8.RuneError
 			}
