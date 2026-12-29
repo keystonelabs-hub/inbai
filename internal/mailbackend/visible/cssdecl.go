@@ -116,6 +116,7 @@ const (
 	pTextTransform
 	pSecurity
 	pScheme
+	pCaptionSide
 	nProps
 )
 
@@ -185,7 +186,7 @@ var longhands = map[string][]prop{
 	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
-	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme},
+	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
 	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
@@ -219,6 +220,7 @@ var plainWords = map[string]map[string]bool{
 	"vertical-align":      words("baseline sub super text-top text-bottom top middle bottom"),
 	"text-wrap":           words("wrap nowrap balance pretty stable"),
 	"direction":           words("ltr rtl"),
+	"caption-side":        words("top bottom block-start block-end"),
 	"text-align": words("left right center start end justify " +
 		"-webkit-left -webkit-right -webkit-center -moz-left -moz-right -moz-center"),
 	"flex-wrap":       words("wrap nowrap wrap-reverse"),
@@ -565,6 +567,10 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "color-scheme":
 		add(pScheme, val)
+	case "caption-side":
+		if plainWords["caption-side"][val] {
+			add(pCaptionSide, val)
+		}
 	case "line-clamp":
 		first, _, _ := strings.Cut(val, " ")
 		if lines, ok := wholeNumber(first); ok && lines > 0 {

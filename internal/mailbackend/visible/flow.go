@@ -525,7 +525,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	if v, ok := c.size(pMaxHeight); ok {
 		c.maxH = min(c.maxH, box(v, padY))
-		if !table || partOf(tag, first) <= partTable { // that of a row or a cell has no effect
+		if !table || partOf(tag, first) <= partTable || partOf(tag, first) == partCaption { // that of a row or a cell has no effect
 			c.minH = min(c.minH, c.maxH)
 		}
 		by(&high, c.rate(pMaxHeight, true), pPadTop, pPadBottom)
