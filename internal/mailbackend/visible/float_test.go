@@ -187,3 +187,353 @@ func TestRatesKeepHowFarOffAPlaceIs(t *testing.T) {
 		t.Errorf("the place can be %v px higher, want any number", px)
 	}
 }
+
+func TestHTMLNoWrapRunBesideAFloat(t *testing.T) {
+	t.Run("nowrap span moves below float and is kept", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:nowrap">alpha beta gamma</span></div>`
+		got, removed := HTML(src)
+		if got != "alpha beta gamma" || removed {
+			t.Errorf("HTML = %q, %v; want %q, false", got, removed, "alpha beta gamma")
+		}
+	})
+	t.Run("nobr moves below float and is kept", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<nobr>alpha beta gamma</nobr></div>`
+		got, removed := HTML(src)
+		if got != "alpha beta gamma" || removed {
+			t.Errorf("HTML = %q, %v; want %q, false", got, removed, "alpha beta gamma")
+		}
+	})
+	t.Run("pre span moves below float and is kept", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:pre">alpha beta gamma</span></div>`
+		got, removed := HTML(src)
+		if got != "alpha beta gamma" || removed {
+			t.Errorf("HTML = %q, %v; want %q, false", got, removed, "alpha beta gamma")
+		}
+	})
+	t.Run("nowrap span inside short box is dropped", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:20px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:nowrap">alpha beta gamma</span></div>`
+		got, removed := HTML(src)
+		if got != "" || !removed {
+			t.Errorf("HTML = %q, %v; want %q, true", got, removed, "")
+		}
+	})
+	t.Run("nowrap div keeps start beside float and drops end", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="white-space:nowrap">` +
+			`<div style="float:left;width:200px;height:20px"></div>` +
+			`alpha beta gamma delta epsilon zeta eta theta</div></div>`
+		got, removed := HTML(src)
+		if !strings.Contains(got, "alpha") || strings.Contains(got, "theta") || !removed {
+			t.Errorf("HTML = %q, %v; want alpha kept, theta dropped, removed true", got, removed)
+		}
+	})
+	t.Run("nbsp run moves below float and is kept", func(t *testing.T) {
+		for _, font := range []string{"16px/20px Arial", "16px/20px Lato,sans-serif"} {
+			src := `<div style="overflow:hidden;width:420px;height:100px;font:` + font + `">` +
+				`<div style="float:left;width:380px;height:20px"></div>` +
+				`alpha&nbsp;beta&nbsp;gamma&nbsp;delta&nbsp;epsilon</div>`
+			got, removed := HTML(src)
+			if got != "alpha beta gamma delta epsilon" || removed {
+				t.Errorf("font %s: HTML = %q, %v; want %q, false", font, got, removed, "alpha beta gamma delta epsilon")
+			}
+		}
+	})
+	t.Run("long nowrap run wider than box drops end with flag", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:420px;height:100px;font:16px/20px Arial">` +
+			`<div style="float:left;width:380px;height:20px"></div>` +
+			`<span style="white-space:nowrap">one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen</span></div>`
+		got, removed := HTML(src)
+		if !strings.Contains(got, "one") || strings.Contains(got, "fifteen") || !removed {
+			t.Errorf("HTML = %q, %v; want one kept, fifteen dropped, removed true", got, removed)
+		}
+	})
+}
+
+func TestHTMLWideFloatAspectRatioAndEmptyTable(t *testing.T) {
+	t.Run("wide floating replaced boxes in nowrap box drop text", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			el   string
+		}{
+			{"img", `<img style="float:left;width:900px;height:40px">`},
+			{"svg", `<svg style="float:left;width:900px;height:40px"></svg>`},
+			{"video", `<video style="float:left;width:900px;height:40px"></video>`},
+			{"object", `<object style="float:left;width:900px;height:40px"></object>`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial">` + tc.el + `hidden text</div>`
+				got, removed := HTML(src)
+				if got != "" || !removed {
+					t.Errorf("HTML = %q, %v; want empty, true", got, removed)
+				}
+			})
+		}
+	})
+	t.Run("controls for wide float in nowrap box", func(t *testing.T) {
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{"float that fits", `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:left;width:200px;height:40px">visible</div>`},
+			{"wrapping block", `<div style="overflow:hidden;width:600px;font:16px/20px Arial"><img style="float:left;width:900px;height:40px">visible</div>`},
+			{"nowrap only on span", `<div style="overflow:hidden;width:600px;font:16px/20px Arial"><img style="float:left;width:900px;height:40px"><span style="white-space:nowrap">visible</span></div>`},
+			{"float on right", `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:right;width:900px;height:40px">visible</div>`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, removed := HTML(tc.src)
+				if got != "visible" || removed {
+					t.Errorf("HTML = %q, %v; want %q, false", got, removed, "visible")
+				}
+			})
+		}
+	})
+	t.Run("image with height and aspect-ratio", func(t *testing.T) {
+		wide := `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:left;height:40px;aspect-ratio:20">hidden</div>`
+		if got, removed := HTML(wide); got != "" || !removed {
+			t.Errorf("wide aspect-ratio: HTML = %q, %v; want empty, true", got, removed)
+		}
+		fits := `<div style="overflow:hidden;width:600px;white-space:nowrap;font:16px/20px Arial"><img style="float:left;height:40px;aspect-ratio:5">visible</div>`
+		if got, removed := HTML(fits); got != "visible" || removed {
+			t.Errorf("fitting aspect-ratio: HTML = %q, %v; want %q, false", got, removed, "visible")
+		}
+	})
+	t.Run("display table overflow hidden with only out-of-flow content", func(t *testing.T) {
+		abs := `<div style="display:table;overflow:hidden;position:relative;height:40px"><div style="position:absolute">hidden</div></div>`
+		if got, removed := HTML(abs); got != "" || !removed {
+			t.Errorf("absolute only: HTML = %q, %v; want empty, true", got, removed)
+		}
+		fixed := `<div style="display:table;overflow:hidden;transform:translate(0);height:40px"><div style="position:fixed">hidden</div></div>`
+		if got, removed := HTML(fixed); got != "" || !removed {
+			t.Errorf("fixed only: HTML = %q, %v; want empty, true", got, removed)
+		}
+		padded := `<div style="display:table;overflow:hidden;position:relative;padding:0 20px;height:40px"><div style="position:absolute;left:0">hi and much longer hidden text</div></div>`
+		if got, removed := HTML(padded); !strings.Contains(got, "hi") || strings.Contains(got, "hidden") || !removed {
+			t.Errorf("padded: HTML = %q, %v; want hi kept, hidden dropped, removed true", got, removed)
+		}
+		inFlow := `<div style="display:table;overflow:hidden;position:relative">visible text</div>`
+		if got, removed := HTML(inFlow); got != "visible text" || removed {
+			t.Errorf("in-flow text: HTML = %q, %v; want %q, false", got, removed, "visible text")
+		}
+	})
+}
+
+func TestHTMLInlineBlockInNoWrapBesideFloat(t *testing.T) {
+	t.Run("drops inline-block pushed past edge in nowrap line beside float", func(t *testing.T) {
+		src := `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+			`<div style="white-space:nowrap">` +
+			`<div style="float:left;width:40px;height:20px"></div>` +
+			`<img style="width:280px;height:10px"> ` +
+			`<span style="display:inline-block">after two words</span></div></div>`
+		got, removed := HTML(src)
+		if got != "" || !removed {
+			t.Errorf("HTML = %q, %v; want empty, true", got, removed)
+		}
+	})
+	t.Run("controls", func(t *testing.T) {
+		cases := []struct {
+			name string
+			src  string
+			want string
+			rem  bool
+		}{
+			{
+				name: "without nowrap keeps first word",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div><div style="float:left;width:40px;height:20px"></div>` +
+					`<img style="width:280px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after",
+				rem:  true,
+			},
+			{
+				name: "without float fits first word",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<img style="width:280px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after",
+				rem:  true,
+			},
+			{
+				name: "float on the right keeps first word",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<div style="float:right;width:40px;height:20px"></div>` +
+					`<img style="width:280px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after",
+				rem:  true,
+			},
+			{
+				name: "box that fits beside float",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<div style="float:left;width:40px;height:20px"></div>` +
+					`<img style="width:80px;height:10px"> ` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after two words",
+				rem:  false,
+			},
+			{
+				name: "br before the box starts new line",
+				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
+					`<div style="white-space:nowrap">` +
+					`<div style="float:left;width:40px;height:20px"></div>` +
+					`<img style="width:280px;height:10px"><br>` +
+					`<span style="display:inline-block">after two words</span></div></div>`,
+				want: "after two words",
+				rem:  false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, removed := HTML(tc.src)
+				if got != tc.want || removed != tc.rem {
+					t.Errorf("HTML = %q, %v; want %q, %v", got, removed, tc.want, tc.rem)
+				}
+			})
+		}
+	})
+}
+
+func TestHTMLRightFloatOverhang(t *testing.T) {
+	const words = "first second third fourth fifth sixth seventh eighth"
+	for _, dir := range []string{"ltr", "rtl"} {
+		t.Run(dir, func(t *testing.T) {
+			box := `<div dir="` + dir + `" style="overflow:hidden;width:300px;height:120px;font:16px/20px Arial">`
+			t.Run("explicit width", func(t *testing.T) {
+				if got, rem := HTML(box + `<div style="float:right;width:240px">` + words + `</div></div>`); got != words || rem {
+					t.Errorf("fits: HTML = %q, %v; want all kept, false", got, rem)
+				}
+				if got, rem := HTML(box + `<div style="float:right;width:360px;white-space:nowrap">` + words + `</div></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("slightly wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+				if got, rem := HTML(box + `<div style="float:right;width:600px;white-space:nowrap">` + words + `</div></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("much wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+			})
+			t.Run("percent min-width", func(t *testing.T) {
+				if got, rem := HTML(box + `<div style="float:right;min-width:80%">` + words + `</div></div>`); got != words || rem {
+					t.Errorf("fits: HTML = %q, %v; want all kept, false", got, rem)
+				}
+				if got, rem := HTML(box + `<div style="float:right;min-width:120%;white-space:nowrap">` + words + `</div></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("slightly wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+				if got, rem := HTML(box + `<div style="float:right;min-width:150%;white-space:nowrap">` + words + `</div></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("much wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+			})
+			t.Run("fixed table without width and min-width", func(t *testing.T) {
+				if got, rem := HTML(box + `<table style="float:right;table-layout:fixed;min-width:240px"><tr><td>ok</td></tr></table></div>`); got != "ok" || rem {
+					t.Errorf("fits: HTML = %q, %v; want ok, false", got, rem)
+				}
+				if got, rem := HTML(box + `<table style="float:right;table-layout:fixed;min-width:360px"><tr><td>first word ok</td></tr></table></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("slightly wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+				if got, rem := HTML(box + `<table style="float:right;table-layout:fixed;min-width:600px"><tr><td>first word ok</td></tr></table></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("much wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+			})
+			t.Run("fieldset min-width", func(t *testing.T) {
+				if got, rem := HTML(box + `<fieldset style="float:right;min-width:240px;margin:0;padding:0;border:0">ok</fieldset></div>`); got != "ok" || rem {
+					t.Errorf("fits: HTML = %q, %v; want ok, false", got, rem)
+				}
+				if got, rem := HTML(box + `<fieldset style="float:right;min-width:360px;margin:0;padding:0;border:0">first word ok</fieldset></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("slightly wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+				if got, rem := HTML(box + `<fieldset style="float:right;min-width:600px;margin:0;padding:0;border:0">first word ok</fieldset></div>`); strings.Contains(got, "first") || !rem {
+					t.Errorf("much wider: HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+			})
+			t.Run("cell max-width limits room", func(t *testing.T) {
+				tbl := box + `<table width="400" cellpadding="0" cellspacing="0"><tr><td style="max-width:200px">` +
+					`<div style="float:right;width:300px;white-space:nowrap">first hidden tail</div></td></tr></table></div>`
+				if got, rem := HTML(tbl); strings.Contains(got, "first") || !rem {
+					t.Errorf("HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+			})
+			t.Run("absolute child shifts with overhanging right float", func(t *testing.T) {
+				src := box + `<div style="float:right;position:relative;width:500px;height:60px">` +
+					`<div style="position:absolute;left:0;top:0">hidden</div>` +
+					`<div style="position:absolute;left:300px;top:0;width:100px">kept</div></div></div>`
+				if got, rem := HTML(src); strings.Contains(got, "hidden") || !strings.Contains(got, "kept") || !rem {
+					t.Errorf("HTML = %q, %v; want hidden dropped, kept shown, removed true", got, rem)
+				}
+			})
+		})
+	}
+	t.Run("logical float directions", func(t *testing.T) {
+		const long = "start two three four five six seven eight nine ten eleven twelve end"
+		ltrEnd := `<div dir="ltr" style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial"><div style="float:inline-end;width:500px;white-space:nowrap">` + long + `</div></div>`
+		if got, rem := HTML(ltrEnd); strings.Contains(got, "start") || !rem {
+			t.Errorf("ltr inline-end: HTML = %q, %v; want start dropped, removed true", got, rem)
+		}
+		rtlStart := `<div dir="rtl" style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial"><div style="float:inline-start;width:500px;white-space:nowrap">` + long + `</div></div>`
+		if got, rem := HTML(rtlStart); strings.Contains(got, "start") || !rem {
+			t.Errorf("rtl inline-start: HTML = %q, %v; want start dropped, removed true", got, rem)
+		}
+		ltrStart := `<div dir="ltr" style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial"><div style="float:inline-start;width:500px;white-space:nowrap">` + long + `</div></div>`
+		if got, rem := HTML(ltrStart); !strings.Contains(got, "start") || strings.Contains(got, "end") || !rem {
+			t.Errorf("ltr inline-start: HTML = %q, %v; want start kept, end dropped, removed true", got, rem)
+		}
+		rtlEnd := `<div dir="rtl" style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial"><div style="float:inline-end;width:500px;white-space:nowrap;direction:ltr">` + long + `</div></div>`
+		if got, rem := HTML(rtlEnd); !strings.Contains(got, "start") || strings.Contains(got, "end") || !rem {
+			t.Errorf("rtl inline-end: HTML = %q, %v; want start kept, end dropped, removed true", got, rem)
+		}
+	})
+	t.Run("unknown float or direction keeps only text visible both ways", func(t *testing.T) {
+		line := strings.Repeat("a ", 21) + "mid " + strings.Repeat("z ", 20)
+		varFloat := `<div style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial"><div style="float:var(--side);width:500px;white-space:nowrap">` + line + `</div></div>`
+		got, rem := HTML(varFloat)
+		if !rem || !strings.Contains(got, "mid") || strings.Count(got, "a") >= 10 || strings.Count(got, "z") >= 10 {
+			t.Errorf("var float: HTML = %q, %v; want mid kept and both edges dropped, removed true", got, rem)
+		}
+		autoDir := `<div dir="auto" style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial">ש<div style="float:inline-end;width:500px;white-space:nowrap">` + line + `</div></div>`
+		if got, rem := HTML(autoDir); !rem || strings.Contains(got, "mid") || strings.Contains(got, "z") || strings.Contains(got, "a") {
+			t.Errorf("unknown dir: HTML = %q, %v; want uncertain float text dropped, removed true", got, rem)
+		}
+		fits := `<div style="overflow:hidden;width:300px;height:100px;font:16px/20px Arial"><div style="float:var(--side);width:200px">visible</div></div>`
+		if got, rem := HTML(fits); got != "visible" || rem {
+			t.Errorf("var float that fits: HTML = %q, %v; want visible, false", got, rem)
+		}
+	})
+	t.Run("overflow modes for overhanging right float", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			style string
+			dir   string
+			drop  bool
+		}{
+			{"ltr overflow auto clips left", "overflow:auto", "ltr", true},
+			{"ltr overflow-x auto clips left", "overflow-x:auto", "ltr", true},
+			{"ltr overflow-x scroll clips left", "overflow-x:scroll", "ltr", true},
+			{"ltr overflow-y hidden clips left", "overflow-y:hidden", "ltr", true},
+			{"ltr overflow-x clip clips left", "overflow-x:clip", "ltr", true},
+			{"ltr overflow-y clip does not clip x", "overflow-y:clip", "ltr", false},
+			{"rtl overflow-x hidden clips left", "overflow-x:hidden", "rtl", true},
+			{"rtl overflow-x clip clips left", "overflow-x:clip", "rtl", true},
+			{"rtl overflow auto allows left scroll", "overflow:auto", "rtl", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				src := `<div dir="` + tc.dir + `" style="` + tc.style + `;width:300px;height:120px;font:16px/20px Arial">` +
+					`<div style="float:right;width:500px;white-space:nowrap">first word ok</div></div>`
+				got, rem := HTML(src)
+				if tc.drop && (strings.Contains(got, "first") || !rem) {
+					t.Errorf("HTML = %q, %v; want first dropped, removed true", got, rem)
+				}
+				if !tc.drop && (got != "first word ok" || rem) {
+					t.Errorf("HTML = %q, %v; want all kept, false", got, rem)
+				}
+			})
+		}
+	})
+}

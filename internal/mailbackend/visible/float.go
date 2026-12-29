@@ -3,7 +3,11 @@
 
 package visible
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
 
 // This file follows the boxes that float beside the text. A float takes room from the lines
 // next to it and none from the lines below it. What does not fit beside it goes below it.
@@ -88,6 +92,47 @@ func (f *flow) at(y, h float64, most bool) (b beside, next float64, nextBy rates
 	return b, next, nextBy
 }
 
+// runWidth is the narrowest width of the unbreakable run that s starts, up to its next break
+// opportunity. The first word of s ends at n and has width first.
+func (c *computed) runWidth(s string, n int, first float64) float64 {
+	if c.nowrap {
+		if set := c.inTable(); set != 0 {
+			var e extent
+			line := strings.Join(strings.FieldsFunc(s, func(r rune) bool { return r < utf8.RuneSelf && cssSpace(byte(r)) }), " ")
+			if _, known := c.widths(line, 0, true, set, &e); known == len(line) {
+				return max(0, e.lo)
+			}
+		}
+	}
+	space := c.font / 4
+	if c.typeface.mono {
+		space = max(space, monoWidth*c.font)
+	}
+	w, sawSpace := first, false
+	for _, r := range s[n:] {
+		if r == '\n' && c.space != spaceNormal {
+			break
+		}
+		if unicode.IsSpace(r) {
+			if !c.nowrap && r != 0xA0 {
+				break
+			}
+			if c.space == spacePre || !sawSpace {
+				w += space
+			}
+			sawSpace = true
+			continue
+		}
+		sawSpace = false
+		rw := runeWidth(r)
+		w += rw*c.font + max(0, c.spacing)
+		if !c.nowrap && rw == wideRune {
+			break
+		}
+	}
+	return w
+}
+
 // below is where the floats that start above the place y end.
 func (f *flow) below(y float64) float64 {
 	end := f.y
@@ -144,6 +189,9 @@ func (f *flow) fitBox(c *computed, w, most, high float64) {
 
 // beside starts a box in the line that is as wide as what is in it, beside the floats.
 func (f *flow) beside(c *computed) {
+	if f.line > 0 && f.one {
+		return
+	}
 	w, most := c.need()
 	if f.line > 0 && f.x > f.from() && f.x+w > f.from()+f.space()*wrapRoom {
 		f.newline()
@@ -307,6 +355,54 @@ func (f *flow) drop(c *computed, w, most float64) {
 	if c.own[pFloat] == "right" && f.x == f.left {
 		f.x = x
 	}
+}
+
+// floatOverhang returns the outer border-box width implied by a float's width, max-width,
+// and min-width inside a container of width room.
+func (c *computed) floatOverhang(tag string, room float64) float64 {
+	pads := c.pad(pPadLeft) + c.pad(pPadRight)
+	border := c.own[pBoxSizing] == "border-box" || (c.own[pBoxSizing] == "" && tag == "table")
+	box := func(v float64) float64 {
+		if border {
+			return max(v, pads)
+		}
+		return v + pads
+	}
+	w := 0.0
+	if v, state := c.px(pWidth, room); state == lenKnown {
+		w = box(v)
+	}
+	if v, state := c.px(pMaxWidth, room); state == lenKnown {
+		w = min(w, box(v))
+	}
+	if v, state := c.px(pMinWidth, room); state == lenKnown {
+		w = max(w, box(v))
+	}
+	return w
+}
+
+// pushRight shifts a right-floated box left when its width (or min-width) exceeds the room
+// beside it, so overhanging first words are clipped on the left. It returns true when it
+// already positioned the box (including margin-right).
+func (f *flow) pushRight(c *computed, tag string) bool {
+	if c.own[pFloat] != "right" {
+		return false
+	}
+	room := f.width - f.taken.right
+	w := c.floatOverhang(tag, room)
+	if w <= 0 {
+		return false
+	}
+	mr := c.pad(pMarginRight)
+	if c.opaque(pMarginRight) {
+		f.xBy = f.xBy.plus(unknownMore)
+	}
+	leftEdge := f.left + room - mr - w
+	if leftEdge >= f.left {
+		return false
+	}
+	f.x = leftEdge
+	return true
 }
 
 // pullRight moves a box that stands at the right end of its room as far to the right as a
