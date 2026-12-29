@@ -129,7 +129,7 @@ func (c *computed) faces(tag string) {
 		f.placed = f.own
 		c.places(tag)
 	default:
-		for _, p := range []prop{pPosition, pTransform, pTransformMoz, pTranslate, pScale, pFilter, pContain, pContentVisibility, pOdd} {
+		for _, p := range []prop{pPosition, pTransform, pTransformMoz, pTranslate, pScale, pRotate, pFilter, pContain, pContentVisibility, pOdd} {
 			if v := c.own[p]; v != "" && v != "none" && v != "static" {
 				f.placed |= f.own
 				c.places(tag)
@@ -154,7 +154,7 @@ func (c *computed) faces(tag string) {
 	}
 	c.cutsAcross(tag)
 	f.within = f.within || tag != "body" && tag != "html" && (clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint())
-	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" ||
+	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" || (c.own[pRotate] != "" && c.own[pRotate] != "none") ||
 		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
 }
 
@@ -496,6 +496,196 @@ func (c *computed) cutOff(p prop) bool {
 	return f.whole && fixed+(part-100)/100*mailWidth > 0 || fixed+c.reach(p) > wide
 }
 
+func noOpTransform(v string) bool { return v == "" || v == "none" }
+
+func noOpRotate(v string) bool { return v == "" || v == "none" }
+
+func noOpScale(v string) bool {
+	if v == "" || v == "none" {
+		return true
+	}
+	words := cssWords(v, "")
+	if len(words) == 0 {
+		return false
+	}
+	for _, w := range words {
+		l, ok := evalLength(w, lenCtx{16, 1, 16, nil})
+		if !ok || l.v != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// isRightAligned reports whether an element aligns its own content to the right edge.
+func (c *computed) isRightAligned() bool {
+	return c.align == "right" || c.align == "end" || c.own[pFloat] == "right"
+}
+
+// plainPxVal reads a fixed px offset (or 0 without unit). set is false when empty or auto.
+func plainPxVal(v string) (px float64, set, ok bool) {
+	if v == "" || v == "auto" {
+		return 0, false, true
+	}
+	if !plainPx(v) {
+		return 0, true, false
+	}
+	l, valid := evalLength(v, lenCtx{16, 100, 16, nil})
+	return l.v, true, valid && !l.pct
+}
+
+// plainPxTranslate reads a fixed-px-only translate/translateX/translateY transform.
+// Returns ok=false for any percentage, em/rem, calc, scale, rotate, or matrix.
+func (c *computed) plainPxTranslate() (tx, ty float64, ok bool) {
+	if !noOpScale(c.own[pScale]) || !noOpRotate(c.own[pRotate]) || c.own[pOdd] != "" {
+		return 0, 0, false
+	}
+	if tr := c.own[pTranslate]; !noOpTransform(tr) {
+		words := cssWords(tr, "")
+		if len(words) > 3 {
+			return 0, 0, false
+		}
+		for i, w := range words {
+			px, _, valid := plainPxVal(w)
+			if !valid || (i == 2 && px != 0) {
+				return 0, 0, false
+			}
+			switch i {
+			case 0:
+				tx += px
+			case 1:
+				ty += px
+			}
+		}
+	}
+	if c.own[pTransform] != c.own[pTransformMoz] && !noOpTransform(c.own[pTransformMoz]) {
+		return 0, 0, false
+	}
+	if tr := c.own[pTransform]; !noOpTransform(tr) {
+		list, valid := funcList(tr)
+		if !valid {
+			return 0, 0, false
+		}
+		for _, fn := range list {
+			args := splitTop(fn.args, isComma)
+			if strings.Count(fn.args, ",") != len(args)-1 {
+				return 0, 0, false
+			}
+			switch fn.name {
+			case "translatex":
+				if len(args) != 1 {
+					return 0, 0, false
+				}
+				px, _, ok1 := plainPxVal(cssTrim(args[0]))
+				if !ok1 {
+					return 0, 0, false
+				}
+				tx += px
+			case "translatey":
+				if len(args) != 1 {
+					return 0, 0, false
+				}
+				px, _, ok1 := plainPxVal(cssTrim(args[0]))
+				if !ok1 {
+					return 0, 0, false
+				}
+				ty += px
+			case "translate":
+				if len(args) < 1 || len(args) > 2 {
+					return 0, 0, false
+				}
+				px, _, ok1 := plainPxVal(cssTrim(args[0]))
+				if !ok1 {
+					return 0, 0, false
+				}
+				tx += px
+				if len(args) == 2 {
+					py, _, ok2 := plainPxVal(cssTrim(args[1]))
+					if !ok2 {
+						return 0, 0, false
+					}
+					ty += py
+				}
+			default:
+				return 0, 0, false
+			}
+		}
+	}
+	return tx, ty, true
+}
+
+// evalNestedPxOffset checks whether an element is either hidden strictly by its own fixed-px
+// offset (allowing children to be evaluated by net sum) or pulled back into view from such an
+// ancestor using the stricter farBefore (-100px) limit. Returns ok=false for all unclear cases.
+func (c *computed) evalNestedPxOffset(tag string, parent *computed, item, clips, inClip, singleView, several bool) (net pxOffset, selfHidden, ok bool) {
+	if !singleView || several || clips || inClip || parent.facing.within || c.facing.within ||
+		parent.facing.stuck || c.facing.stuck || parent.facing.pinned || c.facing.pinned {
+		return net, false, false
+	}
+	if c.facing.own != leftToRight || c.facing.flow != leftToRight || c.facing.placed != leftToRight ||
+		c.facing.page != leftToRight || c.facing.turned || c.rtl || c.facing.letters {
+		return net, false, false
+	}
+	if c.own[pOdd] != "" || c.own[pOddShape] != "" || c.own[pOddLine] != "" {
+		return net, false, false
+	}
+	if c.floats() || layoutOf(tag, c.own[pDisplay]) == layoutCell || tableTags[tag] ||
+		strings.Contains(c.own[pDisplay], "table") || item || c.kids != kidsFlow {
+		return net, false, false
+	}
+	if c.own[pLeft] != c.own[pLeftRTL] || c.own[pRight] != c.own[pRightRTL] {
+		return net, false, false
+	}
+	if c.hidesCheck(clips, inClip, true) {
+		return net, false, false
+	}
+	var dx, dy float64
+	pos := c.own[pPosition]
+	hasPos := pos == "relative" || pos == "absolute"
+	if pos != "" && pos != "static" && !hasPos {
+		return net, false, false
+	}
+	if hasPos {
+		lv, lSet, lOK := plainPxVal(c.own[pLeft])
+		rv, rSet, rOK := plainPxVal(c.own[pRight])
+		tv, tSet, tOK := plainPxVal(c.own[pTop])
+		bv, bSet, bOK := plainPxVal(c.own[pBottom])
+		if !lOK || !rOK || !tOK || !bOK || (lSet && rSet) || (tSet && bSet) {
+			return net, false, false
+		}
+		if lSet {
+			dx = lv
+		} else if rSet {
+			dx = -rv
+		}
+		if tSet {
+			dy = tv
+		} else if bSet {
+			dy = -bv
+		}
+	}
+	tx, ty, trOK := c.plainPxTranslate()
+	if !trOK {
+		return net, false, false
+	}
+	if !parent.netOff.active && (tx != 0 || ty != 0) {
+		// Only start nested tracking from a plain fixed-px left/right/top/bottom offset.
+		return net, false, false
+	}
+	if !parent.netOff.active && dx == 0 && dy == 0 {
+		return net, false, false
+	}
+	if !parent.netOff.active && (c.own[pMarginLeft] != "" || c.own[pMarginTop] != "") {
+		return net, false, false
+	}
+	net = pxOffset{x: parent.netOff.x + dx + tx, y: parent.netOff.y + dy + ty, active: true}
+	out := net.x <= farBefore || net.x >= farAfter || net.y <= farBefore || net.y >= farAfter
+	if !parent.netOff.active && !out {
+		return net, false, false
+	}
+	return net, out, true
+}
+
 // pullsBack is how far a margin below 0 moves the text of a box back to where its offset p moves
 // it from, in px and in percent. It is 0 when that is not known.
 func (c *computed) pullsBack(p prop) (px, pct float64) {
@@ -511,12 +701,12 @@ func (c *computed) pullsBack(p prop) (px, pct float64) {
 		return 0, 0
 	}
 	if f.turned || f.late || f.flow != back || f.own != back || c.floats() || c.own[pJustifySelf] != "" || c.indent > 0 ||
-		c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" {
+		!noOpTransform(c.own[pTransform]) || !noOpTransform(c.own[pTransformMoz]) || !noOpTransform(c.own[pTranslate]) {
 		return 0, 0
 	}
 	// A turned or mirrored box, one with a wide border, and one that lays its content out in its
 	// own way can have the text at the other side.
-	if c.own[pScale] != "" || c.own[pOdd] != "" || c.kids != kidsFlow {
+	if !noOpScale(c.own[pScale]) || !noOpRotate(c.own[pRotate]) || c.own[pOdd] != "" || c.kids != kidsFlow {
 		return 0, 0
 	}
 	for _, q := range []prop{margin, pad} {

@@ -270,3 +270,278 @@ func TestOffsetsKeepTheWordsThatAreNotCutOff(t *testing.T) {
 		})
 	}
 }
+
+func TestTabSizeAndPreSpaces(t *testing.T) {
+	// Default tab-size is 8 spaces; in a 60px box at 16px monospace (~9.76px/char),
+	// one tab advances past the right edge and drops text.
+	for _, row := range []offsetRow{
+		{"default tab pushes past cut box", `<pre style="overflow:hidden;width:60px;font-family:monospace;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"pre-wrap tab pushes past cut box", `<div style="overflow:hidden;width:60px;height:20px;white-space:pre-wrap;font-family:monospace;font-size:16px">` + "\t" + `MARKER</div>`},
+		{"break-spaces tab pushes past cut box", `<div style="overflow:hidden;width:60px;height:20px;white-space:break-spaces;font-family:monospace;font-size:16px">` + "\t" + `MARKER</div>`},
+		{"tab-size px pushes past cut box", `<pre style="overflow:hidden;width:100px;tab-size:120px;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"tab-size em pushes past cut box", `<pre style="overflow:hidden;width:100px;tab-size:8em;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"tab-size var is uncertain in cut box", `<style>:root{--t:2}</style><pre style="overflow:hidden;width:200px;tab-size:var(--t);font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"tab-size percent is invalid/uncertain", `<pre style="overflow:hidden;width:200px;tab-size:50%;font-size:16px">` + "\t" + `MARKER</pre>`},
+		{"monospace spaces count full width", `<pre style="overflow:hidden;width:100px;font-family:monospace;font-size:16px">            MARKER</pre>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"tab-size 2 fits in cut box", `<pre style="overflow:hidden;width:200px;tab-size:2;font-family:monospace;font-size:16px">` + "\t" + `one</pre>`},
+		{"tab-size 16px fits in cut box", `<pre style="overflow:hidden;width:200px;tab-size:16px;font-size:16px">` + "\t" + `one</pre>`},
+		{"tab-size 2em fits in cut box", `<pre style="overflow:hidden;width:200px;tab-size:2em;font-size:16px">` + "\t" + `one</pre>`},
+		{"few monospace spaces fit in cut box", `<pre style="overflow:hidden;width:200px;font-family:monospace;font-size:16px">  one</pre>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") {
+				t.Errorf("HTML = %q, %v; want \"one\" kept, removed=false", text, removed)
+			}
+		})
+	}
+}
+
+func TestRotateAndScaleTransforms(t *testing.T) {
+	// Edge-on rotate property and combined rotateY hide text in any box.
+	for _, row := range []offsetRow{
+		{"rotate x 90deg", `<div style="rotate:x 90deg">MARKER</div>`},
+		{"rotate y 90deg", `<div style="rotate:y 90deg">MARKER</div>`},
+		{"rotate 1 0 0 90deg", `<div style="rotate:1 0 0 90deg">MARKER</div>`},
+		{"rotate 90deg y", `<div style="rotate:90deg y">MARKER</div>`},
+		{"invalid rotate after hiding rotate", `<div style="rotate:x 90deg;rotate:invalid">MARKER</div>`},
+		{"combined rotateY 45deg", `<div style="transform:rotateY(45deg) rotateY(45deg)">MARKER</div>`},
+		{"extreme scale 5", `<div style="scale:5">MARKER</div>`},
+		{"extreme scale 20", `<div style="scale:20">MARKER</div>`},
+		{"extreme scale 50", `<div style="scale:50">MARKER</div>`},
+		{"extreme scale 100 1", `<div style="scale:100 1">MARKER</div>`},
+		{"extreme scale after scale 1 0", `<div style="scale:1 0;scale:100 1">MARKER</div>`},
+		// Non-full turns and mirrors in a cutting box.
+		{"rotate 90deg in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(90deg)">MARKER</div></div>`},
+		{"rotate 180deg in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(180deg)">MARKER</div></div>`},
+		{"scaleX -1 in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:scaleX(-1)">MARKER</div></div>`},
+		{"scaleY -1 in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:scaleY(-1)">MARKER</div></div>`},
+		{"rotate and translate in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(10deg) translateX(300px)">MARKER</div></div>`},
+		// Percent translate in cutting box.
+		{"percent translateX on known width", `<div style="overflow:hidden;width:200px;height:60px"><div style="width:200px;transform:translateX(150%)">MARKER</div></div>`},
+		{"percent translateX on unknown width", `<div style="overflow:hidden;width:200px;height:60px"><div style="transform:translateX(80%)">MARKER</div></div>`},
+		// scale(s) with 1 < s <= 2 and non-center transform-origin in a cutting box.
+		{"scale 1.5 non-center origin in cut box", `<div style="overflow:hidden;width:200px;height:60px"><div style="transform:scale(1.5);transform-origin:100% 0">MARKER</div></div>`},
+		{"scale 2 top left origin in cut box", `<div style="overflow:hidden;width:200px;height:60px"><div style="transform:scale(2);transform-origin:0 0">MARKER</div></div>`},
+		// Placed box past bottom of a scaled-down cutting card.
+		{"scaled down card uniform", `<div style="overflow:hidden;position:relative;height:60px;transform:scale(0.5)">New<div style="position:absolute;top:90px">MARKER</div></div>`},
+		{"scaled down card non-uniform", `<div style="overflow:hidden;position:relative;height:60px;transform:scale(0.8,0.5)">New<div style="position:absolute;top:90px">MARKER</div></div>`},
+		{"scale on intermediate descendant", `<div style="overflow:hidden;position:relative;height:60px"><div style="transform:scale(0.5)"><div style="position:absolute;top:90px">MARKER</div></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"full rotate 360deg in cut box", `<div style="overflow:hidden;width:200px;height:100px"><div style="transform:rotate(360deg)">one</div></div>`},
+		{"short word fits scale > 2 from origin", `<div style="overflow:hidden;width:300px;height:200px"><div style="width:100px;height:60px;transform:scale(3);transform-origin:0 0">Hi</div></div>`},
+		{"small percent translateX fits", `<div style="overflow:hidden;width:200px;height:60px"><div style="width:100px;transform:translateX(10%)">one</div></div>`},
+		{"placed box inside scaled down card", `<div style="overflow:hidden;position:relative;height:100px;transform:scale(0.5)">New<div style="position:absolute;top:20px">one</div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") && !strings.Contains(text, "Hi") {
+				t.Errorf("HTML = %q, %v; want text kept, removed=false", text, removed)
+			}
+		})
+	}
+}
+
+func TestCuttingBoxesWithoutHeightAndEdges(t *testing.T) {
+	for _, row := range []offsetRow{
+		// Downward moves in a cutting box without explicit height.
+		{"translateY down without height", `<div style="overflow:hidden"><div style="transform:translateY(40px)">MARKER</div></div>`},
+		{"translate down without height", `<div style="overflow:hidden"><div style="translate:0 40px">MARKER</div></div>`},
+		{"relative top down without height", `<div style="overflow:hidden"><p style="position:relative;top:40px">MARKER</p></div>`},
+		{"relative bottom negative without height", `<div style="overflow:hidden"><p style="position:relative;bottom:-40px">MARKER</p></div>`},
+		{"inline-block moved down without height", `<div style="overflow:hidden"><div style="display:inline-block;position:relative;top:40px">MARKER</div></div>`},
+		{"float moved down without height", `<div style="overflow:hidden"><div style="float:left;position:relative;top:40px">MARKER</div></div>`},
+		{"table-cell moved down without height", `<div style="overflow:hidden"><div style="display:table-cell;position:relative;top:40px">MARKER</div></div>`},
+		{"inline-flex moved down without height", `<div style="overflow:hidden"><div style="display:inline-flex;position:relative;top:40px">MARKER</div></div>`},
+		// Negative bottom on absolute/fixed boxes.
+		{"absolute negative bottom in 40px cut box", `<div style="position:relative;height:40px;overflow:hidden"><div style="position:absolute;bottom:-40px">MARKER</div></div>`},
+		{"fixed negative bottom in 40px contained cut box", `<div style="contain:paint;height:40px;overflow:hidden"><div style="position:fixed;bottom:-40px">MARKER</div></div>`},
+		// Negative right on placed box.
+		{"absolute negative right in 200px cut box", `<div style="position:relative;width:200px;height:60px;overflow:hidden"><div style="position:absolute;right:-80px">MARKER</div></div>`},
+		// Relative top on inline text.
+		{"inline relative top past bottom", `<div style="height:40px;overflow:hidden"><span style="position:relative;top:50px">MARKER</span></div>`},
+		{"inline relative top without height", `<div style="overflow:hidden"><span style="position:relative;top:40px">MARKER</span></div>`},
+		// Percent top in trimmed/unknown-height box.
+		{"percent top past known height", `<div style="height:60px;overflow:hidden"><div style="position:relative;top:150%">MARKER</div></div>`},
+		{"percent top in unknown height cut box", `<div style="overflow:hidden"><div style="position:relative;top:50%">MARKER</div></div>`},
+		// Padded position:relative grid with out-of-flow child cut off at padding edge.
+		{"padded relative grid absolute cut at top", `<div style="overflow:hidden;position:relative;display:grid;padding-top:40px;height:50px"><div style="position:absolute;margin-top:-30px">MARKER</div></div>`},
+		{"padded relative inline-grid absolute cut at bottom", `<div style="overflow:hidden;position:relative;display:inline-grid;padding-top:40px;height:5px"><div style="position:absolute">MARKER</div></div>`},
+		// Top/left edge clipping of boxes without height & scrolling boxes.
+		{"overflow auto moved above top", `<div style="overflow:auto"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow auto moved left", `<div style="overflow:auto"><div style="position:relative;left:-80px">MARKER</div></div>`},
+		{"overflow-y auto moved above top", `<div style="overflow-y:auto"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow-x hidden moved above top", `<div style="overflow-x:hidden"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow-y clip moved above top", `<div style="overflow-y:clip"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow-x clip moved left", `<div style="overflow-x:clip"><div style="position:relative;left:-80px">MARKER</div></div>`},
+		{"overflow auto negative margin-top", `<div style="overflow:auto;height:100px"><div style="margin-top:-50px">MARKER</div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"small relative top nudge kept", `<div style="overflow:hidden"><p style="position:relative;top:2px">one</p></div>`},
+		{"small translateY nudge kept", `<div style="overflow:hidden"><p style="transform:translateY(2px)">one</p></div>`},
+		{"absolute bottom 1px kept", `<div style="position:relative;height:40px;overflow:hidden"><div style="position:absolute;bottom:1px">one</div></div>`},
+		{"inline relative small nudge kept", `<div style="height:40px;overflow:hidden"><span style="position:relative;top:2px">one</span></div>`},
+		{"percent top inside known height kept", `<div style="height:100px;overflow:hidden"><div style="position:relative;top:10%">one</div></div>`},
+		{"padded relative grid absolute fits", `<div style="overflow:hidden;position:relative;display:grid;padding-top:40px;height:60px"><div style="position:absolute">one</div></div>`},
+		{"flex column unchanged", `<div style="overflow:hidden;position:relative;display:flex;flex-direction:column;padding-top:40px;height:50px"><div style="position:absolute;margin-top:-30px">one</div></div>`},
+		{"unpositioned grid unchanged", `<div style="position:relative;height:100px;overflow:hidden"><div style="display:grid;padding-top:40px;height:50px"><div style="position:absolute;margin-top:-30px">one</div></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") {
+				t.Errorf("HTML = %q, %v; want \"one\" kept, removed=false", text, removed)
+			}
+		})
+	}
+	t.Run("inline relative top does not shift sibling text", func(t *testing.T) {
+		text, removed := HTML(`<div style="height:40px;overflow:hidden">Hi <span style="position:relative;top:50px">MARKER</span> there</div>`)
+		if !removed || !strings.Contains(text, "Hi") || !strings.Contains(text, "there") || strings.Contains(text, "MARKER") {
+			t.Errorf("HTML = %q, %v; want Hi and there kept and MARKER removed", text, removed)
+		}
+	})
+}
+
+func TestTightThresholdAndMovedBoxEdgeCases(t *testing.T) {
+	for _, row := range []offsetRow{
+		{"known-width negative margin-left past -100px", `<div style="width:200px;margin-left:-150px">MARKER</div>`},
+		{"known-width negative margin-left past width", `<div style="width:80px;margin-left:-90px">MARKER</div>`},
+		{"negative translateX past -100px", `<div style="transform:translateX(-150px)">MARKER</div>`},
+		{"negative translate property past -100px", `<div style="translate:-150px">MARKER</div>`},
+		{"known-width negative translateX past width", `<div style="width:80px;transform:translateX(-90px)">MARKER</div>`},
+		{"left -60% hides text", `<div style="position:relative;left:-60%">MARKER</div>`},
+		{"empty zero-width float does not rescue shifted text", `<div style="float:left;width:0;height:0"></div><p style="position:relative;left:-80px">MARKER</p>`},
+		{"zero-width img does not rescue shifted text", `<img src="x" width="0" height="0" alt=""><b style="position:relative;left:-80px">MARKER</b>`},
+		{"zero-styled img does not rescue shifted text", `<img src="x" style="width:0;height:0" alt=""><b style="position:relative;left:-80px">MARKER</b>`},
+		{"zero-size svg does not rescue shifted text", `<svg width="0" height="0"></svg><p style="position:relative;left:-80px">MARKER</p>`},
+		{"empty span with width 0 does not rescue shifted text", `<span style="width:0"></span><b style="position:relative;left:-80px">MARKER</b>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	t.Run("absolute left -60px in cut box keeps visible tail", func(t *testing.T) {
+		text, removed := HTML(`<div style="position:relative;overflow:hidden;width:200px;height:60px"><div style="position:absolute;left:-60px">Order confirmed today</div></div>`)
+		if !removed || !strings.Contains(text, "confirmed today") || strings.Contains(text, "Order") {
+			t.Errorf("HTML = %q, %v; want \"confirmed today\", true", text, removed)
+		}
+	})
+	t.Run("relative left -60px in scrolling box keeps visible tail", func(t *testing.T) {
+		text, removed := HTML(`<div style="overflow:auto;width:200px"><div style="position:relative;left:-60px">Order confirmed today</div></div>`)
+		if !removed || !strings.Contains(text, "confirmed today") || strings.Contains(text, "Order") {
+			t.Errorf("HTML = %q, %v; want \"confirmed today\", true", text, removed)
+		}
+	})
+	t.Run("percent left -15% in centered max-width card keeps visible tail", func(t *testing.T) {
+		src := `<div style="max-width:600px;margin:0 auto;overflow:hidden"><p style="position:relative;left:-15%">Order confirmed today</p></div>`
+		text, removed := HTML(src)
+		if !removed || !strings.Contains(text, "today") || strings.Contains(text, "Order") {
+			t.Errorf("HTML = %q, %v; want visible tail \"today\" kept with removed=true", text, removed)
+		}
+	})
+	t.Run("inline-block beside cut-off inline-block stays visible", func(t *testing.T) {
+		text, removed := HTML(`<div style="overflow:hidden;width:200px"><div style="display:inline-block;position:relative;left:-150px">MARKER</div><div style="display:inline-block">visible</div></div>`)
+		if !removed || strings.Contains(text, "MARKER") || !strings.Contains(text, "visible") {
+			t.Errorf("HTML = %q, %v; want visible kept and MARKER dropped", text, removed)
+		}
+	})
+}
+
+func TestPulledBackAndNestedPxOffsets(t *testing.T) {
+	// No-op transforms allow pullsBack recognition.
+	for _, row := range []offsetRow{
+		{"pullsBack with scale 1", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px;scale:1">one</p></div>`},
+		{"pullsBack with scale none", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px;scale:none">one</p></div>`},
+		{"pullsBack with transform none", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px;transform:none">one</p></div>`},
+		{"right-aligned inside exact-width pulled-back box", `<div style="overflow:hidden"><div style="position:relative;left:100%;margin-left:-200px;width:200px"><p style="text-align:right">one</p></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") {
+				t.Errorf("HTML = %q, %v; want \"one\" kept, removed=false", text, removed)
+			}
+		})
+	}
+
+	// Pulled-back / shifted-right boxes with right-aligned children pushed past cut edge.
+	for _, row := range []offsetRow{
+		{"shifted left 140px with text-align right", `<div style="overflow:hidden"><div style="position:relative;left:140px"><p style="text-align:right">MARKER</p></div></div>`},
+		{"shifted left 140px with align right", `<div style="overflow:hidden"><div style="position:relative;left:140px"><p align="right">MARKER</p></div></div>`},
+		{"shifted left 140px with float right", `<div style="overflow:hidden"><div style="position:relative;left:140px"><div style="float:right">MARKER</div></div></div>`},
+		{"margin-left 140px width 100% with text-align right", `<div style="overflow:hidden"><div style="margin-left:140px;width:100%"><p style="text-align:right">MARKER</p></div></div>`},
+		{"pulled back without width with text-align right", `<div style="overflow:hidden"><div style="position:relative;left:100%;margin-left:-200px"><p style="text-align:right">MARKER</p></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+
+	// Nested fixed-px offsets out + back again: kept when net is in view, dropped when net <= -100px.
+	for _, row := range []struct {
+		name, src string
+		want      string
+	}{
+		{"left -300px then +300px kept", `<div style="position:relative;left:-300px">outer<div style="position:relative;left:300px">kept</div></div>`, "kept"},
+		{"left -300px then translateX +300px kept", `<div style="position:relative;left:-300px">outer<div style="transform:translateX(300px)">kept</div></div>`, "kept"},
+		{"right 300px then left 300px kept", `<div style="position:relative;right:300px">outer<div style="position:relative;left:300px">kept</div></div>`, "kept"},
+		{"top -300px then +300px kept", `<div style="position:relative;top:-300px">outer<div style="position:relative;top:300px">kept</div></div>`, "kept"},
+		{"bottom 300px then top 300px kept", `<div style="position:relative;bottom:300px">outer<div style="position:relative;top:300px">kept</div></div>`, "kept"},
+		{"left -300px then +300px without outer text still flags removed", `<div style="position:relative;left:-300px"><div style="position:relative;left:300px">kept</div></div>`, "kept"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML(row.src)
+			if !removed || text != row.want {
+				t.Errorf("HTML = %q, %v; want %q, true", text, removed, row.want)
+			}
+		})
+	}
+
+	// Hidden twins and unclear cases that must stay dropped with removed=true.
+	for _, row := range []offsetRow{
+		{"left -300px then +150px net -150px dropped", `<div style="position:relative;left:-300px"><div style="position:relative;left:150px">MARKER</div></div>`},
+		{"left -300px then translateX +150px net -150px dropped", `<div style="position:relative;left:-300px"><div style="transform:translateX(150px)">MARKER</div></div>`},
+		{"left -300px then child with no offset dropped", `<div style="position:relative;left:-300px"><p>MARKER</p></div>`},
+		{"top -300px then +150px net -150px dropped", `<div style="position:relative;top:-300px"><div style="position:relative;top:150px">MARKER</div></div>`},
+		{"percent offset dropped", `<div style="position:relative;left:-100%"><div style="position:relative;left:100%">MARKER</div></div>`},
+		{"calc offset dropped", `<div style="position:relative;left:calc(-300px)"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"viewport unit offset dropped", `<div style="position:relative;left:-100vw"><div style="position:relative;left:100vw">MARKER</div></div>`},
+		{"RTL offset dropped", `<div dir="rtl" style="position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"animation offset dropped", `<div style="position:relative;left:-300px;animation:slide 1s"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"media query offset dropped", `<style>@media (max-width:480px){.x{padding:2px}}</style><div style="position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"cutting outer box dropped", `<div style="overflow:hidden"><div style="position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div></div>`},
+		{"float moved box dropped", `<div style="float:left;position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"table moved box dropped", `<table style="position:relative;left:-300px"><tr><td><div style="position:relative;left:300px">MARKER</div></td></tr></table>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+}

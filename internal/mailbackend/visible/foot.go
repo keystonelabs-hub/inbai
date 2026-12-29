@@ -126,12 +126,14 @@ func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool)
 		return func() {}
 	}
 	placed, floats := c.outOfFlow(), c.floats() && !item
+	downMove := c.downwardMove(c.lineHeight())
 	always := placed
 	for i := range alts {
 		always = always && alts[i].outOfFlow()
 		placed, floats = placed || alts[i].outOfFlow(), floats || alts[i].floats() && !item
+		downMove = downMove || alts[i].downwardMove(alts[i].lineHeight())
 	}
-	r.needed = r.needed || !w.blank && !w.sizing && (placed && r.shut || floats && r.loose)
+	r.needed = r.needed || !w.blank && !w.sizing && ((placed || downMove) && r.shut || floats && r.loose)
 	if r.boxes != nil {
 		if c.found = r.boxes[n]; c.found == nil || r.sizes {
 			c.found = notFound
@@ -376,7 +378,20 @@ func (f *flow) stand(c *computed, tag string, at *origin) {
 			up := rates{2: {more, more}}
 			e.by.size, f.cutBy.bottom.size = e.by.size.plus(up), f.cutBy.bottom.size.plus(up)
 		}
+	case atBottom && !own.known() && c.auto(pTop) && below < 0:
+		ownH := c.lineHeight()
+		if v, ok := c.size(pHeight); ok {
+			ownH = v
+		}
+		f.y = at.low - below - ownH - margins
+		f.yBy = at.lowBy.minus(c.rateOf(c.own[pBottom], highBy, false, false)).
+			minus(c.marginBy(pMarginTop, tag)).minus(c.marginBy(pMarginBottom, tag))
+		f.cover = at.lowCover
+		e.by = edgeRate{at.lowBy, e.by.at.plus(e.by.size).after(at.lowBy)}
 	default:
+		if strings.Contains(c.own[pTop], "%") && h >= infinite && (f.cut.top > -infinite || f.cut.bottom < infinite || at.foot.set) {
+			f.yBy = f.yBy.plus(unknownRates)
+		}
 		e.by = edgeRate{f.yBy, e.by.at.plus(e.by.size).after(f.yBy)}
 	}
 	if own.known() {

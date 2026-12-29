@@ -19,6 +19,7 @@ type origin struct {
 	cover         float64 // see flow.cover
 	low, lowCover float64 // where the box ends, or infinite, and cover there
 	lowBy         rates
+	gridPad       bool    // position:relative grid with padding-top: evaluate static top at both padding and content edge
 	outer         *origin // the one that counts in a browser that does not go by this box, or nil
 }
 
@@ -63,7 +64,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
-		if at.x+at.w > f.cut.right+edgeRoom || x < f.cut.left {
+		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left {
 			f.x = x
 			by := func(p prop) rates { return c.rateOf(c.own[p], at.wBy, false, noLess[p]) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth))
@@ -105,7 +106,7 @@ func (f *flow) within(win *window, o *flow) {
 // holdsFixed is true for a box with a transform, a filter or a layout of its own, also one
 // that changes nothing. What is in it goes by that box, even when it is fixed.
 func (c *computed) holdsFixed() bool {
-	return c.containsLayout() || slices.ContainsFunc([]prop{pTransform, pTransformMoz, pTranslate, pScale, pFilter}, func(p prop) bool {
+	return c.containsLayout() || slices.ContainsFunc([]prop{pTransform, pTransformMoz, pTranslate, pScale, pRotate, pFilter}, func(p prop) bool {
 		return c.own[p] != "" && c.own[p] != "none"
 	})
 }
@@ -131,6 +132,12 @@ func (c *computed) surelyHolds(tag string, side bool) bool {
 	numbers := func(v string) bool {
 		list := cssWords(v, "")
 		return len(list) <= 3 && !slices.ContainsFunc(list, func(n string) bool { return !plainNumber(n) })
+	}
+	if v := c.own[pRotate]; v != "" && v != "none" {
+		if rx, ry, rz, deg, ok := parseRotate(cssWords(v, "")); ok && rx == 0 && ry == 0 && rz != 0 && deg == 0 {
+			return true
+		}
+		return false
 	}
 	if v := c.own[pTranslate]; v != "" && v != "none" && c.plainLengths(cssWords(v, ""), 3) {
 		return true

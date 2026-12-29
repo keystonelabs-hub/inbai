@@ -160,6 +160,13 @@ const (
 	spacePreLine       // line breaks are kept
 )
 
+// pxOffset is a net fixed-px offset carried from ancestor boxes hidden only by
+// their own fixed-px left/right/top/bottom offset.
+type pxOffset struct {
+	x, y   float64
+	active bool
+}
+
 // computed is the style of one element as far as this package reads it.
 type computed struct {
 	own [firstInherited]string // the properties that are not inherited; "" is the initial value
@@ -188,6 +195,9 @@ type computed struct {
 	alpha        float64 // the opacity of this element times that of all around it
 	spacing      float64 // letter spacing in px
 	wordSpace    float64 // word spacing in px
+	tabSpaces    float64 // tab-size in number of spaces (when tabPx == 0)
+	tabPx        float64 // tab-size in px (when > 0)
+	tabUnsure    bool    // tab-size is var(), invalid, or uses an unresolvable unit
 	win          *window // the window the message is read in, or nil for the desktop
 	scheme       theme   // the color-scheme
 	dark         bool    // it makes this element dark
@@ -216,6 +226,7 @@ type computed struct {
 	align             string  // where lines go: text-align
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
+	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
 	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
 	found             *found  // what an earlier reading found out about the box, or nil
 
@@ -235,41 +246,46 @@ type computed struct {
 	// Where the box is, and the one around it, from side to side. pos is the box that places
 	// what is in this one and out of the flow, and out the one that places this element when
 	// it is. See width.go.
-	box, pos    span
-	around, out *span
-	up          float64       // how far it and the boxes around it are moved up
-	odd         bool          // something not read here can move it, or one around it
-	mixed       bool          // it may have more than one style
-	vague       bool          // it or one around it may
-	root        bool          // neither margins nor floats go through it, whatever its display says
-	zoom        float64       // how much larger the box is than its lengths say, or 0: see zoomed
-	less        bool          // it can be less high than what is in it, one below the other
-	most        float64       // how wide the text in it can be on one line, or 0 when that is not known
-	clamps      bool          // it shows no more lines than line-clamp says
-	indent      float64       // how far to the right the first line in it starts, in px
-	shows       sight         // what the boxes that clip it show of it
-	posShows    sight         // the same for the box that places what is in it and out of the flow
-	strays      bool          // it is not known to be in the boxes that clip it
-	aside       bool          // lines in it start off the page, or outside what clips it, because of an offset
-	over        bool          // an offset has put it where the end of it is past the end of what clips it
-	past        bool          // the end of it is not, and lines in it do not start at the start
-	placed      bool          // its place is known, and on the screen
-	off         bool          // its place is known to be off the screen in some window
-	kept        bool          // it or one around it is shown only because of that
-	rims        rims          // how wide its borders are: see border.go
-	lineDoubt   [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
-	collapses   bool          // the borders of the cells in this table are drawn as one
-	vertical    bool          // writing-mode has vertical lines
-	ends        [2][2]bool    // where a cell stands in such a table
-	lines       [2][2]float64 // how wide the borders are that such a table has itself
-	tableHidden [2][2]bool    // whether a collapsed table has border-style: hidden on each side
-	rise        rise          // where what is in a cell of a table stands in a row that is higher
-	captionDown bool          // caption-side: bottom or block-end
-	listPos     uint8         // list-style-position: outside, inside, or unsure
-	listType    string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
-	listNum     int           // item ordinal inside an <ol>/<ul>
-	wideUnsure  bool          // a table cell whose table may be wider than its written width
-	maybe       *leeway       // what a rule that may or may not apply can change, or nil
+	box, pos       span
+	around, out    *span
+	up             float64       // how far it and the boxes around it are moved up
+	parentShiftX   float64       // plain horizontal offset inherited from ancestors
+	shiftX         float64       // parentShiftX plus this element's plain horizontal offset
+	netOff         pxOffset      // net fixed-px offset from ancestors hidden only by fixed-px offset
+	hideSelfOffset bool          // hidden strictly by net fixed-px offset; children still checked
+	rightOver      bool          // shifted past the right edge of a cutting box; right-aligned children clipped
+	odd            bool          // something not read here can move it, or one around it
+	mixed          bool          // it may have more than one style
+	vague          bool          // it or one around it may
+	root           bool          // neither margins nor floats go through it, whatever its display says
+	zoom           float64       // how much larger the box is than its lengths say, or 0: see zoomed
+	less           bool          // it can be less high than what is in it, one below the other
+	most           float64       // how wide the text in it can be on one line, or 0 when that is not known
+	clamps         bool          // it shows no more lines than line-clamp says
+	indent         float64       // how far to the right the first line in it starts, in px
+	shows          sight         // what the boxes that clip it show of it
+	posShows       sight         // the same for the box that places what is in it and out of the flow
+	strays         bool          // it is not known to be in the boxes that clip it
+	aside          bool          // lines in it start off the page, or outside what clips it, because of an offset
+	over           bool          // an offset has put it where the end of it is past the end of what clips it
+	past           bool          // the end of it is not, and lines in it do not start at the start
+	placed         bool          // its place is known, and on the screen
+	off            bool          // its place is known to be off the screen in some window
+	kept           bool          // it or one around it is shown only because of that
+	rims           rims          // how wide its borders are: see border.go
+	lineDoubt      [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
+	collapses      bool          // the borders of the cells in this table are drawn as one
+	vertical       bool          // writing-mode has vertical lines
+	ends           [2][2]bool    // where a cell stands in such a table
+	lines          [2][2]float64 // how wide the borders are that such a table has itself
+	tableHidden    [2][2]bool    // whether a collapsed table has border-style: hidden on each side
+	rise           rise          // where what is in a cell of a table stands in a row that is higher
+	captionDown    bool          // caption-side: bottom or block-end
+	listPos        uint8         // list-style-position: outside, inside, or unsure
+	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
+	listNum        int           // item ordinal inside an <ol>/<ul>
+	wideUnsure     bool          // a table cell whose table may be wider than its written width
+	maybe          *leeway       // what a rule that may or may not apply can change, or nil
 
 	starts *html.Node // the box that the lines in it are in
 }
@@ -298,7 +314,7 @@ const (
 	kidsStack             // below each other, as a grid or a flex column does
 )
 
-var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, facing: pageFacing,
+var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, tabSpaces: 8, facing: pageFacing,
 	lineTimes: normalLine, wide: screenWidth, shows: allShown, posShows: allShown, maxH: infinite, clipH: infinite, clipW: infinite,
 	typeface: typeface{set: sansFonts | serifFonts, list: "-", weights: weightRegular},
 	block:    strut{sansFonts | serifFonts, "-", 16, 0}}
@@ -310,6 +326,7 @@ func (c *computed) sameText(o *computed) bool {
 	for _, s := range []*computed{&a, &b} {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
+		s.cutsTop, s.cutsLeft = false, false
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
@@ -676,6 +693,27 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
+	switch v := p[pTabSize]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	case v.v == "initial":
+		c.tabSpaces, c.tabPx, c.tabUnsure = 8, 0, false
+	case v.v == opaqueValue:
+		c.tabSpaces, c.tabPx, c.tabUnsure = 0, 0, true
+	default:
+		if l, ok := evalLength(v.v, lenCtx{c.font, c.font, c.rem, c.win}); ok && l.v >= 0 && !l.pct {
+			if l.unitless {
+				c.tabSpaces, c.tabPx, c.tabUnsure = l.v, 0, false
+			} else {
+				unsure := hasUnit(v.v, vagueUnits) ||
+					(c.fontUnknown && strings.Contains(v.v, "em") && !strings.Contains(v.v, "rem")) ||
+					(c.remUnknown && strings.Contains(v.v, "rem"))
+				c.tabSpaces, c.tabPx, c.tabUnsure = 0, l.v, unsure
+			}
+		} else {
+			c.tabSpaces, c.tabPx, c.tabUnsure = 0, 0, true
+		}
+	}
+
 	switch v := p[pSecurity]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	default:
@@ -917,6 +955,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
 		c.indent, _ = c.px(pTextIndent, c.wide)
 	}
+	c.parentShiftX, c.shiftX = parent.shiftX, parent.shiftX
+	c.hideSelfOffset = false
+	c.rightOver = parent.rightOver
 	c.around, c.out = &parent.box, &parent.pos
 	c.known(n, parent, parent.kids != kidsFlow, floated, pulled)
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
@@ -924,6 +965,28 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
+	if !c.rightOver && parent.facing.cut && !c.outOfFlow() {
+		pos := c.own[pPosition]
+		shiftR := 0.0
+		if pos == "relative" {
+			if lv, st := c.px(pLeft, c.room); st == lenKnown {
+				shiftR += lv
+			}
+		}
+		if ml, st := c.px(pMarginLeft, c.room); st == lenKnown {
+			shiftR += ml
+		}
+		if shiftR > 0 {
+			if c.auto(pWidth) {
+				if pos == "relative" && shiftR >= endRoom {
+					c.rightOver = true
+				}
+			} else if w, st := c.px(pWidth, c.room); st == lenKnown && shiftR+w > c.room+endRoom {
+				c.rightOver = true
+			}
+		}
+	}
+	c.shiftX = c.nextShiftX()
 	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
 	c.faces(n.Data)
@@ -1198,8 +1261,12 @@ func ratio(v string, unset float64) float64 {
 // hides says whether the properties that are not inherited hide the element and all in it.
 // clips is true when the element clips what overflows it, and inClip when one around it does.
 func (c *computed) hides(clips, inClip bool) bool {
+	return c.hidesCheck(clips, inClip, false)
+}
+
+func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	own := &c.own
-	if c.off || (c.kept && c.leaves(clips)) {
+	if !skipOffset && (c.off || (c.kept && c.leaves(clips))) {
 		return true
 	}
 	if v := own[pDisplay]; v == "none" || v == opaqueValue {
@@ -1248,7 +1315,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 
 	pos := own[pPosition]
 	out := pos == "absolute" || pos == "fixed" || pos == opaqueValue
-	if out || pos == "relative" {
+	if !skipOffset && (out || pos == "relative") {
 		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
 			far := c.movesOff(p, clips, inClip)
 			if far && (!c.placed || p == pTop || p == pBottom || c.cutOff(p)) {
@@ -1290,11 +1357,27 @@ func (c *computed) hides(clips, inClip bool) bool {
 			c.kept = true
 		}
 	}
+	if !c.placed && own[pLeft] == "" && own[pRight] == "" &&
+		(own[pTransform] == "" || own[pTransform] == "none") &&
+		(own[pTranslate] == "" || own[pTranslate] == "none") &&
+		!mathPart(own[pMarginLeft]) && !asksWindow(own[pMarginLeft]) {
+		baseX := c.parentShiftX
+		if w, ok := c.size(pWidth); ok {
+			if c.when(pMarginLeft, func(v float64) bool { return v+baseX <= farBefore || (w > 0 && v+w+baseX <= 0) }, mailWidth) {
+				return true
+			}
+		} else if !inClip && c.when(pMarginLeft, func(v float64) bool { return v+baseX <= farBefore }, mailWidth) {
+			return true
+		}
+	}
 	if c.when(pPadTop, func(v float64) bool { return v >= farAfter }, mailWidth) {
 		return true
 	}
 	if c.opaque(pPadLeft) && (clips || inClip) {
 		return true
+	}
+	if skipOffset && c.plainMove() && !c.drawn.turned {
+		return false
 	}
 	return c.transformHides() || clipPathHides(own[pClipPath])
 }
@@ -1468,6 +1551,10 @@ func shapeHides(f cssFunc) bool {
 type drawn struct {
 	by, times [2]float64
 	turned    bool
+	bigTurn   bool // non-trivial turn (>= 5deg, not a full 360deg turn) or turn paired with a large move
+	pctUnsure bool // a percent translate could not be resolved against the box's own size
+	pctX      float64
+	hasPctX   bool
 }
 
 func (d *drawn) move(axis int, by float64) {
@@ -1480,8 +1567,8 @@ func (d *drawn) move(axis int, by float64) {
 // by lengths that need no working out. For any other value a browser may use another one, or
 // none when it is not valid.
 func (c *computed) plainMove() bool {
-	if c.own[pOdd] != "" || (c.own[pScale] != "" && c.own[pScale] != "none") {
-		return false // rotate and offset-path are among the odd ones
+	if c.own[pOdd] != "" || (c.own[pScale] != "" && c.own[pScale] != "none") || (c.own[pRotate] != "" && c.own[pRotate] != "none") {
+		return false // offset-path and non-none rotate are among the odd ones
 	}
 	if v := c.own[pTranslate]; v != "" && v != "none" && !c.plainLengths(cssWords(v, ""), 3) {
 		return false
@@ -1552,6 +1639,18 @@ func (c *computed) originHides() bool {
 	oxStd, oyStd := c.own[pOriginX], c.own[pOriginY]
 	oxAlt, oyAlt := c.own[pOriginXAlt], c.own[pOriginYAlt]
 	if oxStd == "" && oyStd == "" && oxAlt == "" && oyAlt == "" {
+		// Even with the default center origin (50% 50%), an extreme scale pushes a box far off-screen.
+		if !c.drawn.turned && max(math.Abs(sx), math.Abs(sy)) >= 5 {
+			if max(math.Abs(sx), math.Abs(sy)) >= 20 {
+				return true
+			}
+			if ox := c.wide * 0.5; math.Abs(ox*(1-sx)) >= -farMargin || (sx >= 5 && c.wide >= 50) {
+				return true
+			}
+			if c.minH > 0 && c.minH == c.maxH && sy >= 5 && c.minH*0.5*(sy-1) >= -farMargin {
+				return true
+			}
+		}
 		return false
 	}
 	if oxStd == opaqueValue || oyStd == opaqueValue || oxAlt == opaqueValue || oyAlt == opaqueValue {
@@ -1618,6 +1717,25 @@ func (c *computed) originHides() bool {
 // transformedAway is true when a box with this transform is not seen. It sets c.drawn.
 func (c *computed) transformedAway(transform string) bool {
 	c.drawn = drawn{times: [2]float64{1, 1}}
+	ownW, hasOwnW := c.px(pWidth, c.room)
+	if hasOwnW == lenKnown && c.own[pBoxSizing] != "border-box" {
+		ownW += c.pad(pPadLeft) + c.pad(pPadRight)
+	}
+	ownH, hasOwnH := c.size(pHeight)
+	if hasOwnH && c.own[pBoxSizing] != "border-box" {
+		ownH += c.pad(pPadTop) + c.pad(pPadBottom)
+	}
+	baseX := c.parentShiftX
+	if ml, ok := c.size(pMarginLeft); ok && ml > 0 {
+		baseX += ml
+	}
+	if pos := c.own[pPosition]; pos == "relative" || pos == "absolute" {
+		if lv, ok := c.size(pLeft); ok {
+			baseX += lv
+		} else if rv, ok := c.size(pRight); ok {
+			baseX -= rv
+		}
+	}
 	far := func(args []string, axis int) bool {
 		for i, a := range args {
 			if i > 1 {
@@ -1628,9 +1746,36 @@ func (c *computed) transformedAway(transform string) bool {
 				d := c.win.dip(c.rateOf(a, c.wideBy, true, false))
 				if ok && !l.pct {
 					c.drawn.move(axis+i, l.v)
+					if c.drawn.turned && math.Abs(l.v) > edgeRoom {
+						c.drawn.bigTurn = true
+					}
+				} else if ok && l.pct && l.v != 0 && pct == mailWidth {
+					switch axis + i {
+					case 0:
+						if hasOwnW == lenKnown && !c.wideBy.unknown() {
+							resolved, _ := evalLength(a, lenCtx{c.font, ownW, c.rem, c.win})
+							c.drawn.move(0, resolved.v)
+						} else if pl, _ := evalLength(a, lenCtx{c.font, 100, c.rem, c.win}); pl.v != 0 {
+							c.drawn.pctX, c.drawn.hasPctX = pl.v, true
+							c.drawn.pctUnsure = true
+						}
+					case 1:
+						if hasOwnH && !c.heightBy.unknown() {
+							resolved, _ := evalLength(a, lenCtx{c.font, ownH, c.rem, c.win})
+							c.drawn.move(1, resolved.v)
+						} else if !c.outOfFlow() {
+							c.drawn.pctUnsure = true
+						}
+					}
 				}
 				if ok && (l.v-d <= farMargin || l.v+d >= farAfter) {
 					return true
+				}
+				if ok && !l.pct && axis+i == 0 && !c.drawn.turned && l.v < 0 {
+					net := baseX + c.drawn.by[0]
+					if net-d <= farBefore || (hasOwnW == lenKnown && ownW > 0 && net+ownW+d <= 0) {
+						return true
+					}
 				}
 				if !l.pct || !strings.Contains(a, "(") {
 					break
@@ -1663,6 +1808,49 @@ func (c *computed) transformedAway(transform string) bool {
 	case v != "" && v != "none" && far(cssWords(v, ""), 0):
 		return true
 	}
+	// Track cumulative 3D rotation via a 3x3 matrix so combined turns like
+	// rotateY(45deg) rotateY(45deg) and rotate property vectors are caught as edge-on.
+	rot := rot3Identity()
+	hasRot := false
+	isFullTurn := func(deg float64) bool {
+		rem := math.Mod(deg, 360)
+		return math.Abs(rem) < 0.01 || math.Abs(math.Abs(rem)-360) < 0.01
+	}
+	isSmallTurn := func(deg float64) bool {
+		rem := math.Abs(math.Mod(deg, 360))
+		return rem < 5 || rem > 355
+	}
+	applyRot := func(rx, ry, rz, deg float64) bool {
+		if isFullTurn(deg) {
+			return false
+		}
+		c.drawn.turned = true
+		if !isSmallTurn(deg) {
+			c.drawn.bigTurn = true
+		}
+		hasRot = true
+		rot = rot3Mul(rot, rot3AxisAngle(rx, ry, rz, deg*math.Pi/180))
+		nz := rot[2][2]
+		if math.Abs(nz) < minScale {
+			return true
+		}
+		if nz < 0 && c.own[pBackface] == "hidden" {
+			return true
+		}
+		return false
+	}
+	switch v := c.own[pRotate]; {
+	case v == opaqueValue:
+		return true
+	case v != "" && v != "none":
+		rx, ry, rz, deg, ok := parseRotate(cssWords(v, ""))
+		if !ok {
+			return true
+		}
+		if applyRot(rx, ry, rz, deg) {
+			return true
+		}
+	}
 	switch v := c.own[pScale]; {
 	case v == opaqueValue:
 		return true
@@ -1693,10 +1881,14 @@ func (c *computed) transformedAway(transform string) bool {
 	}
 	for _, f := range list {
 		args := f.list()
-		if strings.HasPrefix(f.name, "rotate") || strings.HasPrefix(f.name, "skew") {
+		if strings.HasPrefix(f.name, "skew") {
 			c.drawn.turned = c.drawn.turned || slices.ContainsFunc(args, func(a string) bool {
 				deg, ok := angle(cssTrim(a))
-				return ok && deg != 0
+				return ok && !isFullTurn(deg)
+			})
+			c.drawn.bigTurn = c.drawn.bigTurn || slices.ContainsFunc(args, func(a string) bool {
+				deg, ok := angle(cssTrim(a))
+				return ok && !isSmallTurn(deg)
 			})
 		}
 		switch f.name {
@@ -1720,15 +1912,48 @@ func (c *computed) transformedAway(transform string) bool {
 			if far(args[:min(1, len(args))], int(f.name[len(f.name)-1]-'x')) {
 				return true
 			}
-		case "rotatex", "rotatey", "skew", "skewx", "skewy":
+		case "rotate", "rotatez":
+			if len(args) == 1 {
+				if deg, ok := angle(cssTrim(args[0])); ok && applyRot(0, 0, 1, deg) {
+					return true
+				}
+			}
+		case "rotatex":
+			if len(args) == 1 {
+				if edgeOn(args[0]) || back(args[0]) {
+					return true
+				}
+				if deg, ok := angle(cssTrim(args[0])); ok && applyRot(1, 0, 0, deg) {
+					return true
+				}
+			}
+		case "rotatey":
+			if len(args) == 1 {
+				if edgeOn(args[0]) || back(args[0]) {
+					return true
+				}
+				if deg, ok := angle(cssTrim(args[0])); ok && applyRot(0, 1, 0, deg) {
+					return true
+				}
+			}
+		case "skew", "skewx", "skewy":
 			for _, a := range args {
-				if edgeOn(a) || (strings.HasPrefix(f.name, "rotate") && back(a)) {
+				if edgeOn(a) {
 					return true
 				}
 			}
 		case "rotate3d":
-			if len(args) == 4 && cssTrim(args[2]) == "0" && (edgeOn(args[3]) || back(args[3])) {
-				return true
+			if len(args) == 4 {
+				rx, ok1 := cssNumber(cssTrim(args[0]))
+				ry, ok2 := cssNumber(cssTrim(args[1]))
+				rz, ok3 := cssNumber(cssTrim(args[2]))
+				deg, ok4 := angle(cssTrim(args[3]))
+				if cssTrim(args[2]) == "0" && (edgeOn(args[3]) || back(args[3])) {
+					return true
+				}
+				if ok1 && ok2 && ok3 && ok4 && applyRot(rx, ry, rz, deg) {
+					return true
+				}
 			}
 		case "matrix", "matrix3d":
 			var m []float64
@@ -1756,14 +1981,162 @@ func (c *computed) transformedAway(transform string) bool {
 					return true
 				}
 			}
+			if m[at[4]] < 0 && baseX+c.drawn.by[0]+m[at[4]] <= farBefore {
+				return true
+			}
 			for i, scale := range []float64{m[at[0]], m[at[3]]} {
 				c.drawn.move(i, m[at[4+i]])
 				c.drawn.times[i] = limited(c.drawn.times[i] * scale)
 			}
 			c.drawn.turned = c.drawn.turned || m[at[1]] != 0 || m[at[2]] != 0
+			c.drawn.bigTurn = c.drawn.bigTurn || math.Abs(m[at[1]]) >= 0.08 || math.Abs(m[at[2]]) >= 0.08
 		}
 	}
+	if hasRot && math.Abs(rot[2][2]) < minScale {
+		return true
+	}
 	return large(c.drawn.times[:]...)
+}
+
+type rot3 [3][3]float64
+
+func rot3Identity() rot3 { return rot3{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}} }
+
+func rot3Mul(a, b rot3) rot3 {
+	var out rot3
+	for i := range 3 {
+		for j := range 3 {
+			out[i][j] = a[i][0]*b[0][j] + a[i][1]*b[1][j] + a[i][2]*b[2][j]
+		}
+	}
+	return out
+}
+
+func rot3AxisAngle(x, y, z, rad float64) rot3 {
+	norm := math.Sqrt(x*x + y*y + z*z)
+	if norm == 0 {
+		return rot3Identity()
+	}
+	x, y, z = x/norm, y/norm, z/norm
+	c, s := math.Cos(rad), math.Sin(rad)
+	t := 1 - c
+	return rot3{
+		{t*x*x + c, t*x*y - s*z, t*x*z + s*y},
+		{t*x*y + s*z, t*y*y + c, t*y*z - s*x},
+		{t*x*z - s*y, t*y*z + s*x, t*z*z + c},
+	}
+}
+
+func isAngleToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, suf := range []string{"deg", "grad", "rad", "turn"} {
+		if num, ok := strings.CutSuffix(s, suf); ok {
+			_, ok = cssNumber(num)
+			return ok
+		}
+	}
+	if strings.Trim(s, "+-.0") == "" {
+		return true
+	}
+	if strings.HasPrefix(s, "calc(") {
+		_, ok := angle(s)
+		return ok
+	}
+	return false
+}
+
+// parseRotate parses the CSS rotate property tokens into (x, y, z, deg, ok).
+func parseRotate(f []string) (rx, ry, rz, deg float64, ok bool) {
+	switch len(f) {
+	case 1:
+		if f[0] == "none" {
+			return 0, 0, 1, 0, true
+		}
+		if !isAngleToken(f[0]) {
+			return 0, 0, 0, 0, false
+		}
+		deg, ok = angle(f[0])
+		return 0, 0, 1, deg, ok
+	case 2:
+		axis, ang := f[0], f[1]
+		if axis != "x" && axis != "y" && axis != "z" {
+			axis, ang = f[1], f[0]
+		}
+		if !isAngleToken(ang) {
+			return 0, 0, 0, 0, false
+		}
+		deg, ok = angle(ang)
+		if !ok {
+			return 0, 0, 0, 0, false
+		}
+		switch axis {
+		case "x":
+			return 1, 0, 0, deg, true
+		case "y":
+			return 0, 1, 0, deg, true
+		case "z":
+			return 0, 0, 1, deg, true
+		}
+	case 4:
+		ang := f[3]
+		xs := f[:3]
+		if !isAngleToken(ang) && isAngleToken(f[0]) {
+			ang = f[0]
+			xs = f[1:]
+		}
+		if !isAngleToken(ang) {
+			return 0, 0, 0, 0, false
+		}
+		deg, ok = angle(ang)
+		if !ok {
+			return 0, 0, 0, 0, false
+		}
+		rx, ok1 := cssNumber(xs[0])
+		ry, ok2 := cssNumber(xs[1])
+		rz, ok3 := cssNumber(xs[2])
+		if !ok1 || !ok2 || !ok3 {
+			return 0, 0, 0, 0, false
+		}
+		return rx, ry, rz, deg, true
+	}
+	return 0, 0, 0, 0, false
+}
+
+func validRotate(f []string) bool {
+	_, _, _, _, ok := parseRotate(f)
+	return ok
+}
+
+// nextShiftX returns the plain horizontal offset passed down to child elements.
+func (c *computed) nextShiftX() float64 {
+	x := c.parentShiftX
+	if ml, ok := c.size(pMarginLeft); ok {
+		x += ml
+	}
+	if pos := c.own[pPosition]; pos == "relative" || pos == "absolute" {
+		if lv, ok := c.size(pLeft); ok {
+			x += lv
+		} else if rv, ok := c.size(pRight); ok {
+			x -= rv
+		}
+	}
+	if !c.drawn.turned {
+		x += c.drawn.by[0]
+	}
+	return x
+}
+
+// zeroSized reports whether an element is explicitly sized to 0 width or 0 height.
+func (c *computed) zeroSized() bool {
+	if w, ok := c.size(pWidth); ok && w <= 0 {
+		return true
+	}
+	if h, ok := c.size(pHeight); ok && h <= 0 {
+		return true
+	}
+	return false
 }
 
 // oldBox is the value of pOldBox for the kind of flex box that line-clamp works in.

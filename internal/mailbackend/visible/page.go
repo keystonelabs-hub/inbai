@@ -43,6 +43,9 @@ type pageLine struct {
 	gone bool
 	// Another view has a cell on this line, next to this one, that is not on the page.
 	lostBefore, lostAfter bool
+	// This line lost a word to a layout clip in flow.go (so different view widths may clip at
+	// different word boundaries while leaving the same visible tail).
+	clipped bool
 }
 
 type unit struct{ start, line int }
@@ -59,7 +62,7 @@ type address struct {
 func newPage(out *writer) *page {
 	p := &page{}
 	off, words := 0, -1
-	addrs := out.addrs
+	addrs, clips := out.addrs, out.clips
 	for raw := range strings.SplitAfterSeq(string(out.b)+"\n", "\n") {
 		for raw := range strings.SplitAfterSeq(raw, "\t") {
 			if raw == "" {
@@ -69,7 +72,14 @@ func newPage(out *writer) *page {
 			raw = raw[:len(raw)-1]
 			at := len(p.lines)
 			line, _ := Clean(raw)
-			p.lines = append(p.lines, pageLine{text: line, end: end, like: at})
+			lineClipped := false
+			for len(clips) > 0 && clips[0].start < off+len(raw) {
+				if clips[0].end >= off {
+					lineClipped = true
+				}
+				clips = clips[1:]
+			}
+			p.lines = append(p.lines, pageLine{text: line, end: end, like: at, clipped: lineClipped})
 			var shown strings.Builder
 			from, images, labels := 0, 0, 0
 			for ; len(addrs) > 0 && addrs[0].start < off+len(raw); addrs = addrs[1:] {
@@ -192,6 +202,26 @@ func (p *page) keep(q *page, steps *int) {
 					if iEnd, jEnd = match(i, j); iEnd > 0 {
 						return iEnd, j, jEnd
 					}
+				}
+			}
+		}
+		// If both views clipped words off the same line (e.g. a percent offset in a
+		// max-width card shrinks on a narrow screen), keep the exact visible tail suffix
+		// shared by both views when it matches on a word boundary.
+		if p.lines[p.units[i].line].clipped {
+			pt := strings.Join(strings.Fields(strings.ToLower(p.lines[p.units[i].line].text)), " ")
+			pu := p.unit(i)
+			for j := next; j < len(q.units); j++ {
+				if used[j] || !q.lines[q.units[j].line].clipped {
+					continue
+				}
+				qu := q.unit(j)
+				if len(pu) >= len(qu) || !strings.HasSuffix(qu, pu) {
+					continue
+				}
+				qt := strings.Join(strings.Fields(strings.ToLower(q.lines[q.units[j].line].text)), " ")
+				if pt != "" && strings.HasSuffix(qt, " "+pt) {
+					return i + 1, j, j + 1
 				}
 			}
 		}

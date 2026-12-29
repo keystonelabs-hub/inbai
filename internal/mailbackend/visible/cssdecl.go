@@ -46,6 +46,7 @@ const (
 	pOriginYAlt
 	pScale
 	pTranslate
+	pRotate
 	pClip
 	pClipPath
 	pBlend
@@ -120,6 +121,7 @@ const (
 	pLineHeight
 	pLetterSpacing
 	pWordSpacing
+	pTabSize
 	pFontFamily
 	pFontWeight
 	pFontStyle
@@ -218,7 +220,7 @@ var longhands = map[string][]prop{
 	"inset-block-start": {pTop, pBlockStart}, "inset-block-end": {pBottom, pBlockEnd},
 	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
 	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
-	"transform": {pTransform, pTransformMoz}, "-moz-transform": {pTransformMoz}, "scale": {pScale}, "translate": {pTranslate},
+	"transform": {pTransform, pTransformMoz}, "-moz-transform": {pTransformMoz}, "scale": {pScale}, "translate": {pTranslate}, "rotate": {pRotate},
 	"transform-origin":           {pOriginX, pOriginY},
 	"-webkit-transform-origin":   {pOriginXAlt, pOriginYAlt},
 	"-moz-transform-origin":      {pOriginXAlt, pOriginYAlt},
@@ -229,7 +231,7 @@ var longhands = map[string][]prop{
 	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
 	"font-family": {pFontFamily}, "font-weight": {pFontWeight}, "font-style": {pFontStyle}, "text-transform": {pTextTransform},
-	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing}, "word-spacing": {pWordSpacing},
+	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing}, "word-spacing": {pWordSpacing}, "tab-size": {pTabSize},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
@@ -863,6 +865,10 @@ func appendDecl(out []decl, chunk string) []decl {
 		if ok || val == "none" {
 			add(props[0], val)
 		}
+	case "rotate":
+		if validRotate(f) {
+			add(pRotate, val)
+		}
 	case "clip":
 		if val == "auto" {
 			add(pClip, val)
@@ -914,6 +920,19 @@ func appendDecl(out []decl, chunk string) []decl {
 				add(pWordSpacing, v)
 			} else {
 				add(pWordSpacing, opaqueValue)
+			}
+		}
+	case "tab-size":
+		switch {
+		case strings.Contains(val, "%"):
+			add(pTabSize, opaqueValue)
+		default:
+			if l, ok := evalLength(val, lenCtx{16, 100, 16, nil}); ok && l.unitless && l.v >= 0 && !strings.Contains(val, "(") {
+				add(pTabSize, val)
+			} else if v, ok := sized(val); ok && !belowZero(val) && !quirk {
+				add(pTabSize, v)
+			} else {
+				add(pTabSize, opaqueValue)
 			}
 		}
 	case "-webkit-text-security", "text-security":
