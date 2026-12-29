@@ -567,7 +567,7 @@ The message commands and `inbox delete` look the address up in the `inboxes` map
 - When a word is the id of one inbox and the name of another, in any domain, the command stops and asks for the full address.
 - In IMAP mode, an account is listed with the address it logs in with. When that is in another domain than the config domain, give the full address, because a short name stands for the config domain.
 - In IMAP mode, two accounts can be listed with the same address, for example when both log in with it. A command that is given that address stops. Give the commands that read the id. The commands that send or delete cannot tell the two apart.
-- One case does not stop: when the two addresses are in the config domain, and the short name is also the id of one of the two accounts, `message list`, `message get` and `message attachment` given the short name take the account with that id. The commands that send or delete stop.
+- One case does not stop: when the local part of that shared address is also the id of one of the two accounts, in any domain, and no account in another domain has the same local part, `message list`, `message get` and `message attachment` given that word take the account with that id. The commands that send or delete stop.
 - An address the server does not list fails with `is not an inbox on this server`, and the error names the full address.
 - `inbox quota` takes a short name too, but an address works only for an inbox in the config file. For any other inbox, use its id from `inbai inbox list`.
 - `inbox allowlist` takes the account id only.

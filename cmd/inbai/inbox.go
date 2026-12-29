@@ -534,7 +534,8 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	arg = strings.TrimSpace(arg)
-	var byAddress, twin, byID, elsewhere apiInbox
+	var byAddress, twin, byID apiInbox
+	var elsewhere []apiInbox
 	for cursor := ""; ; {
 		inboxes, next, err := client.listInboxes(ctx, cursor, 100)
 		if err != nil {
@@ -547,7 +548,7 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 				if inbox.ID == arg {
 					byID = inbox
 				} else if listed != address && strings.HasPrefix(listed, strings.ToLower(arg)+"@") {
-					elsewhere = inbox
+					elsewhere = append(elsewhere, inbox)
 				}
 			}
 			switch {
@@ -566,12 +567,17 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 	}
 	reads := command == "message list" || command == "message get" || command == "message attachment"
 	named := byAddress
-	if named.ID == "" {
-		named = elsewhere
+	for _, other := range elsewhere {
+		if named.ID == "" || !strings.EqualFold(other.Address, byID.Address) && strings.EqualFold(named.Address, byID.Address) {
+			named = other
+		}
 	}
+	sameSharedAddress := reads && byID.ID != "" && byID.Address != "" && named.ID != "" && strings.EqualFold(byID.Address, named.Address)
 	switch {
-	case twin.ID != "" && reads && strings.ToLower(byID.Address) == address:
+	case twin.ID != "" && sameSharedAddress:
 		return byID.Address, byID.ID, true
+	case twin.ID != "" && byID.ID != "" && named.ID != "" && !strings.EqualFold(byID.Address, named.Address):
+		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, cmp.Or(byID.Address, "another inbox"), named.Address)
 	case twin.ID != "" && reads:
 		writef(stderr, "%s: %s is the address of two inboxes. Give the id, such as %s or %s.\n", command, address, byAddress.ID, twin.ID)
 	case twin.ID != "":
@@ -580,6 +586,8 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 		writef(stderr, "%s: %s is not an inbox on this server. See inbai inbox list.\n", command, address)
 	case byID.ID == "" || byID.ID == byAddress.ID:
 		return byAddress.Address, byAddress.ID, true
+	case sameSharedAddress:
+		return byID.Address, byID.ID, true
 	case named.ID != "":
 		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, cmp.Or(byID.Address, "another inbox"), named.Address)
 	case !reads && byID.Address == "":
