@@ -93,15 +93,11 @@ func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) 
 	project := composeProject(n.project, n.stackDir)
 	// Whether the folder has the stack of the project that this run would start.
 	own := stack && project == made
-	// No mark for --new-install on a finished stack. If this run fails, the stack is still the
-	// earlier install.
-	if own && finished && n.allowed {
-		return false, ""
-	}
-	if own && !finished {
-		// The first init of this folder stopped halfway. The project can belong to a stack in
-		// another folder since then, and that one has another database password. Volumes do not
-		// say which folder made them, so without a container init goes on.
+	if own && (n.allowed || !finished) {
+		// The project can belong to a stack in another folder, and that one has another database
+		// password. Volumes do not say which folder made them, so without a container init goes
+		// on. No mark for --new-install on a finished stack: if this run fails, the stack is still
+		// the earlier install.
 		folder, err := n.otherProjectFolder(ctx, project)
 		if err != nil && !errors.Is(err, exec.ErrNotFound) {
 			return false, fmt.Sprintf("init: could not ask Docker which folder the containers of the project %s belong to: %v.\nRun init again when Docker answers.\n", project, err) + nothingChanged
@@ -113,7 +109,7 @@ func (n newInstall) checkStack(ctx context.Context) (mark bool, refusal string) 
 			}
 			return false, n.otherStack(ctx, what)
 		}
-		return true, ""
+		return !finished, ""
 	}
 	volumes, err := dockerVolumes(ctx)
 	if errors.Is(err, exec.ErrNotFound) {
@@ -254,6 +250,47 @@ func markFirstInit(stackDir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(stackDir, firstInitMark), []byte(firstInitMarkText), 0o644)
+}
+
+// checkExistingStackDir checks --stack-dir on a rerun whose config already has a domain. When
+// stackPath is another folder than existing.StackDir and already has a .env file, it must be the
+// same install moved to stackPath (same PG_PASSWORD as existing.DatabaseURL), or init stops.
+func checkExistingStackDir(configPath string, existing config.File, stackPath string) string {
+	if existing.StackDir == "" || samePath(stackPath, existing.StackDir) {
+		return ""
+	}
+	envPath := filepath.Join(stackPath, ".env")
+	if _, err := os.ReadFile(envPath); errors.Is(err, os.ErrNotExist) {
+		return ""
+	} else if err != nil {
+		return fmt.Sprintf("init: could not read %s: %v.\nRun init as the user that made this stack, or give another folder with --stack-dir.\n", envPath, err) + nothingChanged
+	}
+	if pw := passwordFromDatabaseURL(existing.DatabaseURL); pw != "" && readEnvValue(envPath, "PG_PASSWORD") == pw {
+		return ""
+	}
+	return fmt.Sprintf("init: %s belongs to the stack in %s, and %s already holds another stack.\n", configPath, existing.StackDir, stackPath) +
+		"To run init for the install in " + stackPath + ", give its config file with --config or " + configEnv + ".\n" +
+		"To run init for " + configPath + ", leave out --stack-dir.\n" +
+		nothingChanged
+}
+
+// samePath reports whether a and b refer to the same file or folder. When either does not exist
+// yet, it compares their cleaned absolute paths.
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	if errA == nil && errB == nil {
+		return os.SameFile(infoA, infoB)
+	}
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA == nil && errB == nil {
+		return absA == absB
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 // clearFirstInitMark runs when the config is stored. A mark that stays would let a later init

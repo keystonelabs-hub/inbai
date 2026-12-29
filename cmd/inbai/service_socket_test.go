@@ -29,7 +29,7 @@ import (
 
 const (
 	showSocket = "systemctl show --property=ActiveState,Listen inbaid.socket"
-	showConfig = "systemctl show --property=Environment inbaid"
+	showConfig = "systemctl show --property=Environment,EnvironmentFiles,ExecStart inbaid"
 )
 
 // heldBySystemd is what systemctl prints for a socket unit that holds addr.

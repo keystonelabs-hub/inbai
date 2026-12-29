@@ -265,11 +265,19 @@ func TestUpgradeRestartsAServiceThatInitDidNotRestart(t *testing.T) {
 		"inbai version", "inbai init --config "+h.config, callRestart, "GET /healthz", "GET /readyz", "inbai doctor --config "+h.config)
 }
 
-// A unit written by hand can name its config in a way that inbai does not read.
+// A unit written by hand can name its config in a way that inbai does not read. The full backup
+// stops before it stops the service, and an upgrade with --no-backup still runs.
 func TestUpgradeWithAUnitThatNamesNoReadableConfig(t *testing.T) {
 	h := newUpgradeHost(t)
 	h.unitShows = "Environment="
-	if code, _, stderr := h.upgrade("--yes"); code != 0 {
+	if code, _, stderr := h.upgrade("--yes"); code != 1 || !strings.Contains(stderr, "could not find out which config the inbaid service uses") {
+		t.Fatalf("with backup: exit %d: %s", code, stderr)
+	}
+	h.wantPrograms("inbai program", "inbaid program")
+	if len(h.backups()) != 0 || !h.active {
+		t.Fatalf("backups %v, active %v", h.backups(), h.active)
+	}
+	if code, _, stderr := h.upgrade("--yes", "--no-backup"); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
 	h.wantPrograms("new inbai", "new inbaid")

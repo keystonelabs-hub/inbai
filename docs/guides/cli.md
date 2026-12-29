@@ -63,7 +63,7 @@ Before init starts Stalwart, it checks that no other program holds the recovery 
 
 The stack publishes no SMTP submission port, because agents send through the API. `--submission-port` is deprecated and ignored. Init prints a notice when it is given.
 
-`--stack-dir` chooses another directory for the Compose files.
+`--stack-dir` chooses another directory for the Compose files. On a rerun whose config already has a domain, init accepts another `--stack-dir` when that folder has no `.env` yet, or when it is the same stack moved to a new path (its `.env` has the PostgreSQL password from `config.json`). When that folder already holds the `.env` of another stack, init stops (exit 2, nothing changed), also with `--new-install`.
 
 ### Checks before a public install
 
@@ -222,14 +222,14 @@ In Docker mode, a rerun also checks the saved API key against Stalwart:
 When the stack folder belongs to a finished install and the config file is not there, or has no domain in it, init stops (exit 2, nothing written). It names the stack folder and the config it looked for, and the config that the systemd service uses when that is another file. Then do one of these:
 
 - **Run init for the install that is there:** give its config file with `--config` or `INBAI_CONFIG`.
-- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. The new config does not list the kept inboxes, but the message commands find them on the server: see [Which address you can use](#which-address-you-can-use). `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
+- **Set up a new install:** give `--new-install`. When the volumes of the earlier install still exist, init keeps its domain, inboxes and mail in Stalwart, but replaces the API key and the operator password. The earlier config stops working, and so does an `inbaid` that uses it. When Docker's containers for the project belong to a stack in another folder, init stops and names that folder instead, because its database has another password. The new config does not list the kept inboxes, but the message commands find them on the server: see [Which address you can use](#which-address-you-can-use). `inbaid` can also delete mail that is older than 30 days: see [Keep older mail in a new install](#keep-older-mail-in-a-new-install).
 
 In Docker mode, init also asks Docker for the volumes `<project>_stalwart` and `<project>_postgres`. The project is `COMPOSE_PROJECT_NAME` from the environment, else from `.env` in the stack folder, else `inbai`. When a volume exists but the stack folder has no stack of that project, another install has the data. Init then stops, also with `--new-install`, because a new stack does not have the password of that database. Do one of these:
 
 - **Run init for the install that has the data:** give its config file with `--config` or `INBAI_CONFIG`, or its stack folder with `--stack-dir`.
 - **Set up a second install:** set `COMPOSE_PROJECT_NAME` to another name, and choose ports that are free.
 
-A public init installs the systemd service, and a host has only one. When that service uses another config file, or init cannot find out which one it uses, `init --public` stops before it takes the service from the other install. A config file that does not exist any more does not count. A unit written by hand counts when it does not set `INBAI_CONFIG` to a plain path, for example because it names the file with `--config` in `ExecStart=` or in an `EnvironmentFile=`. Give that config file with `--config` or `INBAI_CONFIG`, or give `--new-install` to replace the service. With `--no-service`, and in a local init, init leaves the service alone. It then goes on, except after `docker compose down -v`; see below.
+A public init installs the systemd service, and a host has only one. When that service uses another config file, or init cannot find out which one it uses, `init --public` stops before it takes the service from the other install. A config file that does not exist any more does not count. `inbai` reads `--config` in `ExecStart=` and `Environment=INBAI_CONFIG=` from the unit; a unit written by hand counts when it leaves `inbaid` to its default path or uses `EnvironmentFile=`. Give that config file with `--config` or `INBAI_CONFIG`, or give `--new-install` to replace the service. With `--no-service`, and in a local init, init leaves the service alone. It then goes on, except after `docker compose down -v`; see below.
 
 Init also stops when it cannot tell: when Docker does not answer, when it cannot read `.env`, or when `COMPOSE_PROJECT_NAME` is not a name that Compose allows. The message says what is wrong. If the name has quotes around it in `.env`, remove them.
 
@@ -567,7 +567,7 @@ The message commands and `inbox delete` look the address up in the `inboxes` map
 - When a word is the id of one inbox and the name of another, in any domain, the command stops and asks for the full address.
 - In IMAP mode, an account is listed with the address it logs in with. When that is in another domain than the config domain, give the full address, because a short name stands for the config domain.
 - In IMAP mode, two accounts can be listed with the same address, for example when both log in with it. A command that is given that address stops. Give the commands that read the id. The commands that send or delete cannot tell the two apart.
-- One case does not stop: when the two addresses are in the config domain, and the short name is also the id of one of the two accounts, `message list`, `message get` and `message attachment` given the short name take the account with that id. The commands that send or delete stop.
+- One case does not stop: when the local part of that shared address is also the id of one of the two accounts, in any domain, and no account in another domain has the same local part, `message list`, `message get` and `message attachment` given that word take the account with that id. The commands that send or delete stop.
 - An address the server does not list fails with `is not an inbox on this server`, and the error names the full address.
 - `inbox quota` takes a short name too, but an address works only for an inbox in the config file. For any other inbox, use its id from `inbai inbox list`.
 - `inbox allowlist` takes the account id only.
@@ -762,7 +762,7 @@ Write the file to a folder that only you can write to. When `inbai` writes into 
 
 `inbai message attachment --output` writes its file the same way.
 
-`inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder.
+`inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder. On a host with the `inbaid` service, both commands read `--config` in `ExecStart=` or `Environment=INBAI_CONFIG=` from the unit to hold the lock file next to the service's config, and stop before they stop `inbaid` when the unit uses `EnvironmentFile=` or names no config file there.
 
 - `--dir` chooses the folder of a full backup.
 - `--with-mail` also restores the Stalwart database and `config.json`. Mail that came after the backup is lost.

@@ -252,6 +252,14 @@ Init found a finished install but not its config, so it stopped and changed noth
 
 If the config is lost, or you want to start over, use `--new-install`. The same goes when an earlier `inbai init` in this folder failed before it wrote the config, and init asks for the flag. Read first what it replaces and how to keep mail older than 30 days, in [When init does not find the config](cli.md#when-init-does-not-find-the-config).
 
+When `--config` (or the default config) belongs to one install and `--stack-dir` points to a folder that already holds another stack, init stops with:
+
+```text
+init: <config-dir>/config.json belongs to the stack in <config-dir>/stack, and <other-stack> already holds another stack.
+```
+
+Give the config file of `<other-stack>` with `--config` or `INBAI_CONFIG`, or leave out `--stack-dir` to run init for `<config-dir>/config.json`. `--new-install` does not change this. When you moved an install's own `stack` folder to a new path, `--stack-dir <new-path>` sees the same database password and stores the new folder in `config.json`.
+
 ## Init says Docker already has data of the project
 
 ```text
@@ -260,7 +268,7 @@ init: Docker already has data of the project inbai, but <config-dir>/stack has n
 
 This host has an install, but its stack is in another folder, so init stopped and changed nothing. This happens when you run init as another user, or with another `--config`, `INBAI_CONFIG` or `--stack-dir`. Give the config file of that install with `--config` or `INBAI_CONFIG`. For a second install on the same host, set `COMPOSE_PROJECT_NAME` to another name and choose ports that are free. `--new-install` does not change this.
 
-When the first `inbai init` of a folder stopped halfway and the project was then started from another folder, the first line is this instead, and the same advice applies:
+When the first `inbai init` of a folder stopped halfway and the project was then started from another folder, or `--new-install` is given on a stack while Docker's containers for the project belong to another folder, the first line is this instead, and the same advice applies:
 
 ```text
 init: the project inbai in Docker belongs to the stack in <other-folder>, not to the one in <config-dir>/stack.

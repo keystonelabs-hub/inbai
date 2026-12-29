@@ -574,9 +574,9 @@ func takeLock(ctx context.Context, configPath string) (*config.Lock, error) {
 	var err error
 	if serviceEnv.checkHost() == nil { // otherwise no service can start inbaid
 		path, err = serviceEnv.unitConfig(ctx)
-		if errors.Is(err, errNoUnitConfig) {
-			err = nil // A unit written by hand. Take the lock beside the config of this command.
-		}
+	}
+	if errors.Is(err, errNoUnitConfig) {
+		return nil, fmt.Errorf("could not find out which config the inbaid service uses, so nothing would keep it stopped: %w. Set Environment=INBAI_CONFIG=%s in the unit, or follow %s", err, configPath, backupByHand)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("could not find out which config the inbaid service uses, so nothing would keep it stopped: %w", err)
