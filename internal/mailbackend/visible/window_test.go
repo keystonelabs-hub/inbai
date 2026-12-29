@@ -347,3 +347,62 @@ func TestHTMLLineHeightVW(t *testing.T) {
 		})
 	}
 }
+
+func TestHTMLNarrowScreenCutoffSetsRemovedFlagAndKeepsText(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		src     string
+		want    string
+		removed bool
+	}{
+		{
+			name:    "nowrap line fits desktop but clips on phone",
+			src:     `<div style="overflow:hidden;white-space:nowrap">Order summary for your autumn hardware shipment and invoice details</div>`,
+			want:    "Order summary for your autumn hardware shipment and invoice details",
+			removed: true,
+		},
+		{
+			name:    "nowrap line in max-width card clips on phone",
+			src:     `<div style="max-width:600px;overflow:hidden;white-space:nowrap">Order summary for your autumn hardware shipment and invoice details</div>`,
+			want:    "Order summary for your autumn hardware shipment and invoice details",
+			removed: true,
+		},
+		{
+			name:    "wrapped text fits height on desktop but overflows on phone",
+			src:     `<div style="max-width:600px;height:40px;line-height:20px;overflow:hidden">Please review your recent account statement and confirm your billing address before the end of the week.</div>`,
+			want:    "Please review your recent account statement and confirm your billing address before the end of the week.",
+			removed: true,
+		},
+		{
+			name:    "offset text visible on desktop but past narrow right edge",
+			src:     `<div style="overflow:hidden;max-width:600px"><div style="margin-left:400px;width:150px">Side note</div></div>`,
+			want:    "Side note",
+			removed: true,
+		},
+		{
+			name:    "short nowrap line fits on phone too",
+			src:     `<div style="max-width:600px;overflow:hidden;white-space:nowrap">Order confirmed</div>`,
+			want:    "Order confirmed",
+			removed: false,
+		},
+		{
+			name:    "wrapped text with room on phone sets no flag",
+			src:     `<div style="max-width:600px;height:200px;line-height:20px;overflow:hidden">Please review your recent account statement and confirm your billing address.</div>`,
+			want:    "Please review your recent account statement and confirm your billing address.",
+			removed: false,
+		},
+		{
+			name:    "wrapped text without height cap sets no flag",
+			src:     `<div style="max-width:600px;overflow:hidden">Please review your recent account statement and confirm your billing address before the end of the week.</div>`,
+			want:    "Please review your recent account statement and confirm your billing address before the end of the week.",
+			removed: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := HTML(tc.src)
+			if got != tc.want || removed != tc.removed {
+				t.Errorf("HTML = %q, removed=%v; want %q, removed=%v", got, removed, tc.want, tc.removed)
+			}
+		})
+	}
+}

@@ -85,6 +85,7 @@ const (
 	pColumns     // set to severalColumns when text is set in columns
 	pGridColumns // the same for a grid
 	pGridTracks  // raw grid-template-columns tracks when simple enough to solve
+	pGridRows    // explicit grid-template-rows or grid-auto-rows when set
 	pIntrinsic   // the height of a box that counts as empty
 	pOldBox      // set to oldBox by the display value that line-clamp needs
 	pOrient
@@ -104,6 +105,7 @@ const (
 	pDrawLeft
 	pCollapse // border-collapse
 	pTableLayout
+	pAppearance
 	pShape // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
@@ -201,6 +203,7 @@ var aliases = map[string]string{
 	"-webkit-flex-wrap": "flex-wrap", "-webkit-flex": "flex", "-webkit-flex-grow": "flex-grow",
 	"-webkit-flex-shrink": "flex-shrink", "-webkit-flex-basis": "flex-basis", "supported-color-schemes": "color-scheme",
 	"-webkit-backface-visibility": "backface-visibility", "-moz-backface-visibility": "backface-visibility",
+	"-webkit-appearance": "appearance", "-moz-appearance": "appearance",
 }
 
 // longhands lists the read properties each name sets.
@@ -234,6 +237,7 @@ var longhands = map[string][]prop{
 	"columns": {pColumns}, "column-count": {pColumns}, "column-width": {pColumns},
 	"-webkit-columns": {pColumns}, "-webkit-column-count": {pColumns}, "-webkit-column-width": {pColumns},
 	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
+	"grid-template-rows": {pGridRows}, "grid-auto-rows": {pGridRows},
 	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
@@ -244,6 +248,7 @@ var longhands = map[string][]prop{
 	"list-style":          {pListStyleType, pListStylePosition},
 	"list-style-type":     {pListStyleType},
 	"list-style-position": {pListStylePosition},
+	"appearance":          {pAppearance},
 	"align-content":       {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
@@ -597,6 +602,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		if overflowWords[val] {
 			add(props[0], val)
 		}
+	case "grid-template-rows", "grid-auto-rows":
+		switch val {
+		case "auto", "none", "initial", "unset", "revert", "revert-layer":
+			add(pGridRows, "")
+		default:
+			add(pGridRows, val)
+		}
 	case "columns", "column-count", "column-width", "-webkit-columns", "-webkit-column-count", "-webkit-column-width",
 		"grid", "grid-template", "grid-template-columns":
 		// A value that is not read closely counts as several columns.
@@ -682,6 +694,8 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pListStyleType, lt)
 			add(pListStylePosition, lp)
 		}
+	case "appearance":
+		add(pAppearance, val)
 	case "line-clamp":
 		first, _, _ := strings.Cut(val, " ")
 		if lines, ok := wholeNumber(first); ok && lines > 0 {

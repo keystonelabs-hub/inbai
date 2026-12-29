@@ -200,3 +200,36 @@ func TestHTMLReadsALongNewsletterWithBadges(t *testing.T) {
 		t.Errorf("removed %v, %d badges and %d texts of %d", removed, strings.Count(text, "New"), strings.Count(text, "Shoes in all"), cards)
 	}
 }
+
+func TestHTMLDropsPlacedTextBelowUncertainCardBottom(t *testing.T) {
+	checkBoxes(t, false, []boxCase{
+		{"select in card without height", shutCard(`<select><option>Option A</option></select><div style="position:absolute;top:50px">MARKER</div>`)},
+		{"grid with explicit short rows", shutCard(`<div style="display:grid;grid-template-rows:10px 10px"><div>Line one</div><div>Line two</div></div><div style="position:absolute;top:30px">MARKER</div>`)},
+		{"grid-auto-rows in card without height", shutCard(`<div style="display:grid;grid-auto-rows:12px"><div>Line one</div><div>Line two</div></div><div style="position:absolute;top:30px">MARKER</div>`)},
+		{"zoom not equal to 1", shutCard(`<div style="zoom:0.5;height:60px">Scaled</div><div style="position:absolute;top:50px">MARKER</div>`)},
+		{"ruby annotation in card without height", shutCard(`<ruby>漢字<rt>かんじ</rt></ruby><div style="position:absolute;top:30px">MARKER</div>`)},
+		{"img without width or height", shutCard(`<img src="photo.png"><div style="position:absolute;top:100px">MARKER</div>`)},
+		{"img with var height", shutCard(`<img src="photo.png" width="200" style="height:var(--h)"><div style="position:absolute;top:100px">MARKER</div>`)},
+		{"img with percent height", shutCard(`<img src="photo.png" width="200" style="height:50%"><div style="position:absolute;top:100px">MARKER</div>`)},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"select inside card with explicit height", `<div style="overflow:hidden;position:relative;height:100px"><select><option>Option A</option></select><div style="position:absolute;top:50px">MARKER</div></div>`},
+		{"select inside card with sufficient min-height", `<div style="overflow:hidden;position:relative;min-height:80px"><select><option>Option A</option></select><div style="position:absolute;top:30px">MARKER</div></div>`},
+		{"img with explicit width and height", shutCard(`<img src="photo.png" width="200" height="120"><div style="position:absolute;top:60px">MARKER</div>`)},
+	})
+}
+
+func TestHTMLLooseTextGapAndFlexMarginTopAuto(t *testing.T) {
+	checkBoxes(t, false, []boxCase{
+		{"loose text in grid receives row-gap", `<div style="display:grid;row-gap:50px;height:60px;overflow:hidden">Intro<div>MARKER</div></div>`},
+		{"loose text in flex column receives gap", `<div style="display:flex;flex-direction:column;gap:50px;height:60px;overflow:hidden">Intro<div>MARKER</div></div>`},
+		{"margin-top auto in flex row with height", `<div style="overflow:hidden;height:60px"><div style="display:flex;height:100px"><div style="margin-top:auto">MARKER</div></div></div>`},
+		{"margin-top auto in flex row with min-height", `<div style="overflow:hidden;height:60px"><div style="display:flex;min-height:100px"><div style="margin-top:auto">MARKER</div></div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"loose text in grid with room fits", `<div style="display:grid;row-gap:50px;height:120px;overflow:hidden">Intro<div>MARKER</div></div>`},
+		{"loose text in flex column with room fits", `<div style="display:flex;flex-direction:column;gap:50px;height:120px;overflow:hidden">Intro<div>MARKER</div></div>`},
+		{"margin-top auto in flex row with room fits", `<div style="overflow:hidden;height:120px"><div style="display:flex;height:100px"><div style="margin-top:auto">MARKER</div></div></div>`},
+		{"margin-top auto inside same-height flex row fits", `<div style="display:flex;height:100px;overflow:hidden"><div style="margin-top:auto">MARKER</div></div>`},
+	})
+}
