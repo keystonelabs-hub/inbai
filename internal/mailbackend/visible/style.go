@@ -50,6 +50,17 @@ type props [nProps]pval
 // rulePrio orders rules by specificity and then by place in the message.
 func rulePrio(rs ruleSel) uint64 { return uint64(rs.s.spec)<<32 | uint64(rs.r.order) }
 
+// mergeAlt joins possible values of a doubtful background property, keeping up to four.
+func mergeAlt(a, b string) string {
+	parts := strings.Split(a, "|")
+	for _, p := range strings.Split(b, "|") {
+		if !slices.Contains(parts, p) && len(parts) < 4 {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, "|")
+}
+
 // apply lets decls win over what p has when they come later or weigh more. The
 // declarations that are valid only as a quirk are used when quirks is true. When the one that
 // wins may be dropped, the others count too: see widerLine.
@@ -65,12 +76,24 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 		cur := &p[d.p]
 		// A browser that knows the plain name leaves the old ones out, in whatever rule they are.
 		if !cur.set || cur.old && !d.old || cur.old == d.old && pr >= cur.prio {
-			if d.doubt && cur.set {
-				d.v = widerLine(cur.v, d.v)
+			if d.doubt {
+				if d.p == pBgColour || d.p == pBgImage {
+					prev := ""
+					if cur.set {
+						prev = cur.v
+					}
+					d.v = mergeAlt(prev, d.v)
+				} else if cur.set {
+					d.v = widerLine(cur.v, d.v)
+				}
 			}
 			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt}
 		} else if cur.doubt {
-			cur.v = widerLine(cur.v, d.v)
+			if d.p == pBgColour || d.p == pBgImage {
+				cur.v = mergeAlt(cur.v, d.v)
+			} else {
+				cur.v = widerLine(cur.v, d.v)
+			}
 		}
 	}
 }
@@ -132,6 +155,7 @@ type computed struct {
 	link         rgba // the colour of a link without its own colour
 	bg           rgba // the nearest background colour under the text
 	bgKnown      bool
+	bgAlt        string // extra background colours a browser may paint ("|"-separated hex specs)
 	inClip       bool // this element or one around it clips what overflows
 	space        uint8
 	rem          float64 // the font size of the html element in px
@@ -282,10 +306,17 @@ func textHidden(c *computed) bool {
 	if hidden || colour.a < minAlpha {
 		return true
 	}
-	if !c.bgKnown {
-		return false
+	if c.bgKnown && contrast(over(colour, c.bg), c.bg) < minContrast {
+		return true
 	}
-	return contrast(over(colour, c.bg), c.bg) < minContrast
+	if c.bgAlt != "" {
+		for _, alt := range strings.Split(c.bgAlt, "|") {
+			if bg, kind := parseColour(alt); kind == colourValue && contrast(over(colour, bg), bg) < minContrast {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var uaFontSize = map[string]string{
@@ -699,38 +730,90 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	c.face(n.Data, p)
 
-	paint := func(col rgba) {
+	paintBg := func(base rgba, baseKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
+		bg, known, opaque := base, baseKnown, false
+		paint := func(col rgba) {
+			switch {
+			case col.a >= 1:
+				bg, known, opaque = col, true, true
+			case col.a > 0 && known:
+				bg = over(col, bg)
+			}
+		}
+		switch colSpec {
+		case "", "transparent":
+		case opaqueValue:
+			known = false
+		case "currentcolor":
+			if c.colourHidden {
+				known = false
+			} else {
+				paint(c.colour)
+			}
+		default:
+			if col, kind := c.parse(colSpec); kind == colourValue {
+				paint(col)
+			}
+		}
 		switch {
-		case col.a >= 1:
-			c.bg, c.bgKnown = col, true
-		case col.a > 0 && c.bgKnown:
-			c.bg = over(col, c.bg)
+		case imgSpec == bgGradient || imgSpec == opaqueValue:
+			known, opaque = false, false
+		case strings.HasPrefix(imgSpec, bgFlat):
+			if col, kind := c.parse(imgSpec[len(bgFlat):]); kind == colourValue {
+				paint(col)
+			} else {
+				known, opaque = false, false
+			}
 		}
+		return bg, known, opaque
 	}
-	switch v := c.own[pBgColour]; v {
-	case "", "transparent":
-	case opaqueValue:
-		c.bgKnown = false
-	case "currentcolor":
-		if c.colourHidden {
+	colSpecs := strings.Split(c.own[pBgColour], "|")
+	imgSpecs := strings.Split(c.own[pBgImage], "|")
+	if len(colSpecs) == 1 && len(imgSpecs) == 1 {
+		var opaque bool
+		c.bg, c.bgKnown, opaque = paintBg(c.bg, c.bgKnown, colSpecs[0], imgSpecs[0])
+		if opaque {
+			c.bgAlt = ""
+		}
+	} else {
+		baseBg, baseKnown := c.bg, c.bgKnown
+		var alts []string
+		addAlt := func(col rgba) {
+			s := hexString(col)
+			if !slices.Contains(alts, s) && len(alts) < 4 {
+				alts = append(alts, s)
+			}
+		}
+		firstSet := false
+		for _, cs := range colSpecs {
+			for _, is := range imgSpecs {
+				bg, known, _ := paintBg(baseBg, baseKnown, cs, is)
+				if known {
+					if !firstSet {
+						c.bg, c.bgKnown, firstSet = bg, true, true
+					} else if bg != c.bg {
+						addAlt(bg)
+					}
+				}
+			}
+		}
+		if !firstSet {
 			c.bgKnown = false
-		} else {
-			paint(c.colour)
 		}
-	default:
-		if col, kind := c.parse(v); kind == colourValue {
-			paint(col)
+		if parent.bgAlt != "" {
+			for _, prev := range strings.Split(parent.bgAlt, "|") {
+				if pcol, kind := parseColour(prev); kind == colourValue {
+					for _, cs := range colSpecs {
+						for _, is := range imgSpecs {
+							if bg, known, _ := paintBg(pcol, true, cs, is); known && (!firstSet || bg != c.bg) {
+								addAlt(bg)
+							}
+						}
+					}
+				}
+			}
 		}
-	}
-	switch v := c.own[pBgImage]; {
-	case v == bgGradient || v == opaqueValue:
-		c.bgKnown = false
-	case strings.HasPrefix(v, bgFlat):
-		if col, kind := c.parse(v[len(bgFlat):]); kind == colourValue {
-			paint(col)
-		} else {
-			c.bgKnown = false
-		}
+		c.bgAlt = strings.Join(alts, "|")
 	}
 
 	c.root = n.Data == "fieldset" || c.own[pColumns] != ""
@@ -1011,12 +1094,16 @@ func (c *computed) hides(clips, inClip bool) bool {
 		return true
 	}
 
+	// Extreme line-height pushes text far down even without a clipping box.
+	if !c.lineTiny && (c.linePx-c.win.dip(c.linePxBy) >= farAfter || c.lineTimes*c.font >= farAfter) {
+		return true
+	}
 	// An indent of -100% is as far off as one of -100px. One of 100% is off only when the
-	// box clips it.
+	// box clips it, while an extreme percentage pushes text off-screen even without clipping.
 	if c.when(pTextIndent, func(v float64) bool { return v <= farBefore }, 100) {
 		return true
 	}
-	if v, state := c.px(pTextIndent, 0); state == lenKnown && v+c.reach(pTextIndent) >= farAfter {
+	if c.when(pTextIndent, func(v float64) bool { return v >= farAfter }, mailWidth) {
 		return true
 	}
 	if v, state := c.px(pTextIndent, farAfter); state == lenKnown && v+c.reach(pTextIndent) >= farAfter && (clips || inClip) {

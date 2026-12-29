@@ -18,6 +18,7 @@ var (
 type backLayer struct {
 	image, colour string // "" when the layer has none
 	placed        bool   // it says where the image goes, how large it is or how it repeats
+	doubt         bool   // a browser may drop the image function
 }
 
 // readBackLayer reads one layer of a background as a browser does: each part once, in any
@@ -77,7 +78,14 @@ func readBackLayer(v string) (l backLayer, ok bool) {
 			repeat, l.placed = true, true
 		case attachWords[w] && !attach:
 			attach = true
-		case (w == "none" || isImage(w)) && !image:
+		case (w == "none" || func() bool {
+			rest, ok, doubt := readImage(w, false)
+			if ok && rest == "" {
+				l.doubt = l.doubt || doubt
+				return true
+			}
+			return false
+		}()) && !image:
 			image, l.image = true, w
 		case backBoxes[w] && len(boxes) < 2 && (w != "text" || !slices.Contains(boxes, w)):
 			boxes = append(boxes, w)
