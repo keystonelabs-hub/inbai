@@ -390,6 +390,7 @@ func (sh *sheet) add(pre, body string, cond int, unsure bool, nest int) {
 func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nest int) {
 	var nested []nestedRule
 	sh.rules++
+	sh.scanCounters(body)
 	decls := parseDecls(body, &nested)
 	allPseudo := len(sels) > 0
 	anyPseudo := false

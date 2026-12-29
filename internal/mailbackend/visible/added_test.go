@@ -209,3 +209,81 @@ func TestAddedPseudoZeroSizeAndControls(t *testing.T) {
 		}
 	})
 }
+
+func TestCounterWidthScanning(t *testing.T) {
+	cases := []struct {
+		name string
+		css  string
+		want int
+	}{
+		{"ordinary increment", `.n{counter-increment:item}`, 1},
+		{"small reset", `.n{counter-reset:item 9}`, 1},
+		{"four digits", `.n{counter-reset:item 1000}`, 4},
+		{"max int32", `.n{counter-reset:item 2147483647}`, 10},
+		{"negative four digits", `.n{counter-reset:item -9999}`, 5},
+		{"var value", `.n{counter-reset:item var(--n)}`, 11},
+		{"large increment step", `.n{counter-increment:item 500}`, 11},
+		{"negative large increment step", `.n{counter-increment:item -100}`, 11},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sh := newSheet()
+			sh.parse(tc.css, always, 0)
+			if sh.counterWidth != tc.want {
+				t.Errorf("%s: counterWidth=%d, want %d", tc.css, sh.counterWidth, tc.want)
+			}
+		})
+	}
+}
+
+func TestAddedPseudoLargeCounters(t *testing.T) {
+	// In a 300px nowrap box at 16px Arial (narrow runeWidth estimate):
+	//   "alpha beta gamma delta epsilon END" is ~210px wide.
+	//   3 digits (36px) + space (9.9px) + 210px = ~256px <= 300px (kept)
+	//   4 digits (48px) + space (9.9px) + 210px = ~268px <= 300px (kept)
+	//   5 digits (60px) + space (9.9px) + 210px = ~280px <= 300px (kept)
+	//   10 digits (120px) + space (9.9px) + 210px = ~340px > 300px (dropped, removed=true)
+	//   11 digits (132px) + space (9.9px) + 210px = ~352px > 300px (dropped, removed=true)
+	cases := []struct {
+		name       string
+		decl       string
+		inline     bool
+		wantKept   bool
+		wantRemove bool
+	}{
+		{"ordinary counter increment", `counter-increment:item`, false, true, false},
+		{"small reset 9", `counter-reset:item 9`, false, true, false},
+		{"reset 1000 fits", `counter-reset:item 1000`, false, true, false},
+		{"reset 2147483647 pushes out", `counter-reset:item 2147483647`, false, false, true},
+		{"inline reset 2147483647 pushes out", `counter-reset:item 2147483647`, true, false, true},
+		{"negative -9999 fits at 5 chars", `counter-reset:item -9999`, false, true, false},
+		{"var counter resets to 11", `counter-reset:item var(--n)`, false, false, true},
+		{"large increment 500 resets to 11", `counter-increment:item 500`, false, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var html string
+			if tc.inline {
+				html = fmt.Sprintf(
+					`<style>.n::before{content:counter(item) " "}</style>`+
+						`<div style="overflow:hidden;width:300px;height:40px;font:16px/20px Arial;white-space:nowrap;%s">`+
+						`<span class="n">alpha beta gamma delta epsilon END</span></div>`,
+					tc.decl,
+				)
+			} else {
+				html = fmt.Sprintf(
+					`<style>.wrap{%s}.n::before{content:counter(item) " "}</style>`+
+						`<div class="wrap" style="overflow:hidden;width:300px;height:40px;font:16px/20px Arial;white-space:nowrap">`+
+						`<span class="n">alpha beta gamma delta epsilon END</span></div>`,
+					tc.decl,
+				)
+			}
+			got, removed := HTML(html)
+			has := strings.Contains(got, "END")
+			if has != tc.wantKept || removed != tc.wantRemove {
+				t.Errorf("%s: got %q removed=%v, want kept=%v removed=%v",
+					tc.name, got, removed, tc.wantKept, tc.wantRemove)
+			}
+		})
+	}
+}

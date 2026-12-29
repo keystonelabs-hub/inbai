@@ -351,7 +351,9 @@ func readAsks(doc *html.Node, all *sheet, ask *asks) (dark, light, barred, own b
 		if !ok || !mayAsk(style) {
 			continue
 		}
-		for _, d := range all.define(parseDecls(stripComments(style), nil)) {
+		cleaned := stripComments(style)
+		all.scanCounters(cleaned)
+		for _, d := range all.define(parseDecls(cleaned, nil)) {
 			ask.add(d)
 		}
 	}
@@ -401,7 +403,7 @@ func mayAsk(s string) bool {
 	for _, name := range [...]string{"color-scheme", "inset", "overflow", "contain", "content-visibility",
 		"text-transform", "font-variant", "font-stretch", "font-size-adjust", "word-spacing",
 		"font-feature", "font-variation", "font-width", "word-break", "line-break", "hyphens", "initial-letter", "inside", "text-wrap-style",
-		"text-emphasis", "columns", "column-", "logical-width", "border-inline-end", "border-end"} {
+		"text-emphasis", "columns", "column-", "logical-width", "border-inline-end", "border-end", "counter-"} {
 		if strings.Contains(s, name) {
 			return true
 		}

@@ -19,6 +19,8 @@ const (
 	maxAddedLines = 16
 	// minAddedRoom is the minimum width budget treated as known regardless of container size.
 	minAddedRoom = 48.0
+	// maxCounterWidth is the character width of the minimum 32-bit signed counter (-2147483648).
+	maxCounterWidth = 11
 )
 
 type contentPartKind uint8
@@ -124,6 +126,119 @@ func (a *addedIndex) each(n *html.Node, visit func([]addedRule)) {
 	}
 	visit(a.byTag[n.Data])
 	visit(a.rest)
+}
+
+// scanCounters inspects counter-reset, counter-set, and counter-increment declarations
+// in a rule body or inline style attribute and updates sh.counterWidth with the widest
+// decimal counter value seen across the message.
+func (sh *sheet) scanCounters(body string) {
+	if !strings.Contains(asciiLower(body), "counter-") && !strings.Contains(body, `\`) {
+		return
+	}
+	for _, chunk := range splitTop(body, func(c byte) bool { return c == ';' }) {
+		name, rest := cssName(cssTrim(spaced(chunk)))
+		rest = cssTrim(rest)
+		if !strings.HasPrefix(rest, ":") {
+			continue
+		}
+		propName := asciiLower(unescape(name))
+		switch propName {
+		case "counter-reset", "counter-set", "counter-increment":
+			sh.noteCounter(propName, cssTrim(rest[1:]))
+		}
+	}
+}
+
+func (sh *sheet) noteCounterWidth(w int) {
+	if w > sh.counterWidth {
+		sh.counterWidth = w
+	}
+}
+
+func (sh *sheet) noteCounter(propName, val string) {
+	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
+		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
+			val = cssTrim(val[:bang])
+		} else if !strings.ContainsAny(val, `"'`) {
+			return
+		}
+	}
+	s := cssTrim(unescape(val))
+	low := asciiLower(s)
+	if low == "" || low == "none" || globalWords[low] {
+		return
+	}
+	if isOpaque(low) || notValid(low) {
+		sh.noteCounterWidth(maxCounterWidth)
+		return
+	}
+	toks := cssWords(s, "")
+	for i := 0; i < len(toks); {
+		tok := toks[i]
+		tl := asciiLower(tok)
+		if propName == "counter-reset" && strings.HasPrefix(tl, "reversed(") && strings.HasSuffix(tl, ")") {
+			inner := cssTrim(tok[len("reversed(") : len(tok)-1])
+			if !validName(inner) {
+				sh.noteCounterWidth(maxCounterWidth)
+				return
+			}
+		} else if !validName(tok) {
+			sh.noteCounterWidth(maxCounterWidth)
+			return
+		}
+		i++
+		if i >= len(toks) {
+			sh.noteCounterWidth(1)
+			break
+		}
+		next := toks[i]
+		if digits, neg, ok := parseCounterInt(next); ok {
+			width := digits
+			if neg {
+				width++
+			}
+			if propName == "counter-increment" && digits >= 3 {
+				width = maxCounterWidth
+			}
+			if width > maxCounterWidth {
+				width = maxCounterWidth
+			}
+			sh.noteCounterWidth(width)
+			i++
+		} else if strings.Contains(next, "(") {
+			sh.noteCounterWidth(maxCounterWidth)
+			return
+		} else {
+			sh.noteCounterWidth(1)
+		}
+	}
+}
+
+// parseCounterInt parses a CSS integer token and returns its significant digit count
+// (leading zeros stripped except for zero itself) and whether it is strictly negative.
+func parseCounterInt(tok string) (digits int, neg, ok bool) {
+	if tok == "" {
+		return 0, false, false
+	}
+	i := 0
+	if tok[i] == '+' || tok[i] == '-' {
+		neg = tok[i] == '-'
+		i++
+	}
+	if i == len(tok) {
+		return 0, false, false
+	}
+	start := i
+	for ; i < len(tok); i++ {
+		if tok[i] < '0' || tok[i] > '9' {
+			return 0, false, false
+		}
+	}
+	num := strings.TrimLeft(tok[start:], "0")
+	if num == "" {
+		return 1, false, true
+	}
+	return len(num), neg, true
 }
 
 // addPseudo indexes ::before and ::after rules from a rule block so generated content
