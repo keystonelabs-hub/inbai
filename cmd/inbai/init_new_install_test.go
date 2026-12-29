@@ -172,7 +172,7 @@ func installedServiceUses(t *testing.T, path string) {
 	t.Helper()
 	h := fakeServiceHostValue("linux", &fakeRun{exact: map[string]string{
 		showSocket: heldBySystemd("127.0.0.1:8787"),
-		showConfig: "Environment=INBAI_CONFIG=" + path + "\n",
+		showConfig: "Environment=INBAI_CONFIG=" + path + "\nEnvironmentFiles=\nExecStart={ path=/usr/local/bin/inbaid ; argv[]=/usr/local/bin/inbaid serve --config ${INBAI_CONFIG} ; ignore_errors=no }\n",
 	}})
 	h.isFile = func(p string) bool {
 		_, err := os.Stat(p)
@@ -742,10 +742,11 @@ func TestInitDoesNotMarkAFinishedStack(t *testing.T) {
 func TestInitStopsWhenTheUnitHasNoReadableConfig(t *testing.T) {
 	const says = "Init could not find out which config the inbaid service of this host uses: its unit sets no INBAI_CONFIG that inbai can read.\n"
 	for name, shows := range map[string]string{
-		"nothing":             "Environment=\n",
-		"no value":            "Environment=INBAI_CONFIG=\n",
-		"a path with a space": "Environment=\"INBAI_CONFIG=/srv/my mail/config.json\"\n",
-		"other settings":      "Environment=INBAI_LISTEN_ADDR=127.0.0.1:8787 HOME=/srv/mail\n",
+		"nothing":                     "Environment=\n",
+		"no value":                    "Environment=INBAI_CONFIG=\n",
+		"an unquoted path with space": "Environment=INBAI_CONFIG=/srv/my mail/config.json\n",
+		"an environment file":         "Environment=INBAI_CONFIG=/etc/inbai/config.json\nEnvironmentFiles=/etc/default/inbaid (ignore_errors=no)\n",
+		"other settings":              "Environment=INBAI_LISTEN_ADDR=127.0.0.1:8787 HOME=/srv/mail\n",
 	} {
 		for _, public := range []bool{true, false} {
 			t.Run(name, func(t *testing.T) {

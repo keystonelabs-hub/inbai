@@ -229,7 +229,7 @@ In Docker mode, init also asks Docker for the volumes `<project>_stalwart` and `
 - **Run init for the install that has the data:** give its config file with `--config` or `INBAI_CONFIG`, or its stack folder with `--stack-dir`.
 - **Set up a second install:** set `COMPOSE_PROJECT_NAME` to another name, and choose ports that are free.
 
-A public init installs the systemd service, and a host has only one. When that service uses another config file, or init cannot find out which one it uses, `init --public` stops before it takes the service from the other install. A config file that does not exist any more does not count. A unit written by hand counts when it does not set `INBAI_CONFIG` to a plain path, for example because it names the file with `--config` in `ExecStart=` or in an `EnvironmentFile=`. Give that config file with `--config` or `INBAI_CONFIG`, or give `--new-install` to replace the service. With `--no-service`, and in a local init, init leaves the service alone. It then goes on, except after `docker compose down -v`; see below.
+A public init installs the systemd service, and a host has only one. When that service uses another config file, or init cannot find out which one it uses, `init --public` stops before it takes the service from the other install. A config file that does not exist any more does not count. `inbai` reads `--config` in `ExecStart=` and `Environment=INBAI_CONFIG=` from the unit; a unit written by hand counts when it leaves `inbaid` to its default path or uses `EnvironmentFile=`. Give that config file with `--config` or `INBAI_CONFIG`, or give `--new-install` to replace the service. With `--no-service`, and in a local init, init leaves the service alone. It then goes on, except after `docker compose down -v`; see below.
 
 Init also stops when it cannot tell: when Docker does not answer, when it cannot read `.env`, or when `COMPOSE_PROJECT_NAME` is not a name that Compose allows. The message says what is wrong. If the name has quotes around it in `.env`, remove them.
 
@@ -762,7 +762,7 @@ Write the file to a folder that only you can write to. When `inbai` writes into 
 
 `inbai message attachment --output` writes its file the same way.
 
-`inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder.
+`inbai backup --full` copies a whole Docker-mode install to a folder: both databases, `config.json`, the stack folder, and the programs. It stops `inbaid` and Stalwart for the copy and starts them again. `<folder>/bin/inbai restore --full <folder>` rolls the server back to that folder. On a host with the `inbaid` service, both commands read `--config` in `ExecStart=` or `Environment=INBAI_CONFIG=` from the unit to hold the lock file next to the service's config, and stop before they stop `inbaid` when the unit uses `EnvironmentFile=` or names no config file there.
 
 - `--dir` chooses the folder of a full backup.
 - `--with-mail` also restores the Stalwart database and `config.json`. Mail that came after the backup is lost.

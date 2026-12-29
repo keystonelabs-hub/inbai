@@ -842,24 +842,333 @@ func (h serviceHost) installedConfig(ctx context.Context) string {
 // in a way that inbai reads.
 var errNoUnitConfig = errors.New("its unit sets no INBAI_CONFIG that inbai can read")
 
-// unitConfig returns the config path that the unit of the inbaid service names, also when this
-// user cannot see that file. It is empty without an error only when there is no service. The unit
-// can name the config in another way, such as --config in ExecStart=, EnvironmentFile= or a path
-// with a space, or leave inbaid to its default path. That is errNoUnitConfig.
+const unitConfigProperties = "Environment,EnvironmentFiles,ExecStart"
+
+// unitConfig returns the config path that the unit of the inbaid service gives inbaid, from
+// --config in ExecStart= or from INBAI_CONFIG in Environment=, also when this user cannot see that
+// file. It is empty without an error only when there is no service. When the unit uses
+// EnvironmentFile=, leaves inbaid to its default path, or names the config in a way that cannot be
+// read with certainty, it returns errNoUnitConfig.
 func (h serviceHost) unitConfig(ctx context.Context) (string, error) {
 	if !h.isFile(serviceUnitPath) {
 		return "", nil
 	}
 	var out bytes.Buffer
-	if err := h.run(ctx, &out, "systemctl", "show", "--property=Environment", serviceName); err != nil {
+	if err := h.run(ctx, &out, "systemctl", "show", "--property="+unitConfigProperties, serviceName); err != nil {
 		return "", fmt.Errorf("systemctl show: %w: %s", err, strings.TrimSpace(out.String()))
 	}
-	for _, v := range strings.Fields(strings.TrimPrefix(out.String(), "Environment=")) {
-		if path, ok := strings.CutPrefix(v, "INBAI_CONFIG="); ok && path != "" {
-			return path, nil
+	return parseUnitConfig(out.String())
+}
+
+// parseUnitConfig reads the output of systemctl show for Environment, EnvironmentFiles and
+// ExecStart, and returns the config path that inbaid receives.
+func parseUnitConfig(shown string) (string, error) {
+	var envLines, execLines []string
+	hasEnvFiles := false
+	for _, line := range strings.Split(strings.ReplaceAll(shown, "\r\n", "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return "", errNoUnitConfig
+		}
+		switch key {
+		case "Environment":
+			envLines = append(envLines, value)
+		case "EnvironmentFiles":
+			if strings.TrimSpace(value) != "" {
+				hasEnvFiles = true
+			}
+		case "ExecStart":
+			if strings.TrimSpace(value) == "" {
+				execLines = nil
+			} else {
+				execLines = append(execLines, value)
+			}
+		default:
+			return "", errNoUnitConfig
 		}
 	}
-	return "", errNoUnitConfig
+
+	var execConfig string
+	if len(execLines) > 0 {
+		var execPath, argvRaw string
+		for _, raw := range execLines {
+			var ok bool
+			execPath, argvRaw, ok = parseExecStartEntry(raw)
+			if !ok {
+				return "", errNoUnitConfig
+			}
+		}
+		var ok bool
+		execConfig, ok = parseInbaidConfigArg(execPath, argvRaw)
+		if !ok {
+			return "", errNoUnitConfig
+		}
+	}
+
+	if execConfig != "" && execConfig != "${"+configEnv+"}" && execConfig != "$"+configEnv {
+		if strings.Contains(execConfig, "$") {
+			return "", errNoUnitConfig
+		}
+		return execConfig, nil
+	}
+	if hasEnvFiles {
+		return "", errNoUnitConfig
+	}
+	envConfig, ok := parseEnvConfig(envLines)
+	if !ok || envConfig == "" {
+		return "", errNoUnitConfig
+	}
+	// In ExecStart=, $INBAI_CONFIG without braces is split on whitespace by systemd.
+	if execConfig == "$"+configEnv && strings.ContainsAny(envConfig, " \t") {
+		return "", errNoUnitConfig
+	}
+	return envConfig, nil
+}
+
+// parseExecStartEntry reads one "{ path=... ; argv[]=... ; ... }" block from systemctl show.
+func parseExecStartEntry(raw string) (execPath, argvRaw string, ok bool) {
+	s := strings.TrimSpace(raw)
+	s, ok = strings.CutPrefix(s, "{")
+	if !ok {
+		return "", "", false
+	}
+	s, ok = strings.CutSuffix(s, "}")
+	if !ok {
+		return "", "", false
+	}
+	fields, ok := splitExecFields(strings.TrimSpace(s))
+	if !ok {
+		return "", "", false
+	}
+	hasArgv := false
+	for _, field := range fields {
+		k, v, hasEq := strings.Cut(field, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !hasEq || !isExecFieldKey(k) {
+			return "", "", false
+		}
+		switch k {
+		case "path":
+			execPath = v
+		case "argv[]":
+			if hasArgv || v == "" {
+				return "", "", false
+			}
+			argvRaw, hasArgv = v, true
+		}
+	}
+	return execPath, argvRaw, hasArgv
+}
+
+// splitExecFields splits the " ; "-separated fields inside an ExecStart={ ... } block, keeping
+// quoted or backslash-escaped semicolons inside their field.
+func splitExecFields(s string) ([]string, bool) {
+	var fields []string
+	start := 0
+	inSingle, inDouble := false, false
+	for i := 0; i < len(s); i++ {
+		switch ch := s[i]; {
+		case inSingle:
+			if ch == '\'' {
+				inSingle = false
+			}
+		case inDouble:
+			switch ch {
+			case '\\':
+				i++
+				if i >= len(s) {
+					return nil, false
+				}
+			case '"':
+				inDouble = false
+			}
+		case ch == '\\':
+			i++
+			if i >= len(s) {
+				return nil, false
+			}
+		case ch == '\'':
+			inSingle = true
+		case ch == '"':
+			inDouble = true
+		case strings.HasPrefix(s[i:], " ; "):
+			fields = append(fields, s[start:i])
+			i += 2
+			start = i + 1
+		}
+	}
+	if inSingle || inDouble {
+		return nil, false
+	}
+	return append(fields, s[start:]), true
+}
+
+func isExecFieldKey(k string) bool {
+	k = strings.TrimSuffix(k, "[]")
+	if k == "" {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if (k[i] < 'a' || k[i] > 'z') && k[i] != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// parseInbaidConfigArg extracts the --config value from an inbaid command line in argv[]. It
+// returns ok=false when an argument is unrecognized or ambiguous, such as an unquoted path with a
+// space.
+func parseInbaidConfigArg(execPath, argvRaw string) (cfgPath string, ok bool) {
+	var args []string
+	if execPath != "" && (argvRaw == execPath || strings.HasPrefix(argvRaw, execPath+" ")) {
+		args, ok = splitSystemdWords(strings.TrimSpace(strings.TrimPrefix(argvRaw, execPath)))
+		if !ok {
+			return "", false
+		}
+	} else {
+		words, ok := splitSystemdWords(argvRaw)
+		if !ok || len(words) == 0 {
+			return "", false
+		}
+		args = words[1:]
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		args = args[1:]
+	}
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--config" || a == "-config":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return "", false
+			}
+			cfgPath = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config="):
+			_, v, _ := strings.Cut(a, "=")
+			if v == "" {
+				return "", false
+			}
+			cfgPath = v
+		case a == "--addr" || a == "-addr":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return "", false
+			}
+			i++
+		case strings.HasPrefix(a, "--addr=") || strings.HasPrefix(a, "-addr="):
+			if _, v, _ := strings.Cut(a, "="); v == "" {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	return cfgPath, true
+}
+
+// parseEnvConfig reads Environment= lines and returns the last INBAI_CONFIG value. Any word
+// without an "=" marks an unquoted space in an environment value, so ok is false.
+func parseEnvConfig(lines []string) (string, bool) {
+	var value string
+	found := false
+	for _, line := range lines {
+		words, ok := splitSystemdWords(line)
+		if !ok {
+			return "", false
+		}
+		for _, w := range words {
+			k, v, hasEq := strings.Cut(w, "=")
+			if !hasEq || k == "" {
+				return "", false
+			}
+			if k == configEnv {
+				value, found = v, true
+			}
+		}
+	}
+	return value, found
+}
+
+// splitSystemdWords splits a systemctl show line into words, unquoting single and double quotes
+// and backslash escapes.
+func splitSystemdWords(s string) ([]string, bool) {
+	var words []string
+	for i := 0; i < len(s); {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		var word strings.Builder
+		inSingle, inDouble := false, false
+		for i < len(s) {
+			ch := s[i]
+			switch {
+			case inSingle:
+				if ch == '\'' {
+					inSingle = false
+				} else {
+					word.WriteByte(ch)
+				}
+				i++
+			case inDouble:
+				if ch == '"' {
+					inDouble = false
+					i++
+					continue
+				}
+				if ch == '\\' {
+					i++
+					if i >= len(s) {
+						return nil, false
+					}
+					switch s[i] {
+					case '\\', '"', '\'', '`', '$', ' ':
+						word.WriteByte(s[i])
+						i++
+					default:
+						return nil, false
+					}
+					continue
+				}
+				word.WriteByte(ch)
+				i++
+			case ch == ' ' || ch == '\t':
+				goto nextWord
+			case ch == '\'':
+				inSingle = true
+				i++
+			case ch == '"':
+				inDouble = true
+				i++
+			case ch == '\\':
+				if i+1 >= len(s) {
+					return nil, false
+				}
+				switch s[i+1] {
+				case ' ', '\t', '"', '\'', '\\':
+					word.WriteByte(s[i+1])
+					i += 2
+				default:
+					word.WriteByte(ch)
+					i++
+				}
+			default:
+				word.WriteByte(ch)
+				i++
+			}
+		}
+	nextWord:
+		if inSingle || inDouble {
+			return nil, false
+		}
+		words = append(words, word.String())
+	}
+	return words, true
 }
 
 // usesConfig reports whether the inbaid service of this host runs with the config at path.

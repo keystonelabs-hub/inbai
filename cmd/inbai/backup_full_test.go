@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,11 +209,11 @@ func (h *fullHost) record(ctx context.Context, call string) error {
 func (h *fullHost) runHost(ctx context.Context, out io.Writer, name string, args ...string) error {
 	call := strings.Join(append([]string{name}, args...), " ")
 	switch call {
-	case "systemctl show --property=Environment inbaid":
+	case showConfig:
 		if h.unitShows != "" {
 			writef(out, "%s\n", h.unitShows)
 		} else {
-			writef(out, "Environment=INBAI_CONFIG=%s\n", h.unitConfig)
+			writef(out, "Environment=INBAI_CONFIG=%s\nEnvironmentFiles=\nExecStart={ path=/usr/local/bin/inbaid ; argv[]=/usr/local/bin/inbaid serve --config ${INBAI_CONFIG} ; ignore_errors=no }\n", cmp.Or(h.unitConfig, h.config))
 		}
 		return h.fail[call]
 	case "systemctl show --property=ActiveState,Listen inbaid.socket":
@@ -557,7 +558,7 @@ func TestFullBackupRefusesWhileAnotherCommandHoldsTheLock(t *testing.T) {
 // keep it from starting in the middle of the backup.
 func TestFullBackupNeedsToKnowTheConfigOfTheService(t *testing.T) {
 	h := newFullHost(t)
-	h.fail = map[string]error{"systemctl show --property=Environment inbaid": errors.New("exit status 1")}
+	h.fail = map[string]error{showConfig: errors.New("exit status 1")}
 	if code, _, stderr := h.backup(); code != 1 || !strings.Contains(stderr, "could not find out which config the inbaid service uses") {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
@@ -577,26 +578,67 @@ func TestFullBackupNeedsToKnowTheConfigOfTheService(t *testing.T) {
 	}
 }
 
-// A unit written by hand can name its config in a way that inbai does not read. Backup and
-// restore then hold the lock beside their own config.
+// When a drop-in overrides ExecStart with --config, the service waits on the lock beside that path,
+// not beside Environment=INBAI_CONFIG= or the command's own --config.
+func TestFullBackupLocksTheConfigThatExecStartNames(t *testing.T) {
+	h := newFullHost(t)
+	serviceCfg := filepath.Join(t.TempDir(), "service-config.json")
+	if err := os.Symlink(h.config, serviceCfg); err != nil {
+		t.Fatal(err)
+	}
+	h.unitShows = "Environment=INBAI_CONFIG=" + h.config + "\nEnvironmentFiles=\n" +
+		"ExecStart={ path=/usr/local/bin/inbaid ; argv[]=/usr/local/bin/inbaid serve --config " + serviceCfg + " ; ignore_errors=no }"
+	checked := false
+	h.onCall = func(call string) {
+		if !strings.Contains(call, "systemctl stop") {
+			return
+		}
+		checked = true
+		if reason, err := config.CheckLock(serviceCfg); err != nil || !strings.Contains(reason, "is at work") {
+			t.Errorf("service lock: %q %v", reason, err)
+		}
+		if _, err := os.Stat(config.LockPath(h.config)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("locked the command's own config path too: %v", err)
+		}
+	}
+	if code, _, stderr := h.backup(); code != 0 || !checked {
+		t.Fatalf("exit %d, checked %v: %s", code, checked, stderr)
+	}
+}
+
+// A unit written by hand can name its config in a way that inbai cannot read, such as through
+// EnvironmentFile= or by leaving inbaid to its default path. Backup and restore stop before they
+// stop the service or create a backup folder, because nothing would keep the service stopped.
 func TestFullBackupAndRestoreWithAUnitThatNamesNoReadableConfig(t *testing.T) {
-	for _, shows := range []string{"Environment=", "Environment=\"INBAI_CONFIG=/srv/my mail/config.json\""} {
+	for _, shows := range []string{
+		"Environment=",
+		"Environment=INBAI_CONFIG=/srv/my mail/config.json",
+		"Environment=INBAI_CONFIG=/etc/inbai/config.json\nEnvironmentFiles=/etc/default/inbaid (ignore_errors=no)",
+	} {
 		h, dir := newRestoreHost(t)
 		h.unitShows = shows
-		if code, _, stderr := h.run("restore", "--full", dir, "--yes"); code != 0 {
+		code, _, stderr := h.run("restore", "--full", dir, "--yes")
+		if code != 1 || !strings.Contains(stderr, "could not find out which config the inbaid service uses, so nothing would keep it stopped") || !strings.Contains(stderr, "Nothing was changed.") {
 			t.Fatalf("%s: restore exit %d: %s", shows, code, stderr)
 		}
-		if code, _, stderr := h.backup(); code != 0 {
+		h.untouched()
+		if !h.active {
+			t.Fatalf("%s: restore stopped the service", shows)
+		}
+
+		h.calls = nil
+		backupDir := filepath.Join(h.home, "second")
+		code, _, stderr = h.backup("--dir", backupDir)
+		if code != 1 || !strings.Contains(stderr, "could not find out which config the inbaid service uses, so nothing would keep it stopped") || !strings.Contains(stderr, "Environment=INBAI_CONFIG=") || !strings.Contains(stderr, "docs/guides/backup.md") {
 			t.Fatalf("%s: backup exit %d: %s", shows, code, stderr)
 		}
-		lock, err := config.TakeLock(h.config)
-		if err != nil {
-			t.Fatal(err)
+		h.untouched()
+		if !h.active {
+			t.Fatalf("%s: backup stopped the service", shows)
 		}
-		if code, _, stderr := h.backup("--dir", filepath.Join(h.home, "second")); code != 1 || !strings.Contains(stderr, "another inbai command is at work on this install") {
-			t.Errorf("%s: exit %d while the lock is held: %s", shows, code, stderr)
+		if _, err := os.Stat(backupDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: created backup folder: %v", shows, err)
 		}
-		lock.Release()
 	}
 }
 

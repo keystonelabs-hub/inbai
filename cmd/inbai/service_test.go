@@ -762,6 +762,116 @@ func TestServiceStatusShowsTheSocket(t *testing.T) {
 	}
 }
 
+func TestUnitConfigReadsTheConfigThatExecStartNames(t *testing.T) {
+	execLine := func(argv string) string {
+		return "ExecStart={ path=/usr/local/bin/inbaid ; argv[]=" + argv + " ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+	}
+	for _, tc := range []struct {
+		name      string
+		installed bool
+		shown     string
+		want      string
+		wantErr   error
+	}{
+		{
+			name: "packaged unit", installed: true,
+			shown: "Environment=INBAI_CONFIG=" + fakeConfigPath + "\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config ${INBAI_CONFIG}"),
+			want: fakeConfigPath,
+		},
+		{
+			name: "drop-in with --config overrides INBAI_CONFIG", installed: true,
+			shown: "Environment=INBAI_CONFIG=" + fakeConfigPath + "\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config /etc/inbai/config.json"),
+			want: "/etc/inbai/config.json",
+		},
+		{
+			name: "drop-in with --config= overrides INBAI_CONFIG and EnvironmentFiles", installed: true,
+			shown: "Environment=INBAI_CONFIG=" + fakeConfigPath + "\nEnvironmentFiles=/etc/default/inbaid (ignore_errors=no)\n" +
+				execLine("/usr/local/bin/inbaid serve --config=/x"),
+			want: "/x",
+		},
+		{
+			name: "no --config in ExecStart falls back to INBAI_CONFIG", installed: true,
+			shown: "Environment=INBAI_LISTEN_ADDR=127.0.0.1:8787 INBAI_CONFIG=/etc/inbai/config.json\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --addr 127.0.0.1:9000"),
+			want: "/etc/inbai/config.json",
+		},
+		{
+			name: "multiple ExecStart entries use the last active argv", installed: true,
+			shown: "Environment=\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config /etc/inbai/first.json") +
+				execLine("/usr/local/bin/inbaid serve --config /etc/inbai/second.json"),
+			want: "/etc/inbai/second.json",
+		},
+		{
+			name: "quoted path with space in Environment", installed: true,
+			shown: "Environment=\"INBAI_CONFIG=/srv/my mail/config.json\"\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config ${INBAI_CONFIG}"),
+			want: "/srv/my mail/config.json",
+		},
+		{
+			name: "quoted path with space in ExecStart", installed: true,
+			shown: "Environment=\nEnvironmentFiles=\n" +
+				execLine(`/usr/local/bin/inbaid serve --config "/srv/my mail/config.json"`),
+			want: "/srv/my mail/config.json",
+		},
+		{
+			name: "escaped space in ExecStart", installed: true,
+			shown: "Environment=\nEnvironmentFiles=\n" +
+				execLine(`/usr/local/bin/inbaid serve --config=/srv/my\ mail/config.json`),
+			want: "/srv/my mail/config.json",
+		},
+		{
+			name: "EnvironmentFiles set without concrete --config", installed: true,
+			shown: "Environment=INBAI_CONFIG=" + fakeConfigPath + "\nEnvironmentFiles=/etc/default/inbaid (ignore_errors=no)\n" +
+				execLine("/usr/local/bin/inbaid serve --config ${INBAI_CONFIG}"),
+			wantErr: errNoUnitConfig,
+		},
+		{
+			name: "no --config and no INBAI_CONFIG", installed: true,
+			shown: "Environment=INBAI_LISTEN_ADDR=127.0.0.1:8787\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve"),
+			wantErr: errNoUnitConfig,
+		},
+		{
+			name: "unquoted path with space in Environment", installed: true,
+			shown: "Environment=INBAI_CONFIG=/srv/my mail/config.json\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config ${INBAI_CONFIG}"),
+			wantErr: errNoUnitConfig,
+		},
+		{
+			name: "unquoted path with space in ExecStart", installed: true,
+			shown: "Environment=\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config /srv/my mail/config.json"),
+			wantErr: errNoUnitConfig,
+		},
+		{
+			name: "another variable in --config", installed: true,
+			shown: "Environment=INBAI_CONFIG=" + fakeConfigPath + "\nEnvironmentFiles=\n" +
+				execLine("/usr/local/bin/inbaid serve --config ${OTHER_CONFIG}"),
+			wantErr: errNoUnitConfig,
+		},
+		{
+			name:      "no unit",
+			installed: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeRun{exact: map[string]string{showConfig: tc.shown}}
+			h := fakeServiceHostValue("linux", f)
+			h.isFile = func(p string) bool { return tc.installed && p == serviceUnitPath }
+			got, err := h.unitConfig(context.Background())
+			if !errors.Is(err, tc.wantErr) || got != tc.want {
+				t.Fatalf("got (%q, %v), want (%q, %v)", got, err, tc.want, tc.wantErr)
+			}
+			if !tc.installed && len(f.calls) != 0 {
+				t.Fatalf("called %v without a unit", f.calls)
+			}
+		})
+	}
+}
+
 func TestInstallServiceListensWhereTheAPIURLSays(t *testing.T) {
 	for _, tc := range []struct {
 		apiURL   string
