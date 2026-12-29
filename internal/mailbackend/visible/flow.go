@@ -112,6 +112,13 @@ type flow struct {
 	// rough is true after a float and after something that is left out but takes up room. What
 	// comes next is then not as near to where it is taken to be as after plain text.
 	rough bool
+	// hasSide is true when side padding, margin, or border reduced the room inside a cutting
+	// box. With a brought font, pairWide/pairWords track whether two words surely fit by
+	// widest-letter bounds; if not, lateUnsure makes later lines vertically uncertain.
+	hasSide    bool
+	lateUnsure bool
+	pairWide   float64
+	pairWords  int
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -234,6 +241,9 @@ func (f *flow) firstLine(h float64) {
 // newline ends the current line, if there is something on it.
 func (f *flow) newline() {
 	f.firstLine(f.line)
+	if f.lateUnsure {
+		f.yBy = f.yBy.plus(unknownMore)
+	}
 	f.y, f.cells = max(f.y+f.line, f.low), false
 	f.cover, f.reach = f.cover+max(0, f.reach-f.y), -infinite
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
@@ -1322,6 +1332,8 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.shared = f.shared || p.before.on && !clips && f.cut.bottom >= infinite
 	}
 	f.push, f.rtl, f.end = c.push(), c.rtl, f.left+c.wide
+	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
+	f.lateUnsure, f.pairWide, f.pairWords = false, 0, 0
 	f.hug = f.push > 0 && c.flex()
 	f.start, f.startBy, f.row = f.y, f.yBy, c.grid() && c.own[pGridColumns] == severalColumns
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
@@ -1601,6 +1613,9 @@ func (f *flow) br(h float64, by rates, src *byte) {
 	}
 	f.grow(by, src)
 	f.firstLine(max(f.line, h))
+	if f.lateUnsure {
+		f.yBy = f.yBy.plus(unknownMore)
+	}
 	f.x, f.y, f.line, f.xBy, f.taken = f.left, f.y+max(f.line, h), 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc, f.more = f.yBy.plus(f.lineBy), rates{}, false, nil, 0
 }
@@ -1750,6 +1765,11 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			}
 		}
 		start, width, ems, wide, letters, odd := i, 0.0, 0.0, 0.0, 0.0, c.scaled
+		if c.typeface.wide || (c.typeface.tall && !c.lineSaid) {
+			odd, by, f.xBy = true, by.plus(unknownMore), f.xBy.plus(unknownMore)
+		}
+		capitals := c.sheet != nil && c.sheet.capitals
+		wordBound, boundOK := 0.0, true
 		for i < len(s) {
 			r, n = utf8.DecodeRuneInString(s[i:])
 			w := runeWidth(r)
@@ -1758,6 +1778,11 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			}
 			width, ems, letters = width+w*c.font+max(0, c.spacing), ems+w, letters+1
 			wide += c.typeface.most(r, w)
+			if m, ok := widest(r, capitals); ok {
+				wordBound += m*c.font + max(0, c.spacing)
+			} else {
+				boundOK = false
+			}
 			if shifts(s[:i], r) {
 				wide += signWidth
 			}
@@ -1767,6 +1792,19 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			i += n
 			if w == wideRune {
 				break // a line can end after it
+			}
+		}
+		if c.typeface.brought && f.hasSide && !c.nowrap && f.pairWords < 2 {
+			if !boundOK {
+				f.lateUnsure = true
+			} else if f.pairWords == 0 {
+				f.pairWide, f.pairWords = wordBound, 1
+			} else {
+				f.pairWide += 0.62*c.font + ws + wordBound
+				f.pairWords = 2
+				if f.pairWide > f.width {
+					f.lateUnsure = true
+				}
 			}
 		}
 		var wordBy rates

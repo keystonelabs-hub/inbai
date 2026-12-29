@@ -317,6 +317,9 @@ type typeface struct {
 	cases   uint8 // caseKept and so on
 	odd     bool  // the lines break in a way that is not worked out here
 	mono    bool  // every letter can be as wide as the next
+	brought bool  // declared by an @font-face rule
+	wide    bool  // @font-face size-adjust > 125% or unreadable
+	tall    bool  // @font-face line metric overrides exceed normalLine or are unreadable
 }
 
 // or is what holds when the style is t or u.
@@ -334,6 +337,7 @@ func (t typeface) or(u typeface) typeface {
 		t.cases = max(caseAny, t.cases, u.cases)
 	}
 	t.set, t.weights, t.odd, t.mono = t.set|u.set, t.weights|u.weights, t.odd || u.odd, t.mono || u.mono
+	t.brought, t.wide, t.tall = t.brought || u.brought, t.wide || u.wide, t.tall || u.tall
 	return t
 }
 
@@ -417,6 +421,7 @@ func (c *computed) fonts() families {
 func (c *computed) inTable() families {
 	t := &c.typeface
 	if c.sheet == nil || c.sheet.reflows || c.sheet.tooBig || t.weights == 0 || t.cases == caseOdd ||
+		t.wide || (t.tall && !c.lineSaid) ||
 		c.space != spaceNormal || c.fontUnknown || c.masked || math.IsInf(c.spacing, 0) || math.IsInf(c.wordSpace, 0) || c.scaled ||
 		(t.slanted && t.set&^sameSlanted != 0) || (t.weights&weightBetween != 0 && t.set&moreWeights != 0) ||
 		(t.weights&weightBold != 0 && t.set&noBold != 0) {

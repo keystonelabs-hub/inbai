@@ -370,3 +370,104 @@ func TestSeveralSheetsInAddresses(t *testing.T) {
 		t.Errorf("%q removed %v, want two", text, removed)
 	}
 }
+
+func TestFontFaceMetricsAndSideSpace(t *testing.T) {
+	// size-adjust <= 125% stays within the widest-letter margin; > 125% or invalid drops
+	// text using that family in a cutting box with hiddenTextRemoved.
+	for _, sa := range []string{"90%", "110%", "125%"} {
+		t.Run("size-adjust keep "+sa, func(t *testing.T) {
+			src := `<style>@font-face{font-family:"Custom";src:url(c.woff);size-adjust:` + sa + `}</style>` +
+				`<div style="overflow:hidden;width:300px;height:60px;font:16px/20px Custom">hello world</div>`
+			got, removed := HTML(src)
+			if got != "hello world" || removed {
+				t.Errorf("HTML = %q, removed %v; want %q, false", got, removed, "hello world")
+			}
+		})
+	}
+	for _, sa := range []string{"150%", "invalid", "-10%", "150px"} {
+		t.Run("size-adjust drop "+sa, func(t *testing.T) {
+			src := `<style>@font-face{font-family:"Custom";src:url(c.woff);size-adjust:` + sa + `}</style>` +
+				`<div style="overflow:hidden;width:300px;height:60px;font:16px/20px Custom">hello world</div>`
+			got, removed := HTML(src)
+			if got != "" || !removed {
+				t.Errorf("HTML = %q, removed %v; want %q, true", got, removed, "")
+			}
+		})
+	}
+
+	// ascent-override, descent-override, line-gap-override affect normal line-height only.
+	for _, tc := range []struct {
+		name, desc string
+	}{
+		{"ascent", "ascent-override:140%"},
+		{"descent", "descent-override:50%"},
+		{"line-gap", "line-gap-override:50%"},
+		{"omitted line-gap pushes over normal", "ascent-override:90%;descent-override:20%"},
+		{"sum over normal", "ascent-override:90%;descent-override:30%;line-gap-override:0%"},
+		{"invalid ascent", "ascent-override:bogus"},
+		{"invalid descent", "descent-override:-5%"},
+		{"invalid line-gap", "line-gap-override:20px"},
+	} {
+		t.Run(tc.name+" normal", func(t *testing.T) {
+			src := `<style>@font-face{font-family:"Tall";src:url(t.woff);` + tc.desc + `}</style>` +
+				`<div style="overflow:hidden;width:300px;height:60px;font-family:Tall;font-size:16px;line-height:normal">hello world</div>`
+			got, removed := HTML(src)
+			if got != "" || !removed {
+				t.Errorf("HTML = %q, removed %v; want %q, true", got, removed, "")
+			}
+		})
+		t.Run(tc.name+" explicit 20px", func(t *testing.T) {
+			src := `<style>@font-face{font-family:"Tall";src:url(t.woff);` + tc.desc + `}</style>` +
+				`<div style="overflow:hidden;width:300px;height:60px;font-family:Tall;font-size:16px;line-height:20px">hello world</div>`
+			got, removed := HTML(src)
+			if got != "hello world" || removed {
+				t.Errorf("HTML = %q, removed %v; want %q, false", got, removed, "hello world")
+			}
+		})
+	}
+	t.Run("overrides within normalLine keep text", func(t *testing.T) {
+		src := `<style>@font-face{font-family:"Compact";src:url(c.woff);ascent-override:85%;descent-override:20%;line-gap-override:0%}</style>` +
+			`<div style="overflow:hidden;width:300px;height:60px;font-family:Compact;font-size:16px;line-height:normal">hello world</div>`
+		got, removed := HTML(src)
+		if got != "hello world" || removed {
+			t.Errorf("HTML = %q, removed %v; want %q, false", got, removed, "hello world")
+		}
+	})
+
+	// Unused @font-face must not affect other fonts.
+	t.Run("unused font-face ignored", func(t *testing.T) {
+		src := `<style>@font-face{font-family:"Unused";src:url(u.woff);size-adjust:150%;ascent-override:200%}</style>` +
+			`<div style="overflow:hidden;width:300px;height:60px;font:16px/20px Arial,sans-serif">hello world</div>`
+		got, removed := HTML(src)
+		if got != "hello world" || removed {
+			t.Errorf("HTML = %q, removed %v; want %q, false", got, removed, "hello world")
+		}
+	})
+
+	// Side space with brought font vs standard font when two words do not surely fit.
+	for _, side := range []struct {
+		name, css string
+	}{
+		{"padding", "padding:0 15px"},
+		{"margin", "margin:0 15px"},
+		{"border", "border-left:15px solid #000;border-right:15px solid #000"},
+	} {
+		t.Run("brought font side "+side.name, func(t *testing.T) {
+			src := `<style>@font-face{font-family:"Brought";src:url(b.woff)}</style>` +
+				`<div style="overflow:hidden;width:130px;height:40px;font:16px/20px Brought">` +
+				`<div style="box-sizing:border-box;` + side.css + `">hello world<br>later</div></div>`
+			got, removed := HTML(src)
+			if strings.Contains(got, "later") || !removed {
+				t.Errorf("HTML = %q, removed %v; want later dropped with removed=true", got, removed)
+			}
+		})
+		t.Run("standard font side "+side.name, func(t *testing.T) {
+			src := `<div style="overflow:hidden;width:130px;height:40px;font:16px/20px Arial,sans-serif">` +
+				`<div style="box-sizing:border-box;` + side.css + `">hello world<br>later</div></div>`
+			got, removed := HTML(src)
+			if !strings.Contains(got, "later") || removed {
+				t.Errorf("HTML = %q, removed %v; want later kept with removed=false", got, removed)
+			}
+		})
+	}
+}

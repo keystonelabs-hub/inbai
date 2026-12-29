@@ -574,6 +574,13 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.masked = v.v != "none" && v.v != "initial"
 	}
 	c.typeface.read(n.Data, p)
+	if v := p[pFontFamily]; v.set && (!globalWords[v.v] || v.v == "initial") && c.sheet != nil {
+		if v.v == "initial" {
+			c.typeface.brought, c.typeface.wide, c.typeface.tall = false, false, false
+		} else {
+			c.typeface.brought, c.typeface.wide, c.typeface.tall = c.sheet.faceFlags(v.v)
+		}
+	}
 	if layoutOf(n.Data, c.own[pDisplay]) != layoutInline || c.floats() || c.outOfFlow() {
 		if c.block = c.strut(); c.fontUnknown {
 			c.block.set = 0

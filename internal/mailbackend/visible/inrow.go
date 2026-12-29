@@ -591,6 +591,9 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 // text reads text in the box. A letter of a font in the table is as wide as in the widest of
 // the fonts the text can be in.
 func (b *inBlock) text(s string, c *computed) bool {
+	if c.typeface.wide {
+		return false
+	}
 	extra, ws, set, prev, sign := max(0, c.spacing), max(0, c.wordSpace), c.fonts(), rune(0), false
 	for _, r := range s {
 		after := sign // a sign that is counted as wide as a picture of it

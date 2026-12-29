@@ -65,6 +65,15 @@ type sheet struct {
 	capitals bool // a style turns small letters into large ones
 	widens   bool // a style can make text wider, or add something, in a way that is not worked out here
 	reflows  bool // a style can change how wide the letters of a font are, or where a line of them breaks
+
+	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
+}
+
+// fontFace tracks metric overrides declared by @font-face rules for one family.
+type fontFace struct {
+	brought bool // declared by @font-face
+	wide    bool // size-adjust > 125% or unreadable
+	tall    bool // ascent/descent/line-gap overrides exceed normalLine or are unreadable
 }
 
 func newSheet() *sheet {
@@ -182,9 +191,16 @@ func (sh *sheet) atRule(pre, body string, cond, depth int) {
 // enter returns the condition of the block body of at-rule pre inside cond. ok is false
 // when the block has no style rules for a screen.
 func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
+	isFace := false
 	defer func() {
 		if !ok {
-			sh.skip(pre + body)
+			if isFace {
+				// Only check custom-property/escape markers; size-adjust is tracked per family.
+				raw := pre + body
+				sh.unread = sh.unread || strings.Contains(raw, "--") || strings.Contains(raw, `\`)
+			} else {
+				sh.skip(pre + body)
+			}
 			sh.reflows = sh.reflows || renames(pre, body)
 		}
 	}()
@@ -194,8 +210,143 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 		return sh.media(cond, rest)
 	case "supports", "layer", "container", "scope", "document", "-moz-document", "starting-style":
 		return sh.perhaps(cond), true
+	case "font-face":
+		isFace = true
+		sh.addFontFace(body)
+		return 0, false
 	}
-	return 0, false // @font-face, @keyframes, @page and the like hold no style rules
+	return 0, false // @keyframes, @page and the like hold no style rules
+}
+
+// addFontFace records size-adjust and line-metric overrides from an @font-face block.
+func (sh *sheet) addFontFace(body string) {
+	var (
+		family                      string
+		ff                          fontFace
+		hasAsc, hasDesc, hasLineGap bool
+		asc, desc, lineGap          float64
+	)
+	ff.brought = true
+	for _, declStr := range splitTop(stripComments(body), func(c byte) bool { return c == ';' }) {
+		name, val, ok := strings.Cut(declStr, ":")
+		if !ok {
+			continue
+		}
+		name = asciiLower(cssTrim(unescape(name)))
+		val = asciiLower(cssTrim(unescape(val)))
+		if val == "" {
+			continue
+		}
+		switch name {
+		case "font-family":
+			family = cleanFamily(val)
+		case "size-adjust":
+			// 100-125% fits inside the widest-letter margin used for unknown fonts; above 125%
+			// or unreadable makes the family uncertain in cutting boxes.
+			n, ok := parsePercent(val)
+			if !ok || n > 125 {
+				ff.wide = true
+			}
+		case "ascent-override":
+			hasAsc = true
+			if val == "normal" {
+				asc = 105 // safe upper bound covering the table fonts (max ~100.5%)
+			} else if n, ok := parsePercent(val); ok {
+				asc = n
+			} else {
+				ff.tall = true
+			}
+		case "descent-override":
+			hasDesc = true
+			if val == "normal" {
+				desc = 31 // safe upper bound covering the table fonts (max ~30.0%)
+			} else if n, ok := parsePercent(val); ok {
+				desc = n
+			} else {
+				ff.tall = true
+			}
+		case "line-gap-override":
+			hasLineGap = true
+			if val == "normal" {
+				lineGap = 10 // safe upper bound covering the table fonts (max ~8.3%)
+			} else if n, ok := parsePercent(val); ok {
+				lineGap = n
+			} else {
+				ff.tall = true
+			}
+		}
+	}
+	if family == "" {
+		return
+	}
+	if !ff.tall && (hasAsc || hasDesc || hasLineGap) {
+		if !hasAsc {
+			asc = 105
+		}
+		if !hasDesc {
+			desc = 31
+		}
+		if !hasLineGap {
+			lineGap = 10
+		}
+		if asc+desc+lineGap > normalLine*100 {
+			ff.tall = true
+		}
+	}
+	if sh.faces == nil {
+		sh.faces = map[string]fontFace{}
+	}
+	prev := sh.faces[family]
+	prev.brought = true
+	prev.wide = prev.wide || ff.wide
+	prev.tall = prev.tall || ff.tall
+	sh.faces[family] = prev
+}
+
+// cleanFamily normalizes a single font-family name for @font-face matching.
+func cleanFamily(name string) string {
+	name = cssTrim(unescape(name))
+	if n := len(name); n > 1 && (name[0] == '"' || name[0] == '\'') && name[n-1] == name[0] {
+		name = name[1 : n-1]
+	}
+	return asciiLower(strings.Join(cssFields(name), " "))
+}
+
+// parsePercent parses a non-negative CSS percentage value such as "125%".
+func parsePercent(v string) (float64, bool) {
+	v = cssTrim(v)
+	s, ok := strings.CutSuffix(v, "%")
+	if !ok {
+		return 0, false
+	}
+	n, ok := cssNumber(cssTrim(s))
+	if !ok || n < 0 || n >= mostNumber {
+		return 0, false
+	}
+	return n, true
+}
+
+// faceFlags returns the combined @font-face flags for the families referenced before any
+// generic family in a font-family list.
+func (sh *sheet) faceFlags(list string) (brought, wide, tall bool) {
+	if len(sh.faces) == 0 || list == "" || list == "-" {
+		return false, false, false
+	}
+	for _, name := range splitTop(list, isComma) {
+		name = cleanFamily(name)
+		if name == "" {
+			continue
+		}
+		if _, isGeneric := genericFonts[name]; isGeneric {
+			return brought, wide, tall
+		}
+		if ff, ok := sh.faces[name]; ok {
+			brought = brought || ff.brought
+			wide = wide || ff.wide
+			tall = tall || ff.tall
+		}
+	}
+	return brought, wide, tall
 }
 
 // add adds the style rule with the selector list pre and the declarations in body. An
