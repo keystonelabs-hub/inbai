@@ -469,3 +469,79 @@ func TestTightThresholdAndMovedBoxEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestPulledBackAndNestedPxOffsets(t *testing.T) {
+	// No-op transforms allow pullsBack recognition.
+	for _, row := range []offsetRow{
+		{"pullsBack with scale 1", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px;scale:1">one</p></div>`},
+		{"pullsBack with scale none", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px;scale:none">one</p></div>`},
+		{"pullsBack with transform none", `<div style="overflow:hidden"><p style="position:relative;left:100%;margin-left:-200px;width:200px;transform:none">one</p></div>`},
+		{"right-aligned inside exact-width pulled-back box", `<div style="overflow:hidden"><div style="position:relative;left:100%;margin-left:-200px;width:200px"><p style="text-align:right">one</p></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") {
+				t.Errorf("HTML = %q, %v; want \"one\" kept, removed=false", text, removed)
+			}
+		})
+	}
+
+	// Pulled-back / shifted-right boxes with right-aligned children pushed past cut edge.
+	for _, row := range []offsetRow{
+		{"shifted left 140px with text-align right", `<div style="overflow:hidden"><div style="position:relative;left:140px"><p style="text-align:right">MARKER</p></div></div>`},
+		{"shifted left 140px with align right", `<div style="overflow:hidden"><div style="position:relative;left:140px"><p align="right">MARKER</p></div></div>`},
+		{"shifted left 140px with float right", `<div style="overflow:hidden"><div style="position:relative;left:140px"><div style="float:right">MARKER</div></div></div>`},
+		{"margin-left 140px width 100% with text-align right", `<div style="overflow:hidden"><div style="margin-left:140px;width:100%"><p style="text-align:right">MARKER</p></div></div>`},
+		{"pulled back without width with text-align right", `<div style="overflow:hidden"><div style="position:relative;left:100%;margin-left:-200px"><p style="text-align:right">MARKER</p></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+
+	// Nested fixed-px offsets out + back again: kept when net is in view, dropped when net <= -100px.
+	for _, row := range []struct {
+		name, src string
+		want      string
+	}{
+		{"left -300px then +300px kept", `<div style="position:relative;left:-300px">outer<div style="position:relative;left:300px">kept</div></div>`, "kept"},
+		{"left -300px then translateX +300px kept", `<div style="position:relative;left:-300px">outer<div style="transform:translateX(300px)">kept</div></div>`, "kept"},
+		{"right 300px then left 300px kept", `<div style="position:relative;right:300px">outer<div style="position:relative;left:300px">kept</div></div>`, "kept"},
+		{"top -300px then +300px kept", `<div style="position:relative;top:-300px">outer<div style="position:relative;top:300px">kept</div></div>`, "kept"},
+		{"bottom 300px then top 300px kept", `<div style="position:relative;bottom:300px">outer<div style="position:relative;top:300px">kept</div></div>`, "kept"},
+		{"left -300px then +300px without outer text still flags removed", `<div style="position:relative;left:-300px"><div style="position:relative;left:300px">kept</div></div>`, "kept"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML(row.src)
+			if !removed || text != row.want {
+				t.Errorf("HTML = %q, %v; want %q, true", text, removed, row.want)
+			}
+		})
+	}
+
+	// Hidden twins and unclear cases that must stay dropped with removed=true.
+	for _, row := range []offsetRow{
+		{"left -300px then +150px net -150px dropped", `<div style="position:relative;left:-300px"><div style="position:relative;left:150px">MARKER</div></div>`},
+		{"left -300px then translateX +150px net -150px dropped", `<div style="position:relative;left:-300px"><div style="transform:translateX(150px)">MARKER</div></div>`},
+		{"left -300px then child with no offset dropped", `<div style="position:relative;left:-300px"><p>MARKER</p></div>`},
+		{"top -300px then +150px net -150px dropped", `<div style="position:relative;top:-300px"><div style="position:relative;top:150px">MARKER</div></div>`},
+		{"percent offset dropped", `<div style="position:relative;left:-100%"><div style="position:relative;left:100%">MARKER</div></div>`},
+		{"calc offset dropped", `<div style="position:relative;left:calc(-300px)"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"viewport unit offset dropped", `<div style="position:relative;left:-100vw"><div style="position:relative;left:100vw">MARKER</div></div>`},
+		{"RTL offset dropped", `<div dir="rtl" style="position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"animation offset dropped", `<div style="position:relative;left:-300px;animation:slide 1s"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"media query offset dropped", `<style>@media (max-width:480px){.x{padding:2px}}</style><div style="position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"cutting outer box dropped", `<div style="overflow:hidden"><div style="position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div></div>`},
+		{"float moved box dropped", `<div style="float:left;position:relative;left:-300px"><div style="position:relative;left:300px">MARKER</div></div>`},
+		{"table moved box dropped", `<table style="position:relative;left:-300px"><tr><td><div style="position:relative;left:300px">MARKER</div></td></tr></table>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+}

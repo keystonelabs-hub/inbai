@@ -847,13 +847,6 @@ func (c *computed) offset() float64 {
 	return -v
 }
 
-func (c *computed) offsetBy() rates {
-	if _, ok := c.size(pTop); ok {
-		return c.rate(pTop, false)
-	}
-	return rates{}.minus(c.sized(pBottom))
-}
-
 // offsetIn returns the vertical offset of a position:relative element given its containing
 // block's known height (or high < 0 if unknown). Percent offsets resolve against high; when
 // high is unknown inside a cutting box, the returned rate is unknownRates.

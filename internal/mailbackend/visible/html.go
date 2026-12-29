@@ -221,7 +221,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles, selectRows: -1}
+			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: len(all.conds) == 1 && !hasAlt, styles: styles, selectRows: -1}
 			for n := doc.FirstChild; n != nil; n = n.NextSibling {
 				if n.Type == html.ElementNode {
 					w.element(n, &root, nil, 0)
@@ -318,7 +318,8 @@ type walker struct {
 
 	// unsure is true when the message has one of the ownTags. How much room it takes up is not
 	// known, before it or after it, so in a box that cuts off its text no place is known.
-	unsure bool
+	unsure     bool
+	singleView bool // true when there are no @media / alternate views
 
 	// The style of the element being read, and of each one around it, by depth. The place
 	// is used again for the next element, because a style is large.
@@ -796,6 +797,20 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		}
 	}()
 	if c, hide = settle(&p[0], parent); !several || (hide && !w.flow.on) {
+		if (hide || parent.netOff.active) && w.singleView && !several {
+			clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
+			if net, selfHidden, ok := c.evalNestedPxOffset(n.Data, parent, parent.kids == kidsRow, clips, parent.inClip, w.singleView, several); ok {
+				c.netOff, c.hideSelfOffset = net, selfHidden
+				if !selfHidden {
+					c.off, c.aside, c.kept = false, false, false
+				}
+				hide = false
+			} else if parent.hideSelfOffset {
+				hide = true
+			}
+		} else if parent.hideSelfOffset {
+			hide = true
+		}
 		return c, nil, hide
 	}
 	maybe, high := newLeeway(&c), attrHeight(n)
@@ -981,6 +996,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 			w.moved = w.moved || alts[i].moved()
 			w.ordered = w.ordered || alts[i].ordered()
 		}
+	}
+	if c.hideSelfOffset {
+		w.removed = true
 	}
 	w.inside(n, c, alts, item, open, depth)
 }
@@ -1919,9 +1937,12 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 		w.m.steps -= size * (1 + bits.OnesCount8(c.ways)) // see flow.anyWay
 	}
-	hidden, aside, over := w.blank || w.unplaced(c) || textHidden(c), c.aside, c.over
+	hidden, aside, over := w.blank || w.unplaced(c) || c.hideSelfOffset || textHidden(c), c.aside, c.over
 	for i := range alts {
 		hidden, aside, over = hidden || w.unplaced(&alts[i]) || textHidden(&alts[i]), aside || alts[i].aside, over || alts[i].over
+	}
+	if !hidden && c.rightOver && c.isRightAligned() {
+		hidden = true
 	}
 	if !hidden && (aside || over) {
 		further := pushed(n, c.starts)

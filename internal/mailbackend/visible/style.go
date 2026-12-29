@@ -160,6 +160,13 @@ const (
 	spacePreLine       // line breaks are kept
 )
 
+// pxOffset is a net fixed-px offset carried from ancestor boxes hidden only by
+// their own fixed-px left/right/top/bottom offset.
+type pxOffset struct {
+	x, y   float64
+	active bool
+}
+
 // computed is the style of one element as far as this package reads it.
 type computed struct {
 	own [firstInherited]string // the properties that are not inherited; "" is the initial value
@@ -239,43 +246,46 @@ type computed struct {
 	// Where the box is, and the one around it, from side to side. pos is the box that places
 	// what is in this one and out of the flow, and out the one that places this element when
 	// it is. See width.go.
-	box, pos    span
-	around, out *span
-	up           float64       // how far it and the boxes around it are moved up
-	parentShiftX float64       // plain horizontal offset inherited from ancestors
-	shiftX       float64       // parentShiftX plus this element's plain horizontal offset
-	odd         bool          // something not read here can move it, or one around it
-	mixed       bool          // it may have more than one style
-	vague       bool          // it or one around it may
-	root        bool          // neither margins nor floats go through it, whatever its display says
-	zoom        float64       // how much larger the box is than its lengths say, or 0: see zoomed
-	less        bool          // it can be less high than what is in it, one below the other
-	most        float64       // how wide the text in it can be on one line, or 0 when that is not known
-	clamps      bool          // it shows no more lines than line-clamp says
-	indent      float64       // how far to the right the first line in it starts, in px
-	shows       sight         // what the boxes that clip it show of it
-	posShows    sight         // the same for the box that places what is in it and out of the flow
-	strays      bool          // it is not known to be in the boxes that clip it
-	aside       bool          // lines in it start off the page, or outside what clips it, because of an offset
-	over        bool          // an offset has put it where the end of it is past the end of what clips it
-	past        bool          // the end of it is not, and lines in it do not start at the start
-	placed      bool          // its place is known, and on the screen
-	off         bool          // its place is known to be off the screen in some window
-	kept        bool          // it or one around it is shown only because of that
-	rims        rims          // how wide its borders are: see border.go
-	lineDoubt   [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
-	collapses   bool          // the borders of the cells in this table are drawn as one
-	vertical    bool          // writing-mode has vertical lines
-	ends        [2][2]bool    // where a cell stands in such a table
-	lines       [2][2]float64 // how wide the borders are that such a table has itself
-	tableHidden [2][2]bool    // whether a collapsed table has border-style: hidden on each side
-	rise        rise          // where what is in a cell of a table stands in a row that is higher
-	captionDown bool          // caption-side: bottom or block-end
-	listPos     uint8         // list-style-position: outside, inside, or unsure
-	listType    string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
-	listNum     int           // item ordinal inside an <ol>/<ul>
-	wideUnsure  bool          // a table cell whose table may be wider than its written width
-	maybe       *leeway       // what a rule that may or may not apply can change, or nil
+	box, pos       span
+	around, out    *span
+	up             float64       // how far it and the boxes around it are moved up
+	parentShiftX   float64       // plain horizontal offset inherited from ancestors
+	shiftX         float64       // parentShiftX plus this element's plain horizontal offset
+	netOff         pxOffset      // net fixed-px offset from ancestors hidden only by fixed-px offset
+	hideSelfOffset bool          // hidden strictly by net fixed-px offset; children still checked
+	rightOver      bool          // shifted past the right edge of a cutting box; right-aligned children clipped
+	odd            bool          // something not read here can move it, or one around it
+	mixed          bool          // it may have more than one style
+	vague          bool          // it or one around it may
+	root           bool          // neither margins nor floats go through it, whatever its display says
+	zoom           float64       // how much larger the box is than its lengths say, or 0: see zoomed
+	less           bool          // it can be less high than what is in it, one below the other
+	most           float64       // how wide the text in it can be on one line, or 0 when that is not known
+	clamps         bool          // it shows no more lines than line-clamp says
+	indent         float64       // how far to the right the first line in it starts, in px
+	shows          sight         // what the boxes that clip it show of it
+	posShows       sight         // the same for the box that places what is in it and out of the flow
+	strays         bool          // it is not known to be in the boxes that clip it
+	aside          bool          // lines in it start off the page, or outside what clips it, because of an offset
+	over           bool          // an offset has put it where the end of it is past the end of what clips it
+	past           bool          // the end of it is not, and lines in it do not start at the start
+	placed         bool          // its place is known, and on the screen
+	off            bool          // its place is known to be off the screen in some window
+	kept           bool          // it or one around it is shown only because of that
+	rims           rims          // how wide its borders are: see border.go
+	lineDoubt      [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
+	collapses      bool          // the borders of the cells in this table are drawn as one
+	vertical       bool          // writing-mode has vertical lines
+	ends           [2][2]bool    // where a cell stands in such a table
+	lines          [2][2]float64 // how wide the borders are that such a table has itself
+	tableHidden    [2][2]bool    // whether a collapsed table has border-style: hidden on each side
+	rise           rise          // where what is in a cell of a table stands in a row that is higher
+	captionDown    bool          // caption-side: bottom or block-end
+	listPos        uint8         // list-style-position: outside, inside, or unsure
+	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
+	listNum        int           // item ordinal inside an <ol>/<ul>
+	wideUnsure     bool          // a table cell whose table may be wider than its written width
+	maybe          *leeway       // what a rule that may or may not apply can change, or nil
 
 	starts *html.Node // the box that the lines in it are in
 }
@@ -946,6 +956,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.indent, _ = c.px(pTextIndent, c.wide)
 	}
 	c.parentShiftX, c.shiftX = parent.shiftX, parent.shiftX
+	c.hideSelfOffset = false
+	c.rightOver = parent.rightOver
 	c.around, c.out = &parent.box, &parent.pos
 	c.known(n, parent, parent.kids != kidsFlow, floated, pulled)
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
@@ -953,6 +965,27 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
+	if !c.rightOver && parent.facing.cut && !c.outOfFlow() {
+		pos := c.own[pPosition]
+		shiftR := 0.0
+		if pos == "relative" {
+			if lv, st := c.px(pLeft, c.room); st == lenKnown {
+				shiftR += lv
+			}
+		}
+		if ml, st := c.px(pMarginLeft, c.room); st == lenKnown {
+			shiftR += ml
+		}
+		if shiftR > 0 {
+			if c.auto(pWidth) {
+				if pos == "relative" && shiftR >= endRoom {
+					c.rightOver = true
+				}
+			} else if w, st := c.px(pWidth, c.room); st == lenKnown && shiftR+w > c.room+endRoom {
+				c.rightOver = true
+			}
+		}
+	}
 	c.shiftX = c.nextShiftX()
 	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
@@ -1228,8 +1261,12 @@ func ratio(v string, unset float64) float64 {
 // hides says whether the properties that are not inherited hide the element and all in it.
 // clips is true when the element clips what overflows it, and inClip when one around it does.
 func (c *computed) hides(clips, inClip bool) bool {
+	return c.hidesCheck(clips, inClip, false)
+}
+
+func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	own := &c.own
-	if c.off || (c.kept && c.leaves(clips)) {
+	if !skipOffset && (c.off || (c.kept && c.leaves(clips))) {
 		return true
 	}
 	if v := own[pDisplay]; v == "none" || v == opaqueValue {
@@ -1278,7 +1315,7 @@ func (c *computed) hides(clips, inClip bool) bool {
 
 	pos := own[pPosition]
 	out := pos == "absolute" || pos == "fixed" || pos == opaqueValue
-	if out || pos == "relative" {
+	if !skipOffset && (out || pos == "relative") {
 		for _, p := range []prop{pLeft, pTop, pRight, pBottom} {
 			far := c.movesOff(p, clips, inClip)
 			if far && (!c.placed || p == pTop || p == pBottom || c.cutOff(p)) {
@@ -1338,6 +1375,9 @@ func (c *computed) hides(clips, inClip bool) bool {
 	}
 	if c.opaque(pPadLeft) && (clips || inClip) {
 		return true
+	}
+	if skipOffset && c.plainMove() && !c.drawn.turned {
+		return false
 	}
 	return c.transformHides() || clipPathHides(own[pClipPath])
 }
@@ -1710,7 +1750,8 @@ func (c *computed) transformedAway(transform string) bool {
 						c.drawn.bigTurn = true
 					}
 				} else if ok && l.pct && l.v != 0 && pct == mailWidth {
-					if axis+i == 0 {
+					switch axis + i {
+					case 0:
 						if hasOwnW == lenKnown && !c.wideBy.unknown() {
 							resolved, _ := evalLength(a, lenCtx{c.font, ownW, c.rem, c.win})
 							c.drawn.move(0, resolved.v)
@@ -1718,7 +1759,7 @@ func (c *computed) transformedAway(transform string) bool {
 							c.drawn.pctX, c.drawn.hasPctX = pl.v, true
 							c.drawn.pctUnsure = true
 						}
-					} else if axis+i == 1 {
+					case 1:
 						if hasOwnH && !c.heightBy.unknown() {
 							resolved, _ := evalLength(a, lenCtx{c.font, ownH, c.rem, c.win})
 							c.drawn.move(1, resolved.v)

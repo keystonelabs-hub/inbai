@@ -368,6 +368,7 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 	}
 	if position == "absolute" || position == "fixed" {
 		c.shows = c.posShows
+		c.rightOver = false
 	}
 	if placing {
 		c.pos, c.posShows = nowhere, c.shows
@@ -766,7 +767,13 @@ func (c *computed) place(b, in *span, s *shift, free float64, parent *computed, 
 		c.over = b.at+b.wide-b.slack > c.shows.to+max(endRoom, 0.4*b.wide)
 		moved = true
 	}
+	if movedRight := (c.own[pPosition] == "relative" && offsets(c.own[pLeft])) || (offsets(c.own[pMarginLeft]) && !c.auto(pWidth)); movedRight && c.shows.to < infinite && b.at+b.wide-b.slack > c.shows.to+endRoom {
+		c.rightOver = true
+	}
 	out, past := last+b.err <= -endRoom, float64(endRoom)
+	if out {
+		c.rightOver = false
+	}
 	if c.shows.cuts && c.own[pPosition] != "fixed" && c.starts != parent.starts {
 		// Each word in a block is judged by itself against that edge: see flow. The block as a
 		// whole is out of sight only when a good part of it is.
