@@ -177,7 +177,7 @@ type computed struct {
 	bg           rgba // the nearest background colour under the text
 	bgKnown      bool
 	bgAlt        string // extra background colours a browser may paint ("|"-separated hex specs)
-	inClip       bool // this element or one around it clips what overflows
+	inClip       bool   // this element or one around it clips what overflows
 	space        uint8
 	rem          float64 // the font size of the html element in px
 	remUnknown   bool
@@ -199,6 +199,8 @@ type computed struct {
 	scaled            bool    // a zoom makes it or an element around it larger or smaller than its lengths say
 	nowrap            bool    // lines end only at a line break
 	drawn, drawnMoz   drawn   // where a transform draws it, and where it does with pTransformMoz
+	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
+	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
@@ -299,7 +301,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
-		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.shut = rates{}, rates{}, drawn{}, drawn{}, shutNone
+		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
@@ -1474,7 +1476,85 @@ func (c *computed) transformHides() bool {
 		hides = c.transformedAway(v)
 		c.drawn, c.drawnMoz = c.drawnMoz, c.drawn
 	}
+	if !hides {
+		hides = c.originHides()
+	}
 	return hides
+}
+
+// originHides checks whether a standard or vendor-prefixed transform-origin shifts a scaled
+// box off-screen (or past the clipping edges). Pure translations do not depend on the origin.
+func (c *computed) originHides() bool {
+	c.hasOriginAlt = false
+	sx, sy := c.drawn.times[0], c.drawn.times[1]
+	scaled := sx != 1 || sy != 1
+	if !scaled && !c.drawn.turned {
+		return false
+	}
+	oxStd, oyStd := c.own[pOriginX], c.own[pOriginY]
+	oxAlt, oyAlt := c.own[pOriginXAlt], c.own[pOriginYAlt]
+	if oxStd == "" && oyStd == "" && oxAlt == "" && oyAlt == "" {
+		return false
+	}
+	if oxStd == opaqueValue || oyStd == opaqueValue || oxAlt == opaqueValue || oyAlt == opaqueValue {
+		return true
+	}
+	shift := func(oxStr, oyStr string) (dx, dy float64, off bool) {
+		if oxStr == "" {
+			oxStr = "50%"
+		}
+		if oyStr == "" {
+			oyStr = "50%"
+		}
+		ox := c.wide * 0.5
+		if l, ok := evalLength(oxStr, lenCtx{c.font, c.wide, c.rem, c.win}); ok {
+			ox = l.v
+		}
+		oy := 0.0
+		if l, ok := evalLength(oyStr, lenCtx{c.font, max(c.minH, 0), c.rem, c.win}); ok && !l.pct {
+			oy = l.v
+		}
+		if !c.drawn.turned {
+			dx = limited(ox * (1 - sx))
+			dy = limited(oy * (1 - sy))
+			if dx <= farMargin || dx >= farAfter || dy <= farMargin || dy >= farAfter {
+				return dx, dy, true
+			}
+		}
+		return dx, dy, false
+	}
+	if oxStd != "" || oyStd != "" {
+		dx, dy, off := shift(oxStd, oyStd)
+		if off {
+			return true
+		}
+		c.drawn.by[0] = limited(c.drawn.by[0] + dx)
+		c.drawn.by[1] = limited(c.drawn.by[1] + dy)
+	}
+	if oxAlt != "" || oyAlt != "" {
+		ax, ay := oxAlt, oyAlt
+		if ax == "" {
+			ax = oxStd
+		}
+		if ay == "" {
+			ay = oyStd
+		}
+		dx, dy, off := shift(ax, ay)
+		if off {
+			return true
+		}
+		alt := c.drawn
+		if oxStd != "" || oyStd != "" {
+			sdx, sdy, _ := shift(oxStd, oyStd)
+			alt.by[0] = limited(alt.by[0] - sdx + dx)
+			alt.by[1] = limited(alt.by[1] - sdy + dy)
+		} else {
+			alt.by[0] = limited(alt.by[0] + dx)
+			alt.by[1] = limited(alt.by[1] + dy)
+		}
+		c.drawnAlt, c.hasOriginAlt = alt, alt != c.drawn
+	}
+	return false
 }
 
 // transformedAway is true when a box with this transform is not seen. It sets c.drawn.

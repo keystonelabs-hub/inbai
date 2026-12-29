@@ -438,7 +438,7 @@ func validRadialPrelude(f []string) bool {
 		return false
 	}
 	for _, w := range f {
-		if !radialWords[w] && !(validLength(w) && !belowZero(w)) {
+		if !radialWords[w] && (!validLength(w) || belowZero(w)) {
 			return false
 		}
 	}

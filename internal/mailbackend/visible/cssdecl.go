@@ -40,6 +40,10 @@ const (
 	pMarginTop
 	pTransform
 	pTransformMoz // the same in a mail app that also reads it under the name -moz-transform
+	pOriginX
+	pOriginY
+	pOriginXAlt
+	pOriginYAlt
 	pScale
 	pTranslate
 	pClip
@@ -210,7 +214,12 @@ var longhands = map[string][]prop{
 	"text-indent": {pTextIndent}, "margin": {pMarginTop, pMarginRight, pMarginLeft, pMarginBottom}, "margin-left": {pMarginLeft},
 	"margin-top": {pMarginTop}, "margin-inline": {pMarginLeft, pMarginRight}, "margin-right": {pMarginRight}, "margin-block": {pMarginTop, pMarginBottom},
 	"transform": {pTransform, pTransformMoz}, "-moz-transform": {pTransformMoz}, "scale": {pScale}, "translate": {pTranslate},
-	"clip": {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
+	"transform-origin":           {pOriginX, pOriginY},
+	"-webkit-transform-origin":   {pOriginXAlt, pOriginYAlt},
+	"-moz-transform-origin":      {pOriginXAlt, pOriginYAlt},
+	"-webkit-transform-origin-x": {pOriginXAlt},
+	"-webkit-transform-origin-y": {pOriginYAlt},
+	"clip":                       {pClip}, "clip-path": {pClipPath}, "mix-blend-mode": {pBlend},
 	"mask": {pMask}, "mask-image": {pMask}, "-webkit-mask": {pMask}, "-webkit-mask-image": {pMask},
 	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
@@ -279,7 +288,7 @@ var plainWords = map[string]map[string]bool{
 }
 
 var (
-	globalWords = words("inherit initial unset revert revert-layer revert-rule")
+	globalWords  = words("inherit initial unset revert revert-layer revert-rule")
 	displayWords = words("none block inline inline-block flex inline-flex grid inline-grid table inline-table " +
 		"table-row table-cell table-row-group table-header-group table-footer-group table-column " +
 		"table-column-group table-caption list-item contents flow-root flow ruby ruby-base ruby-text " +
@@ -790,6 +799,22 @@ func appendDecl(out []decl, chunk string) []decl {
 				add(p, val)
 			}
 		}
+	case "transform-origin", "-webkit-transform-origin", "-moz-transform-origin":
+		if ox, oy, ok := parseTransformOrigin(f); ok {
+			add(props[0], ox)
+			add(props[1], oy)
+			if name[0] == '-' {
+				add(pOdd, "odd")
+			}
+		}
+	case "-webkit-transform-origin-x", "-webkit-transform-origin-y":
+		if len(f) == 1 {
+			axisY := strings.HasSuffix(name, "-y")
+			if v, ok := originCoord(f[0], axisY); ok {
+				add(props[0], v)
+				add(pOdd, "odd")
+			}
+		}
 	case "scale", "translate":
 		ok := len(f) >= 1 && len(f) <= 3
 		for i, w := range f {
@@ -1096,6 +1121,52 @@ func validAngle(w string) bool {
 	return false
 }
 
+// originCoord maps a single transform-origin coordinate word or length to a normalized value.
+func originCoord(w string, axisY bool) (string, bool) {
+	switch w {
+	case "center":
+		return "50%", true
+	case "left":
+		return "0%", !axisY
+	case "right":
+		return "100%", !axisY
+	case "top":
+		return "0%", axisY
+	case "bottom":
+		return "100%", axisY
+	}
+	if validLength(w) {
+		return w, true
+	}
+	return "", false
+}
+
+// parseTransformOrigin parses a 1-, 2-, or 3-value transform-origin into (x, y).
+func parseTransformOrigin(f []string) (x, y string, ok bool) {
+	if len(f) < 1 || len(f) > 3 {
+		return "", "", false
+	}
+	if len(f) == 3 && !validArg('l', f[2]) {
+		return "", "", false
+	}
+	if len(f) == 1 {
+		if f[0] == "top" || f[0] == "bottom" {
+			y, ok = originCoord(f[0], true)
+			return "50%", y, ok
+		}
+		x, ok = originCoord(f[0], false)
+		return x, "50%", ok
+	}
+	// Two values: allow vertical-first when the second is not also vertical.
+	a, b := f[0], f[1]
+	if (vertical[a] && !vertical[b]) || (horizontal[b] && !horizontal[a]) {
+		a, b = b, a
+	}
+	x, okX := originCoord(a, false)
+	y, okY := originCoord(b, true)
+	return x, y, okX && okY
+}
+
 // hasDoubtImage is true when v calls an image or gradient function whose support differs
 // across mail apps.
 func hasDoubtImage(v string) bool {
@@ -1121,12 +1192,6 @@ func hasTrailingEscape(s string) bool {
 		n++
 	}
 	return n%2 == 1
-}
-
-// isImage is true for one image.
-func isImage(v string) bool {
-	rest, ok, _ := readImage(v, false)
-	return ok && rest == ""
 }
 
 // readImage reads the image at the start of v, and rest is what comes after it. Images can

@@ -1254,6 +1254,11 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			moz.drawnAt(other, sure)
 			cut, end = moz.cut, moz.foot.y
 		}
+		if c.hasOriginAlt {
+			alt := *f
+			alt.drawnAt(c.drawnAlt, false)
+			cut, end = cut.and(alt.cut), min(end, alt.foot.y)
+		}
 		f.drawnAt(at, sure)
 		f.cut, f.foot.y = f.cut.and(cut), min(f.foot.y, end)
 	}
