@@ -211,6 +211,12 @@ func initCmd(args []string, stdout, stderr io.Writer, getenv func(string) string
 		return 2
 	}
 	stackPath := initStackDir(*stackDir, existing.File, path)
+	if !useExternal && existing.Domain != "" {
+		if refusal := checkExistingStackDir(path, existing.File, stackPath); refusal != "" {
+			writef(stderr, "%s", refusal)
+			return 2
+		}
+	}
 	project := ""
 	if getenv != nil {
 		project = getenv("COMPOSE_PROJECT_NAME")

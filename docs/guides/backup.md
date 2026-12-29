@@ -49,7 +49,7 @@ Copy the folder off the server. A copy can lose the file modes, so keep it where
 
 When a step fails, the command names the step, starts Stalwart and `inbaid` again, and leaves the folder. That folder is incomplete and has no `backup.json`. Delete it and run the backup again.
 
-`--full` needs `inbaid` in the same folder as `inbai`. `v0.1.0-beta.3` and older do not have `--full`. For those, and for an install without the Docker stack, see [Back up by hand](#back-up-by-hand).
+`--full` needs `inbaid` in the same folder as `inbai`. When this host has the `inbaid` service, `backup --full` and `restore --full` read which config file the unit gives `inbaid` (`--config` in `ExecStart=`, or `Environment=INBAI_CONFIG=`) so they hold the lock file next to that path. When the unit uses `EnvironmentFile=` or leaves `inbaid` to its default path, they stop before they stop `inbaid`: set `Environment=INBAI_CONFIG=<path>` in the unit, or follow [Back up by hand](#back-up-by-hand) and [Roll back by hand](#roll-back-by-hand). `v0.1.0-beta.3` and older do not have `--full`. For those, and for an install without the Docker stack, see [Back up by hand](#back-up-by-hand).
 
 ## Roll back an upgrade
 

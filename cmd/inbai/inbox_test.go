@@ -606,16 +606,73 @@ func TestTwoInboxesWithOneAddress(t *testing.T) {
 		return "carol-id is not the name of an inbox, but the id of carol@example.com. Give the full address."
 	}, twins...)
 
-	// The id works, also when it is the short name of both.
+	// The id works, also when it is the short name of both, in the config domain or another domain.
 	twins[2].ID = "carol"
-	for arg, id := range map[string]string{"home": "home", "carol": "carol"} {
-		srv := newInboxServer(t, twins...)
-		path := writeShortNameConfig(t, srv.URL, "example.com")
-		if code, _, stderr := runInbox(path, "message list", arg); code != 0 {
-			t.Fatalf("%s: exit %d stderr %q", arg, code, stderr)
+	for _, cfgDomain := range []string{"example.com", "other.example", ""} {
+		for arg, id := range map[string]string{"home": "home", "carol": "carol", "carol@example.com": "carol"} {
+			for command, tc := range inboxCommands(t, arg) {
+				if !readsMail(command) {
+					continue
+				}
+				srv := newInboxServer(t, twins...)
+				path := writeShortNameConfig(t, srv.URL, cfgDomain)
+				if code, _, stderr := runInbox(path, command, tc.args...); code != 0 {
+					t.Fatalf("domain %q %s %s: exit %d stderr %q", cfgDomain, command, arg, code, stderr)
+				}
+				want := strings.Replace(tc.request, "carol-id", id, 1)
+				if got := srv.requests[len(srv.requests)-1]; got != want {
+					t.Fatalf("domain %q %s %s: request %q, want %q", cfgDomain, command, arg, got, want)
+				}
+			}
 		}
-		if got, want := srv.requests[len(srv.requests)-1], "GET /v1/inboxes/"+id+"/messages"; got != want {
-			t.Fatalf("%s: request %q, want %q", arg, got, want)
+		// The commands that send or delete stop, given the word or the address.
+		for _, arg := range []string{"carol", "carol@example.com"} {
+			refusesInbox(t, cfgDomain, arg, func(command string) string {
+				if readsMail(command) {
+					return ""
+				}
+				return "carol@example.com is the address of two inboxes, and the command cannot tell them apart."
+			}, twins...)
+		}
+		refusesInbox(t, cfgDomain, "home", func(command string) string {
+			if readsMail(command) {
+				return ""
+			}
+			return "home is not the name of an inbox, but the id of carol@example.com. Give the full address."
+		}, twins...)
+	}
+}
+
+func TestSharedAddressDisambiguationStopsWhenAnotherDomainHasTheSameName(t *testing.T) {
+	// Even when two inboxes share ada@home.example (with id "ada" and "x"), a third inbox
+	// ada@two.example makes "ada" ambiguous across two different addresses, regardless of order.
+	sets := [][]apiInbox{
+		{
+			{ID: "ada", Address: "ada@one.example"},
+			{ID: "other", Address: "ada@two.example"},
+		},
+		{
+			{ID: "ada", Address: "ada@home.example"},
+			{ID: "third", Address: "ada@two.example"},
+			{ID: "x", Address: "ada@home.example"},
+		},
+		{
+			{ID: "x", Address: "ada@home.example"},
+			{ID: "third", Address: "ada@two.example"},
+			{ID: "ada", Address: "ada@home.example"},
+		},
+	}
+	for i, inboxes := range sets {
+		for _, cfgDomain := range []string{"home.example", "two.example", "work.example", ""} {
+			idAddr := "ada@home.example"
+			if i == 0 {
+				idAddr = "ada@one.example"
+			}
+			t.Run(strconv.Itoa(i)+"-"+cfgDomain, func(t *testing.T) {
+				refusesInbox(t, cfgDomain, "ada", func(string) string {
+					return "ada is the id of " + idAddr + " and the name in ada@two.example. Give the full address."
+				}, inboxes...)
+			})
 		}
 	}
 }

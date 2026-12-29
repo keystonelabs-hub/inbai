@@ -570,18 +570,17 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 	}
 	reads := command == "message list" || command == "message get" || command == "message attachment"
 	named := byAddress
-	if named.ID == "" {
-		// One in another domain than the inbox with the id counts first.
-		for _, inbox := range elsewhere {
-			named = inbox
-			if !strings.EqualFold(inbox.Address, byID.Address) {
-				break
-			}
+	for _, other := range elsewhere {
+		if named.ID == "" || !strings.EqualFold(other.Address, byID.Address) && strings.EqualFold(named.Address, byID.Address) {
+			named = other
 		}
 	}
+	sameSharedAddress := reads && byID.ID != "" && byID.Address != "" && named.ID != "" && strings.EqualFold(byID.Address, named.Address)
 	switch {
-	case twin.ID != "" && reads && strings.ToLower(byID.Address) == address:
+	case twin.ID != "" && sameSharedAddress:
 		return byID.Address, byID.ID, true
+	case twin.ID != "" && byID.ID != "" && named.ID != "" && !strings.EqualFold(byID.Address, named.Address):
+		writef(stderr, "%s: %s is the id of %s and the name in %s. Give the full address.\n", command, arg, cmp.Or(byID.Address, "another inbox"), named.Address)
 	case twin.ID != "" && reads:
 		writef(stderr, "%s: %s is the address of two inboxes. Give the id, such as %s or %s.\n", command, address, byAddress.ID, twin.ID)
 	case twin.ID != "":
@@ -590,8 +589,7 @@ func findInbox(client apiClient, cfg config.File, command, arg string, stderr io
 		writef(stderr, "%s: %s is not an inbox on this server. See inbai inbox list.\n", command, address)
 	case byID.ID == "" || byID.ID == byAddress.ID:
 		return byAddress.Address, byAddress.ID, true
-	// Two inboxes with one address read the same mail, so the one with the id serves.
-	case named.ID != "" && reads && strings.EqualFold(named.Address, byID.Address):
+	case sameSharedAddress:
 		return byID.Address, byID.ID, true
 	case named.ID != "" && strings.EqualFold(named.Address, byID.Address):
 		writef(stderr, "%s: %s is the address of two inboxes, and the command cannot tell them apart.\n", command, strings.ToLower(byID.Address))
