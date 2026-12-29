@@ -356,3 +356,68 @@ func TestRotateAndScaleTransforms(t *testing.T) {
 		})
 	}
 }
+
+func TestCuttingBoxesWithoutHeightAndEdges(t *testing.T) {
+	for _, row := range []offsetRow{
+		// Downward moves in a cutting box without explicit height.
+		{"translateY down without height", `<div style="overflow:hidden"><div style="transform:translateY(40px)">MARKER</div></div>`},
+		{"translate down without height", `<div style="overflow:hidden"><div style="translate:0 40px">MARKER</div></div>`},
+		{"relative top down without height", `<div style="overflow:hidden"><p style="position:relative;top:40px">MARKER</p></div>`},
+		{"relative bottom negative without height", `<div style="overflow:hidden"><p style="position:relative;bottom:-40px">MARKER</p></div>`},
+		{"inline-block moved down without height", `<div style="overflow:hidden"><div style="display:inline-block;position:relative;top:40px">MARKER</div></div>`},
+		{"float moved down without height", `<div style="overflow:hidden"><div style="float:left;position:relative;top:40px">MARKER</div></div>`},
+		{"table-cell moved down without height", `<div style="overflow:hidden"><div style="display:table-cell;position:relative;top:40px">MARKER</div></div>`},
+		{"inline-flex moved down without height", `<div style="overflow:hidden"><div style="display:inline-flex;position:relative;top:40px">MARKER</div></div>`},
+		// Negative bottom on absolute/fixed boxes.
+		{"absolute negative bottom in 40px cut box", `<div style="position:relative;height:40px;overflow:hidden"><div style="position:absolute;bottom:-40px">MARKER</div></div>`},
+		{"fixed negative bottom in 40px contained cut box", `<div style="contain:paint;height:40px;overflow:hidden"><div style="position:fixed;bottom:-40px">MARKER</div></div>`},
+		// Negative right on placed box.
+		{"absolute negative right in 200px cut box", `<div style="position:relative;width:200px;height:60px;overflow:hidden"><div style="position:absolute;right:-80px">MARKER</div></div>`},
+		// Relative top on inline text.
+		{"inline relative top past bottom", `<div style="height:40px;overflow:hidden"><span style="position:relative;top:50px">MARKER</span></div>`},
+		{"inline relative top without height", `<div style="overflow:hidden"><span style="position:relative;top:40px">MARKER</span></div>`},
+		// Percent top in trimmed/unknown-height box.
+		{"percent top past known height", `<div style="height:60px;overflow:hidden"><div style="position:relative;top:150%">MARKER</div></div>`},
+		{"percent top in unknown height cut box", `<div style="overflow:hidden"><div style="position:relative;top:50%">MARKER</div></div>`},
+		// Padded position:relative grid with out-of-flow child cut off at padding edge.
+		{"padded relative grid absolute cut at top", `<div style="overflow:hidden;position:relative;display:grid;padding-top:40px;height:50px"><div style="position:absolute;margin-top:-30px">MARKER</div></div>`},
+		{"padded relative inline-grid absolute cut at bottom", `<div style="overflow:hidden;position:relative;display:inline-grid;padding-top:40px;height:5px"><div style="position:absolute">MARKER</div></div>`},
+		// Top/left edge clipping of boxes without height & scrolling boxes.
+		{"overflow auto moved above top", `<div style="overflow:auto"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow auto moved left", `<div style="overflow:auto"><div style="position:relative;left:-80px">MARKER</div></div>`},
+		{"overflow-y auto moved above top", `<div style="overflow-y:auto"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow-x hidden moved above top", `<div style="overflow-x:hidden"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow-y clip moved above top", `<div style="overflow-y:clip"><div style="position:relative;top:-50px">MARKER</div></div>`},
+		{"overflow-x clip moved left", `<div style="overflow-x:clip"><div style="position:relative;left:-80px">MARKER</div></div>`},
+		{"overflow auto negative margin-top", `<div style="overflow:auto;height:100px"><div style="margin-top:-50px">MARKER</div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML("<p>keep</p>" + row.src)
+			if strings.Contains(text, "MARKER") || !removed {
+				t.Errorf("HTML = %q, %v; want MARKER dropped with removed=true", text, removed)
+			}
+		})
+	}
+	for _, row := range []offsetRow{
+		{"small relative top nudge kept", `<div style="overflow:hidden"><p style="position:relative;top:2px">one</p></div>`},
+		{"small translateY nudge kept", `<div style="overflow:hidden"><p style="transform:translateY(2px)">one</p></div>`},
+		{"absolute bottom 1px kept", `<div style="position:relative;height:40px;overflow:hidden"><div style="position:absolute;bottom:1px">one</div></div>`},
+		{"inline relative small nudge kept", `<div style="height:40px;overflow:hidden"><span style="position:relative;top:2px">one</span></div>`},
+		{"percent top inside known height kept", `<div style="height:100px;overflow:hidden"><div style="position:relative;top:10%">one</div></div>`},
+		{"padded relative grid absolute fits", `<div style="overflow:hidden;position:relative;display:grid;padding-top:40px;height:60px"><div style="position:absolute">one</div></div>`},
+		{"flex column unchanged", `<div style="overflow:hidden;position:relative;display:flex;flex-direction:column;padding-top:40px;height:50px"><div style="position:absolute;margin-top:-30px">one</div></div>`},
+		{"unpositioned grid unchanged", `<div style="position:relative;height:100px;overflow:hidden"><div style="display:grid;padding-top:40px;height:50px"><div style="position:absolute;margin-top:-30px">one</div></div></div>`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if text, removed := HTML(row.src); removed || !strings.Contains(text, "one") {
+				t.Errorf("HTML = %q, %v; want \"one\" kept, removed=false", text, removed)
+			}
+		})
+	}
+	t.Run("inline relative top does not shift sibling text", func(t *testing.T) {
+		text, removed := HTML(`<div style="height:40px;overflow:hidden">Hi <span style="position:relative;top:50px">MARKER</span> there</div>`)
+		if !removed || !strings.Contains(text, "Hi") || !strings.Contains(text, "there") || strings.Contains(text, "MARKER") {
+			t.Errorf("HTML = %q, %v; want Hi and there kept and MARKER removed", text, removed)
+		}
+	})
+}

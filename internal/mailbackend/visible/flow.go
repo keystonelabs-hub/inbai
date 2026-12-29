@@ -175,6 +175,8 @@ type flow struct {
 	inCell bool // inside a table cell (for nested table percent-height caution)
 	cover  float64
 	reach  float64
+	relY   float64 // vertical offset from position:relative on an inline element
+	relYBy rates
 }
 
 // edgeRate is how fast an edge moves: it lies size from a place where the rate was at.
@@ -681,6 +683,8 @@ func (c *computed) measure(tag string, item bool) {
 
 	c.shut = c.shuts(tag, first)
 	x, y := c.own[pOverflowX], c.own[pOverflowY]
+	c.cutsTop = tag != "body" && tag != "html" && (c.hard(pOverflowY) || c.cuts())
+	c.cutsLeft = tag != "body" && tag != "html" && (c.hard(pOverflowX) || c.cuts())
 	if c.hard(pOverflowY) || ((clipping(x) || clipping(y)) && clipH-c.rims.top-c.rims.bottom < scrollable) {
 		c.clipH = clipH
 	}
@@ -848,6 +852,63 @@ func (c *computed) offsetBy() rates {
 		return c.rate(pTop, false)
 	}
 	return rates{}.minus(c.sized(pBottom))
+}
+
+// offsetIn returns the vertical offset of a position:relative element given its containing
+// block's known height (or high < 0 if unknown). Percent offsets resolve against high; when
+// high is unknown inside a cutting box, the returned rate is unknownRates.
+func (c *computed) offsetIn(high float64, highBy rates, inCut bool) (float64, rates) {
+	if v, ok := c.size(pTop); ok {
+		return v, c.rate(pTop, false)
+	}
+	if strings.Contains(c.own[pTop], "%") {
+		if high >= 0 {
+			if v, st := c.px(pTop, high); st == lenKnown {
+				return v, c.rateOf(c.own[pTop], highBy, false, false)
+			}
+		} else if inCut {
+			return 0, unknownRates
+		}
+		return 0, rates{}
+	}
+	if v, ok := c.size(pBottom); ok {
+		return -v, rates{}.minus(c.sized(pBottom))
+	}
+	if strings.Contains(c.own[pBottom], "%") {
+		if high >= 0 {
+			if v, st := c.px(pBottom, high); st == lenKnown {
+				return -v, rates{}.minus(c.rateOf(c.own[pBottom], highBy, false, false))
+			}
+		} else if inCut {
+			return 0, unknownRates
+		}
+	}
+	return 0, rates{}
+}
+
+// downwardMove reports whether an in-flow element is shifted downward by at least limit px
+// (or by an unresolvable downward percent offset) via relative positioning or translate.
+func (c *computed) downwardMove(limit float64) bool {
+	if c.outOfFlow() {
+		return false
+	}
+	down := 0.0
+	if c.own[pPosition] == "relative" {
+		if v, ok := c.size(pTop); ok && v > 0 {
+			down += v
+		} else if v, ok := c.size(pBottom); ok && v < 0 {
+			down -= v
+		} else if strings.Contains(c.own[pTop], "%") || strings.Contains(c.own[pBottom], "%") {
+			return true
+		}
+	}
+	if c.drawn.by[1] > 0 {
+		down += c.drawn.by[1]
+	}
+	if c.drawnMoz.by[1] > 0 && c.drawnMoz.by[1] > c.drawn.by[1] {
+		down += c.drawnMoz.by[1] - c.drawn.by[1]
+	}
+	return down >= max(limit, 1)
 }
 
 const (
@@ -1299,7 +1360,7 @@ func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	p := place{before: *f}
-	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && c.found == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still()) && (!c.clipsAcross(tag) || c.rtl)) {
+	if (!c.boxed(tag) && !item) || (!f.on && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still()) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			f.clearInner(c, pClearFirst)
 			in, by := c.beside(tag, pMarginLeft, pPadLeft)
@@ -1308,6 +1369,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 			f.lead += in
 			f.x, f.xBy = f.x+in, f.xBy.plus(by)
+			if c.own[pPosition] == "relative" && (c.own[pTop] != "" || c.own[pBottom] != "") {
+				dy, dyBy := c.offsetIn(f.high, f.highBy, f.cut != noEdges)
+				f.relY, f.relYBy = f.relY+dy, f.relYBy.plus(dyBy)
+			}
 		}
 		return p
 	}
@@ -1318,7 +1383,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	p.side = !c.outOfFlow() && (item || f.sideways(c, tag))
 	p.stack = f.stack && !p.side && !c.outOfFlow()
-	above, clips := c.margin(pMarginTop, tag), c.clipH < infinite || c.clipW < infinite
+	above, clips := c.margin(pMarginTop, tag), c.clipH < infinite || c.clipW < infinite || c.cutsTop || c.cutsLeft
 	aboveBy := c.marginBy(pMarginTop, tag)
 	p.holds = c.holdsFloats(tag, p.side)
 	wide, moves := c.wide, false
@@ -1331,6 +1396,11 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		f.place(c, tag)
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
+		if p.before.stack && f.origin.gridPad && c.auto(pTop) && c.auto(pBottom) {
+			o := *f
+			o.y, o.yBy = f.origin.y+above, f.origin.yBy.plus(aboveBy)
+			f.within(c.win, &o)
+		}
 	case p.side:
 		if f.cells && !item && !c.floats() && layoutOf(tag, c.own[pDisplay]) != layoutCell {
 			f.newline()
@@ -1438,12 +1508,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 		}
 	}
+	relDown := 0.0
 	if c.own[pPosition] == "relative" {
-		f.y, f.yBy = f.y+c.offset(), f.yBy.plus(c.offsetBy())
+		dy, dyBy := c.offsetIn(f.high, f.highBy, f.cut != noEdges)
+		relDown = dy
+		f.y, f.yBy = f.y+dy, f.yBy.plus(dyBy)
 		if v, state := c.px(pLeft, c.room); state == lenKnown {
 			f.x, f.xBy = f.x+v, f.xBy.plus(c.rate(pLeft, false))
-		} else {
-			f.x, f.xBy = f.x-c.pad(pRight), f.xBy.minus(c.rate(pRight, false))
+		} else if r := c.pad(pRight); (!c.rtl && !p.before.rtl) || r <= 0 || r > c.wide-endRoom {
+			f.x, f.xBy = f.x-r, f.xBy.minus(c.rate(pRight, false))
 		}
 	}
 	if c.maybe != nil {
@@ -1482,17 +1555,27 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		f.drawnAt(c, at, sure)
 		f.cut, f.foot.y = f.cut.and(cut), min(f.foot.y, end)
+		if f.foot.set && !c.outOfFlow() && (relDown >= c.lineHeight() || max(at.by[1], other.by[1]) >= c.lineHeight() || (strings.Contains(c.own[pTop], "%") && f.high < 0)) {
+			f.stopAt(c.win, f.foot)
+		}
 	}
 	p.inBy = f.yBy
 	if clips {
 		was, by := f.cut, f.cutBy
 		// The box is cut at the inner edges of its borders.
-		in := edges{f.y + c.rims.top, f.x + c.clipW - c.rims.right, f.y + c.clipH - c.rims.bottom, f.x + c.rims.left}
+		inTop, inLeft := -infinite, -infinite
+		if c.cutsTop || c.clipH < infinite {
+			inTop = f.y + c.rims.top
+		}
+		if c.cutsLeft || c.clipW < infinite {
+			inLeft = f.x + c.rims.left
+		}
+		in := edges{inTop, f.x + c.clipW - c.rims.right, f.y + c.clipH - c.rims.bottom, inLeft}
 		if c.hard(pOverflowX) && c.clipW-c.rims.left-c.rims.right <= 0 {
 			in.right = -infinite
 		}
-		if !c.hard(pOverflowX) && c.clipW == infinite {
-			in.left = -infinite
+		if !c.hard(pOverflowX) && c.clipW == infinite && c.rtl {
+			in.left = -infinite // a right-to-left scrolling box can be scrolled to its left side
 		}
 		f.cut = edges{max(f.cut.top, in.top), min(f.cut.right, in.right), min(f.cut.bottom, in.bottom), max(f.cut.left, in.left)}
 		f.cutBy = edgeRates{
@@ -1530,7 +1613,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
-			f.foot, f.cover, infinite, f.cover, rates{}, nil,
+			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && pos == "relative" && c.pad(pPadTop) > c.rims.top, nil,
 		}
 		if h := c.found; h.known() {
 			if p.open {
@@ -1538,6 +1621,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 			here.low, here.lowCover = here.y-c.rims.top+h.high.px-c.rims.bottom, f.cover+h.cover
 			here.lowBy = at.yBy.plus(h.high.by).minus(c.rimBy(pPadBottom))
+		} else if c.minH == c.maxH && c.maxH < infinite {
+			here.low = here.y - c.rims.top + c.maxH - c.rims.bottom
+			here.lowBy = at.yBy.plus(c.heightBy).minus(c.rimBy(pPadBottom))
 		}
 		placed, sure := c.surelyPlaced(tag), still && c.surelyHolds(tag, p.side)
 		if still {
@@ -1788,6 +1874,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	switch {
 	case !p.boxed:
 		f.trail = p.before.trail
+		f.relY, f.relYBy = p.before.relY, p.before.relYBy
 		if f.on {
 			out, by := c.beside(tag, pMarginRight, pPadRight)
 			f.x, f.xBy = f.x+out, f.xBy.plus(by)
@@ -2158,7 +2245,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	// see ends a piece before the word at start, which is at x and y, when that word can be
 	// seen and the words before it cannot, or the other way round.
 	see := func(start int, x, y, width, middle float64, odd bool, xBy rates) {
-		midBy := f.yBy.plus(f.mid(by, c.lineSrc))
+		y += f.relY
+		midBy := f.yBy.plus(f.mid(by, c.lineSrc)).plus(f.relYBy)
 		if extra := f.textAlignExtra(h); extra > 0 {
 			if extra >= unknownPx {
 				midBy = midBy.plus(unknownMore)
@@ -2169,7 +2257,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		unsure := odd || f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
 		pushed := f.push > 0 && (mid > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
-		seen := !pushed && !unsure && !f.cut.off(x, y, width, h, slack)
+		footCut := f.foot.set && f.relY >= h && y+h/2-slack >= f.foot.y
+		seen := !pushed && !unsure && !footCut && !f.cut.off(x, y, width, h, slack)
 		if seen {
 			f.sink(y+h/2-slack, midBy)
 			if c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" {

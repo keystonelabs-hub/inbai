@@ -219,6 +219,7 @@ type computed struct {
 	align             string  // where lines go: text-align
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
+	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
 	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
 	found             *found  // what an earlier reading found out about the box, or nil
 
@@ -313,6 +314,7 @@ func (c *computed) sameText(o *computed) bool {
 	for _, s := range []*computed{&a, &b} {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
+		s.cutsTop, s.cutsLeft = false, false
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false

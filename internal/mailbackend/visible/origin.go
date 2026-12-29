@@ -19,6 +19,7 @@ type origin struct {
 	cover         float64 // see flow.cover
 	low, lowCover float64 // where the box ends, or infinite, and cover there
 	lowBy         rates
+	gridPad       bool    // position:relative grid with padding-top: evaluate static top at both padding and content edge
 	outer         *origin // the one that counts in a browser that does not go by this box, or nil
 }
 
@@ -63,7 +64,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
-		if at.x+at.w > f.cut.right+edgeRoom || x < f.cut.left {
+		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left {
 			f.x = x
 			by := func(p prop) rates { return c.rateOf(c.own[p], at.wBy, false, noLess[p]) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth))
