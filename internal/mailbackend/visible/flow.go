@@ -141,10 +141,11 @@ type flow struct {
 	// a box out of the flow, and with ends for one that floats too: see foot.go. cover is how
 	// much further down the text can be because of pictures above it of a height that is not
 	// known for sure, and reach how far down such a one on the line can end.
-	foot  foot
-	ends  bool
-	cover float64
-	reach float64
+	foot   foot
+	ends   bool
+	inCell bool // inside a table cell (for nested table percent-height caution)
+	cover  float64
+	reach  float64
 }
 
 // edgeRate is how fast an edge moves: it lies size from a place where the rate was at.
@@ -525,7 +526,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	if v, ok := c.size(pMaxHeight); ok {
 		c.maxH = min(c.maxH, box(v, padY))
-		if !table || partOf(tag, first) <= partTable { // that of a row or a cell has no effect
+		if !table || partOf(tag, first) <= partTable || partOf(tag, first) == partCaption { // that of a row or a cell has no effect
 			c.minH = min(c.minH, c.maxH)
 		}
 		by(&high, c.rate(pMaxHeight, true), pPadTop, pPadBottom)
@@ -1260,6 +1261,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		// A place counts from inside the border of the box, and from outside the space in it.
 		room := c.wide + c.pad(pPadLeft) + c.pad(pPadRight) - c.rims.left - c.rims.right
 		by := c.wideBy.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false)).minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
+		if c.wideUnsure {
+			by = by.plus(unknownMore)
+		}
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,

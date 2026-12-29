@@ -146,3 +146,264 @@ func (w *walker) span(n *html.Node, name string) int {
 	w.m.steps -= count
 	return count
 }
+
+// tableCols holds solved or unsolved column widths for the table being walked.
+type tableCols struct {
+	tableW   float64   // inner content width available to columns
+	tableSet bool      // true when the table has an explicit width
+	fixed    bool      // table-layout: fixed
+	n        int       // column count
+	spacing  float64   // horizontal cellspacing (0 when borders collapse)
+	rowSpace float64   // explicit positive vertical cellspacing, or 0
+	rowCount int       // number of tr rows seen so far
+	widths   []float64 // solved outer column widths (content+padding+border), nil if unsolved
+	colAt    int       // next column index in the current row
+	taken    []int     // remaining rowspan per column
+}
+
+// solveColumns computes column widths for table n when its width is known.
+// A single-column table always stretches its sole column to the full table width.
+// Under table-layout: fixed, when all columns have explicit widths summing to less than the
+// table width, the remainder is shared across the columns.
+func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSet bool) *tableCols {
+	cols := &tableCols{
+		tableW:   tableW,
+		tableSet: tableSet,
+		fixed:    c.own[pTableLayout] == "fixed",
+	}
+	t := w.table(n)
+	if !c.collapses && t != nil {
+		cols.spacing = t.spacing.or(2)
+		if t.spacing.set && !t.spacing.unknown && t.spacing.px > 0 {
+			cols.rowSpace = t.spacing.px
+		}
+	}
+	// Count columns across colgroups and rows.
+	var firstRow, firstHeadRow *html.Node
+	var colNodes []*html.Node
+	nCols := 0
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type != html.ElementNode {
+			continue
+		}
+		switch ch.Data {
+		case "colgroup":
+			hasCol := false
+			for col := ch.FirstChild; col != nil; col = col.NextSibling {
+				if col.Type == html.ElementNode && col.Data == "col" {
+					hasCol = true
+					for range w.span(col, "span") {
+						if len(colNodes) < maxColumns {
+							colNodes = append(colNodes, col)
+						}
+					}
+				}
+			}
+			if !hasCol {
+				for range w.span(ch, "span") {
+					if len(colNodes) < maxColumns {
+						colNodes = append(colNodes, ch)
+					}
+				}
+			}
+		case "thead", "tbody", "tfoot":
+			for row := ch.FirstChild; row != nil; row = row.NextSibling {
+				if row.Type != html.ElementNode || row.Data != "tr" || !w.m.pay(1) {
+					continue
+				}
+				if firstHeadRow == nil && ch.Data == "thead" {
+					firstHeadRow = row
+				}
+				if firstRow == nil && ch.Data != "tfoot" {
+					firstRow = row
+				}
+				count := 0
+				for cell := row.FirstChild; cell != nil; cell = cell.NextSibling {
+					if cell.Type == html.ElementNode && (cell.Data == "td" || cell.Data == "th") {
+						count += w.span(cell, "colspan")
+					}
+				}
+				nCols = max(nCols, count)
+			}
+		case "tr":
+			if !w.m.pay(1) {
+				return cols
+			}
+			if firstRow == nil {
+				firstRow = ch
+			}
+			count := 0
+			for cell := ch.FirstChild; cell != nil; cell = cell.NextSibling {
+				if cell.Type == html.ElementNode && (cell.Data == "td" || cell.Data == "th") {
+					count += w.span(cell, "colspan")
+				}
+			}
+			nCols = max(nCols, count)
+		}
+	}
+	if len(colNodes) > nCols {
+		nCols = len(colNodes)
+	}
+	cols.n = min(nCols, maxColumns)
+	if !tableSet || cols.n == 0 {
+		return cols
+	}
+	avail := max(0, tableW-cols.spacing*float64(cols.n+1))
+	if cols.n == 1 {
+		cols.widths = []float64{avail}
+		return cols
+	}
+	if !cols.fixed || !w.m.pay(cols.n) {
+		return cols
+	}
+	if firstHeadRow != nil {
+		firstRow = firstHeadRow
+	}
+	raw := make([]float64, cols.n)
+	has := make([]bool, cols.n)
+	for i, col := range colNodes {
+		if i >= cols.n {
+			break
+		}
+		if px, ok := w.colWidth(col, c, avail, false); ok {
+			raw[i], has[i] = px, true
+		}
+	}
+	if firstRow != nil {
+		at := 0
+		for cell := firstRow.FirstChild; cell != nil && at < cols.n; cell = cell.NextSibling {
+			if cell.Type != html.ElementNode || (cell.Data != "td" && cell.Data != "th") {
+				continue
+			}
+			span := w.span(cell, "colspan")
+			if px, ok := w.colWidth(cell, c, avail, true); ok {
+				each := px / float64(span)
+				for k := range span {
+					if at+k < cols.n && !has[at+k] {
+						raw[at+k], has[at+k] = each, true
+					}
+				}
+			}
+			at += span
+		}
+	}
+	fixedSum, autoCount := 0.0, 0
+	for i := range cols.n {
+		if has[i] {
+			fixedSum += raw[i]
+		} else {
+			autoCount++
+		}
+	}
+	switch {
+	case autoCount == 0 && fixedSum > 0 && fixedSum < avail:
+		// Share remainder proportionally across all explicitly sized columns.
+		for i := range cols.n {
+			raw[i] = raw[i] * avail / fixedSum
+		}
+	case autoCount > 0:
+		each := max(0, avail-fixedSum) / float64(autoCount)
+		for i := range cols.n {
+			if !has[i] {
+				raw[i] = each
+			}
+		}
+	}
+	cols.widths = raw
+	return cols
+}
+
+// colWidth reads an explicit width (px or % of avail) on a col, colgroup, td, or th without
+// mutating walker layout state.
+func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bool) (px float64, ok bool) {
+	var p props
+	w.hints(el, &p)
+	f := w.match(el)
+	for _, rs := range f.rules {
+		state := w.state[rs.r.cond]
+		if state == no {
+			continue
+		}
+		if rs.r.unsure || rs.loose || state == maybe || rs.r.part != w.part {
+			return 0, false
+		}
+		p.apply(rs.r.decls, rulePrio(rs.ruleSel), false)
+	}
+	p.apply(f.inline, prioInline, false)
+	wv := p[pWidth]
+	if !wv.set || wv.v == "" || wv.v == "auto" || globalWords[wv.v] || wv.v == opaqueValue || wv.v == opaqueMore {
+		return 0, false
+	}
+	l, valid := evalLength(wv.v, lenCtx{tbl.font, avail, tbl.rem, tbl.win})
+	if !valid || l.v <= 0 {
+		return 0, false
+	}
+	px = l.v
+	if isCell && p[pBoxSizing].v != "border-box" {
+		t := w.table(el)
+		pad := 0.0
+		for _, pr := range [2]prop{pPadLeft, pPadRight} {
+			pv := p[pr]
+			if pv.set && pv.v != "" {
+				if pl, ok2 := evalLength(pv.v, lenCtx{tbl.font, avail, tbl.rem, tbl.win}); ok2 {
+					pad += max(0, pl.v)
+				}
+			} else if t != nil {
+				pad += t.padding.or(1)
+			}
+		}
+		px += pad
+	}
+	return px, true
+}
+
+// enterCell adjusts c.wide (or marks c.wideUnsure) for cell n using the enclosing tableCols.
+func (c *computed) enterCell(w *walker, n *html.Node) {
+	cols := w.cols
+	if cols == nil || c.floats() || c.outOfFlow() {
+		return
+	}
+	if len(cols.taken) < cols.n {
+		grown := make([]int, cols.n)
+		copy(grown, cols.taken)
+		cols.taken = grown
+	}
+	at := cols.colAt
+	for at < len(cols.taken) && cols.taken[at] > 0 {
+		at++
+	}
+	cs := w.span(n, "colspan")
+	rs := w.span(n, "rowspan")
+	if rs > 1 {
+		for k := range cs {
+			if at+k < len(cols.taken) {
+				cols.taken[at+k] = rs
+			}
+		}
+	}
+	cols.colAt = at + cs
+	if !cols.tableSet {
+		return
+	}
+	if cols.widths != nil && at < len(cols.widths) {
+		end := min(at+cs, len(cols.widths))
+		colW := cols.spacing * float64(max(0, end-at-1))
+		for k := at; k < end; k++ {
+			colW += cols.widths[k]
+		}
+		innerW := max(0, colW-c.pad(pPadLeft)-c.pad(pPadRight))
+		if innerW > c.wide || (cols.fixed && c.wide != innerW) {
+			c.wide = innerW
+			c.slim = min(c.slim, innerW)
+			pw := innerW
+			if c.own[pBoxSizing] == "border-box" {
+				pw = colW
+			}
+			c.own[pWidth] = strconv.FormatFloat(pw, 'f', -1, 64) + "px"
+		}
+		return
+	}
+	if cols.widths == nil && cols.tableW > c.wide && w.flow.cut.right < infinite {
+		c.wideUnsure = true
+	}
+}

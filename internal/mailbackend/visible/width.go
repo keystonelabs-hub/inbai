@@ -1025,3 +1025,370 @@ func flexDecl(name string, f []string) (v [3]string) {
 	copy(v[:2], factors)
 	return v
 }
+
+// containerCtx describes a flex row or grid container for deriving width bounds on cutting
+// items inside it.
+type containerCtx struct {
+	parent    *html.Node
+	style     *computed
+	grid      bool
+	room      float64
+	roomKnown bool
+	gapX      float64
+	wraps     bool
+	tracks    []float64 // solved grid column widths (nil if unsolved)
+	colIdx    int
+	items     []flexItemInfo
+	itemsRead bool
+}
+
+type flexItemInfo struct {
+	n        *html.Node
+	basis    float64
+	hasBasis bool
+	grow     float64
+	shrink   float64
+	margins  float64
+	clips    bool
+}
+
+// newContainerCtx builds a containerCtx for a flex row or grid container.
+func newContainerCtx(n *html.Node, c *computed) *containerCtx {
+	if c.kids != kidsRow && !c.grid() {
+		return nil
+	}
+	roomKnown := c.wide > 0 && !c.wideBy.unknown()
+	if c.own[pWidth] == "" && c.own[pMaxWidth] == "" && c.room <= 0 {
+		roomKnown = false
+	}
+	wrap := c.own[pFlexWrap]
+	wraps := strings.Contains(wrap, "wrap") && !strings.Contains(wrap, "nowrap")
+	ctx := &containerCtx{
+		parent:    n,
+		style:     c,
+		grid:      c.grid(),
+		room:      c.wide,
+		roomKnown: roomKnown,
+		gapX:      c.gap(pGapX),
+		wraps:     wraps,
+	}
+	if ctx.grid && roomKnown && c.own[pGridTracks] != "" {
+		ctx.tracks = parseGridTracks(c.own[pGridTracks], c)
+	}
+	return ctx
+}
+
+// parseGridTracks solves simple grid-template-columns lists containing px, %, or fr tracks
+// (including repeat(N, track)). Returns nil for unsupported syntax or unknown widths.
+func parseGridTracks(raw string, c *computed) []float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, "[") || strings.Contains(raw, "minmax(") || strings.Contains(raw, "auto") {
+		return nil
+	}
+	tokens := expandRepeat(raw)
+	if len(tokens) == 0 || len(tokens) > maxColumns {
+		return nil
+	}
+	type track struct {
+		px float64
+		fr float64
+	}
+	tracks := make([]track, len(tokens))
+	fixedSum, frSum := 0.0, 0.0
+	for i, tok := range tokens {
+		if f, ok := strings.CutSuffix(tok, "fr"); ok {
+			v, valid := cssNumber(f)
+			if !valid || v < 0 {
+				return nil
+			}
+			tracks[i].fr = v
+			frSum += v
+			continue
+		}
+		l, ok := evalLength(tok, lenCtx{c.font, c.wide, c.rem, c.win})
+		if !ok || l.v < 0 {
+			return nil
+		}
+		tracks[i].px = l.v
+		fixedSum += l.v
+	}
+	out := make([]float64, len(tracks))
+	gapTotal := c.gap(pGapX) * float64(max(0, len(tracks)-1))
+	avail := max(0, c.wide-gapTotal-fixedSum)
+	for i, t := range tracks {
+		if t.fr > 0 && frSum > 0 {
+			out[i] = avail * t.fr / frSum
+		} else {
+			out[i] = t.px
+		}
+	}
+	return out
+}
+
+// expandRepeat expands simple repeat(N, track...) tokens into a flat token slice.
+func expandRepeat(raw string) []string {
+	var out []string
+	for s := strings.TrimSpace(raw); s != ""; {
+		if strings.HasPrefix(s, "repeat(") {
+			end := strings.IndexByte(s, ')')
+			if end < 0 {
+				return nil
+			}
+			inner := s[len("repeat("):end]
+			cntStr, rest, ok := strings.Cut(inner, ",")
+			if !ok {
+				return nil
+			}
+			cnt, ok := wholeNumber(cssTrim(cntStr))
+			if !ok || cnt <= 0 || cnt > maxColumns {
+				return nil
+			}
+			n := int(cnt)
+			parts := cssWords(cssTrim(rest), "")
+			if len(parts) == 0 || len(out)+n*len(parts) > maxColumns {
+				return nil
+			}
+			for range n {
+				out = append(out, parts...)
+			}
+			s = strings.TrimSpace(s[end+1:])
+			continue
+		}
+		sp := strings.IndexAny(s, cssSpaces)
+		if sp < 0 {
+			out = append(out, s)
+			break
+		}
+		out = append(out, s[:sp])
+		s = strings.TrimSpace(s[sp:])
+	}
+	return out
+}
+
+// readFlexItems inspects direct children of a flex row without mutating walker layout state.
+func (w *walker) readFlexItems(ctx *containerCtx) {
+	if ctx.itemsRead {
+		return
+	}
+	ctx.itemsRead = true
+	for ch := ctx.parent.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type != html.ElementNode || !w.m.pay(1) {
+			continue
+		}
+		var p props
+		w.hints(ch, &p)
+		f := w.match(ch)
+		unsure := false
+		for _, rs := range f.rules {
+			state := w.state[rs.r.cond]
+			if state == no {
+				continue
+			}
+			if rs.r.unsure || rs.loose || state == maybe || rs.r.part != w.part {
+				unsure = true
+				break
+			}
+			p.apply(rs.r.decls, rulePrio(rs.ruleSel), false)
+		}
+		p.apply(f.inline, prioInline, false)
+		if p[pDisplay].v == "none" || p[pPosition].v == "absolute" || p[pPosition].v == "fixed" {
+			continue
+		}
+		info := flexItemInfo{n: ch, grow: 0, shrink: 1}
+		if unsure {
+			ctx.items = append(ctx.items, info)
+			continue
+		}
+		if gv := p[pGrow]; gv.set && gv.v != "" {
+			if l, ok := evalLength(gv.v, lenCtx{}); ok {
+				info.grow = l.v
+			} else {
+				info.grow = -1
+			}
+		}
+		if sv := p[pShrink]; sv.set && sv.v != "" {
+			if l, ok := evalLength(sv.v, lenCtx{}); ok {
+				info.shrink = l.v
+			} else {
+				info.shrink = -1
+			}
+		}
+		info.clips = clipping(p[pOverflowX].v) && p[pOverflowX].v != "visible"
+		for _, mp := range [2]prop{pMarginLeft, pMarginRight} {
+			if mv := p[mp]; mv.set && mv.v != "" && mv.v != "auto" {
+				if l, ok := evalLength(mv.v, lenCtx{ctx.style.font, ctx.room, ctx.style.rem, ctx.style.win}); ok {
+					info.margins += l.v
+				}
+			}
+		}
+		// Derive outer width from flex-basis, else width.
+		bv := p[pBasis]
+		if !bv.set || bv.v == "" || bv.v == "auto" || bv.v == "content" {
+			bv = p[pWidth]
+		}
+		if bv.set && bv.v != "" && bv.v != "auto" && bv.v != "content" && !globalWords[bv.v] && bv.v != opaqueValue && bv.v != opaqueMore {
+			if l, ok := evalLength(bv.v, lenCtx{ctx.style.font, ctx.room, ctx.style.rem, ctx.style.win}); ok && l.v >= 0 {
+				wpx := l.v
+				if p[pBoxSizing].v != "border-box" {
+					for _, pp := range [2]prop{pPadLeft, pPadRight} {
+						if pv := p[pp]; pv.set && pv.v != "" {
+							if pl, ok2 := evalLength(pv.v, lenCtx{ctx.style.font, ctx.room, ctx.style.rem, ctx.style.win}); ok2 {
+								wpx += max(0, pl.v)
+							}
+						}
+					}
+				}
+				info.basis, info.hasBasis = wpx, true
+			}
+		}
+		ctx.items = append(ctx.items, info)
+	}
+}
+
+// deriveItemWidth clamps c.clipW and c.wide for a cutting box that is a flex item or grid
+// cell whose width comes from its container.
+func (w *walker) deriveItemWidth(n *html.Node, c *computed) {
+	ctx := w.container
+	if ctx == nil || c.outOfFlow() {
+		return
+	}
+	if ctx.grid {
+		if ctx.tracks != nil && ctx.roomKnown && c.own[pPlace] == "" {
+			trackW := ctx.tracks[ctx.colIdx%len(ctx.tracks)]
+			ctx.colIdx++
+			if c.hard(pOverflowX) {
+				clampBoxWidth(c, trackW, trackW)
+			}
+			return
+		}
+		if c.own[pPlace] == "" {
+			ctx.colIdx++
+		}
+		return
+	}
+	if ctx.wraps || !c.hard(pOverflowX) {
+		return
+	}
+	w.readFlexItems(ctx)
+	selfIdx := -1
+	for i := range ctx.items {
+		if ctx.items[i].n == n {
+			selfIdx = i
+			break
+		}
+	}
+	if selfIdx < 0 {
+		return
+	}
+	self := ctx.items[selfIdx]
+	if self.grow < 0 || self.shrink < 0 {
+		return
+	}
+	// Fixed basis without grow applies even when container width is not fixed.
+	if self.grow == 0 && self.shrink == 0 && self.hasBasis {
+		hi := self.basis
+		if mw, st := c.px(pMinWidth, ctx.room); st == lenKnown {
+			hi = max(hi, mw)
+		}
+		clampBoxWidth(c, hi, hi)
+		return
+	}
+	if !ctx.roomKnown {
+		return
+	}
+	gaps := ctx.gapX * float64(max(0, len(ctx.items)-1))
+	otherKnown, allOthersKnown, totalOtherGrow := 0.0, true, 0.0
+	allZeroBasis := true
+	allOthersClip := true
+	for i, s := range ctx.items {
+		if i == selfIdx {
+			continue
+		}
+		if s.grow < 0 {
+			allOthersKnown = false
+			continue
+		}
+		totalOtherGrow += s.grow
+		if s.hasBasis {
+			otherKnown += s.basis + s.margins
+			if s.basis != 0 {
+				allZeroBasis = false
+			}
+		} else {
+			allOthersKnown = false
+		}
+		if !s.clips {
+			allOthersClip = false
+		}
+	}
+	leftover := max(0, ctx.room-gaps-otherKnown-self.margins)
+	ownW, hasOwnW := 0.0, false
+	if v, st := c.px(pWidth, ctx.room); st == lenKnown {
+		ownW, hasOwnW = v, true
+		if c.own[pBoxSizing] != "border-box" {
+			ownW += c.pad(pPadLeft) + c.pad(pPadRight)
+		}
+	}
+	var lo, hi float64
+	ok := false
+	switch {
+	case self.grow == 0 && self.hasBasis:
+		hi = self.basis
+		if self.shrink > 0 {
+			hi = min(hi, ctx.room)
+			if allOthersKnown && totalOtherGrow == 0 {
+				hi = min(hi, leftover)
+			}
+		}
+		if mw, st := c.px(pMinWidth, ctx.room); st == lenKnown {
+			hi = max(hi, mw)
+		}
+		lo, ok = hi, true
+	case self.grow > 0 && totalOtherGrow == 0 && allOthersKnown:
+		// Lone growing item fills the remaining room.
+		bw := leftover
+		if self.hasBasis {
+			bw = max(self.basis, leftover)
+		}
+		lo, hi, ok = bw, bw, true
+	case self.grow > 0 && totalOtherGrow > 0 && allOthersKnown && allZeroBasis && allOthersClip && self.hasBasis && self.basis == 0:
+		// Growing items all starting from 0 basis with overflow:hidden share the row room.
+		avail := max(0, ctx.room-gaps-self.margins-otherKnown)
+		share := avail * self.grow / (self.grow + totalOtherGrow)
+		lo, hi, ok = share, share, true
+	case self.grow > 0 && hasOwnW && allOthersKnown:
+		// Growing item with explicit width next to known items/gaps.
+		rem := max(0, ctx.room-gaps-otherKnown-self.margins-ownW)
+		lo, hi, ok = ownW, ownW+rem, true
+	case self.grow > 0 && hasOwnW:
+		lo, hi, ok = ownW, max(ownW, ctx.room), true
+	case self.grow > 0:
+		hi, lo, ok = leftover, 0, true
+		if self.hasBasis {
+			lo = min(self.basis, leftover)
+		}
+	}
+	if !ok {
+		return
+	}
+	clampBoxWidth(c, lo, hi)
+}
+
+// clampBoxWidth applies derived [lo, hi] border-box width bounds to a cutting box.
+func clampBoxWidth(c *computed, lo, hi float64) {
+	padX := c.pad(pPadLeft) + c.pad(pPadRight)
+	if hi < c.clipW {
+		c.clipW = hi
+	}
+	target := lo
+	if lo < hi && lo == 0 {
+		target = hi
+	}
+	if target < c.clipW {
+		c.clipW = target
+	}
+	if inner := max(0, target-padX); inner < c.wide || (c.own[pWidth] == "" && target > 0) {
+		c.wide = inner
+		c.slim = min(c.slim, inner)
+	}
+}

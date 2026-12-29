@@ -53,3 +53,119 @@ func TestHTMLKeepsTextBesideRulesThatMayApply(t *testing.T) {
 		{"columns", `<style>@supports (display:grid){.i{display:grid}}</style>` + card + `<div class="i"><div>x</div><div>MARKER</div></div></div>`},
 	})
 }
+
+func TestHTMLRowspanHeightAndPlacement(t *testing.T) {
+	spanTable := func(rows int, spanH, rowH int, right bool, cellAttr, cellText string) string {
+		var b strings.Builder
+		b.WriteString(`<table cellpadding="0" cellspacing="0">`)
+		for i := range rows {
+			b.WriteString(`<tr>`)
+			rowCell := `<td height="` + itoa(rowH) + `"`
+			if i == 0 && cellAttr != "" {
+				rowCell += ` ` + cellAttr
+			}
+			rowCell += `>`
+			if i == 0 {
+				rowCell += cellText
+			} else {
+				rowCell += `row`
+			}
+			rowCell += `</td>`
+			tall := `<td rowspan="` + itoa(rows) + `" height="` + itoa(spanH) + `">tall</td>`
+			if i == 0 {
+				if right {
+					b.WriteString(rowCell + tall)
+				} else {
+					b.WriteString(tall + rowCell)
+				}
+			} else {
+				b.WriteString(rowCell)
+			}
+			b.WriteString(`</tr>`)
+		}
+		b.WriteString(`</table>`)
+		return b.String()
+	}
+
+	// Content placed beyond the true card bottom (after a tall rowspan table) is dropped with the flag.
+	for _, n := range []int{1, 2, 4, 8} {
+		spanH := max(200, n*40)
+		if n == 8 {
+			spanH = 400
+		}
+		trueH := max(spanH, n*40)
+		for _, side := range []struct {
+			name  string
+			right bool
+		}{{"left", false}, {"right", true}} {
+			card := `<div style="overflow:hidden;position:relative">` +
+				spanTable(n, spanH, 40, side.right, "", "r0") +
+				`<div style="position:absolute;top:` + itoa(trueH+40) + `px">MARKER</div></div>`
+			t.Run("beyond card/"+side.name+"/"+itoa(n), func(t *testing.T) {
+				got, removed := HTML("<p>start</p>" + card)
+				if strings.Contains(got, "MARKER") || !removed {
+					t.Errorf("got %q, removed %v; want MARKER dropped and removed=true", got, removed)
+				}
+			})
+			// Content that genuinely fits inside the card stays.
+			fitCard := `<div style="overflow:hidden;position:relative">` +
+				spanTable(n, spanH, 40, side.right, "", "r0") +
+				`<div style="position:absolute;top:100px">MARKER</div></div>`
+			t.Run("inside card/"+side.name+"/"+itoa(n), func(t *testing.T) {
+				got, _ := HTML("<p>start</p>" + fitCard)
+				if !strings.Contains(got, "MARKER") {
+					t.Errorf("got %q; want MARKER kept", got)
+				}
+			})
+		}
+	}
+
+	// Tall rowspan=4 cell over 4x40px rows (total 200px) must not push a following row out of a 220px card.
+	checkBoxes(t, true, []boxCase{
+		{"rowspan 4 with bottom text beside it", `<div style="overflow:hidden;height:120px">` + spanTable(4, 200, 40, false, `valign="bottom"`, "MARKER") + `</div>`},
+		{"rowspan 2 with bottom text beside it", `<div style="overflow:hidden;height:140px">` + spanTable(2, 200, 40, true, `valign="bottom"`, "MARKER") + `</div>`},
+		{"rowspan 8 with middle text beside it", `<div style="overflow:hidden;height:100px">` + spanTable(8, 320, 40, false, `valign="middle"`, "MARKER") + `</div>`},
+		{"rowspan 4 short cell does not inflate table", `<div style="overflow:hidden;height:200px">` + spanTable(4, 100, 40, false, "", "r0") + `<div>MARKER</div></div>`},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"rowspan 4 unknown row height cuts below", `<div style="--h:10px;overflow:hidden;position:relative"><table cellpadding="0" cellspacing="0"><tr><td rowspan="4" height="200">tall</td><td style="height:var(--h)">r0</td></tr><tr><td height="40">r1</td></tr><tr><td height="40">r2</td></tr><tr><td height="40">r3</td></tr></table><div style="position:absolute;top:240px">MARKER</div></div>`},
+	})
+}
+
+func TestHTMLTableSectionAndCaptionOrder(t *testing.T) {
+	const low = `<div style="overflow:hidden;height:100px">`
+	const tall = `<div style="overflow:hidden;height:260px">`
+	const body = `<tbody><tr><td height="80">b1</td></tr><tr><td height="80">b2</td></tr></tbody>`
+
+	checkBoxes(t, false, []boxCase{
+		{"tfoot written first cut below", low + `<table cellpadding="0" cellspacing="0"><tfoot><tr><td height="40">MARKER</td></tr></tfoot>` + body + `</table></div>`},
+		{"tfoot written last cut below", low + `<table cellpadding="0" cellspacing="0">` + body + `<tfoot><tr><td height="40">MARKER</td></tr></tfoot></table></div>`},
+		{"caption-side bottom cut below", low + `<table cellpadding="0" cellspacing="0" style="caption-side:bottom"><caption>MARKER</caption>` + body + `</table></div>`},
+		{"caption-side block-end cut below", low + `<table cellpadding="0" cellspacing="0" style="caption-side:block-end"><caption>MARKER</caption>` + body + `</table></div>`},
+		{"caption-side bottom on caption cut below", low + `<table cellpadding="0" cellspacing="0"><caption style="caption-side:bottom">MARKER</caption>` + body + `</table></div>`},
+		{"late thead pushes body below cut", low + `<table cellpadding="0" cellspacing="0"><tbody><tr><td height="80">b1</td></tr><tr><td height="40">MARKER</td></tr></tbody><thead><tr><td height="80">head</td></tr></thead></table></div>`},
+		{"tfoot first with unknown body height", low + `<div style="--h:10px"><table cellpadding="0" cellspacing="0"><tfoot><tr><td height="20">MARKER</td></tr></tfoot><tbody><tr><td style="height:var(--h)">b</td></tr></tbody></table></div></div>`},
+		{"caption-side bottom with unknown body height", low + `<div style="--h:10px"><table cellpadding="0" cellspacing="0" style="caption-side:bottom"><caption>MARKER</caption><tbody><tr><td style="height:var(--h)">b</td></tr></tbody></table></div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"tfoot written first fits", tall + `<table cellpadding="0" cellspacing="0"><tfoot><tr><td height="40">MARKER</td></tr></tfoot>` + body + `</table></div>`},
+		{"caption-side top stays above", low + `<table cellpadding="0" cellspacing="0" style="caption-side:top"><caption>MARKER</caption>` + body + `</table></div>`},
+		{"caption-side block-start stays above", low + `<table cellpadding="0" cellspacing="0" style="caption-side:block-start"><caption>MARKER</caption>` + body + `</table></div>`},
+		{"caption-side bottom fits in tall box", tall + `<table cellpadding="0" cellspacing="0" style="caption-side:bottom"><caption>MARKER</caption>` + body + `</table></div>`},
+		{"late thead fits in tall box", tall + `<table cellpadding="0" cellspacing="0">` + body + `<thead><tr><td height="40">MARKER</td></tr></thead></table></div>`},
+	})
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [12]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}

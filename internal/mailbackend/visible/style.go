@@ -211,6 +211,8 @@ type computed struct {
 	ends        [2][2]bool    // where a cell stands in such a table
 	lines       [2][2]float64 // how wide the borders are that such a table has itself
 	rise        rise          // where what is in a cell of a table stands in a row that is higher
+	captionDown bool          // caption-side: bottom or block-end
+	wideUnsure  bool          // a table cell whose table may be wider than its written width
 	maybe       *leeway       // what a rule that may or may not apply can change, or nil
 
 	starts *html.Node // the box that the lines in it are in
@@ -248,7 +250,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.shut = rates{}, rates{}, drawn{}, drawn{}, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lines, s.ends, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
@@ -507,6 +509,14 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.own[pDisplay] = "none" // no style changes that
 	}
 	c.blockify(n.Data, parent)
+	switch v := p[pCaptionSide]; {
+	case !v.set, v.v == "inherit", v.v == "revert", v.v == "revert-layer":
+	case globalWords[v.v], v.v == "top", v.v == "block-start":
+		c.captionDown = false
+	case v.v == "bottom", v.v == "block-end":
+		c.captionDown = true
+	}
+
 	c.zoom, c.maybe, c.rise = 0, nil, riseOf(n.Data, c.own[pVAlign], parent)
 
 	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
@@ -790,6 +800,14 @@ func (c *computed) blockify(tag string, parent *computed) {
 	}
 	switch {
 	case parent.kids == kidsFlow || tag == "br" || tag == "img" || display == "contents" || display == "none" || c.outOfFlow():
+	case display == "table-cell" || display == "table-row" || display == "table-row-group" ||
+		display == "table-header-group" || display == "table-footer-group" || display == "table-caption" ||
+		display == "" && (tag == "td" || tag == "th" || tag == "tr"):
+		c.own[pDisplay] = "block"
+		if parent.kids == kidsRow {
+			c.own[pDisplay] = "inline-block"
+		}
+		c.own[pFloat] = ""
 	case display == "" || display == "inline" || display == "inline-block":
 		if layoutOf(tag, display) == layoutInline || display == "inline-block" {
 			c.own[pDisplay] = "block"

@@ -230,3 +230,83 @@ func TestPartsReadsLargeOrdinaryMail(t *testing.T) {
 		})
 	}
 }
+
+func TestQuirksModeTableInParagraph(t *testing.T) {
+	// Without a doctype, <p> stays open around <table> in quirks mode, while standards mode
+	// closes <p> first and adds its bottom margin above the table.
+	const cutting = `<div style="overflow:hidden;height:60px"><p>intro<table cellpadding="0" cellspacing="0"><tr><td height="30">cell</td></tr></table><span>MARKER</span></p></div>`
+	const tall = `<div style="overflow:hidden;height:200px"><p>intro<table cellpadding="0" cellspacing="0"><tr><td height="30">cell</td></tr></table><span>MARKER</span></p></div>`
+	const legacy = `<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">`
+
+	t.Run("no doctype cuts text hidden in standards mode", func(t *testing.T) {
+		got, removed := HTML(cutting)
+		if strings.Contains(got, "MARKER") || !removed {
+			t.Errorf("got %q, removed %v; want MARKER dropped and removed=true", got, removed)
+		}
+	})
+	t.Run("legacy doctype cuts text hidden in standards mode", func(t *testing.T) {
+		got, removed := HTML(legacy + cutting)
+		if strings.Contains(got, "MARKER") || !removed {
+			t.Errorf("got %q, removed %v; want MARKER dropped and removed=true", got, removed)
+		}
+	})
+	t.Run("no doctype keeps text in tall box without flag", func(t *testing.T) {
+		got, removed := HTML(tall)
+		if !strings.Contains(got, "MARKER") || removed {
+			t.Errorf("got %q, removed %v; want MARKER kept and removed=false", got, removed)
+		}
+	})
+	t.Run("standards doctype parses once and leaves DOM unchanged", func(t *testing.T) {
+		src := `<!DOCTYPE html>` + cutting
+		docs, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasTableInParagraph(docs[0]) {
+			t.Fatal("standards mode should not leave table inside p")
+		}
+		got, removed := HTML(src)
+		if strings.Contains(got, "MARKER") || !removed {
+			t.Errorf("got %q, removed %v; want MARKER dropped and removed=true", got, removed)
+		}
+	})
+	t.Run("table outside p parses once", func(t *testing.T) {
+		src := `<div style="overflow:hidden;height:200px"><p>intro</p><table cellpadding="0" cellspacing="0"><tr><td>cell</td></tr></table><p>MARKER</p></div>`
+		docs, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasTableInParagraph(docs[0]) {
+			t.Fatal("table outside p should not trigger second parse")
+		}
+		got, removed := HTML(src)
+		if !strings.Contains(got, "MARKER") || removed {
+			t.Errorf("got %q, removed %v; want MARKER kept and removed=false", got, removed)
+		}
+	})
+	t.Run("standardsMode replaces leading legacy doctype", func(t *testing.T) {
+		got := standardsMode("  <!-- c --> " + legacy + "<p><table></table>")
+		if !strings.Contains(got, "<!DOCTYPE html>") || strings.Contains(got, "4.01") {
+			t.Errorf("standardsMode = %q", got)
+		}
+	})
+	t.Run("second parse shares the message budget", func(t *testing.T) {
+		// Construct a quirks-mode page with a table inside p whose single parse fits within
+		// slightly less than double the allowance, verifying the second parse cannot exceed it.
+		src := `<p><table><tr><td>x</td></tr></table>` + strings.Repeat("<div>", 300) + strings.Repeat("</p>", 100)
+		size := len(src)
+		left := allow(size)
+		doc, err := parse(src, left)
+		if err != nil {
+			t.Fatalf("first parse failed: %v", err)
+		}
+		if !hasTableInParagraph(doc) {
+			t.Fatal("expected table inside p in quirks mode")
+		}
+		// Consume all but 1 step of the shared allowance before the second parse.
+		left.work = 1
+		if _, err := parse(standardsMode(src), left); !errors.Is(err, errCostly) {
+			t.Fatalf("second parse err = %v; want %v", err, errCostly)
+		}
+	})
+}

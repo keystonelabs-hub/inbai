@@ -181,7 +181,7 @@ func (w *walker) tableRoom(n *html.Node, c *computed) (px float64) {
 	if t == nil {
 		return 0
 	}
-	if !c.collapses {
+	if !c.collapses && (!t.spacing.set || t.spacing.unknown) {
 		px = t.spacing.or(2)
 	}
 	for _, p := range []prop{pPadTop, pPadBottom} {

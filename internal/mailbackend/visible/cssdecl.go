@@ -79,6 +79,7 @@ const (
 	pClearLast   // the same for one from ::after
 	pColumns     // set to severalColumns when text is set in columns
 	pGridColumns // the same for a grid
+	pGridTracks  // raw grid-template-columns tracks when simple enough to solve
 	pIntrinsic   // the height of a box that counts as empty
 	pOldBox      // set to oldBox by the display value that line-clamp needs
 	pOrient
@@ -97,7 +98,8 @@ const (
 	pDrawBottom
 	pDrawLeft
 	pCollapse // border-collapse
-	pShape    // aspect-ratio: see shapeDecl
+	pTableLayout
+	pShape // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
 	pFontSize
@@ -116,6 +118,7 @@ const (
 	pTextTransform
 	pSecurity
 	pScheme
+	pCaptionSide
 	nProps
 )
 
@@ -185,7 +188,8 @@ var longhands = map[string][]prop{
 	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
-	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme},
+	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
+	"table-layout":  {pTableLayout},
 	"align-content": {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
@@ -219,6 +223,8 @@ var plainWords = map[string]map[string]bool{
 	"vertical-align":      words("baseline sub super text-top text-bottom top middle bottom"),
 	"text-wrap":           words("wrap nowrap balance pretty stable"),
 	"direction":           words("ltr rtl"),
+	"caption-side":        words("top bottom block-start block-end"),
+	"table-layout":        words("auto fixed"),
 	"text-align": words("left right center start end justify " +
 		"-webkit-left -webkit-right -webkit-center -moz-left -moz-right -moz-center"),
 	"flex-wrap":       words("wrap nowrap wrap-reverse"),
@@ -513,8 +519,12 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(p, "")
 		case p == pGridColumns && name == "grid-template-columns" && len(f) == 1 && !strings.Contains(val, "repeat("):
 			add(p, "")
+			add(pGridTracks, val)
 		default:
 			add(p, severalColumns)
+			if p == pGridColumns && name == "grid-template-columns" {
+				add(pGridTracks, val)
+			}
 		}
 	case "contain-intrinsic-size", "contain-intrinsic-height":
 		size := ""
@@ -565,6 +575,14 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "color-scheme":
 		add(pScheme, val)
+	case "caption-side":
+		if plainWords["caption-side"][val] {
+			add(pCaptionSide, val)
+		}
+	case "table-layout":
+		if plainWords["table-layout"][val] {
+			add(pTableLayout, val)
+		}
 	case "line-clamp":
 		first, _, _ := strings.Cut(val, " ")
 		if lines, ok := wholeNumber(first); ok && lines > 0 {
