@@ -51,6 +51,21 @@ type props [nProps]pval
 // rulePrio orders rules by specificity and then by place in the message.
 func rulePrio(rs ruleSel) uint64 { return uint64(rs.s.spec)<<32 | uint64(rs.r.order) }
 
+// lineStyleFor returns the border style property corresponding to a border width property.
+func lineStyleFor(p prop) (prop, bool) {
+	switch p {
+	case pLineTop:
+		return pDrawTop, true
+	case pLineRight:
+		return pDrawRight, true
+	case pLineBottom:
+		return pDrawBottom, true
+	case pLineLeft:
+		return pDrawLeft, true
+	}
+	return 0, false
+}
+
 // mergeAlt joins possible values of a doubtful background property, keeping up to four.
 func mergeAlt(a, b string) string {
 	parts := strings.Split(a, "|")
@@ -86,6 +101,11 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 					d.v = mergeAlt(prev, d.v)
 				} else if cur.set {
 					d.v = widerLine(cur.v, d.v)
+				} else if style, isLine := lineStyleFor(d.p); isLine && p[style].set {
+					if s := p[style].v; s != "" && s != "none" && s != "hidden" && s != mayDraw {
+						// A doubtful zero border over an explicit drawn style may fall back to medium (3px).
+						d.v = widerLine(d.v, lineWidths["medium"])
+					}
 				}
 			}
 			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log}
@@ -234,6 +254,7 @@ type computed struct {
 	off         bool          // its place is known to be off the screen in some window
 	kept        bool          // it or one around it is shown only because of that
 	rims        rims          // how wide its borders are: see border.go
+	lineDoubt   [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
 	collapses   bool          // the borders of the cells in this table are drawn as one
 	vertical    bool          // writing-mode has vertical lines
 	ends        [2][2]bool    // where a cell stands in such a table
@@ -281,7 +302,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.shut = rates{}, rates{}, drawn{}, drawn{}, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
-		s.vague, s.capped, s.rims, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
+		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
@@ -541,6 +562,13 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	if v := p[pPosition]; v.set && c.own[pPosition] == "" && !strings.HasPrefix(v.v, "revert") {
 		c.own[pPosition] = "static" // not the same as no position for an element a browser places
+	}
+	for i, line := range [...]prop{pLineTop, pLineRight, pLineBottom, pLineLeft} {
+		if p[line].v == "inherit" {
+			c.lineDoubt[i] = parent.lineDoubt[i]
+		} else {
+			c.lineDoubt[i] = p[line].doubt
+		}
 	}
 	p.unsureLines(&c)
 

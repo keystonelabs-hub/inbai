@@ -253,18 +253,29 @@ func widerLine(a, b string) string {
 	return b
 }
 
-// pxValue reads a length in px, or a 0.
+// pxValue reads a length in absolute units (px, pt, pc, in, cm, mm, q) or 0.
+// Relative units such as em and rem return false (unknown).
 func pxValue(v string) (float64, bool) {
-	num, px := strings.CutSuffix(v, "px")
-	n, ok := cssNumber(num)
-	return n, ok && (px || n == 0) && n >= 0
+	if n, ok := cssNumber(v); ok {
+		return n, n == 0
+	}
+	end := numberEnd(v, 0)
+	if end == 0 {
+		return 0, false
+	}
+	n, ok := readNumber(v[:end])
+	if !ok || n < 0 {
+		return 0, false
+	}
+	scale, known := units[v[end:]]
+	return limited(n * scale), known
 }
 
 // unsureLines makes a border whose width may come from another declaration one that may be
 // drawn, so that anything from 0 to that width counts.
 func (p *props) unsureLines(c *computed) {
-	for _, line := range [...][2]prop{{pLineTop, pDrawTop}, {pLineRight, pDrawRight}, {pLineBottom, pDrawBottom}, {pLineLeft, pDrawLeft}} {
-		if !p[line[0]].doubt {
+	for i, line := range [...][2]prop{{pLineTop, pDrawTop}, {pLineRight, pDrawRight}, {pLineBottom, pDrawBottom}, {pLineLeft, pDrawLeft}} {
+		if !p[line[0]].doubt && !c.lineDoubt[i] {
 			continue
 		}
 		switch c.own[line[1]] {

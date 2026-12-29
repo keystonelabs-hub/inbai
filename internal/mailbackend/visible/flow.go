@@ -120,6 +120,10 @@ type flow struct {
 	pairWide   float64
 	pairWords  int
 	boxH       float64 // height of an inline box on the current line waiting for text baseline alignment
+	legendSet  bool    // inside a fieldset waiting for its first in-flow legend child
+	legendTop  float64 // fieldset outer top edge (before border-top and padding-top)
+	legendRim  float64 // fieldset border-top width
+	legendPad  float64 // fieldset padding-top width
 	// Where the line here would be in each font that its text can be in: see along.
 	wide         [nFonts]ahead
 	fonts        families // the fonts that wide is kept for
@@ -303,7 +307,7 @@ func (c *computed) zoomed(tag string) {
 		return
 	}
 	c.zoom = z
-	for _, p := range []prop{pMarginTop, pMarginBottom} {
+	for _, p := range []prop{pMarginTop, pMarginBottom, pMarginLeft, pMarginRight} {
 		m := c.margin(p, tag)
 		if c.rate(p, false) == (rates{}) && (c.own[p] == "" || !strings.Contains(c.own[p], "%")) {
 			c.own[p] = strconv.FormatFloat(m*z, 'f', -1, 64) + "px"
@@ -1068,16 +1072,17 @@ type inBox struct {
 
 // place is where the box of an element starts.
 type place struct {
-	boxed  bool
-	side   bool // it stands beside the one before it
-	before flow
-	stack  bool // it is in a box that stacks what is in it
-	x, y   float64
-	xBy    rates // how fast x and y move with the window
-	yBy    rates
-	inBy   rates // the same for where the box is drawn, which an offset moves
-	holds  bool  // see computed.holdsFloats
-	open   bool  // a margin in the box can go through the top of it: see flow.open
+	boxed    bool
+	side     bool // it stands beside the one before it
+	isLegend bool // it is the first in-flow legend of a fieldset
+	before   flow
+	stack    bool // it is in a box that stacks what is in it
+	x, y     float64
+	xBy      rates // how fast x and y move with the window
+	yBy      rates
+	inBy     rates // the same for where the box is drawn, which an offset moves
+	holds    bool  // see computed.holdsFloats
+	open     bool  // a margin in the box can go through the top of it: see flow.open
 }
 
 // noBox is true for an element in a line whose own margins, paddings and borders are not drawn.
@@ -1186,7 +1191,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 		}
 		f.addMargin(above, aboveBy)
-		p.open = !p.stack && c.pad(pPadTop) <= 0 && c.own[pEdge] != edgeLine && !c.keepsMargins() && tag != "table"
+		p.open = !p.stack && c.pad(pPadTop) <= 0 && c.own[pEdge] != edgeLine && !c.keepsMargins() && tag != "table" && c.zoom == 0
 		moves, p.open = p.open && c.clipH < infinite, p.open && !clips
 		if len(f.floats) > 0 && !p.stack {
 			if side := c.clears(); side != "" {
@@ -1217,6 +1222,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 	}
 	f.open = p.open
+	if tag == "legend" && p.before.legendSet && !c.outOfFlow() && !c.floats() {
+		p.isLegend = true
+		f.y = p.before.legendTop
+	}
 	f.x, f.xBy = f.x+c.pad(pMarginLeft), f.xBy.plus(c.rate(pMarginLeft, false))
 	if p.before.rtl && c.opaque(pMarginRight) {
 		f.xBy = f.xBy.plus(unknownRates)
@@ -1250,13 +1259,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	p.inBy = f.yBy
 	if clips {
-		was, by, none := f.cut, f.cutBy, rates{}
+		was, by := f.cut, f.cutBy
 		// The box is cut at the inner edges of its borders.
 		in := edges{f.y + c.rims.top, f.x + c.clipW - c.rims.right, f.y + c.clipH - c.rims.bottom, f.x + c.rims.left}
 		f.cut = edges{max(f.cut.top, in.top), min(f.cut.right, in.right), min(f.cut.bottom, in.bottom), max(f.cut.left, in.left)}
 		f.cutBy = edgeRates{
-			top: nearer(c.win, was.top, by.top, in.top, f.yBy, none, false), right: nearer(c.win, was.right, by.right, in.right, f.xBy, c.clipWBy, true),
-			bottom: nearer(c.win, was.bottom, by.bottom, in.bottom, f.yBy, c.clipHBy, true), left: nearer(c.win, was.left, by.left, in.left, f.xBy, none, false),
+			top:    nearer(c.win, was.top, by.top, in.top, f.yBy.plus(c.rimBy(pPadTop)), rates{}, false),
+			right:  nearer(c.win, was.right, by.right, in.right, f.xBy, c.clipWBy.minus(c.rimBy(pPadRight)), true),
+			bottom: nearer(c.win, was.bottom, by.bottom, in.bottom, f.yBy, c.clipHBy.minus(c.rimBy(pPadBottom)), true),
+			left:   nearer(c.win, was.left, by.left, in.left, f.xBy.plus(c.rimBy(pPadLeft)), rates{}, false),
 		}
 		switch least := c.least(); {
 		case math.IsInf(c.clipW, 1): // the right edge is the one of a box around it
@@ -1301,6 +1312,11 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			here.outer = &was
 		}
 		f.origin = here
+	}
+	if tag == "fieldset" {
+		f.legendSet, f.legendTop, f.legendRim, f.legendPad = true, f.y, c.rims.top, c.pad(pPadTop)-c.rims.top
+	} else {
+		f.legendSet = false
 	}
 	f.x, f.y = f.x+c.pad(pPadLeft), f.y+c.pad(pPadTop)
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
@@ -1449,6 +1465,12 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	rough, drawn, deep, deepBy, first := f.rough, f.drawn, f.deep, f.deepBy, f.first
 	cover := c.covers(f.cover-p.before.cover, high.px) * c.scale()
 	*f = p.before
+	if p.isLegend {
+		legendH := end - p.before.legendTop
+		f.y = p.before.legendTop + max(p.before.legendRim, legendH) + p.before.legendPad
+		f.low, f.line, f.legendSet = f.y, 0, false
+		return in
+	}
 	if p.side && !c.floats() {
 		if cover > 0 {
 			f.reach = max(f.reach, end+below+cover)

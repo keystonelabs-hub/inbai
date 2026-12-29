@@ -898,10 +898,13 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		return
 	}
 	w.doubt = w.doubt || doubt
-	if w.blank && (item || c.boxed(n.Data)) {
+	if item || c.boxed(n.Data) {
 		c.zoomed(n.Data)
-	} else if z := c.own[pZoom]; z != "" && ratio(z, 1) != 1 {
-		c.scaled = true
+	}
+	if !w.blank {
+		if z := c.own[pZoom]; z != "" && ratio(z, 1) != 1 {
+			c.scaled = true
+		}
 	}
 
 	if w.flow.on && parent.kids != kidsFlow {
