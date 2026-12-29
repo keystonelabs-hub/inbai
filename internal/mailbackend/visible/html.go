@@ -310,9 +310,10 @@ type walker struct {
 	led       bool                       // the same for one that a line starts after
 	pulled    bool                       // a margin below 0 may have pulled what is being read up
 
-	selectRowH float64 // conservative row height inside an open <select> with explicit height
-	selectRows int     // max visible rows inside an open <select> with explicit height (-1 = unlimited)
-	selectIdx  int     // option index inside an open <select>
+	selectRowH   float64 // conservative row height inside an open <select> with explicit height
+	selectRows   int     // max visible rows inside an open <select> with explicit height (-1 = unlimited)
+	selectIdx    int     // option index inside an open <select>
+	inNowrapCell bool    // inside a table cell with the nowrap attribute
 
 	// unsure is true when the message has one of the ownTags. How much room it takes up is not
 	// known, before it or after it, so in a box that cuts off its text no place is known.
@@ -1102,6 +1103,29 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 	if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
 		minW = min(minW, max(0, mw))
 	}
+	if w.flow.on {
+		_, intH, unsureW, unsureH := formControlSize(n, c)
+		padY := c.pad(pPadTop) + c.pad(pPadBottom)
+		if unsureH {
+			c.heightBy = c.heightBy.or(unknownMore)
+		}
+		if unsureW {
+			c.wideBy = c.wideBy.or(unknownMore)
+		}
+		if c.auto(pHeight) && intH > 0 {
+			h := intH + padY
+			if c.maxH < infinite {
+				h = min(h, c.maxH)
+			}
+			c.minH = max(c.minH, h)
+		}
+		if unsureW && !item {
+			defer func() { w.flow.grow(unknownMore, nil) }()
+		}
+		if unsureH {
+			defer func() { w.flow.yBy = w.flow.yBy.plus(unknownMore) }()
+		}
+	}
 
 	if isOpen {
 		outerRowH, outerRows, outerIdx := w.selectRowH, w.selectRows, w.selectIdx
@@ -1203,6 +1227,96 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 	w.out.space()
 }
 
+// formControl reports whether tag is a replaced HTML form widget.
+func formControl(tag string) bool {
+	return tag == "input" || tag == "textarea" || tag == "select" || tag == "button"
+}
+
+// formControlSize returns conservative intrinsic content width/height for a form widget
+// and whether its horizontal or vertical size is uncertain in a cutting box.
+func formControlSize(n *html.Node, c *computed) (intW, intH float64, unsureW, unsureH bool) {
+	font := c.font
+	if font <= 0 {
+		font = 16
+	}
+	lh := c.lineHeight()
+	if lh <= 0 {
+		lh = font * normalLine
+	}
+	// Check vertical/horizontal size uncertainty (percentages, variables, or native appearance).
+	for _, p := range []prop{pHeight, pMinHeight, pMaxHeight, pPadTop, pPadBottom} {
+		if c.opaque(p) || strings.Contains(c.own[p], "%") {
+			unsureH = true
+		}
+	}
+	for _, p := range []prop{pWidth, pMinWidth, pMaxWidth, pPadLeft, pPadRight} {
+		if c.opaque(p) {
+			unsureW = true
+		}
+	}
+	if ap := c.own[pAppearance]; ap != "" && ap != "none" {
+		if ap == opaqueValue || c.auto(pHeight) {
+			unsureH = true
+		}
+		if ap == opaqueValue || c.auto(pWidth) {
+			unsureW = true
+		}
+	}
+	posAttr := func(name string, def int) int {
+		v, ok := attrOf(n, name)
+		if !ok {
+			return def
+		}
+		i, err := strconv.Atoi(cssTrim(v))
+		if err != nil || i < 1 {
+			return def
+		}
+		return min(i, 1000)
+	}
+	switch n.Data {
+	case "input":
+		typ, _ := attrOf(n, "type")
+		switch strings.ToLower(cssTrim(typ)) {
+		case "checkbox", "radio":
+			s := max(font, 13)
+			return s, s, unsureW, unsureH
+		case "range", "color", "file", "image":
+			return 150, max(lh, 24), true, true
+		case "submit", "button", "reset":
+			val, _ := attrOf(n, "value")
+			if val == "" {
+				val = "Submit"
+			}
+			var w float64
+			for _, r := range val {
+				w += runeWidth(r)*font + max(0, c.spacing)
+			}
+			return max(w+12, 24), lh, unsureW, unsureH
+		default:
+			cols := posAttr("size", 20)
+			return float64(cols)*0.5*font + 6, lh, unsureW, unsureH
+		}
+	case "textarea":
+		rows := posAttr("rows", 2)
+		cols := posAttr("cols", 20)
+		return float64(cols)*0.5*font + 6, float64(rows) * lh, unsureW, unsureH
+	case "select":
+		_, multiple := attrOf(n, "multiple")
+		size := 1
+		if sv, ok := attrOf(n, "size"); ok {
+			if v, err := strconv.Atoi(cssTrim(sv)); err == nil && v > 0 {
+				size = v
+			}
+		} else if multiple {
+			size = 4
+		}
+		return 0, float64(size) * lh, unsureW, unsureH
+	case "button":
+		return 0, lh, unsureW, unsureH
+	}
+	return 0, 0, unsureW, unsureH
+}
+
 // inside reads an element whose style is known, and what is in it. item is true when it
 // stands beside the others in a flex box, and open when it has the open attribute.
 func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
@@ -1243,6 +1357,44 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if n.Data == "select" {
 		w.insideSelect(n, c, alts, item, depth)
 		return
+	}
+	var formMinW float64
+	var formUnsureW, formUnsureH bool
+	if w.flow.on && formControl(n.Data) {
+		var intH float64
+		formMinW, intH, formUnsureW, formUnsureH = formControlSize(n, c)
+		padY := c.pad(pPadTop) + c.pad(pPadBottom)
+		if formUnsureH {
+			c.heightBy = c.heightBy.or(unknownMore)
+		}
+		if formUnsureW {
+			c.wideBy = c.wideBy.or(unknownMore)
+		}
+		if c.auto(pHeight) && intH > 0 {
+			h := intH + padY
+			if c.maxH < infinite {
+				h = min(h, c.maxH)
+			}
+			c.minH = max(c.minH, h)
+		}
+		if n.Data == "input" {
+			at := w.flow.enter(c, n.Data, item)
+			if c.auto(pWidth) && formMinW > 0 {
+				if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
+					formMinW = min(formMinW, max(0, mw))
+				}
+				w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
+			}
+			w.size(n, c, item, at)
+			w.flow.leave(c, n.Data, item, at)
+			if formUnsureW && !item {
+				w.flow.grow(unknownMore, nil)
+			}
+			if formUnsureH {
+				w.flow.yBy = w.flow.yBy.plus(unknownMore)
+			}
+			return
+		}
 	}
 	if n.Data == "option" && w.selectRows >= 0 {
 		idx := w.selectIdx
@@ -1295,6 +1447,12 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	if w.flow.on && part == partCell {
 		c.enterCell(w, n)
+	}
+	outerNowrapCell := w.inNowrapCell
+	if part == partCell {
+		_, nw := attrOf(n, "nowrap")
+		w.inNowrapCell = w.inNowrapCell || nw
+		defer func() { w.inNowrapCell = outerNowrapCell }()
 	}
 	if w.container != nil && (w.flow.on || c.hard(pOverflowX)) {
 		w.deriveItemWidth(n, c)
@@ -1475,8 +1633,24 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if afterBox.present {
 		w.flow.applyAdded(afterBox, c)
 	}
+	if w.flow.on && formMinW > 0 && c.auto(pWidth) {
+		if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
+			formMinW = min(formMinW, max(0, mw))
+		}
+		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
+	}
 	w.size(n, c, item, at)
 	leave(w.flow.leave(c, n.Data, item, at))
+	if w.flow.on && formUnsureW && !item {
+		w.flow.grow(unknownMore, nil)
+	}
+	if w.flow.on && formUnsureH {
+		w.flow.yBy = w.flow.yBy.plus(unknownMore)
+	}
+	if w.flow.on && n.Data == "marquee" && (c.nowrap || w.inNowrapCell || w.flow.grows) {
+		w.flow.xBy = w.flow.xBy.plus(unknownMore)
+		w.flow.loose = true
+	}
 	if w.flow.on && inRow.n == n && !inRow.firm && !inRow.unsure {
 		w.flow.mayRise(&at, c)
 	}
@@ -1704,14 +1878,19 @@ func layoutOf(tag, display string) layout {
 		byTag = layoutItem
 	case tag == "td" || tag == "th":
 		byTag = layoutCell
-	case tag == "button", tag == "select":
+	case formControl(tag):
 		byTag = layoutBox
 	}
 	first, _, _ := strings.Cut(display, " ")
 	switch first {
 	case "":
 		return byTag
-	case "inline", "contents", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container":
+	case "inline":
+		if formControl(tag) {
+			return layoutBox
+		}
+		return layoutInline
+	case "contents", "ruby", "ruby-base", "ruby-text", "ruby-base-container", "ruby-text-container":
 		return layoutInline
 	case "inline-block", "inline-flex", "inline-grid", "inline-table":
 		return layoutBox

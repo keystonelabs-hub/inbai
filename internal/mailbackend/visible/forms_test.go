@@ -149,3 +149,151 @@ func TestHTMLSelectIntrinsicWidthAndOpenRows(t *testing.T) {
 		}
 	})
 }
+
+func TestHTMLFormFieldHeightsAndPlacement(t *testing.T) {
+	field := func(tag, style string) string {
+		switch tag {
+		case "input":
+			return `<input style="` + style + `">`
+		case "textarea":
+			return `<textarea style="` + style + `"></textarea>`
+		case "select":
+			return `<select style="` + style + `"><option>One</option></select>`
+		case "button":
+			return `<button style="` + style + `">Go</button>`
+		}
+		panic(tag)
+	}
+	wrap := func(mode, inner, boxH string) string {
+		switch mode {
+		case "inline":
+			return `<div style="overflow:hidden;width:260px;height:` + boxH + `">` + inner + `<div>MARKER</div></div>`
+		case "block":
+			return `<div style="overflow:hidden;width:260px;height:` + boxH + `">` + inner + `<div>MARKER</div></div>`
+		case "float":
+			return `<div style="overflow:hidden;width:260px;height:` + boxH + `">` + inner + `<div style="clear:both">MARKER</div></div>`
+		case "flex":
+			return `<div style="overflow:hidden;width:260px;height:` + boxH + `"><div style="display:flex">` + inner + `</div><div>MARKER</div></div>`
+		case "grid":
+			return `<div style="overflow:hidden;width:260px;height:` + boxH + `"><div style="display:grid">` + inner + `</div><div>MARKER</div></div>`
+		}
+		panic(mode)
+	}
+	modeStyle := func(mode string) string {
+		switch mode {
+		case "inline":
+			return ""
+		case "block":
+			return "display:block;"
+		case "float":
+			return "float:left;"
+		case "flex", "grid":
+			return ""
+		}
+		panic(mode)
+	}
+	for _, tag := range []string{"input", "textarea", "select", "button"} {
+		for _, mode := range []string{"inline", "block", "float", "flex", "grid"} {
+			t.Run(tag+" "+mode+" plain fits", func(t *testing.T) {
+				src := wrap(mode, field(tag, modeStyle(mode)), "100px")
+				got, removed := HTML(src)
+				if !strings.Contains(got, "MARKER") || removed {
+					t.Errorf("HTML = %q, removed=%v; want MARKER kept with removed=false", got, removed)
+				}
+			})
+			t.Run(tag+" "+mode+" height:40px cuts", func(t *testing.T) {
+				src := wrap(mode, field(tag, modeStyle(mode)+"height:40px"), "45px")
+				got, removed := HTML(src)
+				if strings.Contains(got, "MARKER") || !removed {
+					t.Errorf("HTML = %q, removed=%v; want MARKER dropped with removed=true", got, removed)
+				}
+			})
+			t.Run(tag+" "+mode+" height:40px;padding:8px cuts", func(t *testing.T) {
+				src := wrap(mode, field(tag, modeStyle(mode)+"height:40px;padding:8px"), "60px")
+				got, removed := HTML(src)
+				if strings.Contains(got, "MARKER") || !removed {
+					t.Errorf("HTML = %q, removed=%v; want MARKER dropped with removed=true", got, removed)
+				}
+			})
+			t.Run(tag+" "+mode+" height:40px;padding:8px fits", func(t *testing.T) {
+				src := wrap(mode, field(tag, modeStyle(mode)+"height:40px;padding:8px"), "120px")
+				got, removed := HTML(src)
+				if !strings.Contains(got, "MARKER") || removed {
+					t.Errorf("HTML = %q, removed=%v; want MARKER kept with removed=false", got, removed)
+				}
+			})
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		src     string
+		shown   bool
+		removed bool
+	}{
+		{
+			name:    "input min-height and border push text out",
+			src:     `<div style="overflow:hidden;height:55px"><input style="min-height:40px;border:8px solid #ccc"><div>MARKER</div></div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "button min-height and border push text out",
+			src:     `<div style="overflow:hidden;height:55px"><button style="min-height:40px;border:8px solid #ccc">Go</button><div>MARKER</div></div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "input percent height inside cutting box drops following text",
+			src:     `<div style="overflow:hidden;height:80px"><input style="height:50%"><div>MARKER</div></div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "input var height inside cutting box drops following text",
+			src:     `<div style="overflow:hidden;height:80px"><input style="height:var(--h)"><div>MARKER</div></div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "input native appearance inside cutting box drops following text",
+			src:     `<div style="overflow:hidden;height:80px"><input style="appearance:searchfield"><div>MARKER</div></div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "marquee in nowrap table cell drops following text",
+			src:     `<div style="overflow:hidden;width:200px"><table><tr><td nowrap><marquee>Daily deals</marquee>MARKER</td></tr></table></div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "marquee in nowrap box drops following text",
+			src:     `<div style="overflow:hidden;width:200px;white-space:nowrap"><marquee>Daily deals</marquee>MARKER</div>`,
+			shown:   false,
+			removed: true,
+		},
+		{
+			name:    "marquee outside cutting box keeps text",
+			src:     `<p><marquee>Daily deals</marquee> MARKER</p>`,
+			shown:   true,
+			removed: false,
+		},
+		{
+			name:    "block input with full width and explicit height keeps following text when tall enough",
+			src:     `<div style="overflow:hidden;height:120px"><input style="display:block;width:100%;height:40px"><div>MARKER</div></div>`,
+			shown:   true,
+			removed: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, removed := HTML(tc.src)
+			if strings.Contains(got, "MARKER") != tc.shown {
+				t.Errorf("HTML = %q, removed=%v; want MARKER shown=%v", got, removed, tc.shown)
+			}
+			if removed != tc.removed {
+				t.Errorf("HTML = %q, removed=%v; want removed=%v", got, removed, tc.removed)
+			}
+		})
+	}
+}

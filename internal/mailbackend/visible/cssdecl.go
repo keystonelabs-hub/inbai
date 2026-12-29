@@ -104,6 +104,7 @@ const (
 	pDrawLeft
 	pCollapse // border-collapse
 	pTableLayout
+	pAppearance
 	pShape // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
@@ -201,6 +202,7 @@ var aliases = map[string]string{
 	"-webkit-flex-wrap": "flex-wrap", "-webkit-flex": "flex", "-webkit-flex-grow": "flex-grow",
 	"-webkit-flex-shrink": "flex-shrink", "-webkit-flex-basis": "flex-basis", "supported-color-schemes": "color-scheme",
 	"-webkit-backface-visibility": "backface-visibility", "-moz-backface-visibility": "backface-visibility",
+	"-webkit-appearance": "appearance", "-moz-appearance": "appearance",
 }
 
 // longhands lists the read properties each name sets.
@@ -244,6 +246,7 @@ var longhands = map[string][]prop{
 	"list-style":          {pListStyleType, pListStylePosition},
 	"list-style-type":     {pListStyleType},
 	"list-style-position": {pListStylePosition},
+	"appearance":          {pAppearance},
 	"align-content":       {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
@@ -682,6 +685,8 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pListStyleType, lt)
 			add(pListStylePosition, lp)
 		}
+	case "appearance":
+		add(pAppearance, val)
 	case "line-clamp":
 		first, _, _ := strings.Cut(val, " ")
 		if lines, ok := wholeNumber(first); ok && lines > 0 {
