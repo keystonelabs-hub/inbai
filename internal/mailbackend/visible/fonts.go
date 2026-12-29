@@ -417,7 +417,7 @@ func (c *computed) fonts() families {
 func (c *computed) inTable() families {
 	t := &c.typeface
 	if c.sheet == nil || c.sheet.reflows || c.sheet.tooBig || t.weights == 0 || t.cases == caseOdd ||
-		c.space != spaceNormal || c.fontUnknown || c.masked || math.IsInf(c.spacing, 0) || c.scaled ||
+		c.space != spaceNormal || c.fontUnknown || c.masked || math.IsInf(c.spacing, 0) || math.IsInf(c.wordSpace, 0) || c.scaled ||
 		(t.slanted && t.set&^sameSlanted != 0) || (t.weights&weightBetween != 0 && t.set&moreWeights != 0) ||
 		(t.weights&weightBold != 0 && t.set&noBold != 0) {
 		return 0
@@ -442,7 +442,11 @@ func (c *computed) oneLine(s string, n int, first float64) float64 {
 		if shifts(s[:n+i], r) {
 			first += signWidth * c.font
 		}
-		first += max(c.typeface.most(r, runeWidth(r)), wideLetters*runeWidth(r))*c.font + max(0, c.spacing)
+		extra := max(0, c.spacing)
+		if r == ' ' || r == 0xA0 || r < utf8.RuneSelf && cssSpace(byte(r)) {
+			extra += max(0, c.wordSpace)
+		}
+		first += max(c.typeface.most(r, runeWidth(r)), wideLetters*runeWidth(r))*c.font + extra
 	}
 	return first
 }
@@ -645,6 +649,10 @@ func (c *computed) widths(s string, prev rune, ends bool, set families, e *exten
 			}
 		}
 		lo := math.MaxInt
+		ws := 0.0
+		if r == ' ' || r == 0xA0 {
+			ws = max(0, c.wordSpace)
+		}
 		for f := family(0); f < nFamilies; f++ {
 			if set&(1<<f) == 0 {
 				continue
@@ -665,9 +673,9 @@ func (c *computed) widths(s string, prev rune, ends bool, set families, e *exten
 					}
 				}
 			}
-			e.hi[f] += float64(hi)*scale + c.spacing
+			e.hi[f] += float64(hi)*scale + c.spacing + ws
 		}
-		e.lo += float64(lo)*scale + c.spacing - tuck(prev, r, small)*c.font
+		e.lo += float64(lo)*scale + c.spacing + ws - tuck(prev, r, small)*c.font
 		prev, was, nWas = r, forms, n
 	}
 	if ends {
@@ -679,6 +687,7 @@ func (c *computed) widths(s string, prev rune, ends bool, set families, e *exten
 // gaps sets how wide a space is before a word in the fonts of set, and returns the least.
 func (c *computed) gaps(set families, e *extent) float64 {
 	lo := math.MaxInt
+	ws := max(0, c.wordSpace)
 	for f := family(0); f < nFamilies; f++ {
 		hi := 0
 		for b := range 2 {
@@ -686,7 +695,7 @@ func (c *computed) gaps(set families, e *extent) float64 {
 				lo, hi = min(lo, int(advances[f][b][0])), max(hi, int(advances[f][b][0]))
 			}
 		}
-		e.gap[f] = max(0, float64(hi)*c.font/unitsPerEm+c.spacing)
+		e.gap[f] = max(0, float64(hi)*c.font/unitsPerEm+c.spacing+ws)
 	}
-	return max(0, float64(lo)*c.font/unitsPerEm+c.spacing)
+	return max(0, float64(lo)*c.font/unitsPerEm+c.spacing+ws)
 }

@@ -1615,7 +1615,7 @@ func (e *edges) off(x, y, w, h, slack float64) bool {
 // window.
 func (f *flow) follows(c *computed) bool {
 	return f.on && (f.xBy != (rates{}) || f.yBy != (rates{}) || f.leftBy != (rates{}) || f.lineBy != (rates{}) ||
-		f.cutBy != (edgeRates{}) || c.fontBy != (rates{}) || c.spacingBy != (rates{}) || c.lineBy() != (rates{}))
+		f.cutBy != (edgeRates{}) || c.fontBy != (rates{}) || c.spacingBy != (rates{}) || c.wordSpaceBy != (rates{}) || c.lineBy() != (rates{}))
 }
 
 // text lays out s and calls emit with each piece of it and whether it can be seen. emit is
@@ -1632,8 +1632,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		by, f.xBy = by.plus(unknownMore), f.xBy.plus(unknownMore)
 	}
 	// The letters and the space between them get wider with the font.
-	spaceBy, slackBy := c.spacingBy.or(rates{}), c.fontBy.times(0.15, 0.15)
-	fluid := c.fontBy != (rates{}) || spaceBy != (rates{})
+	ws := max(0, c.wordSpace)
+	spaceBy, wsBy, slackBy := c.spacingBy.or(rates{}), c.wordSpaceBy.or(rates{}), c.fontBy.times(0.15, 0.15)
+	fluid := c.fontBy != (rates{}) || spaceBy != (rates{}) || wsBy != (rates{})
 	from, shown, slack := 0, true, f.slack(c, h)
 	var top tall // the middle of the first word of the piece
 	at := f.left + (f.end-f.left)*f.push
@@ -1662,9 +1663,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	if word.set != 0 {
 		word.list, gap = c.typeface.list, c.gaps(word.set, &word)
 	}
-	other.set, other.gap[otherFont], other.whole = 1<<otherFont, c.font/4*wideLetters, c.nowrap
+	other.set, other.gap[otherFont], other.whole = 1<<otherFont, c.font/4*wideLetters+ws, c.nowrap
 	if c.typeface.mono { // a space is as wide as a letter
-		other.gap[otherFont] = max(other.gap[otherFont], monoWidth*c.font)
+		other.gap[otherFont] = max(other.gap[otherFont], monoWidth*c.font+ws)
 	}
 	// The word here ends at end. Up to past it is not measured again: a sign before past is not
 	// in the table, so the rest of the word is measured only from there on.
@@ -1681,16 +1682,16 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			case r == '\n' && c.space != spaceNormal:
 				f.br(h, by, c.lineSrc)
 			case known && f.line > 0 && !f.gap:
-				f.x, f.wideX, f.xBy = f.x+gap, f.wideX+gap, f.xBy.plus(c.fontBy.times(0.24, 0.36))
+				f.x, f.wideX, f.xBy = f.x+gap, f.wideX+gap, f.xBy.plus(c.fontBy.times(0.24, 0.36)).plus(wsBy)
 			case known || word.set != 0:
-			case c.space == spacePre || (f.line > 0 && i > 0 && !cssSpace(s[i-1])):
-				f.x, f.xBy = f.x+c.font/4, f.xBy.plus(c.fontBy.times(0.25, 0.25))
+			case c.space == spacePre || (f.line > 0 && !f.gap && (i == 0 || !cssSpace(s[i-1]))):
+				f.x, f.xBy = f.x+c.font/4+ws, f.xBy.plus(c.fontBy.times(0.25, 0.25)).plus(wsBy)
 				// along adds the widest space before a word, and all that stands between
 				// two words as it is here.
 				if f.gap || r >= utf8.RuneSelf {
 					f.wideX -= c.font / 4 * (wideLetters - 1)
 				} else {
-					f.wideX += c.font / 4
+					f.wideX += c.font/4 + ws
 				}
 			}
 			if r >= utf8.RuneSelf {

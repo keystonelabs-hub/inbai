@@ -112,6 +112,7 @@ const (
 	pTurned // set by a writing-mode with lines from top to bottom
 	pLineHeight
 	pLetterSpacing
+	pWordSpacing
 	pFontFamily
 	pFontWeight
 	pFontStyle
@@ -175,7 +176,7 @@ var longhands = map[string][]prop{
 	"background": {pBgColour, pBgImage}, "background-color": {pBgColour}, "background-image": {pBgImage},
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
 	"font-family": {pFontFamily}, "font-weight": {pFontWeight}, "font-style": {pFontStyle}, "text-transform": {pTextTransform},
-	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing},
+	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing}, "word-spacing": {pWordSpacing},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
@@ -741,6 +742,19 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pLetterSpacing, val)
 		} else if v, ok := sized(val); ok {
 			add(pLetterSpacing, v)
+		}
+	case "word-spacing":
+		switch {
+		case val == "normal":
+			add(pWordSpacing, val)
+		case strings.Contains(val, "%"):
+			add(pWordSpacing, opaqueValue)
+		default:
+			if v, ok := sized(val); ok {
+				add(pWordSpacing, v)
+			} else {
+				add(pWordSpacing, opaqueValue)
+			}
 		}
 	case "-webkit-text-security", "text-security":
 		switch val {

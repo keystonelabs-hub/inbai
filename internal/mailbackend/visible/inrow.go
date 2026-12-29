@@ -591,7 +591,7 @@ func (b *inBlock) box(n *html.Node, c *computed, depth int) bool {
 // text reads text in the box. A letter of a font in the table is as wide as in the widest of
 // the fonts the text can be in.
 func (b *inBlock) text(s string, c *computed) bool {
-	extra, set, prev, sign := max(0, c.spacing), c.fonts(), rune(0), false
+	extra, ws, set, prev, sign := max(0, c.spacing), max(0, c.wordSpace), c.fonts(), rune(0), false
 	for _, r := range s {
 		after := sign // a sign that is counted as wide as a picture of it
 		if sign = false; r < 0x80 && cssSpace(byte(r)) {
@@ -620,7 +620,11 @@ func (b *inBlock) text(s string, c *computed) bool {
 		if !ok {
 			return false
 		}
-		b.run, sign = b.run+most*c.font+extra, most == signWidth
+		add := extra
+		if r == ' ' || r == 0xA0 {
+			add += ws
+		}
+		b.run, sign = b.run+most*c.font+add, most == signWidth
 	}
 	return b.pads+b.run <= b.fits
 }
