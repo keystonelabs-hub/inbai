@@ -216,6 +216,7 @@ type computed struct {
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
 	facing            facing  // which way the offsets go: see offset.go
+	corner            corner  // whether its own count from the corner of the page
 	kids              kids    // how the elements in it are laid out
 	wide              float64 // the width of the text in the nearest box, in px
 	slim              float64 // how narrow that is in the narrowest window, when the message is read in one
@@ -263,6 +264,7 @@ type computed struct {
 	most           float64       // how wide the text in it can be on one line, or 0 when that is not known
 	clamps         bool          // it shows no more lines than line-clamp says
 	indent         float64       // how far to the right the first line in it starts, in px
+	indented       bool          // the first line starts at another place, here or in a box around it
 	shows          sight         // what the boxes that clip it show of it
 	posShows       sight         // the same for the box that places what is in it and out of the flow
 	strays         bool          // it is not known to be in the boxes that clip it
@@ -284,6 +286,7 @@ type computed struct {
 	listPos        uint8         // list-style-position: outside, inside, or unsure
 	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
 	listNum        int           // item ordinal inside an <ol>/<ul>
+	colX           float64       // how far from the first column a cell starts, as far as that is known
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
 	maybe          *leeway       // what a rule that may or may not apply can change, or nil
 
@@ -329,8 +332,9 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft = false, false
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
+		s.corner = corner{}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
@@ -953,7 +957,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	c.measure(n.Data, parent.kids != kidsFlow)
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
-		c.indent, _ = c.px(pTextIndent, c.wide)
+		v, state := c.px(pTextIndent, c.wide)
+		c.indent = v
+		if c.own[pTextIndent] != "" {
+			c.indented = v != 0 || state != lenKnown || c.rate(pTextIndent, false) != (rates{})
+		}
 	}
 	c.parentShiftX, c.shiftX = parent.shiftX, parent.shiftX
 	c.hideSelfOffset = false
@@ -989,6 +997,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.shiftX = c.nextShiftX()
 	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
+	c.corner = corner{!c.facing.lost, !c.facing.held, c.facing.page&leftToRight != 0}
 	c.faces(n.Data)
 	return c, hide
 }
@@ -1563,6 +1572,22 @@ func (d *drawn) move(axis int, by float64) {
 	}
 }
 
+// nearer moves the box towards who sees it from as far away as eye, which draws it larger. It
+// is false for a box that is not in front of them. An eye of 0 is no perspective at all.
+func (c *computed) nearer(eye float64, by string) bool {
+	l, ok := evalLength(by, lenCtx{c.font, 0, c.rem, c.win})
+	if !ok || eye == 0 {
+		return true
+	}
+	if l.v >= eye {
+		return false
+	}
+	for i := range c.drawn.times {
+		c.drawn.times[i] = limited(c.drawn.times[i] * eye / (eye - l.v))
+	}
+	return true
+}
+
 // plainMove is true for a box that a browser draws exactly where drawn says: it only moves,
 // by lengths that need no working out. For any other value a browser may use another one, or
 // none when it is not valid.
@@ -1879,6 +1904,7 @@ func (c *computed) transformedAway(transform string) bool {
 		deg, ok := angle(cssTrim(a))
 		return ok && math.Cos(deg*math.Pi/180) < 0 && c.own[pBackface] == "hidden"
 	}
+	eye := 0.0 // how far away the box is seen from, as perspective() before it has it
 	for _, f := range list {
 		args := f.list()
 		if strings.HasPrefix(f.name, "skew") {
@@ -1907,6 +1933,19 @@ func (c *computed) transformedAway(transform string) bool {
 		case "translate", "translate3d":
 			if far(args, 0) {
 				return true
+			}
+			if len(args) == 3 && !c.nearer(eye, args[2]) {
+				return true
+			}
+		case "translatez":
+			if len(args) == 1 && !c.nearer(eye, args[0]) {
+				return true
+			}
+		case "perspective":
+			if len(args) == 1 {
+				if l, ok := evalLength(args[0], lenCtx{c.font, 0, c.rem, c.win}); ok {
+					eye = max(l.v, 1)
+				}
 			}
 		case "translatex", "translatey":
 			if far(args[:min(1, len(args))], int(f.name[len(f.name)-1]-'x')) {

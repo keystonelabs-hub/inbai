@@ -124,7 +124,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		size += len(valid[i])
 	}
 	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps}
-	defer func() { work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows }()
+	more := 0 // the work of reading a part again for the edge of the page
+	defer func() {
+		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + more
+	}()
 	docs, err := parseAll(left, valid)
 	if err != nil {
 		return texts, true, 0
@@ -205,6 +208,8 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	tables := map[*html.Node]*tableHints{}
 	letters := slices.ContainsFunc(valid, lettersRTL)
 	pages := make([]*page, len(docs))
+	placed := make([]bool, len(docs)) // the part has a box that is placed on the page
+	edge := m                         // for the readings that look for the edge of the page: see offpage.go
 	styles := new([maxDepth + 1]*computed)
 	for v := range views {
 		root := rootStyle
@@ -221,13 +226,38 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: len(all.conds) == 1 && !hasAlt, styles: styles, selectRows: -1}
-			for n := doc.FirstChild; n != nil; n = n.NextSibling {
-				if n.Type == html.ElementNode {
-					w.element(n, &root, nil, 0)
+			read := func(doc *html.Node, m *matcher, off offPage, page, single bool) *walker {
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off}
+				w.flow.page = page
+				for n := doc.FirstChild; n != nil; n = n.NextSibling {
+					if n.Type == html.ElementNode {
+						w.element(n, &root, nil, 0)
+					}
 				}
+				*m, placed[i] = w.m, placed[i] || w.placed
+				return w
 			}
-			m = w.m
+			// whole reads doc without what is outside the page.
+			whole := func(doc *html.Node, single bool) (w *walker) {
+				again := m
+				if !placed[i] {
+					w = read(doc, &m, nil, false, single)
+				}
+				if placed[i] && !m.spent {
+					// What this takes is not taken from what is left for the reading without it.
+					was := edge.left() + again.left()
+					at := read(doc, &edge, offPage{}, true, false)
+					removed = removed || at.cuts > 0
+					if w == nil {
+						w = read(doc, &m, at.off, false, single)
+					} else if len(at.off) > 0 {
+						w = read(doc, &again, at.off, false, single)
+					}
+					more += was - edge.left() - again.left()
+				}
+				return w
+			}
+			w := whole(doc, len(all.conds) == 1 && !hasAlt)
 			switch {
 			case v > 0:
 				if !m.spent && m.steps >= 0 {
@@ -244,24 +274,18 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				texts[i] = tidy(text)
 				removed = removed || w.removed || cleaned
 			}
-			if m.spent || m.steps < 0 {
+			if m.spent || m.steps < 0 || edge.spent {
 				return make([]string, len(srcs)), true, 0
 			}
 			if alt := altDocs[i]; alt != nil {
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: m, floated: i > 0, pulled: i > 0, unsure: unsure, styles: styles, selectRows: -1}
-				for n := alt.FirstChild; n != nil; n = n.NextSibling {
-					if n.Type == html.ElementNode {
-						w.element(n, &root, nil, 0)
-					}
-				}
-				m = w.m
+				w := whole(alt, false)
 				if !m.spent && m.steps >= 0 {
 					if p := newPage(&w.out); m.pay(len(p.lines) / 8) {
 						pages[i].keep(p, &m.steps)
 					}
 				}
 				removed = removed || w.removed
-				if m.spent || m.steps < 0 {
+				if m.spent || m.steps < 0 || edge.spent {
 					return make([]string, len(srcs)), true, 0
 				}
 			}
@@ -295,6 +319,8 @@ type walker struct {
 	tables    map[*html.Node]*tableHints // what each table asks for with attributes: see table
 	rows      *rows                      // the table being read, when where its cells end matters
 	inRow     inRow                      // the box that gets the room that is left in the row being read
+	placed    bool                       // it has a box that is placed on the page
+	off       offPage                    // see offpage.go
 	columns   int                        // how many columns the table being read has, or 0 when that is not known
 	cols      *tableCols                 // column widths for the table being read
 	container *containerCtx              // enclosing flex row or grid container
@@ -960,6 +986,16 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		defer func() { w.led = true }()
 	}
 	w.inRow.give(n, c)
+	w.placed = w.placed || c.opens()
+	for i := range alts {
+		w.placed = w.placed || alts[i].opens()
+	}
+	if w.flow.page {
+		c.uncut()
+		for i := range alts {
+			alts[i].uncut()
+		}
+	}
 	var was *flow // before an element that may take another room than it is given
 	collapsed := c.collapsed && ((parent.kids == kidsStack && parent.flex()) || partOf(n.Data, c.own[pDisplay]) == partRow || partOf(n.Data, c.own[pDisplay]) == partRows)
 	if w.flow.on && (c.maybe != nil || parent.maybe != nil || collapsed) {
@@ -1058,6 +1094,9 @@ func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth 
 	w.doubt = false
 	was := w.flow
 	c, _, _ := w.style(n, parent, alts)
+	if w.flow.page {
+		c.uncut()
+	}
 	defer func() {
 		if w.flow.leftOut(&was); w.flow.on {
 			w.flow.may(&was, &c, parent, n.Data, item)
@@ -1428,6 +1467,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.m.pay((len(width) + len(height)) / 8)
 		}
 		seen := (!w.flow.on || w.flow.image(n, c, item, w.blank, nil)) && !w.unplaced(c)
+		if _, off := w.off[n]; off {
+			seen = false
+		} else if !seen && w.flow.page {
+			w.off[n] = nil
+		}
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
 		}
@@ -1650,7 +1694,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	leave := w.inTable(n, c, alts, at)
 	if w.flow.on {
-		defer w.whole(c, alts)()
+		defer w.whole(n, c, alts)()
 		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
 			outer := w.columns
 			defer func() { w.columns = outer }()
@@ -1883,7 +1927,7 @@ func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
 // whole starts a box that clips or is in one, and returns what ends it. When the order of
 // what is in the box is not known, and some of it is cut off, it is not known which: then
 // all of it is left out.
-func (w *walker) whole(c *computed, alts []computed) (end func()) {
+func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) {
 	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, w.marks
 	var label []byte
 	var image bool
@@ -1897,7 +1941,10 @@ func (w *walker) whole(c *computed, alts []computed) (end func()) {
 		}
 	}
 	return func() {
-		if (w.moved && w.cuts > cuts) || w.flow.under {
+		switch all := (w.moved && w.cuts > cuts) || w.flow.under; {
+		case all && w.flow.page:
+			w.allOff(n)
+		case all:
 			w.out, w.removed, w.marks = out, true, marks
 			w.out.space()
 			if link != nil {
@@ -1983,11 +2030,21 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			w.link.label = append(w.link.label, s...)
 		}
 	}
+	if off := w.off[n]; w.flow.page {
+		show = w.find(n)
+	} else if off != nil {
+		show = without(off, show)
+	}
 	if w.flow.on {
 		if w.flow.line == 0 {
 			w.lineSnap.active = false
 		}
 		w.saveLineSnap()
+		w.flow.alone = false
+		if p := n.Parent; p != nil && p.FirstChild == n && p.LastChild == n {
+			kind := layoutOf(p.Data, c.own[pDisplay])
+			w.flow.alone = kind == layoutBlock || kind == layoutPara
+		}
 		w.flow.anyWay(n.Data, c, show)
 		if !w.blank && !w.sizing && !w.reread.sizes && w.flow.narrowClip {
 			w.removed = true

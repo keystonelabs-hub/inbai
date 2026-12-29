@@ -507,6 +507,9 @@ type matcher struct {
 
 func (m *matcher) step() bool { return m.pay(1) }
 
+// left is all the work left.
+func (m *matcher) left() int { return m.steps + m.rows }
+
 // pay takes n steps, and is false when there are no more.
 func (m *matcher) pay(n int) bool {
 	if m.steps -= n; m.steps < 0 {

@@ -1,0 +1,62 @@
+// Copyright 2026 Keystone Labs ApS
+// SPDX-License-Identifier: Apache-2.0
+
+package visible
+
+import (
+	"strings"
+	"testing"
+)
+
+const cutBox = `<div style="font:16px/20px Arial;overflow:hidden;`
+
+// Text that a box cuts off is left out, or the message says that text is missing.
+func TestHTMLNotesTextThatABoxCutsOff(t *testing.T) {
+	for _, tt := range []struct{ name, src string }{
+		{"at the right, moved further", cutBox + `width:300px"><div style="margin-left:auto;width:100px;transform:translateX(120px)">Lunch</div></div>`},
+		{"in a float at the right, moved further", cutBox + `width:300px"><div style="float:right;transform:translateX(100px)">Lunch</div></div>`},
+		{"drawn larger", cutBox + `width:300px;height:100px"><div style="width:300px;padding:30px 0;transform:scale(1.6)">Lunch</div></div>`},
+		{"drawn nearer", cutBox + `width:200px;height:200px"><div style="width:200px;height:200px;transform:perspective(100px) translateZ(80px)">Lunch</div></div>`},
+		{"behind who looks at it", `<div style="transform:perspective(100px) translateZ(120px)">Lunch</div>`},
+		{"at the end of a line in a typewriter font", cutBox + `width:300px;white-space:nowrap;font-family:Courier New,monospace">illi illi illi illi illi illi illi illi</div>`},
+		{"after wide spaces", cutBox + `width:200px;white-space:nowrap">See you` + strings.Repeat("\u2003", 14) + `Lunch</div>`},
+		{"below cells with a wide space", cutBox + `width:367px;font-size:20px;line-height:24px;max-height:48px"><table cellpadding="0" cellspacing="0"><tr><td>Winter1 order2` + "\u2003" + `Copenhagen3</td><td>it4` + "\u2003" + `today5</td></tr></table><div>Lunch</div></div>`},
+		{"at the end of a line that stays beside a float", cutBox + `width:220px"><div style="float:left;width:100px;height:60px"></div><pre style="font:16px/20px Arial;margin:0">See you there on Monday Lunch</pre></div>`},
+		{"in a grid after a line with only a space", cutBox + `width:400px;height:60px;margin-top:100px"><div style="margin-top:-20px"><div style="display:inline-grid"><div>&nbsp;</div><div style="position:absolute;left:0;margin-left:-60px">Lunch</div><div>See you there</div></div></div></div>`},
+		{"in a column past the right side", `<div style="overflow:hidden;max-width:90%"><table width="100%" style="table-layout:fixed"><tr><td><table width="130%"><tr><td></td><td width="100"><table align="right"><tr><td>Lunch</td></tr></table></td></tr><tr><td nowrap>See you there on Monday</td><td><div style="width:300px"></div></td></tr></table></td><td style="width:120px"></td></tr></table></div>`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, removed := HTML(tt.src); !removed {
+				t.Errorf("HTML(%s) = %q, false, want true", tt.src, got)
+			}
+		})
+	}
+}
+
+func TestHTMLKeepsTextThatABoxShows(t *testing.T) {
+	for _, tt := range []struct{ name, src, want string }{
+		{"at the right, moved a little", cutBox + `width:300px"><div style="margin-left:auto;width:100px;transform:translateX(20px)">Lunch</div></div>`, "Lunch"},
+		{"in a float at the right", cutBox + `width:300px"><div style="float:right">Lunch</div></div>`, "Lunch"},
+		{"drawn a little larger", cutBox + `width:300px;height:100px"><div style="width:300px;padding:30px 0;text-align:center;transform:scale(1.2)">Lunch</div></div>`, "Lunch"},
+		{"drawn a little nearer", cutBox + `width:200px;height:60px"><div style="padding:20px 0;text-align:center;transform:perspective(100px) translateZ(10px)">Lunch</div></div>`, "Lunch"},
+		{"in a typewriter font", cutBox + `width:300px;white-space:nowrap;font-family:Courier New,monospace">illi illi illi illi</div>`, "illi illi illi illi"},
+		{"after a few wide spaces", cutBox + `width:200px;white-space:nowrap">See you` + "\u2003\u2003\u2003" + `Lunch</div>`, "See you\u2003\u2003\u2003Lunch"},
+		{"on a line that stays beside a float", cutBox + `width:330px"><div style="float:left;width:100px;height:60px"></div><p style="margin:0;white-space:nowrap">See you there on Monday</p></div>`, "See you there on Monday"},
+		{"after a line with only a space", cutBox + `height:60px"><div>&nbsp;</div><div>Lunch</div></div>`, "Lunch"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, removed := HTML(tt.src); got != tt.want || removed {
+				t.Errorf("HTML(%s) = %q, %v, want %q, false", tt.src, got, removed, tt.want)
+			}
+		})
+	}
+}
+
+// A fixed table can have many columns, and each of its cells counts those before it.
+func TestHTMLPlacesTheCellsOfAWideTable(t *testing.T) {
+	cells := strings.Repeat(`<td>a</td>`, 3000)
+	src := `<table style="table-layout:fixed;width:600px">` + strings.Repeat(`<tr>`+cells+`</tr>`, 10) + `</table>`
+	if _, removed := HTML(src); removed {
+		t.Error("HTML of a wide table says that text is missing")
+	}
+}

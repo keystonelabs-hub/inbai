@@ -124,7 +124,7 @@ func (c *computed) runWidth(s string, n int, first float64) float64 {
 			continue
 		}
 		sawSpace = false
-		rw := runeWidth(r)
+		rw := c.typeface.least(runeWidth(r))
 		w += rw*c.font + max(0, c.spacing)
 		if !c.nowrap && rw == wideRune {
 			break

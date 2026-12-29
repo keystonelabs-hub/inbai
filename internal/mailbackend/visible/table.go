@@ -386,6 +386,9 @@ func (c *computed) enterCell(w *walker, n *html.Node) {
 		return
 	}
 	if cols.widths != nil && at < len(cols.widths) {
+		for _, w := range cols.widths[:at] {
+			c.colX += w + cols.spacing
+		}
 		end := min(at+cs, len(cols.widths))
 		colW := cols.spacing * float64(max(0, end-at-1))
 		for k := at; k < end; k++ {

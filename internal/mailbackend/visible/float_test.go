@@ -519,8 +519,10 @@ func TestHTMLRightFloatOverhang(t *testing.T) {
 			{"ltr overflow-y hidden clips left", "overflow-y:hidden", "ltr", true},
 			{"ltr overflow-x clip clips left", "overflow-x:clip", "ltr", true},
 			{"ltr overflow-y clip does not clip x", "overflow-y:clip", "ltr", false},
-			{"rtl overflow-x hidden clips left", "overflow-x:hidden", "rtl", true},
-			{"rtl overflow-x clip clips left", "overflow-x:clip", "rtl", true},
+			{"rtl overflow-x hidden clips left", "text-align:left;overflow-x:hidden", "rtl", true},
+			{"rtl overflow-x hidden keeps the right end", "overflow-x:hidden", "rtl", false},
+			{"rtl overflow-x clip clips left", "text-align:left;overflow-x:clip", "rtl", true},
+			{"rtl overflow-x clip keeps the right end", "overflow-x:clip", "rtl", false},
 			{"rtl overflow auto allows left scroll", "overflow:auto", "rtl", false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
