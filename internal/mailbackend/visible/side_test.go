@@ -180,6 +180,95 @@ func TestHTMLKeepsBoxesThatGoToTheNextLine(t *testing.T) {
 	})
 }
 
+// Text beside a column goes to the next line when both do not fit, also when it is in a table and
+// when the columns are in turn from right to left.
+func TestHTMLReadsTheTextBesideAColumnWithAPicture(t *testing.T) {
+	const (
+		pic  = `<div style="display:inline-block;width:100%;min-width:160px;max-width:220px"><img src="x" width="200" height="20"></div>`
+		text = `<div style="display:inline-block;max-width:440px"><table width="100%"><tr><td style="padding:10px">MARKER The oak table is made by hand in Sweden and is ready to ship to your door this week.</td></tr></table></div>`
+	)
+	for _, dir := range []string{"ltr", "rtl"} {
+		cell := `<table width="100%"><tr><td dir="` + dir + `">`
+		checkBoxes(t, true, []boxCase{
+			{dir + ", one below the other", `<div dir="` + dir + `" style="overflow:hidden"><div style="display:inline-block;width:100%">Shoes</div>` + text + `</div>`},
+			{dir + ", in a cell", `<div style="overflow:hidden">` + cell + pic + " " + text + `</td></tr></table></div>`},
+		})
+	}
+	checkBoxes(t, false, []boxCase{
+		{"in a low box", `<div style="overflow:hidden;width:300px;height:24px">` + pic + text + `</div>`},
+		{"in a low box, from right to left", `<div dir="rtl" style="overflow:hidden;width:300px;height:24px">` + pic + text + `</div>`},
+		{"in one line", `<div style="overflow:hidden;width:300px;white-space:nowrap"><div style="display:inline-block;width:290px">Shoes</div>` + text + `</div>`},
+		{"after a wide picture, from right to left", `<div style="overflow:hidden;width:200px"><div style="float:left;direction:rtl"><img src="x" width="280" height="1"> <span style="display:inline-block">MARKER</span></div></div>`},
+	})
+}
+
+// Text from right to left may reach a few pixels past the side.
+func TestHTMLReadsABoxPulledALittleFromRightToLeft(t *testing.T) {
+	for px, kept := range map[string]bool{"8px": true, "200px": false} {
+		text, removed := HTML(`<div dir="rtl" style="overflow:hidden"><div style="width:300px;margin:0 -` + px + `">MARKER</div></div>`)
+		if has := strings.Contains(text, "MARKER"); has != kept || removed == kept {
+			t.Errorf("%s: HTML = %q, %v; want MARKER shown: %v", px, text, removed, kept)
+		}
+	}
+}
+
+// A box as wide as the cell around it ends where the cell does.
+func TestHTMLReadsATableInABoxAsWideAsItsCell(t *testing.T) {
+	const (
+		start = `<div style="overflow:hidden`
+		inner = `"><table><tr><td>Total</td><td>299 kr</td></tr></table></div></td></tr></table></div>`
+	)
+	for name, c := range map[string]struct {
+		src  string
+		kept bool
+	}{
+		"a box with no width": {`"><table><tr><td>Kettle</td><td align="right"><div style="width:100%`, true},
+		"a box with a width":  {`;width:600px"><table><tr><td>Kettle</td><td align="right"><div style="width:100%`, true},
+		"a wider box":         {`;width:200px"><table width="100%"><tr><td>Kettle</td><td align="right"><div style="width:300%`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, removed := HTML(start + c.src + inner)
+			if has := strings.Contains(text, "Total\t299 kr"); has != c.kept || removed == c.kept {
+				t.Errorf("HTML = %q, %v; want the price shown: %v", text, removed, c.kept)
+			}
+		})
+	}
+}
+
+// A line can end between two pictures that touch, but not in a cell with no width on an old page.
+func TestHTMLReadsTheTextBesideARowOfPictures(t *testing.T) {
+	const page = `<div style="overflow:hidden;width:320px"><table cellpadding="0" cellspacing="0"><tr><td><img src="x" width="160" height="20"><img src="x" width="160" height="20"></td><td>MARKER</td></tr></table></div>`
+	for name, c := range map[string]struct {
+		doctype string
+		old     bool
+	}{
+		"no doctype":     {"", true},
+		"now":            {`<!DOCTYPE html>`, false},
+		"XHTML":          {`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">`, false},
+		"HTML 4.01":      {`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">`, false},
+		"HTML 4.01 only": {`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">`, true},
+		"HTML 3.2":       {`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, removed := HTML(c.doctype + page)
+			if has := strings.Contains(text, "MARKER"); has == c.old || removed != c.old {
+				t.Errorf("HTML = %q, %v; want MARKER shown: %v", text, removed, !c.old)
+			}
+		})
+	}
+}
+
+// The first line of text beside a picture in a cell can start under the picture.
+func TestHTMLReadsTheTextAfterAPictureInALaterCell(t *testing.T) {
+	const page = `<div style="overflow:hidden;width:500px"><table><tr><td>The oak table is made by hand in our own workshop and comes with six chairs and a bench</td><td><img src="x" width="120" height="24">Garden table</td></tr></table></div>`
+	for _, doctype := range []string{"", `<!DOCTYPE html>`} {
+		text, removed := HTML(doctype + page)
+		if !strings.Contains(text, "Garden table") || removed {
+			t.Errorf("HTML = %q, %v; want all of it, with the doctype %q", text, removed, doctype)
+		}
+	}
+}
+
 // The text in a cell breaks at the end of the cell, not at the end of the table.
 func TestHTMLBreaksTheTextInACellAtTheEndOfTheCell(t *testing.T) {
 	const wide = `<table style="width:100%"><tr>`

@@ -128,6 +128,26 @@ func hasTableInParagraph(doc *html.Node) bool {
 	return false
 }
 
+// oldPage is true for a page that a browser reads the way old pages are read, because of its
+// doctype, or because it has none.
+func oldPage(doc *html.Node) bool {
+	for n := doc.FirstChild; n != nil; n = n.NextSibling {
+		if n.Type != html.DoctypeNode {
+			continue
+		}
+		public, _ := attrOf(n, "public")
+		system, _ := attrOf(n, "system")
+		switch public = strings.ToLower(public); {
+		case n.Data != "html":
+			return true
+		case strings.HasPrefix(public, "-//w3c//dtd html 4.01"):
+			return system == ""
+		}
+		return public != "" && !strings.HasPrefix(public, "-//w3c//dtd xhtml 1.")
+	}
+	return true
+}
+
 // standardsMode returns src with a leading HTML5 doctype, replacing any leading legacy
 // doctype after optional whitespace and comments.
 func standardsMode(src string) string {

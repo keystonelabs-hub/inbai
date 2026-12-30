@@ -227,7 +227,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
 			read := func(doc *html.Node, m *matcher, off offPage, page, single bool) *walker {
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, old: oldPage(doc)}
 				w.flow.page = page
 				for n := doc.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {
@@ -327,6 +327,7 @@ type walker struct {
 	cols      *tableCols                 // column widths for the table being read
 	container *containerCtx              // enclosing flex row or grid container
 	marks     []mark                     // the pieces of text in the cells around what is being read
+	old       bool                       // see oldPage
 	flow      flow                       // where the next text goes in a box that clips
 	lineSnap  lineSnap                   // start of the current inline line inside a cutting box
 	sizes     *sizeNotes                 // what side works out more than once

@@ -28,31 +28,32 @@ const longList = 3888
 // fit is how wide what is in a box is: least when each line ends as soon as it can, and most
 // when none ends before it has to. It can be as much as less narrower than most, because of
 // what takes less room than it is wide. low is most with letters as narrow as text places them.
+// loss is less when a table in it is as wide as its columns together.
 // With share, something in it takes a share of the width that is worked out here. A browser adds
 // that later, so what is in the box can go past its side.
 type fit struct {
-	least, most, less, low float64
-	share                  bool
+	least, most, less, low, loss float64
+	share                        bool
 }
 
-var unfit = fit{least: infinite, most: infinite, less: infinite}
+var unfit = fit{least: infinite, most: infinite, less: infinite, loss: infinite}
 
 // exactly is something that is always px wide.
 func exactly(px float64) fit { return fit{least: px, most: px, low: px} }
 
 // below is a and b, one below the other.
 func (a fit) below(b fit) fit {
-	return fit{max(a.least, b.least), max(a.most, b.most), max(a.less, b.less), max(a.low, b.low), a.share || b.share}
+	return fit{max(a.least, b.least), max(a.most, b.most), max(a.less, b.less), max(a.low, b.low), max(a.loss, b.loss), a.share || b.share}
 }
 
 // beside is a and b, one beside the other.
 func (a fit) beside(b fit) fit {
-	return fit{a.least + b.least, a.most + b.most, a.less + b.less, a.low + b.low, a.share || b.share}
+	return fit{a.least + b.least, a.most + b.most, a.less + b.less, a.low + b.low, a.loss + b.loss, a.share || b.share}
 }
 
 // wider is a with px more.
 func (a fit) wider(px float64) fit {
-	return fit{a.least + px, a.most + px, a.less, a.low + px, a.share}
+	return fit{a.least + px, a.most + px, a.less, a.low + px, a.loss, a.share}
 }
 
 // fitKey is a box, the room it is read in, and what is worked out for it.
@@ -76,6 +77,7 @@ const (
 	fitTracks                // see tracksFit
 	fitItem                  // the widest box in a grid, as for tracksFit: see holding
 	fitTaken                 // see taken
+	fitTied                  // see tiedIn
 )
 
 // extentX is how wide a box can be: outer with its borders, and inner without its padding. A box
@@ -162,42 +164,77 @@ func (w *walker) leastWide(n *html.Node, c *computed, depth int) (px float64) {
 	if w.m.sides < sideSteps/2 {
 		return infinite
 	}
+	room, ok := w.cellRoom(n, c)
+	if !ok {
+		return infinite
+	}
 	w.widths(depth, func() { px = w.fitIn(n, c, depth).least })
-	return px + c.pad(pPadLeft) + c.pad(pPadRight)
+	return px + c.pad(pPadLeft) + c.pad(pPadRight) + room
 }
 
 // cellLeast is how wide cell n is at least by what is in it, in a table that is no wider than its
 // room. It is 0 when that is not known, and for the first cell of a row.
 func (w *walker) cellLeast(n *html.Node, c *computed, depth int) (px float64) {
 	if f := &w.flow; !f.on || !f.keeps || f.rtl || f.x <= f.left || f.cut.right == infinite || c.floats() || c.outOfFlow() || c.shares() || w.m.sides < sideSteps/2 ||
-		!w.widths(depth, func() { px = w.fitIn(n, c, depth).least }) || px == infinite {
+		!w.widths(depth, func() { px = w.tiedIn(n, c, depth).least }) || px == infinite {
 		return 0
 	}
-	return px + c.pad(pPadLeft) + c.pad(pPadRight)
+	room, ok := w.cellRoom(n, c)
+	if !ok {
+		return 0
+	}
+	return px + c.pad(pPadLeft) + c.pad(pPadRight) + room
 }
 
 // lineWide is how wide box n is at least that stands in the middle of a line, with its margins.
 // It is 0 when the line does not end for it.
 func (w *walker) lineWide(n *html.Node, c *computed, item bool, depth int) float64 {
 	f := &w.flow
-	if !f.on || f.page || f.one || f.rtl || item || f.line == 0 || f.x <= f.from() || f.cut.right == infinite || w.m.sides < sideSteps/2 ||
+	if !f.on || f.page || f.one || item || f.line == 0 || f.x <= f.from() || f.cut.right == infinite || w.m.sides < sideSteps/2 ||
 		layoutOf(n.Data, c.own[pDisplay]) != layoutBox || c.outOfFlow() || c.floats() || isPicture(n) {
 		return 0
 	}
 	if depth > 0 && w.styles[depth-1].nowrap { // it stays on this line
 		return 0
 	}
+	if f.rtl && f.x > f.from()+f.space()+edgeRoom { // what is on the line can move its start out of view
+		return 0
+	}
 	if _, state := c.px(pWidth, f.width); state != lenNone {
 		return 0
 	}
 	var out, in fit
-	if !w.widths(depth, func() { out, in = w.boxFit(n, c, depth), w.fitIn(n, c, depth) }) || out.less != 0 {
+	beside := true
+	if !w.widths(depth, func() {
+		if beside = !f.rtl || depth > 0 && w.afterBoxes(n, w.styles[depth-1]); beside {
+			out, in = w.boxFit(n, c, depth), w.fitIn(n, c, depth)
+		}
+	}) || !beside || out.loss != 0 {
 		return 0
 	}
 	if in.least > f.space() || c.nowrap && in.most > min(f.space(), out.most) { // the text in it is cut off there too
 		return 0
 	}
 	return out.low
+}
+
+// afterBoxes is true when all that comes before n in a box with the style c are a few boxes
+// that stand beside each other, as columns do.
+func (w *walker) afterBoxes(n *html.Node, c *computed) bool {
+	for left := 8; ; left-- {
+		switch n = n.PrevSibling; {
+		case n == nil:
+			return true
+		case left == 0:
+			return false
+		case n.Type == html.TextNode && strings.TrimSpace(n.Data) != "", n.Type == html.ElementNode && isPicture(n):
+			return false
+		case n.Type == html.ElementNode:
+			if in, ok := w.styled(n, c); ok && layoutOf(n.Data, in.own[pDisplay]) != layoutBox {
+				return false
+			}
+		}
+	}
 }
 
 // tableWide is how wide table n is at least, by what is in it. It is infinite when that is not
@@ -387,7 +424,8 @@ func (w *walker) outermost(n *html.Node, c *computed, depth int) (at extentX) {
 		return at
 	}
 	pads := c.padsIn(room)
-	if pads == infinite {
+	extra, ok := w.cellRoom(n, c)
+	if pads += extra; pads == infinite || !ok {
 		return at
 	}
 	margins, less := 0.0, 0.0
@@ -723,7 +761,7 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 	case c.kids != kidsFlow && c.own[pDisplay] != "contents":
 		f = w.itemsFit(n, c, depth, fitAll)
 	default:
-		f = w.linesFit(n, c, depth)
+		f = w.linesFit(n, c, depth, w.old)
 	}
 	if w.m.spent || w.m.steps < 0 {
 		return unfit
@@ -732,18 +770,37 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 	return f
 }
 
-// linesFit is fitIn for a box with lines and other boxes in it.
-func (w *walker) linesFit(n *html.Node, c *computed, depth int) fit {
+// tiedIn is fitIn for cell n when no line ends at a picture in it, as the text after a picture is
+// placed.
+func (w *walker) tiedIn(n *html.Node, c *computed, depth int) fit {
+	f := w.fitIn(n, c, depth)
+	if w.old || f == unfit || c.kids != kidsFlow {
+		return f
+	}
+	key := fitKey{n, c.wide, fitTied}
+	if tied, ok := w.sizes.fits[key]; ok {
+		return tied
+	}
+	if f = w.linesFit(n, c, depth, true); w.m.spent || w.m.steps < 0 {
+		return unfit
+	}
+	w.keep(key, f)
+	return f
+}
+
+// linesFit is fitIn for a box with lines and other boxes in it. With tied, no line ends at a
+// picture in a cell with no width.
+func (w *walker) linesFit(n *html.Node, c *computed, depth int, tied bool) fit {
 	l := lineFit{w: w}
 	if partOf(n.Data, c.own[pDisplay]) == partCell {
 		_, known := c.size(pWidth)
-		l.cell = !known && !c.partly()
+		l.cell = tied && !known && !c.partly()
 	}
 	l.read(n, c, depth)
 	if l.end(); l.lost {
 		return unfit
 	}
-	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.all.share}
+	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.loss, l.all.share}
 	if _, one := attrOf(n, "nowrap"); one && partOf(n.Data, c.own[pDisplay]) == partCell {
 		if _, ok := c.size(pWidth); !ok {
 			f.least = f.most
@@ -762,9 +819,10 @@ type lineFit struct {
 	floats float64 // the boxes that stand beside it
 	lost   bool    // how wide it is is not known
 	less   float64 // see fit
+	loss   float64 // the same
 	parts  int     // how many things are on the line
 	part   bool    // the width of one of them is a share of the box
-	cell   bool    // a cell with no width: on an old page no line ends at a picture in it
+	cell   bool    // a cell with no width in which no line ends at a picture
 
 	lowFloats float64 // floats for fit.low
 }
@@ -790,7 +848,7 @@ func (l *lineFit) add(px, low float64) {
 
 // box adds a box that no line can end beside.
 func (l *lineFit) box(f fit) {
-	l.word, l.line, l.less = l.word+f.least, l.line+f.most, l.less+f.less
+	l.word, l.line, l.less, l.loss = l.word+f.least, l.line+f.most, l.less+f.less, l.loss+f.loss
 	l.low, l.parts, l.all.share = l.low+f.low, l.parts+1, l.all.share || f.share
 }
 
@@ -823,7 +881,7 @@ func (l *lineFit) read(n *html.Node, c *computed, depth int) {
 		l.lost = true
 	}
 	if min(c.spacing, c.wordSpace) < 0 {
-		l.less = infinite
+		l.less, l.loss = infinite, infinite
 	}
 	if c.boxed(n.Data) {
 		l.add(c.indent, c.indent)
@@ -927,7 +985,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 	case in.floats() || in.own[pFloat] == opaqueValue:
 		f := w.boxFit(ch, &in, depth)
 		l.all.least, l.floats, l.less = max(l.all.least, f.least), l.floats+max(0, f.most), l.less+f.less
-		l.lowFloats, l.all.share = l.lowFloats+max(0, f.low), l.all.share || f.share
+		l.lowFloats, l.loss, l.all.share = l.lowFloats+max(0, f.low), l.loss+f.loss, l.all.share || f.share
 	case isPicture(ch):
 		f := w.boxFit(ch, &in, depth)
 		if kind != layoutInline && kind != layoutBox {
@@ -970,7 +1028,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 	default:
 		f := w.boxFit(ch, &in, depth)
 		l.end()
-		l.all, l.less = l.all.below(f), l.less+f.less
+		l.all, l.less, l.loss = l.all.below(f), l.less+f.less, l.loss+f.loss
 	}
 }
 
@@ -983,6 +1041,24 @@ func hasShare(n *html.Node) bool {
 // isPicture is true for an element that shows something of its own.
 func isPicture(n *html.Node) bool {
 	return n.Namespace != "" || n.Data == "img" || dropTags[n.Data] || pictures[n.Data]
+}
+
+// cellRoom is the room at the sides of cell n that its table gives it, and no style. ok is false
+// when that is not known.
+func (w *walker) cellRoom(n *html.Node, c *computed) (px float64, ok bool) {
+	if n.Data != "td" && n.Data != "th" {
+		return 0, true
+	}
+	t := w.table(n)
+	for _, p := range []prop{pPadLeft, pPadRight} {
+		if c.own[p] == "" && t != nil {
+			if t.padding.set && t.padding.unknown {
+				return 0, false
+			}
+			px += t.padding.or(1)
+		}
+	}
+	return px, true
 }
 
 // sideOf is how much room the margin and the padding on one side take.
@@ -1008,6 +1084,11 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 		pads += v + c.rim(p)
 	}
 	margins := left + right - pads
+	room, ok := w.cellRoom(n, c)
+	if !ok {
+		return unfit
+	}
+	pads += room
 	part := partOf(n.Data, c.own[pDisplay])
 	wide, known := c.size(pWidth)
 	word := sizeWord(c.own[pWidth])
@@ -1035,8 +1116,9 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 	switch wide = c.boxOf(n.Data, wide, pads); {
 	case known && part == partTable && c.own[pTableLayout] != "fixed":
 		f = exactly(max(wide, f.least))
+		f.low = wide
 	case known && part == partCell:
-		f.least, f.most, f.low = max(f.least, wide), max(f.most, wide), max(f.low, wide)
+		f.least, f.most, f.low = max(f.least, wide), max(f.most, wide), wide // its lines end there
 	case known:
 		f = exactly(wide)
 	case word == "min-content":
@@ -1057,7 +1139,7 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 		return unfit
 	}
 	if strings.Contains(c.own[pMaxWidth], "%") {
-		f.less = infinite
+		f.less, f.loss = infinite, infinite
 	}
 	out := margins
 	if c.own[pBoxSizing] != "border-box" && part != partTable {
@@ -1070,7 +1152,7 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 // pictureFit is how wide a picture is that has no width in px.
 func (w *walker) pictureFit(n *html.Node, c *computed) fit {
 	if strings.Contains(c.own[pWidth], "%") {
-		return fit{most: infinite, less: infinite}
+		return fit{most: infinite, less: infinite, loss: infinite}
 	}
 	if !c.auto(pWidth) {
 		return unfit
@@ -1080,7 +1162,7 @@ func (w *walker) pictureFit(n *html.Node, c *computed) fit {
 			return exactly(px)
 		}
 		if d, _ := dimension(v); strings.HasSuffix(d, "%") {
-			return fit{most: infinite, less: infinite}
+			return fit{most: infinite, less: infinite, loss: infinite}
 		}
 	}
 	_, high := attrOf(n, "height")
@@ -1182,9 +1264,9 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 	}
 	more := px + gap*float64(count-1)
 	if others == 0 { // the boxes in it make no column wider
-		return fit{more, more, infinite, more, most.share}
+		return fit{more, more, infinite, more, infinite, most.share}
 	}
-	return fit{more + others*most.least, more + parts*most.most, infinite, more + others*most.low, most.share}
+	return fit{more + others*most.least, more + parts*most.most, infinite, more + others*most.low, infinite, most.share}
 }
 
 // itemFit is boxFit for ch, a box with the style in, in a flex box or a grid with the style c
@@ -1201,7 +1283,7 @@ func (w *walker) itemFit(ch *html.Node, in, c *computed, depth int, kind fitKind
 		f.share = f.share || in.partly() || strings.Contains(in.own[pBasis], "%")
 		if v, ok := in.size(pBasis); ok && in.own[pBasis] != "" {
 			v = in.boxOf(ch.Data, v, in.padsIn(0))
-			f = f.below(fit{most: v, less: infinite})
+			f = f.below(fit{most: v, less: infinite, loss: infinite})
 		} else if in.opaque(pBasis) {
 			return f, false
 		}
@@ -1241,7 +1323,7 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 	t := columnFit{w: w}
 	// cell is a table with all that is in it in one cell.
 	cell := func() fit {
-		f := w.linesFit(n, c, depth)
+		f := w.linesFit(n, c, depth, w.old)
 		if fixed {
 			f.least = 0
 		}
@@ -1305,6 +1387,9 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 	}
 	var all, px fit
 	for i, col := range t.cols {
+		if t.px[i] > 0 {
+			col.low = min(col.low, t.px[i])
+		}
 		all = all.beside(col)
 		px.least += t.px[i]
 	}
@@ -1312,6 +1397,9 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 		all.least = px.least
 	}
 	all = all.wider(between * float64(len(t.cols)+1))
+	if v, state := c.px(pMaxWidth, 0); state == lenKnown {
+		all.low = min(all.low, v)
+	}
 	return all.below(fit{least: t.caption, most: t.caption, less: infinite})
 }
 
@@ -1401,9 +1489,10 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 		if f.low > has.low {
 			last.low = f.low - (has.low - last.low)
 		}
-		last.share = last.share || f.share
+		last.share, last.loss = last.share || f.share, max(last.loss, f.loss)
 		if v, ok := in.size(pWidth); ok {
-			if v = in.boxOf(ch.Data, v, in.padsIn(0)); v > px {
+			room, _ := t.w.cellRoom(ch, &in)
+			if v = in.boxOf(ch.Data, v, in.padsIn(0)+room); v > px {
 				t.px[end-1] += v - px
 			}
 		}

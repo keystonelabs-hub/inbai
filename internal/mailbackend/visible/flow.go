@@ -1372,7 +1372,7 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 		w, state := c.px(pWidth, room)
 		least, _ := c.px(pMinWidth, room)
 		out := -min(0, c.pad(pMarginRight))
-		if w = max(w, least); w > room || (out > 0 && (state == lenKnown || c.shrinks(tag, side))) {
+		if w = max(w, least); w > room || (out > edgeRoom && (state == lenKnown || c.shrinks(tag, side))) {
 			if state == lenKnown && c.own[pMarginLeft] != "auto" && c.own[pMarginRight] != "auto" {
 				out -= max(0, c.pad(pMarginLeft)) + max(0, c.pad(pMarginRight)) // the left margin gives way
 			}
@@ -1410,8 +1410,10 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	case auto:
 		push = 1
 	}
-	var left, right float64 // how far it reaches out of its place in the line
-	if sideways := c.sideways(tag); sideways || push == 0 || w > 0 { // else it is not known how much of the room is left over
+	// How far it reaches out of its place in the line. For a box that is not pushed sideways, it is
+	// not always known how much of the room is left over.
+	var left, right float64
+	if sideways := c.sideways(tag); sideways || push == 0 || w > 0 {
 		left = max(0, -c.pad(pMarginLeft))
 		if sideways && push < 1 { // for a line at the right see pullRight
 			right = max(0, -c.pad(pMarginRight))
@@ -1846,8 +1848,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.x, f.y = f.x+c.pad(pPadLeft), f.y+c.pad(pPadTop)
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
 	f.reach = -infinite
-	if c.own[pWidth]+c.own[pMaxWidth]+c.own[pBasis] != "" || c.shares() {
-		f.holds = 0
+	if of := c.own[pWidth] + c.own[pMaxWidth] + c.own[pBasis]; c.shares() ||
+		of != "" && !(of == "100%" && c.own[pWidth] == of && f.holds < 0 && layoutOf(tag, c.own[pDisplay]) == layoutBlock) {
+		f.holds = 0 // else it is as wide as the box around it
 	}
 	f.holds += c.holds
 	if f.spare = c.spare; f.spare == infinite {
