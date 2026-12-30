@@ -109,20 +109,8 @@ func (w *walker) side(n *html.Node, c *computed, depth int) {
 		w.removed = true
 		return
 	}
-	was := *w
-	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}}
-	if depth > 0 { // it holds for the other boxes in the same one too
-		if in := w.styles[depth-1]; in.sizes == nil {
-			in.sizes = w.sizes
-		} else {
-			w.sizes = in.sizes
-		}
-	}
-	at := w.reaches(n, c, depth)
-	spent := w.m.spent || w.m.steps < 0
-	was.m.sides = max(0, w.m.steps)
-	if *w = was; spent {
+	var at extentX
+	if !w.widths(depth, func() { at = w.reaches(n, c, depth) }) {
 		w.m.sides, w.removed = 0, true
 		return
 	}
@@ -142,6 +130,50 @@ func (w *walker) side(n *html.Node, c *computed, depth int) {
 		}
 		c.wide, c.slim, c.wideBy = in, min(c.slim, in), c.wideBy.or(rates{})
 	}
+}
+
+// widths works out with read how wide boxes are, for a box at depth. It is false when there are
+// no more steps for that.
+func (w *walker) widths(depth int, read func()) bool {
+	was := *w
+	w.m.steps, w.doubt = w.m.sides, false
+	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}}
+	if depth > 0 { // it holds for the other boxes in the same one too
+		if in := w.styles[depth-1]; in.sizes == nil {
+			in.sizes = w.sizes
+		} else {
+			w.sizes = in.sizes
+		}
+	}
+	read()
+	spent := w.m.spent || w.m.steps < 0
+	was.m.sides = max(0, w.m.steps)
+	*w = was
+	return !spent
+}
+
+// lineWide is how wide box n is at least that stands in the middle of a line, with its margins.
+// It is 0 when the line does not end for it.
+func (w *walker) lineWide(n *html.Node, c *computed, item bool, depth int) float64 {
+	f := &w.flow
+	if !f.on || f.page || f.one || f.rtl || item || f.line == 0 || f.x <= f.from() || f.cut.right == infinite || w.m.sides < sideSteps/2 ||
+		layoutOf(n.Data, c.own[pDisplay]) != layoutBox || c.outOfFlow() || c.floats() || isPicture(n) {
+		return 0
+	}
+	if depth > 0 && w.styles[depth-1].nowrap { // it stays on this line
+		return 0
+	}
+	if _, state := c.px(pWidth, f.width); state != lenNone {
+		return 0
+	}
+	var out, in fit
+	if !w.widths(depth, func() { out, in = w.boxFit(n, c, depth), w.fitIn(n, c, depth) }) || out.less != 0 {
+		return 0
+	}
+	if in.least > f.space() || c.nowrap && in.most > min(f.space(), out.most) { // the text in it is cut off there too
+		return 0
+	}
+	return out.low
 }
 
 // pageWide is how wide the page can be. What fits on a desktop is kept on a phone too, so

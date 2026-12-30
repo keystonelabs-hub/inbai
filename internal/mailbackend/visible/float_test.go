@@ -346,13 +346,13 @@ func TestHTMLInlineBlockInNoWrapBesideFloat(t *testing.T) {
 			rem  bool
 		}{
 			{
-				name: "without nowrap keeps first word",
+				name: "without nowrap goes to the next line",
 				src: `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial">` +
 					`<div><div style="float:left;width:40px;height:20px"></div>` +
 					`<img style="width:280px;height:10px"> ` +
 					`<span style="display:inline-block">after two words</span></div></div>`,
-				want: "after",
-				rem:  true,
+				want: "after two words",
+				rem:  false,
 			},
 			{
 				name: "without float fits first word",

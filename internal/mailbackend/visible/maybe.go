@@ -186,7 +186,7 @@ func (f *flow) fills(whole, was *flow, side bool) {
 // may adds what is not known about the room that an element with style c takes, in one with
 // style parent. was is where the flow was before it.
 func (f *flow) may(was *flow, c, parent *computed, tag string, item bool) {
-	side := c.own[pDisplay] != "none" && !c.outOfFlow() && (item || f.sideways(c, tag) || !c.boxed(tag))
+	side := c.own[pDisplay] != "none" && !c.outOfFlow() && (item || c.sideways(tag) || !c.boxed(tag))
 	if m := c.maybe; m != nil {
 		if m.gone {
 			f.without(was, side)

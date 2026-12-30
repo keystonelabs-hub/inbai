@@ -63,6 +63,20 @@ func TestHTMLKeepsTextInABoxAsWideAsItsText(t *testing.T) {
 	})
 }
 
+// Text at the right or in the middle of a line that is wider than the box goes with the line.
+func TestHTMLLeavesOutTextAtTheEndOfALineThatIsCutOff(t *testing.T) {
+	const line = `<div style="width:300px;overflow:hidden"><div style="width:900px;text-align:right"><div style="width:700px;text-align:left">`
+	checkBoxes(t, false, []boxCase{
+		{"at the right of a column", line + `<div style="display:flex;flex-direction:column;text-align:right">MARKER</div></div></div></div>`},
+		{"at the end of a column", line + `<div style="display:flex;flex-direction:column;align-items:flex-end">MARKER</div></div></div></div>`},
+		{"in the middle of a grid", line + `<div style="display:grid;justify-content:center">MARKER<b>x</b></div></div></div></div>`},
+		{"at the end of a row", line + `<div style="display:flex;justify-content:flex-end">MARKER</div></div></div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"at the left of it", line + `<div style="display:flex;flex-direction:column">MARKER</div></div></div></div>`},
+	})
+}
+
 // How wide a box is depends on the boxes beside it and around it. Each is measured only once.
 func TestHTMLMeasuresManyBoxesThatCutFast(t *testing.T) {
 	const cut = `<div style="overflow:hidden">some words<div style="padding-left:30%">more</div></div>`
@@ -110,6 +124,20 @@ func TestHTMLReadsBesideAColumnOfNoKnownWidth(t *testing.T) {
 		{"a grid in a line", `<div style="display:inline-grid;grid-template-columns:200px">` + cut + `<div style="grid-column:2">One</div></div>`},
 		{"a grid that floats", `<div style="float:left;display:grid;grid-template-columns:200px">` + cut + `<div style="grid-column:2">One</div></div>`},
 	})
+}
+
+// Boxes in a line that have no width of their own go to the next line when the line is full.
+func TestHTMLKeepsBoxesThatGoToTheNextLine(t *testing.T) {
+	const button = `<a style="display:inline-block;padding:8px 20px">`
+	line := func(style string) string {
+		return `<div style="width:280px"><div style="overflow:hidden` + style + `">` + button + `Order now</a> ` +
+			button + `Read more about</a> ` + button + `Contact MARKER</a></div></div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"buttons", line("")},
+		{"buttons in the middle", line(";text-align:center")},
+	})
+	checkBoxes(t, false, []boxCase{{"buttons in one line", line(";white-space:nowrap")}})
 }
 
 // A column that is a part of a fixed table has its padding in that part.

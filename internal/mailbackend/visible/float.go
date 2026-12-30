@@ -421,7 +421,7 @@ func (f *flow) pullRight(c *computed, line, side, fits bool, spare float64) {
 	out, ends := -c.pad(pMarginRight), c.own[pMarginLeft] == "auto" && (line || !side)
 	if c.own[pFloat] == "right" {
 		ends = true
-	} else if f.push == 1 && side { // the line stands at the right side
+	} else if f.boxes == 1 && side { // the line stands at the right side
 		ends = ends || out > edgeRoom
 	}
 	switch {

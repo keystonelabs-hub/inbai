@@ -74,6 +74,7 @@ type flow struct {
 	end    float64 // where the line ends; for a cell, where its table ends
 	page   bool    // only the edge of the page counts: see offpage.go
 	push   float64 // where a short line goes: 0 is the start, 0.5 the middle and 1 the end
+	boxes  float64 // the same for a box that is not as wide as the line
 	grows  bool    // this is a table without a width, so its cells can make it wider
 	hug    bool    // the boxes on it are as wide as what is in them
 	alone  bool    // the text is all there is in the box around it
@@ -457,6 +458,22 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		x = min(x, max(f.from(), f.from()+f.space()-f.holds-w))
 	}
 	return x, f.y + f.line - h
+}
+
+// reachBox is for a box with computed.lineW. It is on this line or at the start of the next one,
+// so it never starts past the place where it would just fit.
+func (f *flow) reachBox(c *computed) {
+	at := max(f.from(), f.from()+f.space()-c.lineW)
+	switch {
+	case c.lineW <= 0 || f.line == 0 || f.x <= at:
+	case f.x+c.lineW > f.from()+f.space()*wrapRoom:
+		f.newline()
+	default:
+		next := *f
+		next.newline()
+		f.yBy[2].hi = max(f.yBy[2].hi, next.y+next.yBy[2].hi-f.y)
+		f.x = at
+	}
 }
 
 // size reads a length in px. ok is false for a percentage and for a value not known here.
@@ -1217,7 +1234,22 @@ func (c *computed) push() float64 {
 			v = c.own[pAlignItems]
 		}
 		rtl = rtl != strings.Contains(c.own[pFlexDirection], "row-reverse")
+	} else if at := c.own[pJustify]; c.grid() && c.own[pGridColumns] == "" && pushOf(at, rtl) > 0 {
+		v = at // its one column is as wide as what is in it then
 	}
+	return pushOf(v, rtl)
+}
+
+// textPush is the same for the text in the element alone. In a flex box with columns the text
+// is in a box that is as wide as a column, unless the boxes there are as wide as what is in them.
+func (c *computed) textPush() float64 {
+	if c.flex() && c.column() && stretches(c.own[pAlignItems]) {
+		return pushOf(c.align, c.rtl)
+	}
+	return c.push()
+}
+
+func pushOf(v string, rtl bool) float64 {
 	switch {
 	case strings.Contains(v, "center"), v == "space-around", v == "space-evenly":
 		return 0.5
@@ -1265,13 +1297,13 @@ func (c *computed) movesRight() float64 {
 // is true when the box is as wide as what is in it.
 func (f *flow) atRight(c *computed, fits bool) float64 {
 	ends := c.own[pFloat] == "right" || c.own[pFloat] == "" && c.own[pMarginLeft] == "auto" && c.own[pMarginRight] != "auto"
-	if !ends && f.push == 0 || c.movesRight() <= max(0, f.cut.right-f.end)+edgeRoom && (fits || !ends && !c.nowrap) {
+	if !ends && f.boxes == 0 || c.movesRight() <= max(0, f.cut.right-f.end)+edgeRoom && (fits || !ends && !c.nowrap) {
 		if !ends && !fits && !f.rtl {
-			f.aside += max(0, f.end-f.taken.right-c.outer()-f.x) * f.push
+			f.aside += max(0, f.end-f.taken.right-c.outer()-f.x) * f.boxes
 		}
 		return 0
 	}
-	push := f.push
+	push := f.boxes
 	if ends {
 		push = 1
 	}
@@ -1311,7 +1343,7 @@ func (f *flow) slimmer(c *computed, side bool) {
 		f.slimCutX += max(0, at-left-room)
 	case c.own[pMarginLeft] == "auto" && (f.one || !side && at > 0) && at+c.outer() > f.width:
 		// It does not go to the next line, and no room is left for the margin.
-		if (at+c.outer()-f.width)*f.push > 2*edgeRoom {
+		if (at+c.outer()-f.width)*f.boxes > 2*edgeRoom {
 			f.narrowClip = true // what is before it goes past the left side
 		}
 	case c.own[pMarginLeft] == "auto":
@@ -1351,7 +1383,7 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 			return 0
 		}
 	}
-	w, push := 0.0, f.push
+	w, push := 0.0, f.boxes
 	if !c.shrinks(tag, side || f.hug) {
 		w = c.wide + c.pad(pPadLeft) + c.pad(pPadRight)
 	} else if c.reaches.set && c.reaches.by == byLines {
@@ -1367,17 +1399,25 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	case auto:
 		push = 1
 	}
-	out := 0.0
-	if push == 0 || w > 0 { // else it is not known how much of the room is left over
-		out = min(0, c.pad(pMarginLeft)) // a margin below 0 takes the box out of the line at the left
+	var left, right float64 // how far it reaches out of its place in the line
+	if sideways := c.sideways(tag); sideways || push == 0 || w > 0 { // else it is not known how much of the room is left over
+		left = max(0, -c.pad(pMarginLeft))
+		if sideways && push < 1 { // for a line at the right see pullRight
+			right = max(0, -c.pad(pMarginRight))
+		}
 	}
-	return max(0, f.left+out+max(0, room-w-out)*push-f.x)
+	spare := max(0, room-w+left+right) * push
+	at := f.left + spare - left
+	if w == 0 && left > 0 && push < 1 { // it is wider than that by what is in it, so it can start further left
+		f.xBy[2].lo -= spare
+	}
+	return max(0, at-f.x)
 }
 
 var tableTags = words("table thead tbody tfoot tr")
 
 // sideways is true when the box stands beside the one before it.
-func (f *flow) sideways(c *computed, tag string) bool {
+func (c *computed) sideways(tag string) bool {
 	kind := layoutOf(tag, c.own[pDisplay])
 	return c.floats() || kind == layoutBox || kind == layoutCell
 }
@@ -1495,7 +1535,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.origin.cut, f.still.cut = noEdges, noEdges
 		f.origin.page, f.origin.left, f.still.page, f.still.left = f.page && c.corner.page, c.corner.left, f.page && c.corner.window, true
 	}
-	p.side = !c.outOfFlow() && (item || f.sideways(c, tag))
+	p.side = !c.outOfFlow() && (item || c.sideways(tag))
 	p.stack = f.stack && !p.side && !c.outOfFlow()
 	above, clips := c.margin(pMarginTop, tag), c.clipH < infinite || c.clipW < infinite || c.cutsTop || c.cutsLeft
 	aboveBy := c.marginBy(pMarginTop, tag)
@@ -1529,6 +1569,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			!f.one && f.x > f.left && f.x+v > f.left+f.across()*wrapRoom {
 			f.newline()
 		}
+		f.reachBox(c)
 		if item && f.later {
 			f.x, f.xBy = f.x+f.gapX, f.xBy.plus(f.gapXBy)
 		}
@@ -1612,14 +1653,14 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.xBy = f.xBy.plus(unknownRates)
 	}
 	p.x, p.y, p.xBy, p.yBy = f.x, f.y, f.xBy, f.yBy
-	if f.page && !c.outOfFlow() && (p.side && p.before.push > 0 || c.own[pMarginLeft] == "auto" || c.own[pFloat] == "right") {
+	if f.page && !c.outOfFlow() && (p.side && p.before.boxes > 0 || c.own[pMarginLeft] == "auto" || c.own[pFloat] == "right") {
 		f.cut.left, f.cutBy.left = -infinite, edgeRate{} // it is moved along by a room that is not known
 	}
 	if p.before.on && !c.outOfFlow() {
 		by := f.shift(c, tag, item, p.side)
 		f.x += by
-		if thin := f.width - f.slim - c.wide + c.slim; by > 0 && (p.side || c.own[pMarginLeft] != "auto") && !item && c.nowrap && !c.floats() && f.push > 0 && !f.past(1) && f.slimCutX < infinite && thin > 0 {
-			f.slimCutX += min(by, thin*f.push) // the line has less room on a narrow screen
+		if thin := f.width - f.slim - c.wide + c.slim; by > 0 && (p.side || c.own[pMarginLeft] != "auto") && !item && c.nowrap && !c.floats() && f.boxes > 0 && !f.past(1) && f.slimCutX < infinite && thin > 0 {
+			f.slimCutX += min(by, thin*f.boxes) // the line has less room on a narrow screen
 		} else if layoutOf(tag, c.own[pDisplay]) != layoutCell {
 			f.slimmer(c, p.side && !item)
 		}
@@ -1823,14 +1864,14 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		// What is in it can end below it, and where the box around it is cut off is not followed.
 		f.shared = f.shared || p.before.on && !clips && f.cut.bottom >= infinite
 	}
-	f.push, f.rtl, f.end = c.push(), c.rtl, f.left+c.wide
+	f.push, f.boxes, f.rtl, f.end = c.textPush(), c.push(), c.rtl, f.left+c.wide
 	if c.hard(pOverflowY) && c.maxH < infinite {
 		f.slimExtra = 0
 	}
 	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
 	f.lateUnsure, f.pairWide, f.pairWords, f.boxH, f.bare, f.lineNonTop, f.lineClipped = false, 0, 0, 0, 0, false, false
 	f.one = c.nowrap
-	f.hug = f.push > 0 && c.flex()
+	f.hug = f.boxes > 0 && c.flex()
 	f.start, f.startBy, f.row, f.sign = f.y, f.yBy, c.manyColumns(), -infinite
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
 	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||

@@ -1073,7 +1073,7 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 		whole := w.flow
 		w.flow = was.flow
 		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
-		w.flow.fills(&whole, &was.flow, item || w.flow.sideways(&box, n.Data))
+		w.flow.fills(&whole, &was.flow, item || box.sideways(n.Data))
 	}
 	was.removed = was.removed || w.flow.lineClipped // what is before it on the line can be cut off
 	w.flow.lineClipped = false
@@ -1624,6 +1624,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.deriveItemWidth(n, c)
 	}
 	w.side(n, c, depth)
+	c.lineW = w.lineWide(n, c, item, depth)
 	outerContainer := w.container
 	defer func() { w.container = outerContainer }()
 	if w.flow.on && part == partTable && c.own[pMaxWidth] != "" && !c.outOfFlow() {
