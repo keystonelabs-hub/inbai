@@ -13,6 +13,9 @@ const cutBox = `<div style="font:16px/20px Arial;overflow:hidden;`
 // Text that a box cuts off is left out, or the message says that text is missing.
 func TestHTMLNotesTextThatABoxCutsOff(t *testing.T) {
 	for _, tt := range []struct{ name, src string }{
+		{"in a column past the right side of a phone", cutBox + `"><div style="margin-left:400px;width:300px">Lunch</div></div>`},
+		{"at the right, where a later margin moves it", cutBox + `width:600px;direction:rtl"><div style="width:450px"><div style="margin-inline-start:200px;margin-right:-200px">Lunch</div></div></div>`},
+		{"in the second of two boxes on one line", cutBox + `white-space:nowrap"><div style="display:inline-block;width:100%">See you</div><div style="display:inline-block;width:100%">Lunch</div></div>`},
 		{"at the right, moved further", cutBox + `width:300px"><div style="margin-left:auto;width:100px;transform:translateX(120px)">Lunch</div></div>`},
 		{"in a float at the right, moved further", cutBox + `width:300px"><div style="float:right;transform:translateX(100px)">Lunch</div></div>`},
 		{"drawn larger", cutBox + `width:300px;height:100px"><div style="width:300px;padding:30px 0;transform:scale(1.6)">Lunch</div></div>`},
@@ -35,6 +38,7 @@ func TestHTMLNotesTextThatABoxCutsOff(t *testing.T) {
 
 func TestHTMLKeepsTextThatABoxShows(t *testing.T) {
 	for _, tt := range []struct{ name, src, want string }{
+		{"at the right, where a later margin keeps it", cutBox + `width:600px;direction:rtl"><div style="width:450px"><div style="margin-right:-200px;margin-inline-start:20px">Lunch</div></div></div>`, "Lunch"},
 		{"at the right, moved a little", cutBox + `width:300px"><div style="margin-left:auto;width:100px;transform:translateX(20px)">Lunch</div></div>`, "Lunch"},
 		{"in a float at the right", cutBox + `width:300px"><div style="float:right">Lunch</div></div>`, "Lunch"},
 		{"drawn a little larger", cutBox + `width:300px;height:100px"><div style="width:300px;padding:30px 0;text-align:center;transform:scale(1.2)">Lunch</div></div>`, "Lunch"},
@@ -42,6 +46,12 @@ func TestHTMLKeepsTextThatABoxShows(t *testing.T) {
 		{"in a typewriter font", cutBox + `width:300px;white-space:nowrap;font-family:Courier New,monospace">illi illi illi illi</div>`, "illi illi illi illi"},
 		{"after a few wide spaces", cutBox + `width:200px;white-space:nowrap">See you` + "\u2003\u2003\u2003" + `Lunch</div>`, "See you\u2003\u2003\u2003Lunch"},
 		{"on a line that stays beside a float", cutBox + `width:330px"><div style="float:left;width:100px;height:60px"></div><p style="margin:0;white-space:nowrap">See you there on Monday</p></div>`, "See you there on Monday"},
+		{"in two columns", cutBox + `width:600px"><div style="float:left;width:48%">Lunch</div><div style="float:right;width:48%">on Monday</div></div>`, "Lunch\non Monday"},
+		{"in two columns of a fixed width", cutBox + `width:600px"><div style="float:left;width:280px">Lunch</div><div style="float:right;width:280px">on Monday</div></div>`, "Lunch\non Monday"},
+		{"in two columns of a page", cutBox + `"><div style="float:left;width:48%">Lunch</div><div style="float:right;width:48%">on Monday</div></div>`, "Lunch\non Monday"},
+		{"in columns that go below each other on a phone", cutBox + `"><div style="float:left;width:300px">Lunch</div><div style="float:left;width:300px">on Monday</div><div style="float:right;width:300px">at noon</div></div>`, "Lunch\non Monday\nat noon"},
+		{"in a column at the right of a page", cutBox + `"><div style="margin-left:auto;width:300px">Lunch</div></div>`, "Lunch"},
+		{"beside a column of a page", cutBox + `"><div style="float:left;width:48%">Lunch</div><div style="margin-left:50%">on Monday</div></div>`, "Lunch\non Monday"},
 		{"after a line with only a space", cutBox + `height:60px"><div>&nbsp;</div><div>Lunch</div></div>`, "Lunch"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

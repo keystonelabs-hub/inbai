@@ -45,6 +45,12 @@ type pval struct {
 	old   bool  // see decl
 	doubt bool  // see decl
 	log   uint8 // see decl
+	at    int   // where it is among those with the same prio
+}
+
+// over is true when v wins over other, which is for the same side by another name.
+func (v pval) over(other pval) bool {
+	return !other.set || v.prio > other.prio || v.prio == other.prio && v.at >= other.at
 }
 
 type props [nProps]pval
@@ -82,7 +88,7 @@ func mergeAlt(a, b string) string {
 // declarations that are valid only as a quirk are used when quirks is true. When the one that
 // wins may be dropped, the others count too: see widerLine.
 func (p *props) apply(decls []decl, prio uint64, quirks bool) {
-	for _, d := range decls {
+	for i, d := range decls {
 		if d.quirk && !quirks {
 			continue
 		}
@@ -109,7 +115,7 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 					}
 				}
 			}
-			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log}
+			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log, at: i}
 		} else if cur.doubt {
 			if d.p == pBgColour || d.p == pBgImage {
 				cur.v = mergeAlt(cur.v, d.v)
@@ -1071,17 +1077,17 @@ func (c *computed) applyLogical(p *props) {
 			return
 		}
 		origA, origB := c.own[a], c.own[b]
-		if aLog && (p[a].prio >= p[b].prio || !bLog) {
-			c.own[b] = origA
-			if !bLog {
-				c.own[a] = ""
-			}
+		if aLog && !bLog {
+			c.own[a] = ""
 		}
-		if bLog && (p[b].prio >= p[a].prio || !aLog) {
+		if bLog && !aLog {
+			c.own[b] = ""
+		}
+		if aLog && (bLog || p[a].over(p[b])) {
+			c.own[b] = origA
+		}
+		if bLog && (aLog || p[b].over(p[a])) {
 			c.own[a] = origB
-			if !aLog {
-				c.own[b] = ""
-			}
 		}
 	}
 	swap(pPadLeft, pPadRight)

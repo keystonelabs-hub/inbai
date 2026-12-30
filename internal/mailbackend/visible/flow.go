@@ -628,7 +628,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	if !table { // a margin below 0 makes a box without a width wider than the box around it
 		wide = max(0, wide-c.pad(pMarginLeft)-c.pad(pMarginRight))
-		slim = max(0, slim-c.pad(pMarginLeft)-c.pad(pMarginRight))
+		slim = max(0, slim-c.slimMargin(pMarginLeft)-c.slimMargin(pMarginRight))
 		wideBy = wideBy.minus(part(pMarginLeft)).minus(part(pMarginRight))
 	}
 	if v, state := c.px(pWidth, c.wide); state == lenKnown {
@@ -1245,9 +1245,39 @@ func (f *flow) atRight(c *computed, fits bool) float64 {
 	if fits {
 		return max(0, f.left+room*push-f.x)
 	}
-	by := max(0, room-c.outer()) * push
+	// f.x is past what stands before the box.
+	by := max(0, f.left+c.pad(pMarginLeft)+room-c.outer()-f.x) * push
 	f.xBy[2].lo -= by // the room can be less than it is taken to be
 	return by
+}
+
+// slimMargin is a margin at the left or right side in the narrowest window.
+func (c *computed) slimMargin(p prop) float64 {
+	v := c.pad(p)
+	if c.slim < c.wide && c.wide > 0 && strings.HasSuffix(c.own[p], "%") {
+		v *= c.slim / c.wide
+	}
+	return v
+}
+
+// slimmer keeps count of how much less far to the right a box starts on a narrow screen, where
+// the boxes before it are narrower, or it goes to the next line.
+func (f *flow) slimmer(c *computed, side bool) {
+	if f.slimCutX == infinite || f.slim >= f.width || f.width <= 0 {
+		return
+	}
+	at, left := f.x-f.left, c.pad(pMarginLeft)
+	if strings.HasSuffix(c.own[pMarginLeft], "%") {
+		left *= f.slim / f.width
+	}
+	switch room := max(0, f.slim-c.outer()+c.wide-c.slim); {
+	case side && (c.floats() || !f.one && !c.nowrap):
+		f.slimCutX += max(0, at-left-room)
+	case c.own[pMarginLeft] == "auto":
+		f.slimCutX += max(0, at-room)
+	case left > 0:
+		f.slimCutX += c.pad(pMarginLeft) - left
+	}
 }
 
 // shift is how far to the right of the last thing on the line a box goes. It matters only
@@ -1537,6 +1567,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	if p.before.on && !c.outOfFlow() {
 		f.x += f.shift(c, tag, item, p.side)
+		if layoutOf(tag, c.own[pDisplay]) != layoutCell {
+			f.slimmer(c, p.side && !item)
+		}
 		if !f.pushRight(c, tag) {
 			f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug))
 		}
