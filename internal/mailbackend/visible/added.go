@@ -462,6 +462,7 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 			}
 		}
 	})
+	w.added = stBefore.anyMatched || stAfter.anyMatched
 	if stBefore.anyMatched {
 		before = measureAdded(&stBefore, c, c.wide)
 	}

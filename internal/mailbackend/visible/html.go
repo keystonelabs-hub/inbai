@@ -237,6 +237,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				*m, placed[i] = w.m, placed[i] || w.placed
 				return w
 			}
+			late := false // the reading without what is outside the page took too long
 			// whole reads doc without what is outside the page.
 			whole := func(doc *html.Node, single bool) (w *walker) {
 				again := m
@@ -252,6 +253,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 						w = read(doc, &m, at.off, false, single)
 					} else if len(at.off) > 0 {
 						w = read(doc, &again, at.off, false, single)
+						late = late || again.spent || again.steps < 0
 					}
 					more += was - edge.left() - again.left()
 				}
@@ -274,7 +276,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				texts[i] = tidy(text)
 				removed = removed || w.removed || cleaned
 			}
-			if m.spent || m.steps < 0 || edge.spent {
+			if m.spent || m.steps < 0 || edge.spent || late {
 				return make([]string, len(srcs)), true, 0
 			}
 			if alt := altDocs[i]; alt != nil {
@@ -285,7 +287,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					}
 				}
 				removed = removed || w.removed
-				if m.spent || m.steps < 0 || edge.spent {
+				if m.spent || m.steps < 0 || edge.spent || late {
 					return make([]string, len(srcs)), true, 0
 				}
 			}
@@ -340,6 +342,7 @@ type walker struct {
 	selectRowH   float64 // conservative row height inside an open <select> with explicit height
 	selectRows   int     // max visible rows inside an open <select> with explicit height (-1 = unlimited)
 	selectIdx    int     // option index inside an open <select>
+	added        bool    // the element that is read has something from ::before or ::after
 	inNowrapCell bool    // inside a table cell with the nowrap attribute
 
 	// unsure is true when the message has one of the ownTags. How much room it takes up is not
@@ -393,7 +396,7 @@ func (w *walker) saveLineSnap() {
 }
 
 func (w *walker) rollbackLineSnap() {
-	w.flow.lineClipped = false
+	w.flow.lineClipped = w.flow.lineClipped && w.blank && !w.lineSnap.active
 	if !w.lineSnap.active {
 		return
 	}
@@ -1060,6 +1063,8 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
 		w.flow.fills(&whole, &was.flow, item || w.flow.sideways(&box, n.Data))
 	}
+	was.removed = was.removed || w.flow.lineClipped // what is before it on the line can be cut off
+	w.flow.lineClipped = false
 	w.flow.leftOut(&was.flow)
 	was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
 	*w = was
@@ -1739,6 +1744,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.br(h, by, c.lineSrc)
 	}
 	var beforeBox, afterBox addedBox
+	w.added = false
 	if w.flow.on && w.sheet.hasAdded {
 		beforeBox, afterBox = w.addedBoxes(n, c)
 		if beforeBox.present {
@@ -2043,7 +2049,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		w.flow.alone = false
 		if p := n.Parent; p != nil && p.FirstChild == n && p.LastChild == n {
 			kind := layoutOf(p.Data, c.own[pDisplay])
-			w.flow.alone = kind == layoutBlock || kind == layoutPara
+			w.flow.alone = (kind == layoutBlock || kind == layoutPara) && !w.added && !c.lastLine && c.own[pColumns] == ""
 		}
 		w.flow.anyWay(n.Data, c, show)
 		if !w.blank && !w.sizing && !w.reread.sizes && w.flow.narrowClip {
