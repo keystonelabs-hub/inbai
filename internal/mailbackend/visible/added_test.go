@@ -361,7 +361,7 @@ func TestHTMLReadsALabelFromAnAttributeAsOneInQuotes(t *testing.T) {
 		"Estimated delivery date:", "Estimated delivery dates:", "Our news for the month of May and more"}
 	for _, decls := range []string{"", "display:block;", "float:left;", "display:inline-block;", "font-size:30px;",
 		"letter-spacing:6px;", "white-space:pre;", "position:absolute;"} {
-		for _, box := range []string{"overflow:hidden;width:300px;height:40px", "overflow:hidden;width:200px;white-space:nowrap"} {
+		for _, box := range []string{"overflow:hidden;width:300px;height:40px", "overflow:hidden;width:240px;white-space:nowrap"} {
 			for _, label := range labels {
 				page := func(content string) string {
 					return fmt.Sprintf(`<style>.s::before{%scontent:%s}</style><p>start</p><div class="s" data-x="%s" style="%s">some words</div><p>end</p>`,
@@ -409,5 +409,156 @@ func TestHTMLLeavesOutTextAfterAnAttributeItCannotCount(t *testing.T) {
 			`<div style="overflow:hidden;width:120px"><p class="card" data-label="Delivery_address" style="white-space:nowrap">MARKER</p></div>`},
 		{"an animation of the label", `<style>@keyframes grow{50%{content:"Our news for the month of May"}}` +
 			`.card::before{content:attr(data-label);display:block;animation:grow 1s infinite}</style>` + card},
+	})
+}
+
+// The parts of a content value can stand with no space between them, or with a comment. A short
+// one reads as one string with the same letters. Where the line may have no room for them, or can
+// be higher than its text, more is left out, and the flag says so.
+func TestHTMLReadsPartsWithNoSpaceBetweenThemAsOneString(t *testing.T) {
+	forms := []struct{ parts, whole string }{
+		{`attr(data-x)": "`, `"LABEL: "`},
+		{`"- "attr(data-x)": "`, `"- LABEL: "`},
+		{`""attr(data-x)""`, `"LABEL"`},
+		{`"No. "/* n */attr(data-x)`, `"No. LABEL"`},
+		{`attr(data-x) /* n */ " pcs"`, `"LABEL pcs"`},
+		{`"\""attr(data-x)'\''`, `"\"LABEL'"`},
+		{`open-quote"LABEL"close-quote`, `open-quote "LABEL" close-quote`},
+		{`counter(row)". "`, `counter(row) ". "`},
+		{`attr(data-x)/"Label"`, `"LABEL"`},
+		{`"LABEL"/"A longer text that is only read out"`, `"LABEL"`},
+	}
+	labels := []string{"", "W", "Qty", "  Qty  ", "Order number", "Delivery address", "Estimated delivery date:"}
+	for _, decls := range []string{"", "display:block;", "float:left;", "white-space:pre;"} {
+		for _, box := range []string{"overflow:hidden;width:300px;height:40px", "overflow:hidden;width:240px;white-space:nowrap"} {
+			for _, label := range labels {
+				page := func(content string) string {
+					return fmt.Sprintf(`<style>.s::before{%scontent:%s}</style><p>start</p><div class="s" data-x="%s" style="%s">some words</div><p>end</p>`,
+						decls, strings.ReplaceAll(content, "LABEL", label), label, box)
+				}
+				for _, f := range forms {
+					text, removed := HTML(page(f.parts))
+					want, flag := HTML(page(f.whole))
+					ok := text == want && removed == flag
+					if long := len(label) > len("  Qty  "); long || decls == "float:left;" {
+						ok = ok || removed && strings.HasPrefix(want, strings.TrimSuffix(text, "\n\nend"))
+					}
+					if !ok {
+						t.Errorf("%s in %s, label %q: HTML of %s = %q, %v; of %s %q, %v", decls, box, label, f.parts, text, removed, f.whole, want, flag)
+					}
+				}
+			}
+		}
+	}
+}
+
+// How wide such parts are says where the text after them goes only when the line has room for all
+// of it, and is as high as its text.
+func TestHTMLKeepsRoomForPartsWithNoSpaceBetweenThem(t *testing.T) {
+	const (
+		georgia = "font:16px/24px Georgia,serif;"
+		menlo   = "font:14px/20px Menlo,monospace;"
+		letter  = "font:16px/24px Arial,sans-serif;"
+	)
+	page := func(side, content, box, body string) string {
+		return `<style>.ref::` + side + `{content:` + content + `}</style><div style="overflow:hidden;` + box + `">` + body + `</div>`
+	}
+	ref := func(kind, text string) string {
+		return `<p class="ref" data-kind="` + kind + `" style="margin:0">` + text + `</p>`
+	}
+	const small = `<small style="font-size:9px;line-height:9px">MARKER</small>`
+	checkBoxes(t, false, []boxCase{
+		{"more lines than one", page("before", `attr(data-kind)"No. "`, georgia+"width:100px;height:20px", ref("1", "MARKER"))},
+		{"a line with a picture", page("before", `attr(data-kind)": "`, georgia+"width:200px;height:20px",
+			ref("No", `MARKER <img src="a.png" width="16" height="16"> <img src="b.png" width="60" height="60">`))},
+		{"a line with only the parts", page("after", `attr(data-kind)":"`, georgia+"width:200px;height:40px",
+			`<div class="ref" data-kind="Total"><br></div><p style="margin:0">MARKER</p>`)},
+		{"small text on the line", page("before", `attr(data-kind)": "`, georgia+"width:80px;height:26px", ref("Order", small))},
+		{"larger text above", page("before", `attr(data-kind)": "`, georgia+"width:80px;height:36px",
+			`<p style="margin:0"><span style="font-size:20px">one</span></p>`+ref("Qty", `<small style="font-size:9px;line-height:12px">MARKER</small>`))},
+		{"larger letters than the text", page("before", `"No. "attr(data-kind)" - "`, menlo+"width:240px;height:20px",
+			`<div><a class="ref" data-kind="1">delivery</a> <b>order</b> MARKER</div>`)},
+		{"thin signs in even letters", page("before", `"..."attr(data-kind)"..."`,
+			"font:16px/24px Courier New,monospace;width:86px;white-space:nowrap", ref("...", "MARKER"))},
+		{"no attribute", page("before", `""attr(data-kind)`, menlo+"width:68px;white-space:nowrap", `<div class="ref">one two MARKER</div>`)},
+		{"a picture further on", page("after", `" No. "attr(data-kind)":";margin-right:10px`, "font:14px/20px Arial,sans-serif;width:240px;height:56px",
+			`<div><span style="display:inline-block;width:60px;height:40px">one two</span> <span class="ref" data-kind="Price">delivery three</span>`+
+				` MARKER <img src="a.png" width="60" height="40"></div>`)},
+		{"a comment between two spaces", page("before", `"No. " /* n */ attr(data-kind)": "`, georgia+"width:200px;height:20px",
+			ref("1", `MARKER <img src="a.png" width="16" height="16"> <img src="b.png" width="60" height="60">`))},
+		{"a box with lines of its own", page("before", `attr(data-kind)": "`, georgia+"width:200px;height:20px",
+			`<div style="display:inline-block">`+ref("No", `MARKER <img src="a.png" width="16" height="16"> <img src="b.png" width="60" height="60">`)+`</div>`)},
+		{"text lower on the line", page("before", `attr(data-kind)": "`, georgia+"width:200px;height:24px",
+			ref("No", `<span style="vertical-align:-100%">MARKER</span>`))},
+		{"parts on a higher line", page("before", `attr(data-kind)": ";line-height:36px`, georgia+"width:200px;height:44px", ref("No", "one")+ref("No", "MARKER"))},
+		{"parts that fill a line of their own", page("after", `"No. "attr(data-kind)`, georgia+"width:100px;height:40px",
+			ref("12", "Monday 1")+ref("12", "MARKER"))},
+		{"a paragraph that floats", page("before", `attr(data-kind)": "`, georgia+"width:120px;height:24px",
+			`<p class="ref" data-kind="No" style="margin:0;float:left">one</p><p style="margin:0">MARKER</p>`)},
+		{"two paragraphs side by side", page("before", `attr(data-kind)": "`, georgia+"width:150px;height:24px;display:flex",
+			ref("No", "MARKER")+`<p style="margin:0">Monday</p>`)},
+		{"a line with only the parts and a space", page("before", `attr(data-kind)": "`, letter+"width:200px;height:24px",
+			`<table cellpadding="0" cellspacing="0"><tr><td class="ref" data-kind="Total">&nbsp;</td></tr></table>MARKER`)},
+		{"a paragraph with only a space", page("before", `attr(data-kind)": "`, letter+"width:200px;height:24px", ref("Total", "&nbsp;")+"MARKER")},
+		{"bold with only a space", page("before", `attr(data-kind)": "`, letter+"width:200px;height:24px",
+			`<div><b class="ref" data-kind="Total">&nbsp;</b></div>MARKER`)},
+		{"a paragraph with only a wide space", page("before", `attr(data-kind)": "`, letter+"width:200px;height:24px", ref("Total", "&emsp;")+"MARKER")},
+		{"a cell with only the parts", page("before", `attr(data-kind)": "`, letter+"width:200px;height:24px",
+			`<table cellpadding="0" cellspacing="0"><tr><td class="ref" data-kind="Total"></td></tr></table>MARKER`)},
+		{"other words for a reader", page("before", `"Order " "no. "/"Order"`, "font:14px/22px Verdana,sans-serif;width:185px;height:24px", ref("No", "one two MARKER"))},
+		{"a slash before a space", page("before", `"Order no. "/ "Order"`, "font:14px/22px Verdana,sans-serif;width:185px;height:24px", ref("No", "one two MARKER"))},
+		{"a slash after a space", page("before", `"Order no. " /"Order"`, "font:14px/22px Verdana,sans-serif;width:185px;height:24px", ref("No", "one two MARKER"))},
+		{"a line with only a space above", page("before", `attr(data-kind)": "`, letter+"width:200px;height:48px",
+			`<p style="margin:0">&nbsp;</p>`+ref("Total", "one")+"MARKER")},
+		{"a small picture above", page("before", `attr(data-kind)": "`, letter+"width:200px;height:48px",
+			`<div><img src="a.png" width="20" height="8"></div>`+ref("Total", "one")+"MARKER")},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"room for a second line", page("before", `attr(data-kind)"No. "`, georgia+"width:160px;height:48px", ref("1", "MARKER"))},
+		{"a part of the window", page("before", `attr(data-kind)": "`, georgia+"width:50%;white-space:nowrap", ref("No", "MARKER"))},
+		{"a comment and a space", page("before", `"No. "/* n */attr(data-kind) attr(data-kind)`,
+			"font:12px/16px Verdana;width:300px;white-space:nowrap", ref("Order", "MARKER"))},
+	})
+}
+
+func TestHTMLCountsEveryPartOfAContentValueWithNoSpaces(t *testing.T) {
+	const card = `<div class="card" data-label="Delivery addresses and opening hours" style="overflow:hidden;width:240px;white-space:nowrap">MARKER</div>`
+	rule := func(content string) string {
+		return `<style>.card::before{content:` + content + `}</style>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"a label between two strings", rule(`"("attr(data-label)")"`) + card},
+		{"a label between empty strings", rule(`""attr(data-label)""`) + card},
+		{"a label between comments", rule(`""/* a */attr(data-label)/* b */""`) + card},
+		{"a string after a number", rule(`counter(row)"Delivery addresses and opening hours"`) + card},
+		// The size of the picture is not known.
+		{"a picture after a string", rule(`"a"url(logo.png)`) + card},
+	})
+}
+
+// The text that a style adds before a word takes room on its line, so the word can be on the
+// next line, below a box that is one line high.
+func TestHTMLCountsTheRoomOfAnAddedTextBeforeAWordWraps(t *testing.T) {
+	page := func(content, size string) string {
+		return `<style>.ref::before{content:` + content + `}</style><div style="overflow:hidden;line-height:20px;` + size +
+			`"><p class="ref" data-kind="no " style="margin:0">MARKER</p></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"one string", page(`"Order no "`, "width:125px;height:20px")},
+		{"parts with spaces", page(`"Order " attr(data-kind)`, "width:125px;height:20px")},
+		{"parts with no space", page(`"Order "attr(data-kind)`, "width:125px;height:20px")},
+	})
+	// A line is as high as the box says, also when the word on it is smaller.
+	checkBoxes(t, false, []boxCase{
+		{"a small word", strings.Replace(page(`"Order "`, "font:16px/24px Georgia,serif;width:80px;height:26px"),
+			"MARKER", `<small style="font-size:9px;line-height:12px">MARKER</small>`, 1)},
+	})
+	// The word can be two lines down: one for the picture, and one for the text.
+	const beside = `<style>.ref::before{content:"No. ";%s}</style><div style="overflow:hidden;font:12px/16px Verdana,sans-serif;width:120px;height:40px">` +
+		`<p class="ref" style="margin:0">shop<img src="a.png" width="90" height="16" style="vertical-align:top">MARKER</p></div>`
+	checkBoxes(t, false, []boxCase{
+		{"a high text and a picture beside the word", fmt.Sprintf(beside, "line-height:2")},
+		{"a large text and a picture beside the word", fmt.Sprintf(beside, "font-size:24px")},
+		{"a text as high as the line and a picture beside the word", fmt.Sprintf(beside, "color:gray")},
 	})
 }
