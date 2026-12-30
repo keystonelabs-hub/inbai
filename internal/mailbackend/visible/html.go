@@ -942,7 +942,8 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		c.clipH, c.clipW, c.shut = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW), max(c.shut, alt.shut)
 		same := func(o *computed) bool {
 			if a := alt; runs.any() {
-				if a.alpha, a.behind = o.alpha, o.behind; !a.sameText(o) {
+				a.alpha, a.behind, a.alphaWebkit, a.behindWebkit = o.alpha, o.behind, o.alphaWebkit, o.behindWebkit
+				if !a.sameText(o) {
 					return false
 				}
 				o.fade(&alt)

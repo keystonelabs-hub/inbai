@@ -457,14 +457,26 @@ type behind struct {
 	unknown bool
 }
 
-// through is what is seen through an element in p that has this opacity itself.
-func (b behind) through(p *computed, share float64) behind {
+// through is the opacity of an element in p that has the opacity share itself, and what is seen
+// through it. alpha and b are those of p.
+func through(p *computed, alpha float64, b behind, share float64) (float64, behind) {
 	if share >= 1 {
-		return b
+		return alpha, b
 	}
-	part := p.alpha * (1 - share)
+	part := alpha * (1 - share)
 	add := func(c rgba) rgba { return rgba{c.r + part*p.bg.r, c.g + part*p.bg.g, c.b + part*p.bg.b, 0} }
-	return behind{add(b.lo), add(b.hi), b.unknown || !p.bgKnown}
+	return alpha * share, behind{add(b.lo), add(b.hi), b.unknown || !p.bgKnown}
+}
+
+// lower is the lower one of two opacities, and what is seen through an element with it.
+func lower(alpha float64, b behind, other float64, o behind) (float64, behind) {
+	switch {
+	case other < alpha:
+		return other, o
+	case other == alpha:
+		return alpha, b.join(o)
+	}
+	return alpha, b
 }
 
 // join is what is seen when it can be b or o.
@@ -483,6 +495,9 @@ func (b behind) join(o behind) behind {
 
 // hides reports whether ink on bg cannot be read in an element with this opacity.
 func (b behind) hides(ink, bg rgba, sway sway, alpha float64) bool {
+	if b.unknown || alpha >= 1 {
+		return false
+	}
 	for _, under := range [...]rgba{b.lo, b.hi} {
 		seen := func(c rgba) rgba { return rgba{c.r*alpha + under.r, c.g*alpha + under.g, c.b*alpha + under.b, 1} }
 		// How light a colour is does not say which colour it is. A grey stays the lightest of those

@@ -18,6 +18,7 @@ const (
 	pDisplay prop = iota
 	pContentVisibility
 	pOpacity
+	pOpacityWebkit // the same in a mail app that also reads it under the name -webkit-opacity
 	pFilter
 	pZoom
 	pOverflowX
@@ -220,7 +221,7 @@ var aliases = map[string]string{
 // longhands lists the read properties each name sets.
 var longhands = map[string][]prop{
 	"display": {pDisplay, pOldBox}, "content-visibility": {pContentVisibility},
-	"opacity": {pOpacity}, "filter": {pFilter}, "zoom": {pZoom},
+	"opacity": {pOpacity, pOpacityWebkit}, "-webkit-opacity": {pOpacityWebkit}, "filter": {pFilter}, "zoom": {pZoom},
 	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
 	"position": {pPosition}, "left": {pLeft, pLeftRTL}, "top": {pTop}, "right": {pRight, pRightRTL}, "bottom": {pBottom},
@@ -604,11 +605,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		if val == "visible" || val == "auto" || val == "hidden" {
 			add(pContentVisibility, val)
 		}
-	case "opacity", "zoom":
+	case "opacity", "-webkit-opacity", "zoom":
 		v, ok := evalLength(val, lenCtx{16, 1, 16, nil})
 		// A negative opacity is valid and counts as 0. A negative zoom is not valid.
-		if (ok && isShare(val) && (v.v >= 0 || name == "opacity")) || (name == "zoom" && val == "normal") {
-			add(props[0], val)
+		if (ok && isShare(val) && (v.v >= 0 || name != "zoom")) || (name == "zoom" && val == "normal") {
+			for _, p := range props {
+				add(p, val)
+			}
 		}
 	case "filter":
 		// Only old mail apps know alpha() and progid. They count when they hide the text, and do

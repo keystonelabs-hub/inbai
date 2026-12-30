@@ -186,7 +186,7 @@ func (p *props) cost(parent *computed) int {
 		pr, v := prop(i), p[i].v
 		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
 			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v ||
-			pr == pTransformMoz && v == p[pTransform].v {
+			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v {
 			continue // read once
 		}
 		if v == "inherit" && pr < firstInherited {
@@ -242,6 +242,8 @@ type computed struct {
 	sheet        *sheet  // the styles of the message: what they say of all letters can change as they are read
 	alpha        float64 // the opacity of this element times that of all around it
 	behind       behind  // what is seen through it when alpha is less than 1
+	alphaWebkit  float64 // alpha in a mail app that also reads -webkit-opacity
+	behindWebkit behind  // behind in such a mail app
 	spacing      float64 // letter spacing in px
 	wordSpace    float64 // word spacing in px
 	tabSpaces    float64 // tab-size in number of spaces (when tabPx == 0)
@@ -377,7 +379,7 @@ const (
 	kidsStack             // below each other, as a grid or a flex column does
 )
 
-var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, tabSpaces: 8, facing: pageFacing,
+var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, alphaWebkit: 1, tabSpaces: 8, facing: pageFacing,
 	lineTimes: normalLine, wide: screenWidth, shows: allShown, posShows: allShown, maxH: infinite, clipH: infinite, clipW: infinite,
 	typeface: typeface{set: sansFonts | serifFonts, list: "-", weights: weightRegular},
 	block:    strut{sansFonts | serifFonts, "-", 16, 0}}
@@ -404,6 +406,9 @@ func (c *computed) sameText(o *computed) bool {
 	return a == b
 }
 
+// opacity is how much of the element is seen in the mail app that shows the least of it.
+func (c *computed) opacity() float64 { return min(c.alpha, c.alphaWebkit) }
+
 // textHidden says whether a person cannot see text with this style. A font size or a
 // letter spacing that goes both up and down as the window grows can hide the text only in
 // a window between the ones a message is read in: see window.dip.
@@ -421,7 +426,7 @@ func textHidden(c *computed) bool {
 	if c.fillSet {
 		colour, hidden = c.fill, c.fillHidden
 	}
-	colour.a *= c.alpha
+	colour.a *= c.opacity()
 	if hidden || colour.a < minAlpha {
 		return true
 	}
@@ -444,10 +449,11 @@ func (c *computed) hiddenOn(bg rgba) bool {
 	if c.fillSet {
 		ink = c.fill
 	}
-	if !c.behind.unknown && c.alpha < 1 && c.behind.hides(ink, bg, c.sway, c.alpha) {
+	if c.behind.hides(ink, bg, c.sway, c.alpha) ||
+		(c.alphaWebkit != c.alpha || c.behindWebkit != c.behind) && c.behindWebkit.hides(ink, bg, c.sway, c.alphaWebkit) {
 		return true
 	}
-	ink.a *= c.alpha
+	ink.a *= c.opacity()
 	sway := c.sway
 	if sway.solid > 0 {
 		full := ink
@@ -843,9 +849,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
-	share := math.Max(0, math.Min(1, ratio(c.own[pOpacity], 1)))
-	c.alpha = parent.alpha * share
-	c.behind = parent.behind.through(parent, share)
+	share := func(p prop) float64 { return math.Max(0, math.Min(1, ratio(c.own[p], 1))) }
+	c.alpha, c.behind = through(parent, parent.alpha, parent.behind, share(pOpacity))
+	c.alphaWebkit, c.behindWebkit = through(parent, parent.alphaWebkit, parent.behindWebkit, share(pOpacityWebkit))
 
 	switch v := p[pLineHeight]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
@@ -1441,7 +1447,7 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if v := own[pMask]; v != "" && v != "none" {
 		return true
 	}
-	if c.alpha < minAlpha || ratio(own[pZoom], 1) < minAlpha || filterHides(own[pFilter]) {
+	if c.opacity() < minAlpha || ratio(own[pZoom], 1) < minAlpha || filterHides(own[pFilter]) {
 		return true
 	}
 

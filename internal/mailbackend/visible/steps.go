@@ -194,7 +194,7 @@ func (r *runs) any() bool { return r.lost || len(r.ends)+len(r.held) > 0 || r.sw
 
 // paintProps are the properties a step can set without a change to the size or the place of a box.
 var paintProps = map[prop]bool{
-	pOpacity: true, pFilter: true, pTransform: true, pTransformMoz: true, pScale: true, pTranslate: true,
+	pOpacity: true, pOpacityWebkit: true, pFilter: true, pTransform: true, pTransformMoz: true, pScale: true, pTranslate: true,
 	pRotate: true, pOriginX: true, pOriginY: true, pOriginXAlt: true, pOriginYAlt: true, pClip: true, pClipPath: true, pBlend: true, pMask: true, pBgColour: true, pBgImage: true, pBackface: true,
 	pVisibility: true, pColour: true, pFill: true, pSecurity: true,
 }
@@ -512,15 +512,11 @@ func turnsAway(p prop, v string) bool {
 
 // fade gives c the lower opacity of c and o, and notes the higher one.
 func (c *computed) fade(o *computed) {
-	most := max(c.alpha*(1+c.sway.solid), o.alpha*(1+o.sway.solid))
-	switch {
-	case o.alpha < c.alpha:
-		c.alpha, c.behind = o.alpha, o.behind
-	case o.alpha == c.alpha:
-		c.behind = c.behind.join(o.behind)
-	}
-	if c.alpha > 0 {
-		c.sway.solid = most/c.alpha - 1
+	most := max(c.alpha, c.alphaWebkit, c.opacity()*(1+c.sway.solid), o.alpha, o.alphaWebkit, o.opacity()*(1+o.sway.solid))
+	c.alpha, c.behind = lower(c.alpha, c.behind, o.alpha, o.behind)
+	c.alphaWebkit, c.behindWebkit = lower(c.alphaWebkit, c.behindWebkit, o.alphaWebkit, o.behindWebkit)
+	if least := c.opacity(); least > 0 {
+		c.sway.solid = most/least - 1
 	}
 }
 
@@ -528,7 +524,7 @@ func (c *computed) fade(o *computed) {
 // animation with many colours is not many styles.
 func (c *computed) follow(o *computed) {
 	c.fade(o)
-	o.alpha, o.behind = c.alpha, c.behind
+	o.alpha, o.behind, o.alphaWebkit, o.behindWebkit = c.alpha, c.behind, c.alphaWebkit, c.behindWebkit
 	if a, ok := c.ink(); ok && a.a >= 1 {
 		if b, ok := o.ink(); ok && b.a >= 1 {
 			o.colour, o.fill, o.fillSet, o.colourHidden, o.fillHidden = c.colour, c.fill, c.fillSet, c.colourHidden, c.fillHidden
