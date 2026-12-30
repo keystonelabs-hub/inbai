@@ -480,7 +480,8 @@ func (m *itemMeasurer) endLine() {
 }
 
 func (m *itemMeasurer) read(n *html.Node, c *computed, depth int) bool {
-	if depth > maxDepth {
+	before, after := m.w.addedBoxes(n, c)
+	if depth > maxDepth || !m.added(before) {
 		return false
 	}
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
@@ -566,6 +567,21 @@ func (m *itemMeasurer) read(n *html.Node, c *computed, depth int) bool {
 				return false
 			}
 		}
+	}
+	return m.added(after)
+}
+
+// added adds a box from ::before or ::after, and is false when its size is not known.
+func (m *itemMeasurer) added(ab addedBox) bool {
+	switch {
+	case !ab.present:
+	case ab.unsure || ab.part:
+		return false
+	case ab.block:
+		m.endLine()
+		m.minW, m.maxW = max(m.minW, m.pads+ab.w), max(m.maxW, m.pads+ab.w)
+	default:
+		m.word, m.line = m.word+ab.w, m.line+ab.w
 	}
 	return true
 }
@@ -978,7 +994,7 @@ func (b *inBlock) end() bool {
 // read reads what is in n, which has the style c. It is false when that does not fit, or when
 // how wide it is is not known.
 func (b *inBlock) read(n *html.Node, c *computed, depth int) bool {
-	if depth > maxDepth {
+	if before, after := b.w.addedBoxes(n, c); depth > maxDepth || before.present || after.present {
 		return false
 	}
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {

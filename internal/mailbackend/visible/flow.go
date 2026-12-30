@@ -90,6 +90,7 @@ type flow struct {
 	gapX   float64 // the space between boxes beside each other, in a flex box or a grid
 	gapY   float64 // the same for boxes below each other
 	later  bool    // there is a box before the next one
+	sign   float64 // where a sign that a style puts before the first of them ends
 	high   float64 // the height set for the box around the text, or below 0 when it has none that is known
 	highBy rates   // how fast high moves with the window
 	far    float64 // how far to the right the box being read reaches
@@ -1540,7 +1541,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	default:
-		hadLine := f.line > 0
+		hadLine := f.line > 0 && f.x != f.sign
 		f.newline()
 		p.before.taken, p.before.cover, p.before.reach = f.taken, f.cover, f.reach
 		if p.stack {
@@ -1816,7 +1817,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.lateUnsure, f.pairWide, f.pairWords, f.boxH, f.bare, f.lineNonTop, f.lineClipped = false, 0, 0, 0, 0, false, false
 	f.one = c.nowrap
 	f.hug = f.push > 0 && c.flex()
-	f.start, f.startBy, f.row = f.y, f.yBy, c.grid() && c.own[pGridColumns] == severalColumns
+	f.start, f.startBy, f.row, f.sign = f.y, f.yBy, c.manyColumns(), -infinite
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
 	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||
 		(c.own[pZoom] != "" && ratio(c.own[pZoom], 1) != 1)
@@ -1881,7 +1882,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.leftBy = f.leftBy.plus(unknownMore)
 	}
 	if p.before.on {
-		if markW, markBy, markUnsure := c.insideMarker(tag); markUnsure {
+		if more := c.signRoom(tag); more > 0 {
+			f.yBy[2].hi += more
+		}
+		if markW, markBy, markUnsure := c.signWidth(tag); markUnsure {
 			f.xBy = f.xBy.plus(unknownMore)
 			f.yBy = f.yBy.plus(unknownMore)
 		} else if markW > 0 {
@@ -2166,6 +2170,12 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.addMargin(below, belowBy)
 		return in
 	}
+	if tag == "marquee" {
+		width += max(0, c.pad(pMarginRight))
+		if state == lenKnown {
+			width += c.pad(pPadLeft) + c.pad(pPadRight)
+		}
+	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
 	f.tie = max(0, f.x-f.from()) // a line can end after a box
 	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
@@ -2441,7 +2451,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
 		pushed := f.push > 0 && (mid > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
 		footCut := f.foot.set && f.relY >= h && y+h/2-slack >= f.foot.y
-		seen := !pushed && !unsure && !footCut && !f.cut.off(x, y, width, h, slack)
+		seen := !pushed && !unsure && !footCut && !f.cut.off(x, y, width, h, slack) &&
+			(f.taken.lower == 0 || !f.cut.off(x-f.taken.lower, y, width, h, slack))
 		if seen {
 			f.sink(y+h/2-slack, midBy)
 			if c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" {
@@ -3174,7 +3185,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		c.own[pDisplay] = "block"
 	}
 	w, h := size(pWidth, "width"), size(pHeight, "height")
-	wBy, hBy := c.sized(pWidth), c.sized(pHeight)
+	wBy, hBy := c.sized(pWidth).plus(c.ownBy), c.sized(pHeight)
 	if shape, sure := c.shape(); c.auto(pWidth) && shape > 0 && sure {
 		if _, ok := c.size(pHeight); ok && h > 0 {
 			w = h / shape
@@ -3202,8 +3213,13 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		}
 		return f.floatImage(c, width, wBy, h, hBy, hidden)
 	}
-	if _, state := c.px(pWidth, c.room); state != lenKnown {
+	width, state := c.px(pWidth, c.room)
+	switch least, set := c.px(pMinWidth, c.room); {
+	case state != lenKnown:
 		f.loose = true
+	case set == lenKnown && least > width && wBy == (rates{}):
+		c.own[pWidth], c.own[pMinWidth] = c.own[pMinWidth], ""
+		w, wBy = size(pWidth, "width"), c.sized(pWidth)
 	}
 	var at place
 	// Whether there is room beside a floating image of a width that is not known is not known
@@ -3229,7 +3245,20 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	if wBy.unknown() && (!at.boxed || at.side) && !item {
 		hBy = hBy.or(unknownMore) // what comes next can be on the line below
 	}
-	w, wBy = c.zoomedBy(w), wBy.times(c.scale(), c.scale())
+	share, state := c.px(pWidth, c.room)
+	if state != lenKnown {
+		share = 0
+	}
+	switch least, state := c.px(pMinWidth, c.room); {
+	case state == lenOpaque:
+		wBy = wBy.or(unknownMore)
+	case state == lenKnown && least > max(w, share):
+		w, wBy = least, wBy.or(c.rate(pMinWidth, false))
+	}
+	w, wBy, share = c.zoomedBy(w), wBy.times(c.scale(), c.scale()), c.zoomedBy(share)
+	if edge := f.from() + f.room(true); !c.nowrap && !at.boxed && f.line > 0 && f.x+w > edge && f.x+w+wBy[2].lo <= edge {
+		f.yBy[2].lo -= max(h, c.lineHeight()) // it can be on this line and on the one below
+	}
 	x, y := f.put(w, w, h, !c.nowrap, hBy, nil, false)
 	f.gap = true // a line can end on each side of a picture
 	f.along(nil, w, h, h)
@@ -3251,6 +3280,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	}
 	seen := !unsure && !f.cut.off(x, y, w, tall, 0)
 	f.xBy = f.xBy.plus(wBy)
+	if c.nowrap && !at.boxed {
+		f.xBy[2].hi += max(0, share-w) // a width that is a part of the line is not in w
+	}
 	f.leave(c, "img", item, at)
 	switch more := c.cover(w, h, hBy); {
 	case c.outOfFlow():
@@ -3279,6 +3311,7 @@ func (f *flow) picture(n *html.Node, c, parent *computed) (drawn *height, ok boo
 		_, ok := attrOf(n, attr)
 		return ok
 	}
+	defer func(high computed) { f.ownWidth(n, c, parent, high) }(*c)
 	set, part := c.own[pHeight], strings.Contains(c.own[pHeight], "%")
 	_, known := c.size(pHeight)
 	if v, ok := attrOf(n, "height"); ok && !known && n.Data != "svg" && (set == "" || n.Data == "canvas") {

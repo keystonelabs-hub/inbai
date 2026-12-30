@@ -4,7 +4,10 @@
 package visible
 
 import (
+	"cmp"
 	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -259,30 +262,22 @@ func (sh *sheet) addPseudo(sels []*selector, body string, r *rule) {
 	}
 }
 
-// stripPseudoContentReflow drops global reflows emitted solely by content declarations on
-// ::before/::after rules while leaving widens conservative and preserving other reflows.
-func stripPseudoContentReflow(decls []decl, body string) []decl {
-	hasContent := false
+// ownContent takes out what the content of a rule for ::before and ::after says of the letters
+// in the message. It says that of the boxes it adds, and these are measured: see addedBoxes.
+func ownContent(decls []decl, body string) []decl {
+	left := 0
 	for _, chunk := range splitTop(body, func(c byte) bool { return c == ';' }) {
-		name, val := cssName(cssTrim(spaced(chunk)))
-		if strings.HasPrefix(cssTrim(val), ":") && asciiLower(name) == "content" {
-			hasContent = true
-			break
+		if name, val := cssName(cssTrim(spaced(chunk))); strings.HasPrefix(cssTrim(val), ":") && asciiLower(name) == "content" {
+			left++
 		}
 	}
-	if !hasContent {
-		return decls
-	}
-	out := make([]decl, 0, len(decls))
-	droppedOne := false
-	for _, d := range decls {
-		if !droppedOne && d.p == pWider && d.v == wider+" "+reflows {
-			d.v = wider
-			droppedOne = true
+	return slices.DeleteFunc(decls, func(d decl) bool {
+		if left == 0 || d.p != pWider || d.v != wider && d.v != wider+" "+reflows {
+			return false
 		}
-		out = append(out, d)
-	}
-	return out
+		left--
+		return true
+	})
 }
 
 // extractContent finds the winning content declaration in a rule body.
@@ -364,7 +359,14 @@ func parseContentValue(raw string) (addedContent, bool) {
 			ac.parts = append(ac.parts, contentPart{kind: partCounter, style: style})
 			continue
 		}
-		ac.parts = append(ac.parts, contentPart{kind: partUnknown})
+		part := contentPart{kind: partUnknown}
+		if strings.HasPrefix(tl, "counters(") && strings.HasSuffix(tl, ")") {
+			args := splitTop(cssTrim(tok[len("counters("):len(tok)-1]), isComma)
+			if len(args) == 2 || len(args) == 3 && asciiLower(cssTrim(args[2])) == "decimal" {
+				part.style = "counters" // it has the usual digits, but can be of any length
+			}
+		}
+		ac.parts = append(ac.parts, part)
 	}
 	return ac, true
 }
@@ -407,6 +409,11 @@ type addedBox struct {
 	w, h    float64
 	extraH  float64 // conservative extra height precaution when width > 48px
 	unsure  bool
+	first   bool   // it stands before the others, though it is the last one
+	line    bool   // it stands on a line, and makes one when there is no text beside it
+	part    bool   // its width is a part of the width of the element
+	side    string // the side it floats at, or empty
+	placed  bool   // it names its place in the grid
 }
 
 type addedState struct {
@@ -415,6 +422,7 @@ type addedState struct {
 	contentPrio uint64
 	anyMatched  bool
 	unsureRule  bool
+	wider       bool // its letters can have another width than their size says
 }
 
 func (st *addedState) apply(ar addedRule, unsure bool) {
@@ -427,6 +435,7 @@ func (st *addedState) apply(ar addedRule, unsure bool) {
 		return
 	}
 	st.p.apply(ar.r.decls, prio, false)
+	st.wider = st.wider || ar.r.wider
 	if ar.content.kind != addedUnset {
 		cp := prio
 		if ar.content.important {
@@ -463,13 +472,59 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 		}
 	})
 	w.added = stBefore.anyMatched || stAfter.anyMatched
+	for _, st := range [...]*addedState{&stBefore, &stAfter} {
+		if n.Data == "q" && st.anyMatched && st.content.kind == addedUnset {
+			// A quote has a mark there without a rule for it.
+			st.content = addedContent{kind: addedValue, parts: []contentPart{{kind: partText, text: "\u00AB"}}}
+		}
+	}
 	if stBefore.anyMatched {
 		before = measureAdded(&stBefore, c, c.wide)
+		before.placed = stBefore.p[pFar].v != ""
+		if c.manyColumns() && (before.w >= c.wide || c.secondColumnOut()) {
+			before.unsure = true // the others go one column on, and that one is past the box
+		}
 	}
 	if stAfter.anyMatched {
 		after = measureAdded(&stAfter, c, c.wide)
+		after.placed = stAfter.p[pFar].v != ""
+		if c.kids != kidsFlow && after.present {
+			after.unsure = after.unsure || c.manyColumns() && (after.w > minAddedRoom || after.w > 0 && c.secondColumnOut())
+			order := stAfter.p[pOrder].v
+			after.first = strings.HasPrefix(order, "-") || strings.Contains(order, "(") || order == opaqueValue ||
+				strings.Contains(c.own[pFlexDirection], "column-reverse") // it is above the text
+		}
 	}
 	return before, after
+}
+
+// takes is the room that the added parts have in a flex row, and unsure when it is not known.
+func (c *computed) takes(boxes ...addedBox) (px float64, unsure bool) {
+	if c.kids != kidsRow || c.flexWraps() {
+		return 0, false
+	}
+	for _, b := range boxes {
+		if b.present {
+			px, unsure = px+b.w+c.gap(pGapX), unsure || b.unsure
+		}
+	}
+	return px, unsure
+}
+
+// addedLength reads a size of an added part. ok is false when it is not known, and set when it
+// says one.
+func addedLength(v pval, c *computed, font, whole float64) (px float64, set, ok bool) {
+	switch {
+	case !v.set || v.v == "" || v.v == "auto" || v.v == "none" || v.v == "content" || globalWords[v.v] || sizeWords[v.v]:
+		return 0, false, true
+	case v.v == opaqueValue || v.v == opaqueMore:
+		return 0, true, false
+	}
+	l, ok := evalLength(v.v, lenCtx{font, whole, c.rem, c.win})
+	if !ok || c.remUnknown && strings.Contains(v.v, "rem") || whole <= 0 && strings.Contains(v.v, "%") {
+		return 0, true, false
+	}
+	return max(0, l.v), true, true
 }
 
 func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
@@ -492,11 +547,34 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 	if pos := p[pPosition].v; pos == "absolute" || pos == "fixed" {
 		return addedBox{}
 	}
+	if display == "" {
+		switch p[pOldBox].v { // an old name of a flex box
+		case oldBox:
+			display = "flex"
+		case oldInline:
+			display = "inline-flex"
+		}
+	}
 	isContents := display == "contents"
 	isBlock := display == "block" || display == "flex" || display == "grid" ||
 		display == "table" || display == "flow-root" || display == "list-item"
 	isInlineBlock := display == "inline-block" || display == "inline-flex" ||
 		display == "inline-grid" || display == "inline-table" || display == "table-cell"
+	floats := false
+	switch side := p[pFloat].v; {
+	case isContents:
+	case c.kids == kidsFlow:
+		if floats = side != "" && side != "none" && !globalWords[side]; floats { // the text stands beside it
+			isBlock, isInlineBlock = false, true
+		}
+	default: // a part of a flex box or a grid is a box, whatever it says
+		isInlineBlock = c.kids == kidsRow
+		if isBlock = !isInlineBlock; isInlineBlock && c.flexWraps() { // a wide one gets a line of its own
+			w, set, ok := addedLength(p[pWidth], c, 16, containerRoom)
+			isBlock = set && ok && w >= containerRoom
+			isInlineBlock = !isBlock
+		}
+	}
 	hasBox := isBlock || isInlineBlock
 
 	half := max(minAddedRoom, containerRoom/2)
@@ -564,6 +642,13 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 
 	// Box model padding/margin.
 	unsure := st.unsureRule
+	at := ""
+	if floats {
+		at = "right"
+		if v := p[pFloat].v; v == "left" || v == "inline-start" && !c.rtl || v == "inline-end" && c.rtl {
+			at = "left"
+		}
+	}
 	var padL, padR, marL, marR, padT, padB, marT, marB float64
 	evalBoxLen := func(pr prop) float64 {
 		v := p[pr]
@@ -595,11 +680,29 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 	borderPadX := padL + padR
 	padX := borderPadX + marL + marR
 	padY := padT + padB + marT + marB
+	minW, minH := 0.0, 0.0 // that it takes with all around it, whatever is in it
+	if hasBox {
+		least := func(size prop, around, outside float64, whole float64) float64 {
+			px, set, ok := addedLength(p[size], c, fontPx, whole)
+			unsure = unsure || !ok
+			switch {
+			case !set || !ok:
+				return 0
+			case p[pBoxSizing].v == "border-box":
+				return max(px, around) + outside
+			}
+			return px + around + outside
+		}
+		minW = least(pMinWidth, borderPadX, marL+marR, containerRoom)
+		minH = least(pMinHeight, padT+padB, marT+marB, 0)
+	}
 
 	// Measure generated content text and counters.
 	contentW := 0.0
 	contentChars := 0
 	hasText := false
+	inked := false // more than spaces that go away
+	spaced := false
 	contentUnsure := false
 	caps := c.sheet != nil && c.sheet.capitals
 	spacing := max(0, c.spacing)
@@ -613,6 +716,8 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 			return
 		}
 		hasText = true
+		inked = inked || strings.Trim(s, " \t\r\n") != ""
+		spaced = spaced || strings.ContainsAny(s, " \t\r\n")
 		if fontZero {
 			return
 		}
@@ -678,7 +783,7 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 		case partText:
 			measureText(part.text)
 		case partCounter:
-			hasText = true
+			hasText, inked = true, true
 			if fontZero {
 				continue
 			}
@@ -701,17 +806,77 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 				contentUnsure = true
 			}
 		case partUnknown:
-			hasText = true
+			hasText, inked = true, true
 			contentUnsure = true
 		}
 	}
-	if lineUnknown && hasText {
+	if (lineUnknown || st.wider) && hasText {
 		contentUnsure = true
 	}
+	if hasBox && hasText && !fontZero {
+		first := c.indent
+		if v := p[pTextIndent]; v.set {
+			first = evalBoxLen(pTextIndent)
+		}
+		if c.space == spacePre || p[pWhiteSpace].v == "pre" || p[pWhiteSpace].v == "pre-wrap" || inked {
+			contentW += max(0, first)
+		}
+	}
+	if minW > half && !isBlock {
+		return addedBox{present: true, block: isBlock, unsure: true}
+	}
 
+	inLine := !isBlock && !floats && c.kids == kidsFlow && (isInlineBlock || inked || padX > 0)
+
+	// tall returns the height of the box when it has one of its own, or one that goes with its
+	// width wide, which is less than 0 when that is not known.
+	hv := p[pHeight]
+	tall := func(wide float64) (h float64, own bool) {
+		if hv.v == "auto" || !hv.set || hv.v == "" || globalWords[hv.v] {
+			shape := strings.TrimPrefix(p[pShape].v, "auto ")
+			if shape == "" || shape == "auto" || shape == "none" || globalWords[shape] {
+				return 0, false
+			}
+			times, err := strconv.ParseFloat(shape, 64)
+			unsure = unsure || err != nil || wide < 0
+			if h = max(0, wide) * times; p[pBoxSizing].v == "border-box" {
+				h = max(h-padT-padB, 0)
+			}
+			if h += padY; hasText { // it gets higher than that for its text
+				minH = max(minH, h)
+				return 0, false
+			}
+			return h, true
+		}
+		whole := 0.0
+		if strings.Contains(hv.v, "%") { // of the height of the element, or none
+			if c.auto(pHeight) && c.auto(pMinHeight) {
+				return 0, false
+			}
+			if v, state := c.px(pHeight, -1); state == lenKnown {
+				whole = v
+			}
+		}
+		px, set, ok := addedLength(hv, c, fontPx, whole)
+		unsure = unsure || !ok
+		switch {
+		case !set || !ok:
+			return 0, false
+		case p[pBoxSizing].v == "border-box":
+			return max(px, padT+padB) + marT + marB, true
+		}
+		return px + padY, true
+	}
 	// Explicit width on block / inline-block pseudo-elements.
 	if hasBox {
 		wv := p[pWidth]
+		if b := p[pBasis]; c.flex() && b.set && b.v != "" && b.v != "auto" && b.v != "content" {
+			if c.column() {
+				hv = b
+			} else {
+				wv = b
+			}
+		}
 		if wv.set && wv.v != "" && wv.v != "auto" && !globalWords[wv.v] {
 			if wv.v == opaqueValue || wv.v == opaqueMore {
 				return addedBox{present: true, block: isBlock, unsure: true}
@@ -727,27 +892,26 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 				innerW = max(0, explicitW-borderPadX)
 				boxW = max(explicitW, borderPadX)
 			}
+			if b := p[pBasis]; c.flex() && !c.column() && b.set && wv == b && p[pWidth].v == "" && p[pMinWidth].v == "" {
+				boxW = max(boxW, contentW+borderPadX) // it does not get smaller than its word
+				if !spaced {
+					innerW = max(innerW, contentW)
+				}
+			}
 			totalW := boxW + marL + marR
-			if totalW > half {
+			if totalW > half && !isBlock && !floats { // one with a line of its own moves nothing to the side
 				return addedBox{present: true, block: isBlock, unsure: true}
 			}
-			hv := p[pHeight]
-			hasExplicitH := false
-			h := padY
-			if hv.set && hv.v != "" && hv.v != "auto" && !globalWords[hv.v] {
-				hl, hok := evalLength(hv.v, lenCtx{fontPx, max(0, c.minH), c.rem, c.win})
-				if !hok || hv.v == opaqueValue || hv.v == opaqueMore || strings.Contains(hv.v, "%") {
-					unsure = true
-				} else {
-					hasExplicitH = true
-					eh := max(0, hl.v)
-					if p[pBoxSizing].v == "border-box" {
-						h = max(eh, padT+padB) + marT + marB
-					} else {
-						h = eh + padY
-					}
-				}
-			} else if lineZero {
+			shapeW := innerW
+			if p[pBoxSizing].v == "border-box" {
+				shapeW = boxW
+			}
+			if strings.Contains(wv.v, "%") && c.wideBy != (rates{}) {
+				shapeW = -1
+			}
+			h, hasExplicitH := tall(shapeW)
+			if hasExplicitH {
+			} else if h = padY; lineZero {
 				h = padY
 			} else if contentUnsure {
 				unsure = true
@@ -762,27 +926,40 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 				h = linePx + padY
 			}
 			extraH := 0.0
-			if explicitW > minAddedRoom && !hasExplicitH && !lineZero {
+			oneLine := floats && contentW*wideLetters <= innerW
+			if explicitW > minAddedRoom && !hasExplicitH && !lineZero && !oneLine {
 				extraH = linePx
 			}
-			return addedBox{present: true, block: isBlock, w: totalW, h: h, extraH: extraH, unsure: unsure || contentUnsure}
+			return addedBox{present: true, block: isBlock, w: max(totalW, minW), h: max(h, minH), extraH: extraH, unsure: unsure || contentUnsure, line: inLine, part: strings.Contains(wv.v, "%"), side: at}
 		}
 	}
 
 	// Auto width (inline, or block/inline-block without explicit width).
+	ownH, sized := 0.0, false
+	if hasBox {
+		shapeW := -1.0
+		if isBlock && c.kids == kidsFlow && c.wideBy == (rates{}) {
+			if shapeW = containerRoom - marL - marR; p[pBoxSizing].v != "border-box" {
+				shapeW -= borderPadX
+			}
+		}
+		ownH, sized = tall(shapeW)
+	}
 	if contentUnsure || unsure {
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
-	totalW := contentW + padX
-	if totalW > half {
+	totalW := max(contentW+padX, minW)
+	if totalW > half && (!isBlock || hasText) && !floats {
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
-	if totalW == 0 && padY == 0 && (!hasText || lineZero) {
-		return addedBox{}
+	if totalW == 0 && padY == 0 && minH == 0 && ownH == 0 && (!hasText || lineZero) && (!inLine || !isInlineBlock) {
+		return addedBox{present: c.manyColumns()} // a place in the row, with nothing in it
 	}
 	h := padY
 	extraH := 0.0
-	if !lineZero && hasText {
+	if sized {
+		h = ownH
+	} else if !lineZero && hasText {
 		if !nowrap && containerRoom > 0 && contentW > 0 {
 			lines := max(1, int(math.Ceil(contentW/max(1, containerRoom-padX))))
 			if lines > maxAddedLines {
@@ -796,28 +973,119 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 			h = linePx + padY
 		}
 	}
-	return addedBox{present: true, block: isBlock, w: totalW, h: h, extraH: extraH}
+	return addedBox{present: true, block: isBlock, w: totalW, h: max(h, minH), extraH: extraH, line: inLine, side: at}
+}
+
+// flexWraps is true for a flex row that can have more than one line.
+func (c *computed) flexWraps() bool {
+	wrap := c.own[pFlexWrap]
+	return wrap == opaqueValue || strings.Contains(wrap, "wrap") && !strings.Contains(wrap, "nowrap")
+}
+
+// manyColumns is true for a grid with more than one box beside each other.
+func (c *computed) manyColumns() bool {
+	return c.grid() && (c.own[pGridColumns] == severalColumns || c.own[pGridFlow] != "")
+}
+
+const longTracks = 1000 // bytes: a longer list of columns is not read for each element
+
+// secondColumnOut is true when the second column of a grid is past the end of the box, or
+// has its end far past it, and when the columns are not known.
+func (c *computed) secondColumnOut() bool {
+	if len(c.own[pGridTracks]) > longTracks {
+		return true
+	}
+	cols := expandRepeat(c.own[pGridTracks])
+	if len(cols) < 2 {
+		if c.own[pGridColumns] == severalColumns {
+			return true
+		}
+		// The columns that the list does not name.
+		if more := cmp.Or(c.own[pGridAuto], "auto"); len(cols) == 1 {
+			cols = append(cols, cssWords(more, "")...)
+		} else {
+			cols = append(cssWords(more, ""), cssWords(more, "")...)
+		}
+		if len(cols) < 2 {
+			return true
+		}
+	}
+	var size [2]float64
+	for i := range size {
+		s, _, _ := strings.Cut(strings.TrimPrefix(cols[i], "minmax("), ",")
+		if s == "auto" || strings.HasSuffix(s, "fr") || strings.HasSuffix(s, "-content") || strings.HasPrefix(s, "fit-content(") {
+			continue
+		}
+		l, ok := evalLength(s, lenCtx{c.font, c.wide, c.rem, c.win})
+		if !ok {
+			return true
+		}
+		size[i] = l.v
+	}
+	first := size[0] + c.gap(pGapX)
+	return first >= c.wide || first+size[1] > c.wide+minAddedRoom
 }
 
 func (f *flow) applyAdded(ab addedBox, c *computed) {
 	if !ab.present || !f.on {
 		return
 	}
-	if ab.unsure {
+	if ab.unsure || ab.side == "right" && c.rtl && c.nowrap && ab.w > minAddedRoom || (ab.block || ab.side != "") && f.guess && ab.w > max(minAddedRoom, f.width/2) { // it can make the box around it wider
 		f.xBy = f.xBy.plus(unknownMore)
 		f.yBy = f.yBy.plus(unknownMore)
+		return
+	}
+	if ab.side != "" {
+		f.floatAdded(ab)
+		return
+	}
+	if ab.block && c.manyColumns() && !ab.placed { // the others stand beside it
+		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
+		f.xBy[2].lo -= ab.w // its column can be narrower than it is
+		f.taken.lower += ab.w
+		f.lineBy[2].hi += ab.extraH
+		if !f.later {
+			f.sign = f.x
+		}
 		return
 	}
 	if ab.block {
 		f.newline()
 		f.settle()
+		f.far = max(f.far, f.left+ab.w)
 		f.y += ab.h
+		if c.manyColumns() { // the text can stand beside it, in the same row
+			f.yBy[2].lo -= ab.h
+		}
 		f.low = max(f.low, f.y)
 		f.yBy[2].hi += ab.extraH
 		return
 	}
-	if ab.w > 0 || ab.h > 0 {
+	if ab.line {
+		h, _, by := c.line(c.fonts())
+		f.put(ab.w, ab.w, max(ab.h, h), !c.nowrap, rates{}, nil, false)
+		f.grow(by, c.lineSrc)
+	} else if ab.w > 0 || ab.h > 0 {
 		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
 	}
 	f.lineBy[2].hi += ab.extraH
+}
+
+// floatAdded places a box that floats. One with no height or no width takes no room.
+func (f *flow) floatAdded(ab addedBox) {
+	if ab.w <= 0 || ab.h <= 0 {
+		return
+	}
+	if f.line == 0 {
+		f.settle()
+	}
+	top := f.y
+	if f.line > 0 && f.x+ab.w > f.left+f.width-f.taken.right {
+		top += f.line
+	}
+	var c computed
+	c.own[pFloat] = ab.side
+	bottomBy := f.yBy
+	bottomBy[2].hi += ab.extraH
+	f.floated(&c, float{top: top, topBy: f.yBy, bottom: top + ab.h, bottomBy: bottomBy}, ab.w, ab.w)
 }

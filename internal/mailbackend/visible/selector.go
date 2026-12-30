@@ -50,6 +50,7 @@ type selector struct {
 	spec  uint32 // specificity: ids, classes and types, 8 bits each
 	never bool   // names a pseudo-element, so it matches no element
 	side  prop   // pClearFirst or pClearLast when that is a box first or last in the element
+	sign  bool   // that is the sign before a part of a list
 }
 
 const (
@@ -347,6 +348,8 @@ func (p *selParser) pseudo(sel *selector, c *[]simple, spec *[3]int) bool {
 		element, sel.side = true, pClearFirst
 	case "after":
 		element, sel.side = true, pClearLast
+	case "marker":
+		element, sel.sign = true, true
 	}
 	if element {
 		sel.never = true

@@ -94,7 +94,7 @@ func (l *leeway) add(n *html.Node, c, alt *computed, high float64) {
 			max(0, alt.length(pMarginTop, n.Data))+max(0, alt.length(pMarginBottom, n.Data))+2*alt.lineHeight())
 	}
 	l.beside = l.beside || (alt.kids != c.kids && c.kids != kidsRow) || (alt.less && !c.less) ||
-		alt.own[pGridColumns] != c.own[pGridColumns]
+		alt.own[pGridColumns] != c.own[pGridColumns] || alt.own[pGridFlow] != c.own[pGridFlow]
 	l.below = l.below || (c.kids == kidsRow && alt.kids != kidsRow)
 	l.moves, l.moved = l.moves || alt.moves(), l.moved || alt.moved()
 }

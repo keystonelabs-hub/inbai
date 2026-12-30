@@ -13,6 +13,7 @@ import (
 // next to it and none from the lines below it. What does not fit beside it goes below it.
 
 const (
+	smallRoom   = 48  // px: room for a short word beside a box. With less, text goes below the box.
 	maxFloats   = 32  // more floats than this in one box count as one where they meet
 	wideLetters = 1.6 // letters can be this many times as wide as runeWidth says
 )
@@ -32,6 +33,7 @@ type float struct {
 // beside is the room that floats take from a line: from the left and from the right.
 type beside struct {
 	left, right float64
+	lower       float64 // how much farther to the left the rest of the line can be
 	leftBy      rates
 	image       bool
 	give        [2]float64 // how much less that is in the narrowest window
@@ -613,6 +615,10 @@ func (f *flow) floatImage(c *computed, w float64, wBy rates, h float64, hBy rate
 	f.cover += c.cover(w, h, hBy)
 	if wBy.unknown() {
 		f.grow(unknownMore, nil)
+	}
+	if least := w + wBy[2].lo; c.own[pFloat] == "left" && least < w && w > f.width-smallRoom && least < f.width {
+		more := rates{2: {0, least}} // text can stand beside it, or below it
+		f.xBy, f.leftBy = f.xBy.plus(more), f.leftBy.plus(more)
 	}
 	return seen
 }

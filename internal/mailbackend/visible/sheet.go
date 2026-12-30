@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -31,6 +32,7 @@ type rule struct {
 	decls  []decl
 	unsure bool
 	quirky bool // a declaration in it is valid only as a quirk
+	wider  bool // letters it styles can have other widths than their size says
 	cond   int  // the index in sheet.conds of the condition it is in
 	order  uint32
 	part   int // the message part it is in. See Parts.
@@ -69,6 +71,7 @@ type sheet struct {
 	counterStyle bool        // a @counter-style rule is declared in the message
 	hasAdded     bool        // a ::before or ::after rule was parsed
 	added        *addedIndex // indexed ::before/::after rules
+	signs        signRules   // what the ::marker rules say
 	counterWidth int         // maximum decimal counter character width seen in counter-reset/set/increment
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
@@ -402,9 +405,10 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 		}
 	}
 	if allPseudo {
-		decls = stripPseudoContentReflow(decls, body)
+		decls = ownContent(decls, body)
 	}
-	r := &rule{decls: sh.define(decls), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
+	wide := slices.ContainsFunc(decls, func(d decl) bool { return d.p == pWider && strings.HasSuffix(d.v, reflows) })
+	r := &rule{decls: sh.define(decls), wider: wide, unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky = r.quirky || d.quirk
 	}
@@ -424,6 +428,9 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	}
 	if anyPseudo {
 		sh.addPseudo(sels, body, r)
+	}
+	if slices.ContainsFunc(sels, func(s *selector) bool { return s.sign }) {
+		sh.signs.add(r.decls, body)
 	}
 	for _, n := range nested {
 		inner := strings.TrimLeft(n.prelude, cssSpaces+commentMark)
