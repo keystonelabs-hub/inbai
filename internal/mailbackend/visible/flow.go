@@ -138,6 +138,8 @@ type flow struct {
 	slimCutX     float64 // inner right edge of an enclosing overflow-x clipping box on a narrow screen, or infinite
 	slimExtra    float64 // extra height added by narrow-screen wrapping inside a vertically clipping box
 	narrowClip   bool    // text visible on desktop is cut off on a narrow screen (keeps text, sets removed)
+	grown        float64 // how much further down than cut.bottom that is when the boxes that get higher with what is in them are left out
+	held         bool    // the box around the text, or one around it, has a height that is set
 	bottomUnsure bool    // bottom edge of the box without explicit height cannot be trusted for placed text
 	rowTall      float64 // explicit height or min-height of an enclosing flex/grid container (for alignment)
 	rowTop       float64 // top edge of that container's content box
@@ -178,6 +180,7 @@ type flow struct {
 	// much further down the text can be because of pictures above it of a height that is not
 	// known for sure, and reach how far down such a one on the line can end.
 	foot   foot
+	brim   foot // the end of the box around it, which cuts only what sticks out of a box in it
 	ends   bool
 	inCell bool // inside a table cell (for nested table percent-height caution)
 	cover  float64
@@ -286,6 +289,14 @@ func (f *flow) newline() {
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc = f.yBy.plus(f.lineBy), rates{}, false, nil
 	f.more, f.part, f.boxH, f.bare, f.lineNonTop = 0, 0, 0, 0, false
+}
+
+// cutBelow cuts what is below y, the end of a box that gets higher with what is in it.
+func (f *flow) cutBelow(y float64) {
+	if y < f.cut.bottom {
+		f.grown += f.cut.bottom - y
+		f.cut.bottom = y
+	}
 }
 
 // grow makes the line as high as something whose height moves as fast as by. src is the
@@ -1653,6 +1664,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if !c.hard(pOverflowX) && c.clipW == infinite && c.rtl {
 			in.left = -infinite // a right-to-left scrolling box can be scrolled to its left side
 		}
+		if low := min(f.cut.bottom+f.grown, in.bottom); low < infinite {
+			f.grown = low - min(f.cut.bottom, in.bottom)
+		}
 		f.cut = edges{max(f.cut.top, in.top), min(f.cut.right, in.right), min(f.cut.bottom, in.bottom), max(f.cut.left, in.left)}
 		f.cutBy = edgeRates{
 			top:    nearer(c.win, was.top, by.top, in.top, f.yBy.plus(c.rimBy(pPadTop)), rates{}, false),
@@ -1676,7 +1690,14 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.cut.left = max(f.cut.left, inLeft)
 		f.cutBy.left = nearer(c.win, was.left, by.left, inLeft, f.xBy, none, false)
 	}
+	if c.shut != shutNone {
+		f.held = false
+	}
 	f.shutAt(c)
+	if c.maxH < infinite || c.clipH < infinite {
+		f.held = true
+		f.stopAt(c.win, f.brim)
+	}
 	if pos, still := c.own[pPosition], c.holdsFixed(); still || pos != "" && pos != "static" {
 		at := *f
 		at.settle() // the space above the box, which the first text in it adds otherwise
@@ -1927,6 +1948,9 @@ func (f *flow) drawnAt(c *computed, d drawn, sure bool) {
 				bottom = f.y + oy + (bottom-f.y-oy)/sy
 			}
 			f.cut = edges{top, right, bottom, left}
+			if !math.IsInf(f.brim.y, 1) {
+				f.brim.y = f.y + oy + (f.brim.y-f.y-oy)/sy
+			}
 			if !math.IsInf(f.foot.y, 1) {
 				f.foot.y = f.y + oy + (f.foot.y-f.y-oy)/sy
 			}
@@ -1946,8 +1970,9 @@ func (f *flow) drawnAt(c *computed, d drawn, sure bool) {
 	}
 	f.cut.left, f.cut.right, f.cutBy.held.x = f.cut.left-x, f.cut.right-x, f.cutBy.held.x-x
 	f.cut.top, f.cut.bottom = f.cut.top-y, f.cut.bottom-y
-	if f.foot.y -= y; !sure {
-		f.cut, f.foot.y = f.cut.and(was), min(f.foot.y, f.foot.y+y)
+	f.foot.y, f.brim.y = f.foot.y-y, f.brim.y-y
+	if !sure {
+		f.cut, f.foot.y, f.brim.y = f.cut.and(was), min(f.foot.y, f.foot.y+y), min(f.brim.y, f.brim.y+y)
 	}
 }
 
@@ -2294,7 +2319,11 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	if f.alone && f.push > 0 && f.line == 0 && !c.indented && !f.guess && !f.tight && f.end >= f.left+f.width {
 		lead = max(0, f.width-c.oneLine(s, 0, 0)) * f.push
 	}
-	trackSlimY := emit != nil && f.cut.bottom < infinite && f.slim < f.width && !c.nowrap
+	bottom := f.cut.bottom
+	if !f.held {
+		bottom += f.grown
+	}
+	trackSlimY := emit != nil && bottom < infinite && f.slim < f.width && !c.nowrap
 	slimRoom := max(1, f.slim-f.taken.left-f.taken.right)
 	slimLineX, slimLines, deskLines := max(0, f.x-f.from()), 1, 1
 	slimGap := 0.0
@@ -2335,7 +2364,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			slimGap = c.font / 4
 			if slimLines > deskLines {
 				extra := float64(slimLines-deskLines) * h
-				if y+h/2-slack+f.slimExtra+extra >= f.cut.bottom {
+				if y+h/2-slack+f.slimExtra+extra >= bottom {
 					f.narrowClip = true
 				}
 			}

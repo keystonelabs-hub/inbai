@@ -299,10 +299,10 @@ func (f *flow) shutAt(c *computed) {
 		return
 	}
 	if h.overflow && c.shut == shutQuite && !h.high.by.unknown() && h.high.px > 0 {
-		y := f.y + h.down + h.high.px + h.cover - c.rims.bottom
-		by := h.high.by.minus(c.rimBy(pPadBottom))
-		f.cutBy.bottom = nearer(c.win, f.cut.bottom, f.cutBy.bottom, y, f.yBy, by, true)
-		f.cut.bottom = min(f.cut.bottom, y)
+		at := foot{true, f.y + h.down + h.high.px - c.rims.bottom, f.cover + h.cover, edgeRate{f.yBy, h.high.by.minus(c.rimBy(pPadBottom))}}
+		if !f.brim.set || at.y+at.cover < f.brim.y+f.brim.cover {
+			f.brim = at
+		}
 	}
 	px, by := h.high.px, h.high.by
 	if math.IsInf(c.win.dip(by), 1) { // then only its least height is sure
@@ -327,7 +327,7 @@ func (f *flow) stopAt(win *window, e foot) {
 	}
 	y := e.y + e.cover - f.cover
 	f.cutBy.bottom = nearer(win, f.cut.bottom, f.cutBy.bottom, y, e.by.at, e.by.size, true)
-	f.cut.bottom = min(f.cut.bottom, y)
+	f.cutBelow(y)
 }
 
 // rest goes to where a box out of the flow is that has no offsets, up and down: beside what is
