@@ -129,7 +129,7 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 		}
 		cur := &p[d.p]
 		// A browser that knows the plain name leaves the old ones out, in whatever rule they are.
-		if !cur.set || cur.old && !d.old || cur.old == d.old && pr >= cur.prio {
+		if !cur.set || cur.old && !d.old || (cur.old == d.old || cur.v == "visible") && pr >= cur.prio {
 			if d.doubt {
 				if d.p == pBgColour || d.p == pBgImage {
 					prev := ""
@@ -186,7 +186,8 @@ func (p *props) cost(parent *computed) int {
 		pr, v := prop(i), p[i].v
 		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
 			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v ||
-			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v {
+			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v ||
+			pr == pTallX && v == p[pOverflowX].v || pr == pTallY && v == p[pOverflowY].v {
 			continue // read once
 		}
 		if v == "inherit" && pr < firstInherited {
@@ -264,6 +265,7 @@ type computed struct {
 	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
+	snug              bool    // how wide the nearest box is depends on what is in it or beside it
 	ownBy             rates   // how much the width can differ that ownWidth gives it
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
@@ -283,6 +285,7 @@ type computed struct {
 	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
 	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
 	found             *found  // what an earlier reading found out about the box, or nil
+	trim              *trim   // what clip-path and clip show of it: see shape.go
 
 	// How fast the height of the box, its size when it clips and the height of a line in
 	// px move with the window: see rates. lineSrc is set when the height of a line bends
@@ -391,8 +394,8 @@ func (c *computed) sameText(o *computed) bool {
 	for _, s := range []*computed{&a, &b} {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
-		s.cutsTop, s.cutsLeft = false, false
-		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
+		s.cutsTop, s.cutsLeft, s.snug = false, false, false
+		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim = rates{}, rates{}, rates{}, rates{}, nil, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
@@ -984,6 +987,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.vertical = true
 	}
 	c.face(n.Data, p)
+	if c.facing.turned && (c.own[pTallX] != c.own[pOverflowX] || c.own[pTallY] != c.own[pOverflowY]) {
+		v := hardest(c.own[pTallX], c.own[pTallY], c.own[pOverflowX], c.own[pOverflowY])
+		c.own[pOverflowX], c.own[pOverflowY] = v, v
+	}
 	c.resolveFloat(parent.facing.own)
 	c.applyLogical(p)
 
@@ -1103,7 +1110,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
 		c.box, c.pos = nowhere, nowhere
 	}
-	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
+	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed()
 	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
 	if !c.rightOver && parent.facing.cut && !c.outOfFlow() {
 		pos := c.own[pPosition]

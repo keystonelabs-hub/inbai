@@ -42,10 +42,13 @@ func (c *computed) shuts(tag, first string) shut {
 // found is what the reading for the heights found out about a box.
 type found struct {
 	high  tall    // how high it is, or infinite when that is not known
+	wide  tall    // how wide what is in it makes it, or 0 when that is not known
 	down  float64 // how far down the margins that go through the top of it move it
 	cover float64 // how much higher the pictures in it can be than they are taken to be
 	// stretches is true for a box in a row that is as high as the row, when the row says so.
 	stretches bool
+	// fits is true for a box that is only as wide as what is in it.
+	fits bool
 	// overflow is true when an in-flow box inside this cutting card overflowed its own height.
 	overflow bool
 }
@@ -72,9 +75,9 @@ type reread struct {
 func (r *reread) starts(n *html.Node, c *computed, item bool) bool {
 	part := partOf(n.Data, c.own[pDisplay])
 	if r.of != nil {
-		return r.of != n && c.shut != shutNone && !item && part == partNone && !r.shut && r.boxes == nil
+		return r.of != n && (c.closes() || c.asks(n.Data, item)) && !item && part == partNone && !r.shut && r.boxes == nil
 	}
-	return c.shut != shutNone || c.kids != kidsFlow || part == partTable
+	return c.closes() || c.asks(n.Data, item) || c.kids != kidsFlow || part == partTable
 }
 
 // stops is true when the rest of the box does not matter, because it is read again.
@@ -134,15 +137,15 @@ func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool)
 		placed, floats = placed || alts[i].outOfFlow(), floats || alts[i].floats() && !item
 		downMove = downMove || alts[i].downwardMove(alts[i].lineHeight())
 	}
-	r.needed = r.needed || !w.blank && !w.sizing && ((placed || downMove) && r.shut || floats && r.loose)
+	r.needed = r.needed || !w.blank && !w.sizing && ((placed || downMove) && r.shut || floats && r.loose || c.asks(n.Data, item))
 	if r.boxes != nil {
 		if c.found = r.boxes[n]; c.found == nil || r.sizes {
 			c.found = notFound
 		}
 	}
 	shut, loose := r.shut, r.loose
-	r.shut = shut || c.shut != shutNone
-	r.loose = !c.holdsFloats(n.Data, item) && (loose || c.shut != shutNone)
+	r.shut = shut || c.closes()
+	r.loose = !c.holdsFloats(n.Data, item) && (loose || c.closes())
 	cuts := w.cuts
 	return func() {
 		r.shut, r.loose = shut, loose
@@ -169,6 +172,8 @@ func (w *walker) size(n *html.Node, c *computed, item bool, p place) {
 	}
 	h := w.flow.found(c, &p)
 	h.stretches = item && c.auto(pHeight) && stretches(c.own[pAlignSelf])
+	h.fits = !item && !p.stack && (c.auto(pWidth) || c.own[pWidth] == "fit-content" || c.own[pWidth] == "max-content") &&
+		(c.floats() || c.outOfFlow() && (c.auto(pLeft) || c.auto(pRight)) || layoutOf(n.Data, c.own[pDisplay]) == layoutBox || c.own[pWidth] != "" && !c.auto(pWidth))
 	r.boxes[n] = h
 	if (c.kids != kidsRow && !w.flow.row) || !stretches(c.own[pAlignItems]) {
 		return
@@ -210,6 +215,7 @@ func stretches(align string) bool {
 // found is what there is to know about the box c, which stands at p, at the end of it.
 func (f flow) found(c *computed, p *place) *found {
 	f.clearInner(c, pClearLast)
+	wideBy := f.xBy.since(p.xBy).or(rates{}).plus(c.rate(pPadRight, false))
 	f.finish(c, p)
 	if c.outOfFlow() {
 		f.settle()
@@ -233,6 +239,9 @@ func (f flow) found(c *computed, p *place) *found {
 		h.high.by = h.high.by.plus(unknownRates)
 	}
 	h.cover = c.covers(f.cover-p.before.cover, h.high.px)
+	if !f.loose && !f.vague {
+		h.wide = tall{max(0, f.far-p.x+c.pad(pPadRight)), wideBy}
+	}
 	return h
 }
 

@@ -32,7 +32,7 @@ func (c *computed) opens() bool {
 // uncut is the style without what it cuts off.
 func (c *computed) uncut() {
 	c.clipH, c.clipW, c.clipHBy, c.clipWBy = infinite, infinite, rates{}, rates{}
-	c.shut, c.cutsTop, c.cutsLeft = shutNone, false, false
+	c.shut, c.trim, c.cutsTop, c.cutsLeft = shutNone, nil, false, false
 }
 
 // onPage puts a box where its offsets say on the page or in the window. Nobody can scroll to what

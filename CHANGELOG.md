@@ -29,6 +29,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - HTML mail: text that a style turns around a point far outside it, so that it ends up off the page, is now left out, also when an animation does it, and `hiddenTextRemoved` is then set. Text that turns around its middle, a corner or another point in it is kept.
 - HTML mail: text with no opacity under the older name `-webkit-opacity` is now left out, and `hiddenTextRemoved` is then set. It is left out when a person does not see it with a mail app that reads that name, or with one that reads only `opacity`.
 - HTML mail: text in a box that a style puts on a path with `offset` or `offset-path` is now left out, and `hiddenTextRemoved` is then set, because inbAI does not work out where on the path the box is drawn. This can be text a person sees.
+- HTML mail: text outside the part of a box that `clip-path` or `clip` shows is left out, and `hiddenTextRemoved` is then set. inbAI works out where the sides of the shape are, such as those of an `inset()`, a `circle()` or a `polygon()`. `overflow-block: hidden` and `overflow-inline: hidden` count in the same way as `overflow-y: hidden` and `overflow-x: hidden`. A card with round corners, or a button with a slightly trimmed edge, keeps its text.
 
 ## v0.1.0-beta.9 (2026-12-27)
 

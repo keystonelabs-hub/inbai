@@ -211,7 +211,7 @@ func validShape(f cssFunc) bool {
 	case "circle", "ellipse":
 		at, ok := split("at")
 		number := len(args) == 0 || f.name == "circle" && len(args) == 1 || f.name == "ellipse" && len(args) == 2
-		return ok && number && len(at) <= 4 && all(at, 'p', atWords) &&
+		return ok && number && all(at, 'p', atWords) && validCenter(at) &&
 			!slices.ContainsFunc(args, func(v string) bool { return !radiusWords[v] && (!validLength(v) || belowZero(v)) })
 	case "inset", "rect", "xywh":
 		round, ok := split("round")
@@ -226,6 +226,23 @@ func validShape(f cssFunc) bool {
 			return len(args) == 4 && all(args, 'p', autoWord)
 		}
 		return len(args) == 4 && all(args, 'p', nil) && !slices.ContainsFunc(args[2:], belowZero)
+	}
+	return false
+}
+
+// validCenter is true for no place, for one or two values, and for a length from each of two sides.
+func validCenter(at []string) bool {
+	const across, down = "left right", "top bottom"
+	is := func(v, sides string) bool { return atWords[v] && v != "center" && strings.Contains(sides, v) }
+	switch len(at) {
+	case 0, 1:
+		return true
+	case 2:
+		a, b := at[0], at[1]
+		return !is(a, down) && !is(b, across) || (is(a, down) || a == "center") && (is(b, across) || b == "center")
+	case 4:
+		a, b := at[0], at[2]
+		return !atWords[at[1]] && !atWords[at[3]] && (is(a, across) && is(b, down) || is(a, down) && is(b, across))
 	}
 	return false
 }

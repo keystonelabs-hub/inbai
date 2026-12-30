@@ -23,6 +23,8 @@ const (
 	pZoom
 	pOverflowX
 	pOverflowY
+	pTallX // the same as pOverflowX and pOverflowY where the lines go up and down
+	pTallY
 	pHeight
 	pMaxHeight
 	pWidth
@@ -227,7 +229,8 @@ var aliases = map[string]string{
 var longhands = map[string][]prop{
 	"display": {pDisplay, pOldBox}, "content-visibility": {pContentVisibility},
 	"opacity": {pOpacity, pOpacityWebkit}, "-webkit-opacity": {pOpacityWebkit}, "filter": {pFilter}, "zoom": {pZoom},
-	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
+	"overflow": {pOverflowX, pOverflowY, pTallX, pTallY}, "overflow-x": {pOverflowX, pTallX}, "overflow-y": {pOverflowY, pTallY},
+	"overflow-inline": {pOverflowX, pTallY}, "overflow-block": {pOverflowY, pTallX},
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
 	"position": {pPosition}, "left": {pLeft, pLeftRTL}, "top": {pTop}, "right": {pRight, pRightRTL}, "bottom": {pBottom},
 	"inset-inline-start": {pLeft, pRightRTL}, "inset-inline-end": {pRight, pLeftRTL},
@@ -592,6 +595,9 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return "", false
 	}
+	if name == "overflow-inline" || name == "overflow-block" {
+		old = val != "hidden" && val != "clip" // only some browsers read these, so they do not make a box show more
+	}
 	switch {
 	case name != "vertical-align":
 	case val == "initial", val == "unset", isZero(val):
@@ -662,12 +668,14 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "overflow":
 		if len(f) >= 1 && len(f) <= 2 && overflowWords[f[0]] && overflowWords[f[len(f)-1]] {
-			add(pOverflowX, f[0])
-			add(pOverflowY, f[len(f)-1])
+			for i, p := range props {
+				add(p, f[i%2*(len(f)-1)])
+			}
 		}
-	case "overflow-x", "overflow-y":
+	case "overflow-x", "overflow-y", "overflow-inline", "overflow-block":
 		if overflowWords[val] {
 			add(props[0], val)
+			add(props[1], val)
 		}
 	case "grid-auto-flow":
 		if flow := ""; !slices.ContainsFunc(f, func(w string) bool { return w != "row" && w != "column" && w != "dense" }) {

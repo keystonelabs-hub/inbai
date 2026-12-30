@@ -84,6 +84,7 @@ type flow struct {
 	one    bool    // the block itself does not wrap (white-space: nowrap or pre)
 	rtl    bool    // a box that is too wide for the line sticks out on the left
 	loose  bool    // what is in the box can be wider than far says
+	vague  bool    // far does not say how wide what is in the box makes it
 	tight  bool    // the box around the text can be narrower than it is taken to be
 	snug   bool    // the box around the text has the room beside others in a row: see inRow
 	guess  bool    // how wide the line is comes from a box that can be narrower than it is taken to be
@@ -573,7 +574,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	c.room, c.roomBy, c.roomSlim, c.sizes, c.reaches, c.holds = c.wide, c.wideBy, c.slim, nil, extentX{}, 0
 	c.minH, c.maxH, c.clipH, c.clipW = 0, infinite, infinite, infinite
-	c.heightBy, c.clipHBy, c.clipWBy, c.shut = rates{}, rates{}, rates{}, shutNone
+	c.heightBy, c.clipHBy, c.clipWBy, c.shut, c.trim = rates{}, rates{}, rates{}, shutNone, nil
 	c.frame(tag)
 	if !c.boxed(tag) {
 		return
@@ -702,6 +703,7 @@ func (c *computed) measure(tag string, item bool) {
 			broad.add(sides(pMinHeight))
 		}
 	}
+	own := clipW < infinite
 	if v, state := c.px(pMaxWidth, c.wide); state == lenKnown {
 		clipW = min(clipW, box(v, padX))
 		c.capped = c.capped || clipW <= wide && !strings.ContainsAny(c.own[pMaxWidth], "%(v")
@@ -716,6 +718,25 @@ func (c *computed) measure(tag string, item bool) {
 		r := part(pMinWidth)
 		wide, wideBy = max(wide, box(v, padX)), wideBy.or(boxBy(r, padBy))
 		by(&broad, r, pPadLeft, pPadRight)
+	}
+	strange := func(p prop) bool {
+		_, state := c.px(p, c.wide)
+		return state != lenKnown && !c.auto(p)
+	}
+	shapeW := tall{px: infinite} // the width of the box when it is known
+	switch _, set := c.size(pWidth); {
+	case table || item || c.floats() || c.outOfFlow() || !plainKinds[kind] || ownWidth[tag] || c.facing.turned || strange(pWidth) || strange(pMinWidth):
+		c.snug = true
+	case set:
+		c.snug = false
+	case !own && !c.snug && !c.rtl && !pageTags[tag]: // as wide as the room it is in, without its margins
+		shapeW = tall{wide, wideBy}
+		if c.fillsRoom() {
+			shapeW.by = c.restBy(pMarginLeft, pMarginRight)
+		}
+	}
+	if own {
+		shapeW = tall{clipW, broad.by}
 	}
 	c.wide, c.wideBy = max(0, wide-padX), wideBy.minus(padBy)
 	if !table && c.fillsRoom() {
@@ -733,6 +754,7 @@ func (c *computed) measure(tag string, item bool) {
 	c.clipHBy[2], c.clipWBy[2] = rate{}, rate{}
 
 	c.shut = c.shuts(tag, first)
+	c.trims(tag, shapeW)
 	x, y := c.own[pOverflowX], c.own[pOverflowY]
 	c.cutsTop = tag != "body" && tag != "html" && (c.hard(pOverflowY) || c.cuts())
 	c.cutsLeft = tag != "body" && tag != "html" && (c.hard(pOverflowX) || c.cuts())
@@ -743,6 +765,14 @@ func (c *computed) measure(tag string, item bool) {
 		c.clipW = clipW
 	}
 }
+
+// plainKinds are the boxes that stand below each other and are as wide as the room they are
+// in, but for the ones in ownWidth, which are as wide as what is in them.
+var (
+	plainKinds = map[layout]bool{layoutBlock: true, layoutPara: true, layoutItem: true}
+	ownWidth   = words("legend fieldset dialog")
+	pageTags   = words("html body") // the window cuts them, and that can be scrolled
+)
 
 // fillsRoom is true for a box without a width, a least or a greatest one.
 func (c *computed) fillsRoom() bool {
@@ -1532,7 +1562,7 @@ func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	p := place{before: *f}
-	if (!c.boxed(tag) && !item) || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still()) && (!c.clipsAcross(tag) || c.rtl)) {
+	if (!c.boxed(tag) && !item) || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still()) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			f.clearInner(c, pClearFirst)
 			in, by := c.beside(tag, pMarginLeft, pPadLeft)
@@ -1803,6 +1833,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.held = false
 	}
 	f.shutAt(c)
+	f.trim(c, p.open)
 	if c.maxH < infinite || c.clipH < infinite {
 		f.held = true
 		f.stopAt(c.win, f.brim)
@@ -1866,13 +1897,13 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.spare = 0
 	}
 	f.line, f.low, f.left, f.far, f.width, f.leftBy, f.tie = 0, f.y, f.x, f.x, wide, f.xBy, 0
-	f.taken, f.loose, f.more, f.part, f.deep, f.deepBy = beside{}, false, 0, 0, -infinite, rates{}
+	f.taken, f.loose, f.vague, f.more, f.part, f.deep, f.deepBy = beside{}, false, false, 0, 0, -infinite, rates{}
 	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
 		f.first = -infinite
 	}
 	f.lead, f.trail, f.cells, f.moves, f.gap = 0, 0, false, moves || (p.open && f.moves), false
 	f.drawn, f.slim = false, max(0, wide-c.wide+c.slim)
-	if f.ends = !p.holds && (f.ends || c.shut != shutNone); p.holds {
+	if f.ends = !p.holds && (f.ends || c.closes()); p.holds {
 		f.floats = nil
 	}
 	// How wide a box in a row or a grid is depends on the ones beside it.
@@ -2209,11 +2240,15 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	if v := c.own[pZoom]; v == opaqueValue && c.zoom > 0 {
 		endBy = endBy.plus(unknownRates)
 	}
+	// A box in a row, one that is a share of the box around it and one that is drawn beside its place.
+	vague := state != lenKnown && f.vague || item || layoutOf(tag, c.own[pDisplay]) == layoutCell ||
+		strings.Contains(c.own[pWidth]+c.own[pMinWidth], "%") || c.own[pPosition] == "relative" && (!c.auto(pLeft) || !c.auto(pRight))
 	floats, loose := f.floats, f.loose || (p.holds && len(f.floats) > 0) || wideBy.unknown()
 	rough, drawn, deep, deepBy, first := f.rough, f.drawn, f.deep, f.deepBy, f.first
 	narrowClip, slimExtra, bottomUnsure := f.narrowClip, f.slimExtra, f.bottomUnsure
 	cover := c.covers(f.cover-p.before.cover, high.px) * c.scale()
 	*f = p.before
+	f.vague = f.vague || vague
 	f.narrowClip = f.narrowClip || narrowClip
 	if c.auto(pHeight) && bottomUnsure {
 		f.bottomUnsure = true
@@ -2401,7 +2436,7 @@ func (f *flow) sink(y float64, by rates) {
 // endsAbove is true when a box that is as high as what is in it, and cuts off what is below
 // it, ends above text in it. A margin below 0 can do that.
 func (f *flow) endsAbove(c *computed, tag string, p place) bool {
-	if f.page || math.IsInf(f.deep, -1) || !c.hard(pOverflowY) || layoutOf(tag, c.own[pDisplay]) == layoutCell ||
+	if f.page || math.IsInf(f.deep, -1) || !c.hard(pOverflowY) && !c.trimmed() || layoutOf(tag, c.own[pDisplay]) == layoutCell ||
 		tableTags[tag] || strings.HasPrefix(c.own[pDisplay], "table") {
 		return false
 	}
@@ -2416,7 +2451,11 @@ func (f *flow) endsAbove(c *computed, tag string, p place) bool {
 	if math.IsInf(dip, 1) {
 		dip = 0
 	}
-	return f.deep+dip >= max(end.y+c.pad(pPadBottom), p.y+c.minH)
+	low := c.pad(pPadBottom)
+	for t := c.trim; t != nil; t = t.next { // when its height is not known, its shape does not cut the text at the end
+		low = min(low, max(0, c.pad(pPadBottom)-t.at(c.found).off))
+	}
+	return f.deep+dip >= max(end.y+low, p.y+c.minH)
 }
 
 // slack is how much of the height of text can be cut off above and below its middle.

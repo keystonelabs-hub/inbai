@@ -28,6 +28,9 @@ const (
 	maxAlts = 8
 	// altCost is the work one more style of an element is counted as.
 	altCost = 16
+	// trimCost is the work of finding what one clip-path or clip shows of a box, which is
+	// worked out for several sizes of the box, each time the box is read.
+	trimCost = 100
 	// baseCSS and cssPerByte limit the style text that is read. Only a style in another
 	// one, which mail does not have, makes it more than the page.
 	baseCSS    = 10_000
@@ -813,7 +816,11 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		if !w.m.pay(p.cost(from)+len(n.Attr)/8) || (n.Data == "body" && !w.m.read(n)) {
 			return *from, true
 		}
-		return resolve(n, p, from, w.floated, w.pulled)
+		c, hidden := resolve(n, p, from, w.floated, w.pulled)
+		for t := c.trim; t != nil; t = t.next {
+			w.m.steps -= trimCost + 2*len(t.shape)
+		}
+		return c, hidden
 	}
 	for _, rs := range f.rules {
 		state := w.state[rs.r.cond]
@@ -857,7 +864,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	}()
 	if c, hide = settle(&p[0], parent); one || (hide && !w.flow.on) {
 		if (hide || parent.netOff.active) && w.singleView && one {
-			clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
+			clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed()
 			if net, selfHidden, ok := c.evalNestedPxOffset(n.Data, parent, parent.kids == kidsRow, clips, parent.inClip, w.singleView, several); ok {
 				c.netOff, c.hideSelfOffset = net, selfHidden
 				if !selfHidden {
@@ -940,6 +947,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			c.clipWBy = c.clipWBy.or(alt.clipWBy)
 		}
 		c.clipH, c.clipW, c.shut = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW), max(c.shut, alt.shut)
+		c.trim = c.trim.or(alt.trim)
 		same := func(o *computed) bool {
 			if a := alt; runs.any() {
 				a.alpha, a.behind, a.alphaWebkit, a.behindWebkit = o.alpha, o.behind, o.alphaWebkit, o.behindWebkit
@@ -1915,7 +1923,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 					item.kids = kidsFlow
 					item.minH, item.maxH = 0, infinite
 					item.clipH, item.clipW = infinite, infinite
-					item.shut = shutNone
+					item.shut, item.trim = shutNone, nil
 					atItem := w.flow.enter(&item, "div", true)
 					wasGuess, wasSnug := w.flow.guess, w.flow.snug
 					w.flow.guess, w.flow.snug = false, true

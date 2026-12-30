@@ -81,6 +81,8 @@ type sheet struct {
 	counterWidth int              // maximum decimal counter character width seen in counter-reset/set/increment
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
+
+	shapes map[string]*shape // each clip-path and clip that was read: see shapeOf
 }
 
 // fontFace tracks metric overrides declared by @font-face rules for one family.
@@ -93,7 +95,7 @@ type fontFace struct {
 func newSheet() *sheet {
 	return &sheet{
 		byID: map[string][]ruleSel{}, byClass: map[string][]ruleSel{}, byTag: map[string][]ruleSel{},
-		conds: []condition{{fixed: yes}}, known: map[string]int{}, below: map[string]bool{},
+		conds: []condition{{fixed: yes}}, known: map[string]int{}, below: map[string]bool{}, shapes: map[string]*shape{},
 	}
 }
 

@@ -185,10 +185,14 @@ func (a *asks) add(d decl) {
 	}
 	// In a box that clips, text is cut off by where the lengths before it put it.
 	switch d.p {
-	case pOverflowX, pOverflowY:
+	case pOverflowX, pOverflowY, pTallX, pTallY:
 		a.joins = a.joins || clipping(d.v)
 	case pContain, pContentVisibility:
 		a.joins = true
+	case pClip, pClipPath:
+		if d.v != "auto" && d.v != "none" {
+			a.joins, a.width = true, a.width || shapeGrows(d.v)
+		}
 	case pLeft, pRight, pLeftRTL, pRightRTL:
 		// Where it puts a box on the page depends on how wide the window is.
 		a.width = a.width || d.v == opaqueValue || offsets(d.v)
