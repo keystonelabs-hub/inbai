@@ -448,3 +448,64 @@ var namedColours = map[string]int{
 	"wheat": 0xF5DEB3, "white": 0xFFFFFF, "whitesmoke": 0xF5F5F5, "yellow": 0xFFFF00,
 	"yellowgreen": 0x9ACD32,
 }
+
+// behind is what a person sees through an element with an opacity: its share of each colour, at
+// the least and at the most. An opacity makes the background of the element lighter or darker too,
+// and not only its text.
+type behind struct {
+	lo, hi  rgba // without an alpha
+	unknown bool
+}
+
+// through is what is seen through an element in p that has this opacity itself.
+func (b behind) through(p *computed, share float64) behind {
+	if share >= 1 {
+		return b
+	}
+	part := p.alpha * (1 - share)
+	add := func(c rgba) rgba { return rgba{c.r + part*p.bg.r, c.g + part*p.bg.g, c.b + part*p.bg.b, 0} }
+	return behind{add(b.lo), add(b.hi), b.unknown || !p.bgKnown}
+}
+
+// join is what is seen when it can be b or o.
+func (b behind) join(o behind) behind {
+	switch {
+	case o.unknown:
+		return b
+	case b.unknown:
+		return o
+	}
+	return behind{
+		rgba{min(b.lo.r, o.lo.r), min(b.lo.g, o.lo.g), min(b.lo.b, o.lo.b), 0},
+		rgba{max(b.hi.r, o.hi.r), max(b.hi.g, o.hi.g), max(b.hi.b, o.hi.b), 0}, false,
+	}
+}
+
+// hides reports whether ink on bg cannot be read in an element with this opacity.
+func (b behind) hides(ink, bg rgba, sway sway, alpha float64) bool {
+	for _, under := range [...]rgba{b.lo, b.hi} {
+		seen := func(c rgba) rgba { return rgba{c.r*alpha + under.r, c.g*alpha + under.g, c.b*alpha + under.b, 1} }
+		// How light a colour is does not say which colour it is. A grey stays the lightest of those
+		// that are as light, and a mix of colours at full strength gets the darkest.
+		grey := func(l float64) float64 {
+			v := l * 12.92
+			if v > 0.04045 {
+				v = 1.055*math.Pow(l, 1/2.4) - 0.055
+			}
+			return luminance(seen(rgba{v * 255, v * 255, v * 255, 1}))
+		}
+		pale := func(g glow) glow {
+			if !g.on {
+				return g
+			}
+			black, white := luminance(seen(rgba{})), luminance(seen(rgba{255, 255, 255, 1}))
+			return glow{black + g.lo*(white-black), grey(g.hi), true}
+		}
+		shown := sway
+		shown.text, shown.ground = pale(sway.text), pale(sway.ground)
+		if shown.hides(seen(over(ink, bg)), seen(bg)) {
+			return true
+		}
+	}
+	return false
+}

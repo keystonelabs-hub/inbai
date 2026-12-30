@@ -74,6 +74,7 @@ This is best effort. inbAI reads the HTML and its style sheets. It does not draw
 - A sentence without one of its words. Text that is hidden everywhere is left out, and the words around it stay. So the sentence that is left can say the opposite of what the HTML says, and a sender can also hide a word such as "not" on purpose. When `hiddenTextRemoved` is true and a sentence matters, check it with a person.
 - The order of words. `text` follows the order of the HTML. A style can put the same words in another order on the screen, so a sentence in `text` can be one that a person sees only as separate words.
 - What a certain mail app does. Text that one mail app hides because it drops a style is kept.
+- Text that an animation shows only part of the time. inbAI does not run animations. It reads the styles an animation can end on or stay on, so text that a person sees only for a moment, or that is gone only for a moment, can be kept or left out by mistake.
 - Text inside an image, and an attachment's content. `get_attachment` returns a file as it is stored.
 - A link address is the sender's text too, and a person sees it only when hovering over the link.
 - Meaning hidden in visible text, such as letters that look like other letters.

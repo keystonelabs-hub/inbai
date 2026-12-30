@@ -25,7 +25,7 @@ const (
 	// maxUnsure is how many rules that may or may not apply one element can match.
 	maxUnsure = 8
 	// maxAlts is how many styles an element can have at once because of such rules.
-	maxAlts = 4
+	maxAlts = 8
 	// altCost is the work one more style of an element is counted as.
 	altCost = 16
 	// baseCSS and cssPerByte limit the style text that is read. Only a style in another
@@ -771,7 +771,7 @@ func (w *walker) match(n *html.Node) *matched {
 		if w.inline != always && n.Data != "html" { // a browser reads the html element before the policy
 			r := &rule{decls: f.inline, part: w.part, cond: w.inline}
 			r.quirky = slices.ContainsFunc(r.decls, func(d decl) bool { return d.quirk })
-			r.moves = slices.ContainsFunc(r.decls, func(d decl) bool { return d.p == pMotion })
+			r.moves = slices.ContainsFunc(r.decls, func(d decl) bool { return d.p == pMotion || d.p == pPace })
 			f.rules = append(f.rules, matchedRule{ruleSel: ruleSel{r, &selector{spec: prioInline >> 32}}})
 			f.inline = nil
 		}
@@ -792,6 +792,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	p[1] = p[0]
 	quirky := false
 	stirs := uint8(0)
+	var asks []decl
 	var unsure []ruleSel
 	f := w.match(n)
 	// apply and settle pay for what they read.
@@ -822,6 +823,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		quirky = quirky || rs.r.quirky
 		if rs.r.moves {
 			stirs |= w.stirs(rs.r.decls)
+			asks = motions(asks, rs.r.decls)
 		}
 		if rs.r.unsure || rs.loose || state == maybe || rs.r.part != w.part {
 			unsure = append(unsure, rs.ruleSel)
@@ -834,9 +836,12 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		quirky = quirky || d.quirk
 	}
 	stirs |= w.stirs(f.inline)
+	runs := w.runs(motions(asks, f.inline))
+	quirky = quirky || runs.quirky
 	p[0].apply(f.inline, prioInline, false)
 	p[1].apply(f.inline, prioInline, true)
-	several := len(unsure) > 0 || len(alts) > 0 || quirky
+	several := len(unsure) > 0 || len(alts) > 0 || quirky || runs.moves
+	one := !several && !runs.any()
 	w.doubt = w.doubt || several
 	mixed := parent.mixed
 	parent.mixed = mixed || several
@@ -850,8 +855,8 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			own[i].mixed = true
 		}
 	}()
-	if c, hide = settle(&p[0], parent); !several || (hide && !w.flow.on) {
-		if (hide || parent.netOff.active) && w.singleView && !several {
+	if c, hide = settle(&p[0], parent); one || (hide && !w.flow.on) {
+		if (hide || parent.netOff.active) && w.singleView && one {
 			clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
 			if net, selfHidden, ok := c.evalNestedPxOffset(n.Data, parent, parent.kids == kidsRow, clips, parent.inClip, w.singleView, several); ok {
 				c.netOff, c.hideSelfOffset = net, selfHidden
@@ -873,18 +878,13 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			c.widen(maybe)
 		}
 	}()
-	if len(unsure) > maxUnsure {
+	if len(unsure) > maxUnsure || runs.lost {
 		maybe.gone, maybe.more = true, unknownPx
 		return c, nil, true
 	}
+	c.sway = c.sway.join(runs.sway)
 
-	// A rule that may or may not apply is tried alone, with each other such rule, and with
-	// all of them. If the element is hidden in one of those cases, it is hidden here.
-	try := func(from *computed, quirks bool, with ...ruleSel) bool {
-		if w.m.steps -= altCost; w.m.steps < 0 {
-			w.m.spent = true
-			return true
-		}
+	other := func(from *computed, quirks bool, with ...ruleSel) (computed, bool) {
 		q := p[0]
 		if quirks {
 			q = p[1]
@@ -892,12 +892,25 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		for _, rs := range with {
 			apply(&q, rs, quirks)
 		}
-		alt, hidden := settle(&q, from)
+		return settle(&q, from)
+	}
+	var still computed    // the style of the case being tried without its animations, and what they show on their way
+	var stays []*computed // the styles before this one, while the steps an animation can stay at are tried
+	try := func(from *computed, quirks bool, with ...ruleSel) bool {
+		if w.m.steps -= altCost + 4*len(stays); w.m.steps < 0 {
+			w.m.spent = true
+			return true
+		}
+		alt, hidden := other(from, quirks, with...)
 		if !w.m.spent {
 			maybe.add(n, &c, &alt, high)
 		}
 		// Where the room of the element matters, its other styles are read for that.
-		if hide = hide || hidden; hide {
+		hide = hide || hidden
+		for i, from := range stays {
+			hide = hide || still.passes(from, &alt) || i == len(stays)-1 && from.turns(&alt)
+		}
+		if hide {
 			return !w.flow.on
 		}
 		alt.quirk = quirks
@@ -907,6 +920,11 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		}
 		if alt.own[pClear] != c.own[pClear] {
 			c.own[pClear] = opaqueValue
+		}
+		if stays != nil {
+			was := alt
+			stays = append(stays, &was)
+			still.follow(&alt)
 		}
 		w.beside(&alt)
 		// The box clips at the smaller size of the two, which is that of either one in
@@ -922,11 +940,23 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			c.clipWBy = c.clipWBy.or(alt.clipWBy)
 		}
 		c.clipH, c.clipW, c.shut = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW), max(c.shut, alt.shut)
-		if alt.sameText(&c) {
+		same := func(o *computed) bool {
+			if a := alt; runs.any() {
+				if a.alpha, a.behind = o.alpha, o.behind; !a.sameText(o) {
+					return false
+				}
+				o.fade(&alt)
+			} else if !a.sameText(o) {
+				return false
+			}
+			o.sway = o.sway.join(alt.sway)
+			return true
+		}
+		if same(&c) {
 			return false
 		}
 		for i := range own {
-			if alt.sameText(&own[i]) {
+			if same(&own[i]) {
 				// The one without quirks stands for both: quirks are tried on it below.
 				own[i].quirk = own[i].quirk && quirks
 				return false
@@ -935,6 +965,20 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		own = append(own, alt)
 		hide = len(own) > maxAlts
 		return hide && !w.flow.on
+	}
+	// A rule that may or may not apply is tried alone, with each other such rule, and with
+	// all of them. If the element is hidden in one of those cases, it is hidden here.
+	cases := [][]ruleSel{nil}
+	if len(unsure) > 1 {
+		cases = append(cases, unsure)
+	}
+	for i := range unsure {
+		cases = append(cases, unsure[i:i+1])
+	}
+	for i := 0; i < len(unsure) && len(unsure) > 2; i++ {
+		for j := i + 1; j < len(unsure); j++ {
+			cases = append(cases, []ruleSel{unsure[i], unsure[j]})
+		}
 	}
 	from := []*computed{parent}
 	for i := range alts {
@@ -947,23 +991,38 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			if quirks != f.quirk && (f.quirk || !quirky) {
 				continue
 			}
-			if (at > 0 || quirks) && try(f, quirks) {
-				return c, nil, true
-			}
-			if len(unsure) > 1 && try(f, quirks, unsure...) {
-				return c, nil, true
-			}
-			for i := range unsure {
-				if try(f, quirks, unsure[i]) {
+			for i, more := range cases {
+				if hide && i > len(unsure)+1 { // pairs
+					break
+				}
+				if (at > 0 || quirks || i > 0) && try(f, quirks, more...) {
 					return c, nil, true
 				}
-				for j := i + 1; j < len(unsure) && len(unsure) > 2 && !hide; j++ {
-					if try(f, quirks, unsure[i], unsure[j]) {
-						return c, nil, true
-					}
+				if !runs.any() {
+					continue
 				}
+				// An animation goes between styles that hold in the same case, from the one
+				// that the element has there without it.
+				if len(runs.held) > 0 {
+					still, _ = other(f, quirks, more...)
+				}
+				if runs.each(func(at moment, with ...ruleSel) bool {
+					switch at {
+					case atEnd:
+						stays = nil
+					case atFirst:
+						stays = []*computed{&still}
+					}
+					return try(f, quirks, slices.Concat(with, more)...)
+				}) {
+					return c, nil, true
+				}
+				stays = nil
 			}
 		}
+	}
+	for i := range own {
+		own[i].sway = own[i].sway.join(runs.sway)
 	}
 	if hide {
 		own = nil

@@ -53,6 +53,7 @@ func motionOf(body string) (stirs uint8) {
 // animation notes what the @keyframes rule with the name in pre does. Two can have the same
 // name, and which of them a mail app uses is not worked out.
 func (sh *sheet) animation(pre, body string) {
+	sh.keep(motionName(pre), body)
 	if stirs := motionOf(body); stirs != 0 {
 		if sh.motions == nil {
 			sh.motions = map[string]uint8{}

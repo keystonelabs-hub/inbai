@@ -33,7 +33,7 @@ type rule struct {
 	unsure bool
 	quirky bool // a declaration in it is valid only as a quirk
 	wider  bool // letters it styles can have other widths than their size says
-	moves  bool // it asks for an animation
+	moves  bool // it asks for an animation, or says how one runs
 	cond   int  // the index in sheet.conds of the condition it is in
 	order  uint32
 	part   int // the message part it is in. See Parts.
@@ -54,10 +54,11 @@ type sheet struct {
 	tooBig               bool
 	part                 int // the message part being parsed
 
-	conds     []condition               // conds[always] always holds
-	known     map[string]int            // the index in conds of a media query list, or -1 when it never applies
-	inUse     []*rule                   // the rules in the index
-	keyframes map[string][]keyframeStop // parsed @keyframes rules, sorted ascending by stop percentage
+	conds []condition       // conds[always] always holds
+	known map[string]int    // the index in conds of a media query list, or -1 when it never applies
+	inUse []*rule           // the rules in the index
+	steps map[string][]step // the steps of each animation: see sheet.keep
+	names []string          // the names of those animations
 
 	below  map[string]bool // the custom properties that can be below 0: see define
 	unread bool            // some can be set in a place that is not read
@@ -230,14 +231,6 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 		return 0, false
 	case "keyframes", "-webkit-keyframes", "-moz-keyframes":
 		sh.animation(rest, body)
-		if kname, _ := ident(cssTrim(spaced(rest))); kname != "" {
-			if stops := parseKeyframes(body); len(stops) > 0 {
-				if sh.keyframes == nil {
-					sh.keyframes = map[string][]keyframeStop{}
-				}
-				sh.keyframes[kname] = stops
-			}
-		}
 	}
 	return 0, false // @keyframes, @page and the like hold no style rules
 }
@@ -414,7 +407,7 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	wide := slices.ContainsFunc(decls, func(d decl) bool { return d.p == pWider && strings.HasSuffix(d.v, reflows) })
 	r := &rule{decls: sh.define(decls), wider: wide, unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
-		r.quirky, r.moves = r.quirky || d.quirk, r.moves || d.p == pMotion
+		r.quirky, r.moves = r.quirky || d.quirk, r.moves || d.p == pMotion || d.p == pPace
 	}
 	if len(r.decls) > 0 && len(sels) > 0 {
 		sh.inUse = append(sh.inUse, r)
