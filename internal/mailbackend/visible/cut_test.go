@@ -52,6 +52,8 @@ func TestHTMLKeepsTextThatABoxShows(t *testing.T) {
 		{"in columns that go below each other on a phone", cutBox + `"><div style="float:left;width:300px">Lunch</div><div style="float:left;width:300px">on Monday</div><div style="float:right;width:300px">at noon</div></div>`, "Lunch\non Monday\nat noon"},
 		{"in a column at the right of a page", cutBox + `"><div style="margin-left:auto;width:300px">Lunch</div></div>`, "Lunch"},
 		{"beside a column of a page", cutBox + `"><div style="float:left;width:48%">Lunch</div><div style="margin-left:50%">on Monday</div></div>`, "Lunch\non Monday"},
+		{"after a box with only a space", cutBox + `width:400px;white-space:nowrap"><span style="display:inline-block;width:60px">&nbsp;</span>Lunch</div>`, "Lunch"},
+		{"after a small box with a wide space", cutBox + `width:400px"><span style="display:inline-block;white-space:nowrap;font-size:6px">` + "\u2003" + `</span>Lunch</div>`, "Lunch"},
 		{"after a line with only a space", cutBox + `height:60px"><div>&nbsp;</div><div>Lunch</div></div>`, "Lunch"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1989,6 +1989,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.line = max(f.line, h)
 	}
 	f.insideMark = 0
+	bare := f.bare
 	f.finish(c, &p)
 	if p.open && !f.open {
 		p.y, p.yBy, p.inBy = p.y+c.zoomedBy(f.top-shift-p.y), p.yBy.plus(f.topBy.since(p.inBy)), f.topBy
@@ -2120,7 +2121,11 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 			f.lineNonTop = true
 		}
 		f.line = max(f.line, boxH)
-		f.grow(endBy.plus(belowBy).since(f.yBy), nil)
+		by := endBy.plus(belowBy).since(f.yBy)
+		f.grow(by, nil)
+		if !item {
+			f.bare = max(f.bare, min(bare, max(0, -by[2].lo))) // text on the line around it is no higher up
+		}
 		extra := 0.0
 		if in.first < 0 && !item && !math.IsInf(in.first, -1) {
 			// The letters around it stand as high as the ones in it that stick out above it.
