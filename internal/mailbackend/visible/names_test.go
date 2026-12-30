@@ -69,3 +69,55 @@ func TestHTMLReadsTheColoursUnderAnOlderNameOfOpacity(t *testing.T) {
 		{"dark in a step", moving("50%{-webkit-opacity:.5}", dark+"animation:show 2s infinite")},
 	})
 }
+
+// A box with an offset path is drawn at a place along that path, which is not worked out here.
+func TestHTMLLeavesOutTextOnAnOffsetPath(t *testing.T) {
+	const path = `path('M 0 0 L 40 0')`
+	const short = "offset:" + path
+	const long = "offset-path:" + path
+	checkBoxes(t, false, []boxCase{
+		{"the short form", note("", short)},
+		{"the long form", note("", long)},
+		{"in a rule", note(".note{"+long+"}", "")},
+		{"a ray", note("", "offset-path:ray(45deg)")},
+		{"a circle", note("", "offset-path:circle(50%)")},
+		{"a drawing that is named", note("", "offset-path:url(#line)")},
+		{"the edge of the box around", note("", "offset-path:border-box")},
+		{"a position and a path", note("", "offset:10px 20px "+path+" 30px")},
+		{"a variable", note("", "offset-path:var(--way)")},
+		{"a variable in the short form", note("", "offset:var(--way)")},
+		{"then a value that is not valid", note("", long+";offset-path:auto")},
+		{"important, then none", note("", long+"!important;offset-path:none")},
+		{"important in a rule", note(".note{"+long+"!important}", "offset:none")},
+		{"a more specific rule", note("#line{"+long+"}.note{offset-path:none}", "")},
+		{"the style attribute against a rule", note(".note{offset-path:none}", short)},
+		{"from the box around", `<div style="` + long + `"><p>MARKER</p></div>`},
+		{"taken from the box around", `<div style="` + long + `"><p style="offset-path:inherit">MARKER</p></div>`},
+		{"in a step", moving("to{"+long+"}", "animation:show 1s forwards")},
+		{"the short form in a step", moving("to{"+short+"}", "animation:show 1s forwards")},
+		{"a step along the path of the element", moving("to{offset-distance:100%}", long+";animation:show 1s forwards")},
+	})
+}
+
+func TestHTMLKeepsTextWithoutAnOffsetPath(t *testing.T) {
+	const long = "offset-path:path('M 0 0 L 40 0')"
+	cases := []boxCase{
+		{"a distance alone", note("", "offset-distance:100%")},
+		{"the other parts alone", note("", "offset-rotate:90deg;offset-anchor:top;offset-position:left")},
+		{"then none", note("", long+";offset-path:none")},
+		{"then the short form with none", note("", long+";offset:none")},
+		{"the short form, then the long form with none", note("", "offset:path('M 0 0 L 40 0');offset-path:none")},
+		{"none that is important", note("", "offset-path:none!important;"+long)},
+		{"none in the style attribute", note(".note{"+long+"}", "offset-path:none")},
+		{"a value that is not valid", note("", "offset-path:auto")},
+		{"another value that is not valid", note("", "offset-path:normal")},
+		{"in a step", moving("to{offset-path:none}", "animation:show 1s forwards")},
+	}
+	for _, v := range []string{"none", "initial", "unset", "revert", "revert-layer", "inherit"} {
+		cases = append(cases, boxCase{v, note("", "offset-path:"+v)}, boxCase{"short " + v, note("", "offset:"+v)})
+	}
+	for _, v := range []string{"auto", "normal"} {
+		cases = append(cases, boxCase{"short " + v, note("", "offset:"+v)})
+	}
+	checkBoxes(t, true, cases)
+}

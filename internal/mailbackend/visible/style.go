@@ -1542,6 +1542,9 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if c.opaque(pPadLeft) && (clips || inClip) {
 		return true
 	}
+	if v := own[pOffsetPath]; v != "" && v != "none" {
+		return true // it is not known where on the path the box is drawn
+	}
 	if skipOffset && c.plainMove() && !c.drawn.turned {
 		return false
 	}

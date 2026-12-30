@@ -47,6 +47,7 @@ const (
 	pOriginYAlt
 	pScale
 	pTranslate
+	pOffsetPath // a path that the box is moved along, or "none": see offsetDecl
 	pRotate
 	pClip
 	pClipPath
@@ -437,6 +438,38 @@ func oneBlock(before, after string) bool {
 	return name != "" && strings.Trim(rest, cssSpaces+commentMark) == ":" && (after == "" || after[0] == ';' || after[0] == '!')
 }
 
+// importance takes "!important" off a value. ok is false when something else follows the "!".
+func importance(val string) (rest string, important, ok bool) {
+	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
+		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
+			return val[:bang], true, true
+		} else if !strings.ContainsAny(val, `"'`) {
+			return "", false, false
+		}
+	}
+	return val, false, true
+}
+
+// offsetDecl adds what offset or offset-path says of the path of a box. Where on a path the box
+// is drawn is not worked out, so all that is kept is whether there can be one.
+func offsetDecl(out []decl, name, val string) []decl {
+	val, important, ok := importance(val)
+	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
+	if !ok || val == "" || notValid(val) {
+		return out
+	}
+	if val == "auto" || val == "normal" {
+		if name == "offset-path" {
+			return out // not a value of it, so an earlier one holds
+		}
+		val = "none"
+	}
+	if isOpaque(val) {
+		val = opaqueValue
+	}
+	return append(out, decl{p: pOffsetPath, v: val, important: important})
+}
+
 // appendDecl adds the declaration in chunk when it sets a read property to a valid value.
 // An invalid declaration is dropped, as in a browser, so it does not replace an earlier one.
 func appendDecl(out []decl, chunk string) []decl {
@@ -508,6 +541,8 @@ func appendDecl(out []decl, chunk string) []decl {
 			out = append(out, decl{p: pEdgeLow, v: below})
 		}
 		switch name {
+		case "offset", "offset-path":
+			return offsetDecl(out, name, val)
 		case "aspect-ratio":
 			return shapeDecl(out, val)
 		case "all":
@@ -518,13 +553,9 @@ func appendDecl(out []decl, chunk string) []decl {
 	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns || props[0] == pListStyleType || props[0] == pListStylePosition) {
 		out = append(out, decl{p: pWider, v: v})
 	}
-	important := false
-	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
-		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
-			important, val = true, val[:bang]
-		} else if !strings.ContainsAny(val, `"'`) {
-			return out
-		}
+	val, important, ok := importance(val)
+	if !ok {
+		return out
 	}
 	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
