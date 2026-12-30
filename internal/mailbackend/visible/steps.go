@@ -443,14 +443,14 @@ func (c *computed) passes(from, to *computed) bool {
 }
 
 // turns is true when an element that goes from the style c to the style to can be seen from
-// its side on the way there.
+// its side on the way there, or can be taken out of sight by a turn.
 func (c *computed) turns(to *computed) bool {
 	for _, p := range [...]prop{pTransform, pTransformMoz, pScale, pRotate} {
 		if a, b := c.own[p], to.own[p]; a != b && (turnsAway(p, a) || turnsAway(p, b)) {
 			return true
 		}
 	}
-	return false
+	return c.swings(to)
 }
 
 // turnsAway is true for a value that draws a box mirrored, or turned so far out of the page that

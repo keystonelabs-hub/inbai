@@ -1539,7 +1539,7 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if skipOffset && c.plainMove() && !c.drawn.turned {
 		return false
 	}
-	return c.transformHides() || clipPathHides(own[pClipPath])
+	return c.transformHides() || c.turnedAway() || clipPathHides(own[pClipPath])
 }
 
 // pushedOut is true for a box whose padding and borders move its text so far away that
@@ -2283,13 +2283,15 @@ func parseRotate(f []string) (rx, ry, rz, deg float64, ok bool) {
 		if !ok {
 			return 0, 0, 0, 0, false
 		}
-		rx, ok1 := cssNumber(xs[0])
-		ry, ok2 := cssNumber(xs[1])
-		rz, ok3 := cssNumber(xs[2])
-		if !ok1 || !ok2 || !ok3 {
-			return 0, 0, 0, 0, false
+		var axis [3]float64
+		for i, x := range xs {
+			if !isShare(x) || strings.Contains(x, "%") {
+				return 0, 0, 0, 0, false
+			}
+			l, _ := evalLength(x, lenCtx{16, 1, 16, nil})
+			axis[i] = l.v
 		}
-		return rx, ry, rz, deg, true
+		return axis[0], axis[1], axis[2], deg, true
 	}
 	return 0, 0, 0, 0, false
 }
