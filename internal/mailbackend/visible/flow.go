@@ -1882,7 +1882,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.leftBy = f.leftBy.plus(unknownMore)
 	}
 	if p.before.on {
-		if markW, markBy, markUnsure := c.insideMarker(tag); markUnsure {
+		if more := c.signRoom(tag); more > 0 {
+			f.yBy[2].hi += more
+		}
+		if markW, markBy, markUnsure := c.signWidth(tag); markUnsure {
 			f.xBy = f.xBy.plus(unknownMore)
 			f.yBy = f.yBy.plus(unknownMore)
 		} else if markW > 0 {

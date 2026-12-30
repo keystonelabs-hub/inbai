@@ -71,6 +71,7 @@ type sheet struct {
 	counterStyle bool        // a @counter-style rule is declared in the message
 	hasAdded     bool        // a ::before or ::after rule was parsed
 	added        *addedIndex // indexed ::before/::after rules
+	signs        signRules   // what the ::marker rules say
 	counterWidth int         // maximum decimal counter character width seen in counter-reset/set/increment
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
@@ -427,6 +428,9 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	}
 	if anyPseudo {
 		sh.addPseudo(sels, body, r)
+	}
+	if slices.ContainsFunc(sels, func(s *selector) bool { return s.sign }) {
+		sh.signs.add(r.decls, body)
 	}
 	for _, n := range nested {
 		inner := strings.TrimLeft(n.prelude, cssSpaces+commentMark)

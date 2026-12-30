@@ -359,7 +359,14 @@ func parseContentValue(raw string) (addedContent, bool) {
 			ac.parts = append(ac.parts, contentPart{kind: partCounter, style: style})
 			continue
 		}
-		ac.parts = append(ac.parts, contentPart{kind: partUnknown})
+		part := contentPart{kind: partUnknown}
+		if strings.HasPrefix(tl, "counters(") && strings.HasSuffix(tl, ")") {
+			args := splitTop(cssTrim(tok[len("counters("):len(tok)-1]), isComma)
+			if len(args) == 2 || len(args) == 3 && asciiLower(cssTrim(args[2])) == "decimal" {
+				part.style = "counters" // it has the usual digits, but can be of any length
+			}
+		}
+		ac.parts = append(ac.parts, part)
 	}
 	return ac, true
 }
@@ -403,6 +410,7 @@ type addedBox struct {
 	extraH  float64 // conservative extra height precaution when width > 48px
 	unsure  bool
 	first   bool   // it stands before the others, though it is the last one
+	line    bool   // it stands on a line, and makes one when there is no text beside it
 	part    bool   // its width is a part of the width of the element
 	side    string // the side it floats at, or empty
 	placed  bool   // it names its place in the grid
@@ -818,6 +826,8 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
 
+	inLine := !isBlock && !floats && c.kids == kidsFlow && (isInlineBlock || inked || padX > 0)
+
 	// tall returns the height of the box when it has one of its own, or one that goes with its
 	// width wide, which is less than 0 when that is not known.
 	hv := p[pHeight]
@@ -920,7 +930,7 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 			if explicitW > minAddedRoom && !hasExplicitH && !lineZero && !oneLine {
 				extraH = linePx
 			}
-			return addedBox{present: true, block: isBlock, w: max(totalW, minW), h: max(h, minH), extraH: extraH, unsure: unsure || contentUnsure, part: strings.Contains(wv.v, "%"), side: at}
+			return addedBox{present: true, block: isBlock, w: max(totalW, minW), h: max(h, minH), extraH: extraH, unsure: unsure || contentUnsure, line: inLine, part: strings.Contains(wv.v, "%"), side: at}
 		}
 	}
 
@@ -942,7 +952,7 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 	if totalW > half && (!isBlock || hasText) && !floats {
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
-	if totalW == 0 && padY == 0 && minH == 0 && ownH == 0 && (!hasText || lineZero) {
+	if totalW == 0 && padY == 0 && minH == 0 && ownH == 0 && (!hasText || lineZero) && (!inLine || !isInlineBlock) {
 		return addedBox{present: c.manyColumns()} // a place in the row, with nothing in it
 	}
 	h := padY
@@ -963,7 +973,7 @@ func measureAdded(st *addedState, c *computed, containerRoom float64) addedBox {
 			h = linePx + padY
 		}
 	}
-	return addedBox{present: true, block: isBlock, w: totalW, h: max(h, minH), extraH: extraH, side: at}
+	return addedBox{present: true, block: isBlock, w: totalW, h: max(h, minH), extraH: extraH, line: inLine, side: at}
 }
 
 // flexWraps is true for a flex row that can have more than one line.
@@ -1051,7 +1061,11 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 		f.yBy[2].hi += ab.extraH
 		return
 	}
-	if ab.w > 0 || ab.h > 0 {
+	if ab.line {
+		h, _, by := c.line(c.fonts())
+		f.put(ab.w, ab.w, max(ab.h, h), !c.nowrap, rates{}, nil, false)
+		f.grow(by, c.lineSrc)
+	} else if ab.w > 0 || ab.h > 0 {
 		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
 	}
 	f.lineBy[2].hi += ab.extraH
