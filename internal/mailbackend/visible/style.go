@@ -336,10 +336,17 @@ type computed struct {
 	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
 	listNum        int           // item ordinal inside an <ol>/<ul>
 	colX           float64       // how far from the first column a cell starts, as far as that is known
+	leastW         float64       // how wide a table cell is at least, by what is in it: see leastWide
+	leastIn        float64       // see cellLeast
+	lineW          float64       // see lineWide, and tableWide for a table
+	keepsLine      bool          // a table that does not go to the next line, also when it does not fit on this one
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
 	maybe          *leeway       // what a rule that may or may not apply can change, or nil
 
-	starts *html.Node // the box that the lines in it are in
+	starts  *html.Node // the box that the lines in it are in
+	sizes   *sizeNotes // what is worked out for the boxes in it, by side
+	reaches extentX    // how wide the box can be, when that is worked out: see side.go
+	holds   float64    // how much wider than wide a line can get in it: see flow.holds
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -381,12 +388,13 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft = false, false
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
 		s.corner = corner{}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
+		s.sizes, s.reaches, s.holds = nil, extentX{}, 0
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b

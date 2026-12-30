@@ -504,6 +504,7 @@ func readWhole(s string) (v int, ok bool) {
 type matcher struct {
 	steps int  // work left
 	rows  int  // work left for roomInRow
+	sides int  // work left for side
 	spent bool // the work budget ran out
 	loose bool // the last match needed a class, id or value that differs in case only
 }
@@ -511,7 +512,7 @@ type matcher struct {
 func (m *matcher) step() bool { return m.pay(1) }
 
 // left is all the work left.
-func (m *matcher) left() int { return m.steps + m.rows }
+func (m *matcher) left() int { return m.steps + m.rows + m.sides }
 
 // pay takes n steps, and is false when there are no more.
 func (m *matcher) pay(n int) bool {

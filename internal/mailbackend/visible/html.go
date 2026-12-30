@@ -123,18 +123,19 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		css += cssPerByte * len(src)
 		size += len(valid[i])
 	}
-	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps}
+	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps, sides: sideSteps}
 	more := 0 // the work of reading a part again for the edge of the page
 	defer func() {
-		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + more
+		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + sideSteps - m.sides + more
 	}()
 	docs, err := parseAll(left, valid)
 	if err != nil {
 		return texts, true, 0
 	}
-	altDocs := make([]*html.Node, len(docs))
+	altDocs, old := make([]*html.Node, len(docs)), make([]bool, len(docs))
 	hasAlt := false
 	for i, doc := range docs {
+		old[i] = oldPage(doc, valid[i])
 		if !hasTableInParagraph(doc) {
 			continue
 		}
@@ -227,7 +228,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
 			read := func(doc *html.Node, m *matcher, off offPage, page, single bool) *walker {
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, old: old[i] && doc != altDocs[i]}
 				w.flow.page = page
 				for n := doc.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {
@@ -327,8 +328,10 @@ type walker struct {
 	cols      *tableCols                 // column widths for the table being read
 	container *containerCtx              // enclosing flex row or grid container
 	marks     []mark                     // the pieces of text in the cells around what is being read
+	old       bool                       // see oldPage
 	flow      flow                       // where the next text goes in a box that clips
 	lineSnap  lineSnap                   // start of the current inline line inside a cutting box
+	sizes     *sizeNotes                 // what side works out more than once
 	cuts      int                        // how many pieces of text such a box cut off
 	blank     bool                       // what is being read is not shown, and only takes up room
 	sizing    bool                       // see measure
@@ -1072,7 +1075,7 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 		whole := w.flow
 		w.flow = was.flow
 		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
-		w.flow.fills(&whole, &was.flow, item || w.flow.sideways(&box, n.Data))
+		w.flow.fills(&whole, &was.flow, item || box.sideways(n.Data))
 	}
 	was.removed = was.removed || w.flow.lineClipped // what is before it on the line can be cut off
 	w.flow.lineClipped = false
@@ -1621,6 +1624,16 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	if w.container != nil && (w.flow.on || c.hard(pOverflowX)) {
 		w.deriveItemWidth(n, c)
+	}
+	w.side(n, c, depth)
+	if part == partCell {
+		c.leastW, c.leastIn = w.leastWide(n, c, depth), w.cellLeast(n, c, depth)
+	}
+	if part == partTable {
+		c.lineW = w.tableWide(n, c, depth)
+		c.keepsLine = item || w.flow.one || depth > 0 && w.styles[depth-1].nowrap
+	} else {
+		c.lineW = w.lineWide(n, c, item, depth)
 	}
 	outerContainer := w.container
 	defer func() { w.container = outerContainer }()
