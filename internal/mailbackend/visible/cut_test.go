@@ -74,6 +74,8 @@ func TestHTMLKeepsTextThatABoxShows(t *testing.T) {
 		{"in two boxes at the right of a page", cutBox + `"><div style="text-align:right;white-space:nowrap"><span style="display:inline-block;width:100px">Lunch</span><span style="display:inline-block;width:100px">Monday</span></div></div>`, "Lunch Monday"},
 		{"in a price with small spaces", cutBox + `width:200px">The new price for this order is 1` + "\u202F299\u202F" + `kr today. See you there.</div>`, "The new price for this order is 1\u202F299\u202Fkr today. See you there."},
 		{"in a price with small spaces in a part of its own", cutBox + `width:180px">Your new total for this order is <b>1` + "\u202F299\u202F" + `kr</b> today. See you there.</div>`, "Your new total for this order is 1\u202F299\u202Fkr today. See you there."},
+		{"in a price with small spaces after a picture", cutBox + `width:200px"><img src="x" width="200" height="60"><b>12` + "\u202F299\u202F" + `kr</b><br>Blue lamp</div>`, "12\u202F299\u202Fkr\nBlue lamp"},
+		{"in a price with small spaces after a label", cutBox + `width:200px"><span style="display:inline-block;width:200px">Order total</span><b>12` + "\u202F299\u202F" + `kr</b><br>Blue lamp</div>`, "Order total 12\u202F299\u202Fkr\nBlue lamp"},
 		{"after a line with only a space", cutBox + `height:60px"><div>&nbsp;</div><div>Lunch</div></div>`, "Lunch"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

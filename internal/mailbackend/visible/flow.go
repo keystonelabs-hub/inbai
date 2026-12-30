@@ -1781,7 +1781,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.x, f.y = f.x+c.pad(pPadLeft), f.y+c.pad(pPadTop)
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
 	f.reach = -infinite
-	f.line, f.low, f.left, f.far, f.width, f.leftBy = 0, f.y, f.x, f.x, wide, f.xBy
+	f.line, f.low, f.left, f.far, f.width, f.leftBy, f.tie = 0, f.y, f.x, f.x, wide, f.xBy, 0
 	f.taken, f.loose, f.more, f.part, f.deep, f.deepBy = beside{}, false, 0, 0, -infinite, rates{}
 	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
 		f.first = -infinite
@@ -2167,6 +2167,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		return in
 	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
+	f.tie = max(0, f.x-f.from()) // a line can end after a box
 	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
 		f.grow(unknownMore, nil) // what comes next can be on the line below
 	}
@@ -3232,6 +3233,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	x, y := f.put(w, w, h, !c.nowrap, hBy, nil, false)
 	f.gap = true // a line can end on each side of a picture
 	f.along(nil, w, h, h)
+	f.tie = max(0, f.x-f.from())
 	if !at.boxed && min(c.pad(pMarginTop), c.pad(pMarginBottom)) < 0 {
 		f.lineBy[2].hi += max(0, c.lineHeight()-f.line) // the line can still be as high as one of text
 	}
