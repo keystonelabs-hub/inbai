@@ -401,6 +401,9 @@ func (w *walker) rollbackLineSnap() {
 		return
 	}
 	s := w.lineSnap
+	if !w.m.pay(s.bLen / 1024) { // what stays is copied when more is written, which is fast
+		return
+	}
 	// Clipped, so that what is written next does not go over what a box around has kept.
 	if s.bLen <= len(w.out.b) {
 		w.out.b = slices.Clip(w.out.b[:s.bLen])
