@@ -287,3 +287,44 @@ func TestAddedPseudoLargeCounters(t *testing.T) {
 		})
 	}
 }
+
+// A style sheet can end right after an opening quote. The page is still read.
+func TestHTMLReadsAPageWithALoneQuoteInItsStyle(t *testing.T) {
+	for _, quote := range []string{`"`, `'`, `\22`, `\27`} {
+		for _, name := range []string{"content", "list-style-type", "list-style", "quotes"} {
+			for _, value := range []string{quote, "x " + quote, "'x'" + quote} {
+				src := "<style>p{display:list-item}p,p::before,p::after{" + name + ":" + value + "</style><p>hello there</p>"
+				if text, _ := HTML(src); !strings.Contains(text, "hello there") {
+					t.Errorf("HTML(%q) = %q, want the text of the page", src, text)
+				}
+			}
+		}
+	}
+}
+
+// A browser reads an opening quote at the end of a style sheet as empty text.
+func TestHTMLReadsALoneQuoteAsEmptyText(t *testing.T) {
+	long := strings.Repeat("wide words ", 12)
+	for _, q := range []string{`"`, `'`} {
+		full := q + long + q
+		for _, c := range []struct {
+			name, style string
+			shown       bool
+		}{
+			{"after a text that fills the box", "div::before{content:" + full + " " + q, false},
+			{"after it with no space", "div::before{content:" + full + q, false},
+			{"after a counter and a text", "div::before{content:counter(x) " + full + " " + q, false},
+			{"after a short value", "div::before{content:" + q + "ab" + q + ";content:" + full + " " + q, false},
+			{"alone after a value in the same rule", "div::before{content:" + full + ";content:" + q, true},
+			{"alone after a value in an earlier rule", "div::before{content:" + full + "}div::before{content:" + q, true},
+		} {
+			t.Run(c.name+" "+q, func(t *testing.T) {
+				src := "<!DOCTYPE html><body><div>hello there</div><p>after</p><style>div{width:200px;height:20px;overflow:hidden;font:16px/20px Arial}" + c.style + "</style>"
+				text, removed := HTML(src)
+				if strings.Contains(text, "hello there") != c.shown || removed == c.shown || !strings.Contains(text, "after") {
+					t.Errorf("HTML(%q) = %q, %v, want the text in the box shown: %v", src, text, removed, c.shown)
+				}
+			})
+		}
+	}
+}

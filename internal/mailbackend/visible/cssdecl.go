@@ -1522,7 +1522,7 @@ func parseListStyleType(raw string) (string, bool) {
 		if skipString(s, 0) != len(s) {
 			return "", false
 		}
-		text := unquote(s[1 : len(s)-1])
+		text := unquote(s[1:max(1, len(s)-1)])
 		if text == "" {
 			return "none", true
 		}
