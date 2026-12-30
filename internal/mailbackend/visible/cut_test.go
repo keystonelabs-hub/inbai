@@ -32,6 +32,9 @@ func TestHTMLNotesTextThatABoxCutsOff(t *testing.T) {
 		{"at the right, with a margin at the start side too", cutBox + `width:300px;direction:rtl"><div style="width:450px"><div style="margin-right:300px;margin-inline-end:0">Lunch</div></div></div>`},
 		{"at the right, with a margin at the right side too", cutBox + `width:300px;direction:rtl"><div style="width:450px"><div style="margin-inline-start:310px;margin-left:0">Lunch</div></div></div>`},
 		{"as wide as its box and drawn larger", cutBox + `width:300px;height:100px"><div style="padding:30px 0;transform:scale(1.6)">See you there on Monday Lunch</div></div>`},
+		{"left of a box that is drawn a little larger", cutBox + `max-width:600px"><div style="transform:scale(1.05)"><div style="margin-left:-400px">Lunch</div></div></div>`},
+		{"left of a wide box that is drawn a little larger", cutBox + `max-width:600px"><div style="width:100%;transform:scale(1.05)"><div style="margin-left:-400px">Lunch</div></div></div>`},
+		{"left of a box that is too wide", cutBox + `width:300px"><div style="width:900px"><div style="margin-left:-200px">Lunch</div></div></div>`},
 		{"on a line with a high box beside it", cutBox + `height:40px">Lunch <span style="display:inline-block;height:140px;position:relative;left:-9000px"></span></div>`},
 		{"in a table with a wide column", cutBox + `width:600px"><table width="200" style="table-layout:fixed"><tr><td>Hi</td><td><table width="100%" style="table-layout:fixed"><tr><td width="300"><table width="150" align="right" style="table-layout:fixed"><tr><td align="right"><div style="width:500px">Lunch</div></td></tr></table></td></tr></table></td></tr></table></div>`},
 		{"in a column past the right side", `<div style="overflow:hidden;max-width:90%"><table width="100%" style="table-layout:fixed"><tr><td><table width="130%"><tr><td></td><td width="100"><table align="right"><tr><td>Lunch</td></tr></table></td></tr><tr><td nowrap>See you there on Monday</td><td><div style="width:300px"></div></td></tr></table></td><td style="width:120px"></td></tr></table></div>`},
@@ -70,6 +73,7 @@ func TestHTMLKeepsTextThatABoxShows(t *testing.T) {
 		{"in a button at the right of a page", cutBox + `"><div style="text-align:right"><a style="display:inline-block;width:100px;white-space:nowrap">Lunch</a></div></div>`, "Lunch"},
 		{"in two boxes at the right of a page", cutBox + `"><div style="text-align:right;white-space:nowrap"><span style="display:inline-block;width:100px">Lunch</span><span style="display:inline-block;width:100px">Monday</span></div></div>`, "Lunch Monday"},
 		{"in a price with small spaces", cutBox + `width:200px">The new price for this order is 1` + "\u202F299\u202F" + `kr today. See you there.</div>`, "The new price for this order is 1\u202F299\u202Fkr today. See you there."},
+		{"in a price with small spaces in a part of its own", cutBox + `width:180px">Your new total for this order is <b>1` + "\u202F299\u202F" + `kr</b> today. See you there.</div>`, "Your new total for this order is 1\u202F299\u202Fkr today. See you there."},
 		{"after a line with only a space", cutBox + `height:60px"><div>&nbsp;</div><div>Lunch</div></div>`, "Lunch"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

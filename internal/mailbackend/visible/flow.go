@@ -62,6 +62,7 @@ type flow struct {
 	on     bool
 	x, y   float64
 	line   float64 // the height of what is on the current line
+	tie    float64 // how far into the line the last part of it starts that no line can end in
 	low    float64 // the lower end of the boxes that stand beside each other on the line
 	margin float64 // a margin above the next text, which goes together with the one after it
 	pull   float64 // the same for a margin below 0, which is taken from it
@@ -291,6 +292,7 @@ func (f *flow) newline() {
 	f.x, f.line, f.xBy, f.taken = f.left, 0, f.leftBy, beside{}
 	f.yBy, f.lineBy, f.lined, f.lineSrc = f.yBy.plus(f.lineBy), rates{}, false, nil
 	f.more, f.part, f.boxH, f.bare, f.lineNonTop = 0, 0, 0, 0, false
+	f.tie = 0
 }
 
 // cutBelow cuts what is below y, the end of a box that gets higher with what is in it.
@@ -433,6 +435,9 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 			f.fonts, f.ahead = 0, 0
 		}
 		f.x += f.lead
+	}
+	if wraps && f.line > 0 {
+		f.tie = max(0, f.x-f.lead-f.from())
 	}
 	f.lead = 0
 	f.insideMark = 0
@@ -1354,7 +1359,11 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	case auto:
 		push = 1
 	}
-	return max(0, f.left+max(0, room-w)*push-f.x)
+	out := 0.0
+	if push == 0 || w > 0 { // else it is not known how much of the room is left over
+		out = min(0, c.pad(pMarginLeft)) // a margin below 0 takes the box out of the line at the left
+	}
+	return max(0, f.left+out+max(0, room-w-out)*push-f.x)
 }
 
 var tableTags = words("table thead tbody tfoot tr")
@@ -2502,7 +2511,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					breaks := r != 0x2007 && r != 0x202F // a line can end after the others
 					if !breaks && !c.nowrap {
 						if i >= joinedTo {
-							joined, joinedTo = c.joined(s, i, f.x-f.from())
+							joined, joinedTo = c.joined(s, i, f.x-f.from()-f.tie)
 						}
 						breaks = joined <= f.space() // the line can end before all that it joins
 					}
@@ -3468,8 +3477,8 @@ func (f *flow) imageHeight(c *computed, h float64, by rates, hidden bool) (float
 }
 
 // joined is the least width of what is around the place i of s and has no place in it where a
-// line can end, and where that ends in s. before is how wide the line before s is, which can
-// be a part of it.
+// line can end, and where that ends in s. before is how wide the last part of the line before s
+// is that no line can end in.
 func (c *computed) joined(s string, i int, before float64) (width float64, end int) {
 	ends := func(r rune) bool {
 		return unicode.IsSpace(r) && r != 0xA0 && r != 0x2007 && r != 0x202F || runeWidth(r) == wideRune || isBreakAfter(r)
