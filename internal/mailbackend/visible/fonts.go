@@ -400,6 +400,7 @@ type typeface struct {
 	cases   uint8 // caseKept and so on
 	odd     bool  // the lines break in a way that is not worked out here
 	mono    bool  // every letter can be as wide as the next
+	typed   bool  // every font it can be in is one of a typewriter
 	brought bool  // declared by an @font-face rule
 	wide    bool  // @font-face size-adjust > 125% or unreadable
 	tall    bool  // @font-face line metric overrides exceed normalLine or are unreadable
@@ -420,6 +421,7 @@ func (t typeface) or(u typeface) typeface {
 		t.cases = max(caseAny, t.cases, u.cases)
 	}
 	t.set, t.weights, t.odd, t.mono = t.set|u.set, t.weights|u.weights, t.odd || u.odd, t.mono || u.mono
+	t.typed = t.typed && u.typed
 	t.brought, t.wide, t.tall = t.brought || u.brought, t.wide || u.wide, t.tall || u.tall
 	return t
 }
@@ -442,9 +444,13 @@ func (t *typeface) read(tag string, p *props) {
 		if t.set, t.list = fontList(v), v; v == "initial" {
 			t.set = sansFonts | serifFonts
 		}
-		t.mono = strings.Contains(v, "mono") || strings.Contains(v, "courier") || strings.Contains(v, "consol")
+		t.mono, t.typed = false, true
+		for name := range strings.SplitSeq(v, ",") {
+			typed := strings.Contains(name, "mono") || strings.Contains(name, "courier") || strings.Contains(name, "consol")
+			t.mono, t.typed = t.mono || typed, t.typed && typed
+		}
 	} else if oddFontTags[tag] {
-		t.set, t.mono = 0, tag != "q"
+		t.set, t.mono, t.typed = 0, tag != "q", false
 	}
 	if v, ok := said(pFontWeight); ok {
 		t.weight(v)
@@ -651,8 +657,20 @@ func (t *typeface) forms(r rune) (f [3]rune, n int) {
 	return [3]rune{r}, 1
 }
 
+// leastMono is how wide a letter is in the narrowest typewriter font that a mail names, in
+// parts of the font size.
+const leastMono = 0.54
+
 // monoWidth is how wide a letter of a typewriter font is, in parts of the font size.
 const monoWidth = 0.61
+
+// least is how wide a letter is at the least, when runeWidth has w for it.
+func (t *typeface) least(w float64) float64 {
+	if t.typed && w > 0 {
+		return max(w, leastMono)
+	}
+	return w
+}
 
 // widestSign is how wide each sign of the table is in the widest of its other fonts, in parts
 // of the font size.

@@ -45,6 +45,43 @@ type pval struct {
 	old   bool  // see decl
 	doubt bool  // see decl
 	log   uint8 // see decl
+	at    int   // where it is among those with the same prio
+	start bool  // the browser's own indent, which is at the start side
+	other *pval // the best one of the other kind: see sided
+}
+
+// sided is true for a value that a name with inline in it gives to the start or the end side.
+// Which side that is, left or right, is known only with the direction of the text.
+func (v pval) sided() bool { return v.log&(logInline|logInlineStart|logInlineEnd) != 0 }
+
+// kinds gives the value that a name with left or right in it sets, and the one from a name
+// with inline in it.
+func (v pval) kinds() (plain, sided pval) {
+	var other pval
+	if v.other != nil {
+		other = *v.other
+	}
+	if v.sided() {
+		return other, v
+	}
+	return v, other
+}
+
+// alone is a copy of v without the value of the other kind.
+func (v pval) alone() *pval {
+	v.other = nil
+	return &v
+}
+
+// cleared is true when own, which was worked out from v, was taken away again: a row of a
+// table has no margins and no padding.
+func (v pval) cleared(own string) bool {
+	return v.set && own == "" && v.v != "" && !globalWords[v.v]
+}
+
+// over is true when v wins over other, which is for the same side by another name.
+func (v pval) over(other pval) bool {
+	return !other.set || v.prio > other.prio || v.prio == other.prio && v.at >= other.at
 }
 
 type props [nProps]pval
@@ -82,7 +119,7 @@ func mergeAlt(a, b string) string {
 // declarations that are valid only as a quirk are used when quirks is true. When the one that
 // wins may be dropped, the others count too: see widerLine.
 func (p *props) apply(decls []decl, prio uint64, quirks bool) {
-	for _, d := range decls {
+	for i, d := range decls {
 		if d.quirk && !quirks {
 			continue
 		}
@@ -109,8 +146,18 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 					}
 				}
 			}
-			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log}
-		} else if cur.doubt {
+			won := pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log, at: i, other: cur.other}
+			if cur.set && cur.sided() != won.sided() {
+				won.other = cur.alone()
+			}
+			*cur = won
+			continue
+		}
+		if beaten := (pval{v: d.v, prio: pr, set: true, log: d.log, at: i}); beaten.sided() != cur.sided() &&
+			(cur.other == nil || beaten.over(*cur.other)) {
+			cur.other = beaten.alone()
+		}
+		if cur.doubt {
 			if d.p == pBgColour || d.p == pBgImage {
 				cur.v = mergeAlt(cur.v, d.v)
 			} else {
@@ -216,6 +263,7 @@ type computed struct {
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
 	facing            facing  // which way the offsets go: see offset.go
+	corner            corner  // whether its own count from the corner of the page
 	kids              kids    // how the elements in it are laid out
 	wide              float64 // the width of the text in the nearest box, in px
 	slim              float64 // how narrow that is in the narrowest window, when the message is read in one
@@ -224,6 +272,7 @@ type computed struct {
 	capped            bool    // a greatest width in px keeps it from growing with the window, or one around it does
 	spare             float64 // how far to the right of it the box that cuts it ends: see spareRoom
 	align             string  // where lines go: text-align
+	lastLine          bool    // the last line can go to another place than the others: text-align-last
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
 	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
@@ -263,6 +312,7 @@ type computed struct {
 	most           float64       // how wide the text in it can be on one line, or 0 when that is not known
 	clamps         bool          // it shows no more lines than line-clamp says
 	indent         float64       // how far to the right the first line in it starts, in px
+	indented       bool          // the first line starts at another place, here or in a box around it
 	shows          sight         // what the boxes that clip it show of it
 	posShows       sight         // the same for the box that places what is in it and out of the flow
 	strays         bool          // it is not known to be in the boxes that clip it
@@ -284,6 +334,7 @@ type computed struct {
 	listPos        uint8         // list-style-position: outside, inside, or unsure
 	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
 	listNum        int           // item ordinal inside an <ol>/<ul>
+	colX           float64       // how far from the first column a cell starts, as far as that is known
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
 	maybe          *leeway       // what a rule that may or may not apply can change, or nil
 
@@ -329,8 +380,9 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft = false, false
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
+		s.corner = corner{}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
@@ -557,15 +609,18 @@ func (w *walker) hints(n *html.Node, p *props) {
 		}
 	case "ul", "menu", "dir":
 		set(pPadLeft, "40px")
+		p[pPadLeft].start = true
 		set(pListStyleType, "disc")
 	case "ol":
 		set(pPadLeft, "40px")
+		p[pPadLeft].start = true
 		set(pListStyleType, "decimal")
 	case "blockquote", "figure":
 		set(pMarginLeft, "40px")
 		set(pMarginRight, "40px")
 	case "dd":
 		set(pMarginLeft, "40px")
+		p[pMarginLeft].start = true
 	case "mark":
 		set(pColour, "#000000")
 		set(pBgColour, "#ffff00")
@@ -582,6 +637,7 @@ func (w *walker) hints(n *html.Node, p *props) {
 // its parent. hide is true when n and everything in it is not shown.
 func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
+	c.colX = 0
 	for pr := range firstInherited {
 		v := p[pr].v
 		switch {
@@ -839,6 +895,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
 	}
 
+	switch v := p[pLastLine]; {
+	case !v.set, v.v == "inherit", v.v == "unset":
+	default:
+		c.lastLine = v.v != "auto" && v.v != "initial"
+	}
 	switch v := p[pTextAlign]; {
 	case v.set && !globalWords[v.v]:
 		c.align = v.v
@@ -953,7 +1014,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	c.measure(n.Data, parent.kids != kidsFlow)
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
-		c.indent, _ = c.px(pTextIndent, c.wide)
+		v, state := c.px(pTextIndent, c.wide)
+		c.indent = v
+		if c.own[pTextIndent] != "" {
+			c.indented = v != 0 || state != lenKnown || c.rate(pTextIndent, false) != (rates{})
+		}
 	}
 	c.parentShiftX, c.shiftX = parent.shiftX, parent.shiftX
 	c.hideSelfOffset = false
@@ -989,6 +1054,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.shiftX = c.nextShiftX()
 	c.spare = c.spareRoom(n.Data, parent)
 	c.inClip = parent.inClip || clips
+	c.corner = corner{!c.facing.lost, !c.facing.held, c.facing.page&leftToRight != 0}
 	c.faces(n.Data)
 	return c, hide
 }
@@ -1044,16 +1110,14 @@ func (c *computed) applyLogical(p *props) {
 		return
 	}
 	swap := func(a, b prop) {
-		aLog := p[a].log&(logInlineStart|logInlineEnd) != 0
-		bLog := p[b].log&(logInlineStart|logInlineEnd) != 0
-		if !aLog && !bLog {
+		if !p[a].sided() && !p[b].sided() && p[a].other == nil && p[b].other == nil {
 			return
 		}
 		if c.facing.own == eitherWay {
-			if aLog {
+			if p[a].log&(logInlineStart|logInlineEnd) != 0 {
 				c.own[a] = opaqueValue
 			}
-			if bLog {
+			if p[b].log&(logInlineStart|logInlineEnd) != 0 {
 				c.own[b] = opaqueValue
 			}
 			return
@@ -1061,19 +1125,37 @@ func (c *computed) applyLogical(p *props) {
 		if c.facing.own != rightToLeft {
 			return
 		}
-		origA, origB := c.own[a], c.own[b]
-		if aLog && (p[a].prio >= p[b].prio || !bLog) {
-			c.own[b] = origA
-			if !bLog {
-				c.own[a] = ""
+		plainA, startA := p[a].kinds()
+		plainB, endB := p[b].kinds()
+		if plainA.start {
+			if !startA.set {
+				startA = plainA
 			}
+			plainA = pval{}
 		}
-		if bLog && (p[b].prio >= p[a].prio || !aLog) {
-			c.own[a] = origB
-			if !aLog {
-				c.own[b] = ""
+		ownA, ownB := c.own[a], c.own[b]
+		if p[a].cleared(ownA) || p[b].cleared(ownB) {
+			return
+		}
+		pick := func(plain, sided pval, hereSided bool, own string, thereSided bool, theirs string) string {
+			v, won, other := plain, !hereSided, own
+			if !plain.set || sided.set && !plain.over(sided) {
+				v, won, other = sided, thereSided, theirs
 			}
+			switch {
+			case !v.set:
+				return ""
+			case won:
+				return other
+			case v.v == "inherit":
+				return opaqueValue
+			case globalWords[v.v]:
+				return ""
+			}
+			return v.v
 		}
+		c.own[a] = pick(plainA, endB, p[a].sided(), ownA, p[b].sided(), ownB)
+		c.own[b] = pick(plainB, startA, p[b].sided(), ownB, p[a].sided(), ownA)
 	}
 	swap(pPadLeft, pPadRight)
 	swap(pMarginLeft, pMarginRight)
@@ -1563,6 +1645,22 @@ func (d *drawn) move(axis int, by float64) {
 	}
 }
 
+// nearer moves the box towards who sees it from as far away as eye, which draws it larger. It
+// is false for a box that is not in front of them. An eye of 0 is no perspective at all.
+func (c *computed) nearer(eye float64, by string) bool {
+	l, ok := evalLength(by, lenCtx{c.font, 0, c.rem, c.win})
+	if !ok || eye == 0 {
+		return true
+	}
+	if l.v >= eye {
+		return false
+	}
+	for i := range c.drawn.times {
+		c.drawn.times[i] = limited(c.drawn.times[i] * eye / (eye - l.v))
+	}
+	return true
+}
+
 // plainMove is true for a box that a browser draws exactly where drawn says: it only moves,
 // by lengths that need no working out. For any other value a browser may use another one, or
 // none when it is not valid.
@@ -1879,6 +1977,7 @@ func (c *computed) transformedAway(transform string) bool {
 		deg, ok := angle(cssTrim(a))
 		return ok && math.Cos(deg*math.Pi/180) < 0 && c.own[pBackface] == "hidden"
 	}
+	eye := 0.0 // how far away the box is seen from, as perspective() before it has it
 	for _, f := range list {
 		args := f.list()
 		if strings.HasPrefix(f.name, "skew") {
@@ -1907,6 +2006,19 @@ func (c *computed) transformedAway(transform string) bool {
 		case "translate", "translate3d":
 			if far(args, 0) {
 				return true
+			}
+			if len(args) == 3 && !c.nearer(eye, args[2]) {
+				return true
+			}
+		case "translatez":
+			if len(args) == 1 && !c.nearer(eye, args[0]) {
+				return true
+			}
+		case "perspective":
+			if len(args) == 1 {
+				if l, ok := evalLength(args[0], lenCtx{c.font, 0, c.rem, c.win}); ok {
+					eye = max(l.v, 1)
+				}
 			}
 		case "translatex", "translatey":
 			if far(args[:min(1, len(args))], int(f.name[len(f.name)-1]-'x')) {

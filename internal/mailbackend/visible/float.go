@@ -124,7 +124,7 @@ func (c *computed) runWidth(s string, n int, first float64) float64 {
 			continue
 		}
 		sawSpace = false
-		rw := runeWidth(r)
+		rw := c.typeface.least(runeWidth(r))
 		w += rw*c.font + max(0, c.spacing)
 		if !c.nowrap && rw == wideRune {
 			break
@@ -197,6 +197,9 @@ func (f *flow) beside(c *computed) {
 		f.newline()
 	}
 	if f.line == 0 {
+		if b, next, _ := f.at(f.y, 1, false); f.one && next < infinite && w > f.width-b.left-b.right {
+			f.aside += b.left // no line can end before it, so it can stay beside the box
+		}
 		f.fitBox(c, w, most, 1)
 	} else if f.x+most > f.from()+f.space() {
 		next := *f

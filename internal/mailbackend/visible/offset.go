@@ -34,6 +34,8 @@ type facing struct {
 	bounded bool      // the html or the body element can keep its direction from the page
 	late    bool      // what is in a box that cuts, see cut, can start further on than that box does
 	within  bool      // a box around it, or its own, cuts off what is outside it on some side
+	lost    bool      // a box around it places what is in it and out of the flow, not the page
+	held    bool      // the same for what stays in its place in the window
 
 	high float64 // the height of the box that goes with placed, or infinite when it is not known
 	cuts bool    // that box shows nothing above or below it
@@ -54,7 +56,7 @@ var pageFacing = facing{own: leftToRight, flow: leftToRight, placed: leftToRight
 // or is f where the element can also have the style of o.
 func (f facing) or(o facing) facing {
 	return facing{f.own | o.own, f.flow | o.flow, f.placed | o.placed, f.page | o.page, f.turned || o.turned, f.pinned || o.pinned,
-		f.stuck || o.stuck, f.letters || o.letters, f.bounded || o.bounded, f.late || o.late, f.within || o.within, min(f.high, o.high), f.cuts || o.cuts, f.cut || o.cut, f.whole || o.whole, min(f.wide, o.wide)}
+		f.stuck || o.stuck, f.letters || o.letters, f.bounded || o.bounded, f.late || o.late, f.within || o.within, f.lost || o.lost, f.held || o.held, min(f.high, o.high), f.cuts || o.cuts, f.cut || o.cut, f.whole || o.whole, min(f.wide, o.wide)}
 }
 
 // lettersRTL is true when an HTML text has a letter or a mark that goes from right to left. It
@@ -176,7 +178,8 @@ func (c *computed) inset(margin, pad prop) bool {
 // places keeps the height of the element for what it places.
 func (c *computed) places(tag string) {
 	f := &c.facing
-	f.high, f.cuts = infinite, false
+	f.high, f.cuts, f.lost = infinite, false, true
+	f.held = f.held || c.holdsFixed() || c.own[pOdd] != ""
 	if c.minH == c.maxH && c.maxH < infinite {
 		f.high = c.maxH - c.rims.top - c.rims.bottom + c.win.dip(c.heightBy)
 	}
@@ -393,7 +396,7 @@ func (c *computed) goesOff(p prop, back, clips, inClip bool) bool {
 		if win == nil {
 			win = &desktopWindow
 		}
-		if wide = win.w; pos == "fixed" {
+		if wide = win.w; pos == "fixed" || p == pBottom && !c.facing.lost { // an absolute box on the page counts from the first window of it
 			high = win.h
 		}
 	}

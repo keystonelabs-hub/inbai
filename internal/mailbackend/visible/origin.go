@@ -21,6 +21,7 @@ type origin struct {
 	lowBy         rates
 	gridPad       bool    // position:relative grid with padding-top: evaluate static top at both padding and content edge
 	outer         *origin // the one that counts in a browser that does not go by this box, or nil
+	page, left    bool    // it is the page or the window, and nobody can scroll to what is before its left side
 }
 
 // maxOrigins is how many places one box is looked at from. With more it is not shown.
@@ -32,6 +33,10 @@ func (f *flow) place(c *computed, tag string) {
 	at := &f.origin
 	if c.own[pPosition] == "fixed" {
 		at = &f.still
+	}
+	if at.page {
+		f.onPage(c, tag, at)
+		return
 	}
 	from, outer := *f, at.outer
 	f.placeFrom(c, tag, at)
