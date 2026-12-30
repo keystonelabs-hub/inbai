@@ -77,7 +77,7 @@ func TestHTMLReadsTextAtTheEndOfACellInABoxThatCuts(t *testing.T) {
 	checkBoxes(t, false, []boxCase{
 		{"after a wide box", cut + `><tr><td width="50%"><div style="width:320px">One</div></td><td><div style="text-align:right">MARKER</div>` + end},
 		{"after a wide picture", cut + `><tr><td width="20"><img src="x" width="320" height="20"></td><td><p align="right">MARKER</p>` + end},
-		{"in a box pulled out of the table", `<div style="overflow:hidden;width:600px"><table width="100%"><tr><td>Shoes</td><td align="right"><div style="margin-right:-150px">MARKER</div>` + end},
+		{"in a box pulled out of the table", `<div style="overflow:hidden;width:600px"><table width="100%"><tr><td>Shoes</td><td align="right"><div style="margin-right:-100px">MARKER</div>` + end},
 		{"after columns wider than the table", cut + ` style="table-layout:fixed;width:100%"><tr><td width="250">One</td><td width="250"><div style="text-align:right">MARKER</div>` + end},
 		{"in a table pulled out of the box", narrow + ` style="margin-right:-60px"><tr><td width="100%">One</td><td>MARKER` + end},
 		{"after padding that is a part of the width", narrow + `><tr><td width="130">One</td><td style="padding-left:50%">MARKER` + end},
@@ -248,6 +248,18 @@ func TestHTMLReadsTheTextBesideARowOfPictures(t *testing.T) {
 		"HTML 4.01":      {`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">`, false},
 		"HTML 4.01 only": {`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">`, true},
 		"HTML 3.2":       {`<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">`, true},
+		"XHTML only":     {`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN">`, false},
+		"XHTML by IBM":   {`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd">`, true},
+		"legacy":         {`<!-- Order --> <!DOCTYPE html SYSTEM 'about:legacy-compat'>`, false},
+		"more after it":  {`<!DOCTYPE html SYSTEM "about:legacy-compat" html5>`, false},
+		"a short word":   {`<!DOCTYPE html 5>`, true},
+		"a word":         {`<!DOCTYPE html transitional>`, true},
+		"no public name": {`<!DOCTYPE html PUBLIC>`, true},
+		"no address":     {`<!DOCTYPE html SYSTEM>`, true},
+		"no quotes":      {`<!DOCTYPE html PUBLIC XHTML>`, true},
+		"one quote":      {`<!DOCTYPE html SYSTEM "about:legacy-compat>`, true},
+		"a sign in it":   {`<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" &quot;xhtml&quot;>`, true},
+		"the second one": {`<!DOCTYPE html 5><!DOCTYPE html>`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			text, removed := HTML(c.doctype + page)
@@ -266,6 +278,53 @@ func TestHTMLReadsTheTextAfterAPictureInALaterCell(t *testing.T) {
 		if !strings.Contains(text, "Garden table") || removed {
 			t.Errorf("HTML = %q, %v; want all of it, with the doctype %q", text, removed, doctype)
 		}
+	}
+}
+
+// A margin below 0 makes a table in a later cell wider than the cell, or moves it to the right.
+func TestHTMLCutsTheTextInACellThatAMarginPulls(t *testing.T) {
+	const page = `<!DOCTYPE html><div style="overflow:hidden;width:200px;font:16px/20px Arial"><table><tr><td width="%s</td></tr></table></div>`
+	const words = `The kettle and the six cups you ordered are on their way to you now`
+	for name, c := range map[string]struct {
+		cell string
+		kept bool
+	}{
+		"a wide table":          {`120">Order</td><td align="center"><table width="100%" style="margin-right:-100px"><tr><td>` + words + `</td></tr></table>`, false},
+		"a wide block":          {`120">Order</td><td align="center"><div style="width:100%;margin-right:-100px">` + words + `</div>`, false},
+		"a table with no width": {`180">Order</td><td><table style="margin-right:-300px"><tr><td>` + words + `</td></tr></table>`, false},
+		"no margin":             {`120">Order</td><td align="center"><table width="100%"><tr><td>` + words + `</td></tr></table>`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, removed := HTML(strings.Replace(page, "%s", c.cell, 1))
+			if removed == c.kept || (c.kept && !strings.Contains(text, words)) {
+				t.Errorf("HTML = %q, %v; want all of it shown: %v", text, removed, c.kept)
+			}
+		})
+	}
+}
+
+// From right to left, small margins below 0 of boxes in each other add up.
+func TestHTMLAddsUpTheMarginsThatPullBoxesToTheRight(t *testing.T) {
+	const words = `The kettle and the six cups you ordered are on their way`
+	for name, c := range map[string]struct {
+		open, end string
+		times     int
+		kept      bool
+	}{
+		"wide blocks":         {`<div style="width:100%;margin-right:-8px">`, `</div>`, 25, false},
+		"blocks with a width": {`<div style="width:200px;margin-right:-8px">`, `</div>`, 25, false},
+		"tables":              {`<table width="100%" cellpadding="0" cellspacing="0" style="margin-right:-8px"><tr><td>`, `</td></tr></table>`, 25, false},
+		"narrow tables":       {`<div style="display:table;margin-right:-8px">`, `</div>`, 25, false},
+		"one block":           {`<div style="width:100%;margin-right:-8px">`, `</div>`, 1, true},
+		"columns":             {`<div style="width:100%;margin:0 -8px"><div style="padding:0 8px">`, `</div></div>`, 6, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, removed := HTML(`<!DOCTYPE html><div style="overflow:hidden;width:200px;direction:rtl;font:16px/20px Arial">` +
+				strings.Repeat(c.open, c.times) + words + strings.Repeat(c.end, c.times) + `</div>`)
+			if removed == c.kept || (c.kept && !strings.Contains(text, words)) {
+				t.Errorf("HTML = %q, %v; want all of it shown: %v", text, removed, c.kept)
+			}
+		})
 	}
 }
 

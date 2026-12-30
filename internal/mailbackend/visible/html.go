@@ -132,9 +132,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	if err != nil {
 		return texts, true, 0
 	}
-	altDocs := make([]*html.Node, len(docs))
+	altDocs, old := make([]*html.Node, len(docs)), make([]bool, len(docs))
 	hasAlt := false
 	for i, doc := range docs {
+		old[i] = oldPage(doc, valid[i])
 		if !hasTableInParagraph(doc) {
 			continue
 		}
@@ -227,7 +228,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
 			read := func(doc *html.Node, m *matcher, off offPage, page, single bool) *walker {
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, old: oldPage(doc)}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, old: old[i] && doc != altDocs[i]}
 				w.flow.page = page
 				for n := doc.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {

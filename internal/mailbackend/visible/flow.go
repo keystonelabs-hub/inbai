@@ -71,6 +71,8 @@ type flow struct {
 	spare  float64 // computed.spare of the box around the text, or 0 when that is not known
 	holds  float64 // how much more fits on a line: the box is as wide as its longest line
 	slim   float64 // that in the narrowest window
+	pulls  float64 // how far margins below 0 pull the boxes around it to the right, where x does not say so
+	apart  float64 // the room at the left side of those boxes, which x leaves out too
 	end    float64 // where the line ends; for a cell, where its table ends
 	page   bool    // only the edge of the page counts: see offpage.go
 	push   float64 // where a short line goes: 0 is the start, 0.5 the middle and 1 the end
@@ -1371,12 +1373,16 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	if f.rtl && !cell && !c.floats() && c.own[pFloat] != opaqueValue {
 		w, state := c.px(pWidth, room)
 		least, _ := c.px(pMinWidth, room)
-		out := -min(0, c.pad(pMarginRight))
-		if w = max(w, least); w > room || (out > edgeRoom && (state == lenKnown || c.shrinks(tag, side))) {
+		out, sized := max(0, f.pulls-c.pad(pMarginRight)), state == lenKnown || c.shrinks(tag, side)
+		if w = max(w, least); w > room || (sized && out > edgeRoom) {
+			out = f.pulls + f.apart - min(0, c.pad(pMarginRight))
+			f.pulls, f.apart = 0, 0
 			if state == lenKnown && c.own[pMarginLeft] != "auto" && c.own[pMarginRight] != "auto" {
 				out -= max(0, c.pad(pMarginLeft)) + max(0, c.pad(pMarginRight)) // the left margin gives way
 			}
 			return room - w + out
+		} else if sized && out > 0 { // small ones in each other add up
+			f.pulls, f.apart = out, f.apart+room-w
 		}
 	}
 	if !f.past(1) {
@@ -1851,7 +1857,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if of := c.own[pWidth] + c.own[pMaxWidth] + c.own[pBasis]; c.shares() ||
 		of != "" && !(of == "100%" && c.own[pWidth] == of && f.holds < 0 && layoutOf(tag, c.own[pDisplay]) == layoutBlock) {
 		f.holds = 0 // else it is as wide as the box around it
+	} else if f.holds < 0 { // a margin below 0 makes it wider, or moves it when it is in the middle
+		f.holds = min(0, f.holds-min(0, c.pad(pMarginRight)))
 	}
+	f.pulls = max(0, f.pulls-c.pad(pPadRight))
 	f.holds += c.holds
 	if f.spare = c.spare; f.spare == infinite {
 		f.spare = 0

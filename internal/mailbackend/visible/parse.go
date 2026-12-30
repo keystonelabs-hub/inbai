@@ -129,16 +129,15 @@ func hasTableInParagraph(doc *html.Node) bool {
 }
 
 // oldPage is true for a page that a browser reads the way old pages are read, because of its
-// doctype, or because it has none.
-func oldPage(doc *html.Node) bool {
+// doctype, or because it has none. doc is what the parser made of src.
+func oldPage(doc *html.Node, src string) bool {
 	for n := doc.FirstChild; n != nil; n = n.NextSibling {
 		if n.Type != html.DoctypeNode {
 			continue
 		}
-		public, _ := attrOf(n, "public")
-		system, _ := attrOf(n, "system")
+		name, public, system, ok := readDoctype(src)
 		switch public = strings.ToLower(public); {
-		case n.Data != "html":
+		case !ok, !strings.EqualFold(name, "html"), strings.EqualFold(system, oldSystem):
 			return true
 		case strings.HasPrefix(public, "-//w3c//dtd html 4.01"):
 			return system == ""
@@ -146,6 +145,58 @@ func oldPage(doc *html.Node) bool {
 		return public != "" && !strings.HasPrefix(public, "-//w3c//dtd xhtml 1.")
 	}
 	return true
+}
+
+// oldSystem is the one address in a doctype that makes a page an old one.
+const oldSystem = "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd"
+
+// space is what HTML counts as space.
+const space = " \t\n\f\r"
+
+// readDoctype returns the name and the two identifiers in the first doctype in src, as they
+// are written. ok is false when it has none, or when something else is where a browser looks
+// for them: that makes a page an old one, and the parser does not keep it.
+func readDoctype(src string) (name, public, system string, ok bool) {
+	z := html.NewTokenizer(strings.NewReader(src))
+	for kind := z.Next(); kind != html.DoctypeToken; kind = z.Next() {
+		if kind == html.ErrorToken {
+			return "", "", "", false
+		}
+	}
+	rest, ended := strings.CutSuffix(string(z.Raw()), ">")
+	if !ended {
+		return "", "", "", false
+	}
+	rest = strings.TrimLeft(rest[len("<!doctype"):], space)
+	name = rest
+	if i := strings.IndexAny(rest, space); i >= 0 {
+		name = rest[:i]
+	}
+	if rest = strings.TrimLeft(rest[len(name):], space); rest == "" {
+		return name, "", "", true
+	}
+	if len(rest) < len("public") {
+		return name, "", "", false
+	}
+	word, rest := strings.ToLower(rest[:len("public")]), rest[len("public"):]
+	if word == "public" {
+		if public, rest, ok = cutQuoted(rest); !ok || strings.Trim(rest, space) == "" {
+			return name, public, "", ok
+		}
+	} else if word != "system" {
+		return name, "", "", false
+	}
+	// What is after the last one is left out by browsers.
+	system, _, ok = cutQuoted(rest)
+	return name, public, system, ok
+}
+
+// cutQuoted returns the text in the quotes that s starts with, and what is after them.
+func cutQuoted(s string) (in, after string, ok bool) {
+	if s = strings.TrimLeft(s, space); s == "" || s[0] != '"' && s[0] != '\'' {
+		return "", s, false
+	}
+	return strings.Cut(s[1:], s[:1])
 }
 
 // standardsMode returns src with a leading HTML5 doctype, replacing any leading legacy
