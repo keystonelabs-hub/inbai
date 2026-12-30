@@ -307,3 +307,19 @@ func TestHTMLTallBoxOnALineInACard(t *testing.T) {
 		})
 	}
 }
+
+// A line that is taken back for a box that is read again must not be written over.
+func TestHTMLLineBeforeALinkThatIsReadAgain(t *testing.T) {
+	const box = `<div style="height:100px">shop</div><div style="position:absolute"></div><div style="margin-top:-80px"></div>`
+	for _, display := range []string{"inline-block", "inline-flex;flex-direction:column", "inline-grid", "inline-table"} {
+		link := `Our shop is open all of this week <a href="https://ab.c" style="overflow:hidden;display:` + display + `">` + box + `</a>`
+		for name, src := range map[string]string{"on a line": link, "in a table": `<table><tr><td>` + link + `</td></tr></table>`} {
+			t.Run(display+" "+name, func(t *testing.T) {
+				got, _ := HTML(`<p>start</p><div style="font:14px/20px Arial;overflow:hidden;height:50px">` + src + `</div><p>end</p>`)
+				if want := "start\n\nOur shop is open all of this week\nshop\n(https://ab.c)\n\nend"; got != want {
+					t.Errorf("HTML = %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
