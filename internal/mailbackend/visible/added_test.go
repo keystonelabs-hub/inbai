@@ -328,3 +328,86 @@ func TestHTMLReadsALoneQuoteAsEmptyText(t *testing.T) {
 		}
 	}
 }
+
+// Many newsletters stack a table on a phone and put a label before each cell, which the style
+// takes from an attribute of the cell.
+func TestHTMLReadsATableWithALabelFromAnAttributeBeforeEachCell(t *testing.T) {
+	const table = `<div style="overflow:hidden"><table class="r" width="100%">` +
+		`<tr><td data-label="Item">Kettle</td><td data-label="Qty">2</td><td data-label="Price">349</td></tr>` +
+		`<tr><td data-label="">Tray</td><td>1</td><td data-label="Price">199</td></tr></table><p>end</p></div>`
+	for name, rule := range map[string]string{
+		"a float":        `td::before{content:attr(data-label);float:left;font-weight:bold}`,
+		"a colon":        `td::before{content:attr(data-label) ": ";font-weight:bold}`,
+		"a block":        `td::before{content:attr(data-label);display:block;font-size:12px}`,
+		"in upper case":  `td::before{CONTENT:ATTR(DATA-LABEL);float:left;text-transform:uppercase}`,
+		"after the cell": `td::after{content:" (" attr( data-label ) ")"}`,
+		"in two rules":   `td::before{content:attr(data-label)}td::before{float:left}`,
+		"two attributes": `td::before{content:attr(data-label) attr(data-unit);float:left}`,
+		"a small label":  `td::before{content:attr(data-label);display:inline-block;margin-right:8px}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := `<style>@media (max-width:600px){table.r,table.r tbody,table.r tr,table.r td{display:block}` + rule + `}</style>` + table
+			text, removed := HTML(src)
+			if got := strings.Join(strings.Fields(text), " "); got != "Kettle 2 349 Tray 1 199 end" || removed {
+				t.Errorf("HTML = %q, %v; want every cell, false", got, removed)
+			}
+		})
+	}
+}
+
+// A label from an attribute reads as the same label written in the style.
+func TestHTMLReadsALabelFromAnAttributeAsOneInQuotes(t *testing.T) {
+	labels := []string{"", "W", "New", "Order no", "  Qty  ", "Delivery address", "WWWWWWWWWWWW",
+		"Estimated delivery date:", "Estimated delivery dates:", "Our news for the month of May and more"}
+	for _, decls := range []string{"", "display:block;", "float:left;", "display:inline-block;", "font-size:30px;",
+		"letter-spacing:6px;", "white-space:pre;", "position:absolute;"} {
+		for _, box := range []string{"overflow:hidden;width:300px;height:40px", "overflow:hidden;width:200px;white-space:nowrap"} {
+			for _, label := range labels {
+				page := func(content string) string {
+					return fmt.Sprintf(`<style>.s::before{%scontent:%s}</style><p>start</p><div class="s" data-x="%s" style="%s">some words</div><p>end</p>`,
+						decls, content, label, box)
+				}
+				text, removed := HTML(page("attr(data-x)"))
+				want, flag := HTML(page(`"` + label + `"`))
+				if text != want || removed != flag {
+					t.Errorf("%s in %s, label %q: HTML = %q, %v; in quotes %q, %v", decls, box, label, text, removed, want, flag)
+				}
+			}
+		}
+	}
+}
+
+func TestHTMLReadsTextAfterAnAttributeThatIsNotThere(t *testing.T) {
+	const card = ` style="overflow:hidden;width:300px;height:40px">MARKER</div>`
+	const rule = `<style>.card::before{content:attr(data-label);display:block}</style>`
+	checkBoxes(t, true, []boxCase{
+		{"no attribute", rule + `<div class="card"` + card},
+		{"an empty attribute", rule + `<div class="card" data-label=""` + card},
+		{"a short label", rule + `<div class="card" data-label="New"` + card},
+		{"a very long name", `<style>.card::before{content:attr(` + strings.Repeat("a", 2000) + `);display:block}</style><div class="card"` + card},
+		{"many rules", strings.Repeat(rule, 40) + `<div class="card" data-label="New"` + card},
+		{"a label out of the text in one rule and back in another", rule + `<style>.card::before{position:absolute}.card::before{position:static}</style>` +
+			`<div class="card" data-label="New"` + card},
+	})
+}
+
+func TestHTMLLeavesOutTextAfterAnAttributeItCannotCount(t *testing.T) {
+	const card = `<div class="card" data-label="New" style="overflow:hidden;width:300px;height:40px">MARKER</div>`
+	rule := func(content string) string {
+		return `<style>.card::before{content:` + content + `;display:block}</style>`
+	}
+	long := strings.Repeat("a", 2000)
+	checkBoxes(t, false, []boxCase{
+		{"a fallback", rule(`attr(data-label, "New")`) + card},
+		{"a type", rule(`attr(data-label string)`) + card},
+		{"a unit", rule(`attr(data-label px)`) + card},
+		{"a namespace", rule(`attr(x|data-label)`) + card},
+		{"more than a short label", rule(`attr(data-label)`) + strings.Replace(card, "New", "Our news for the month of May", 1)},
+		{"a very long label", rule(`attr(data-label)`) + strings.Replace(card, "New", long, 1)},
+		{"many names", rule(strings.Repeat(`attr(data-label) `, 40)) + card},
+		{"a label that pushes the text out", `<style>.card::before{content:attr(data-label)}</style>` +
+			`<div style="overflow:hidden;width:120px"><p class="card" data-label="Delivery_address" style="white-space:nowrap">MARKER</p></div>`},
+		{"an animation of the label", `<style>@keyframes grow{50%{content:"Our news for the month of May"}}` +
+			`.card::before{content:attr(data-label);display:block;animation:grow 1s infinite}</style>` + card},
+	})
+}

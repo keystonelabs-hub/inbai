@@ -18,6 +18,8 @@ const (
 	// maxAddedChars is the maximum rune count of generated ::before/::after text
 	// that is measured directly instead of treated as unknown width.
 	maxAddedChars = 192
+	// maxAttrBytes is how much text from attributes is read for one box.
+	maxAttrBytes = 512
 	// maxAddedLines caps the line count estimated for wrapping generated labels.
 	maxAddedLines = 16
 	// minAddedRoom is the minimum width budget treated as known regardless of container size.
@@ -31,12 +33,13 @@ type contentPartKind uint8
 const (
 	partText contentPartKind = iota
 	partCounter
+	partAttr // what attr() with a plain name gives, which depends on the element: see fill
 	partUnknown
 )
 
 type contentPart struct {
 	kind  contentPartKind
-	text  string // decoded text for partText, or counter style name for partCounter
+	text  string // decoded text for partText, or the name for partAttr
 	style string // counter style ("" or "decimal" for decimal counters)
 }
 
@@ -329,12 +332,15 @@ func parseContentValue(raw string) (addedContent, bool) {
 	if globalWords[low] {
 		return addedContent{kind: addedValue, parts: []contentPart{{kind: partUnknown}}}, true
 	}
-	if isOpaque(low) {
-		return addedContent{kind: addedValue, parts: []contentPart{{kind: partUnknown}}}, true
-	}
 	toks := cssWords(s, "")
 	if len(toks) == 0 {
 		return addedContent{}, false
+	}
+	if slices.ContainsFunc(toks, func(tok string) bool {
+		_, plain := plainAttr(asciiLower(tok))
+		return !plain && isOpaque(asciiLower(tok))
+	}) {
+		return addedContent{kind: addedValue, parts: []contentPart{{kind: partUnknown}}}, true
 	}
 	ac := addedContent{kind: addedValue}
 	for _, tok := range toks {
@@ -359,6 +365,10 @@ func parseContentValue(raw string) (addedContent, bool) {
 			ac.parts = append(ac.parts, contentPart{kind: partCounter, style: style})
 			continue
 		}
+		if name, ok := plainAttr(tl); ok {
+			ac.parts = append(ac.parts, contentPart{kind: partAttr, text: name})
+			continue
+		}
 		part := contentPart{kind: partUnknown}
 		if strings.HasPrefix(tl, "counters(") && strings.HasSuffix(tl, ")") {
 			args := splitTop(cssTrim(tok[len("counters("):len(tok)-1]), isComma)
@@ -369,6 +379,45 @@ func parseContentValue(raw string) (addedContent, bool) {
 		ac.parts = append(ac.parts, part)
 	}
 	return ac, true
+}
+
+// plainAttr returns the name in w, in lower case, when w is attr() with the name of an attribute
+// and nothing more: no type, unit or other value.
+func plainAttr(w string) (string, bool) {
+	name, ok := strings.CutPrefix(w, "attr(")
+	if !ok {
+		return "", false
+	}
+	if name, ok = strings.CutSuffix(name, ")"); !ok {
+		return "", false
+	}
+	name = cssTrim(name)
+	odd := func(c rune) bool { return (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' }
+	return name, name != "" && (name[0] < '0' || name[0] > '9') && !strings.ContainsFunc(name, odd)
+}
+
+// fill puts the text that the attributes of n have in the place of each attr(). A missing
+// attribute is an empty string.
+func (ac *addedContent) fill(m *matcher, n *html.Node) {
+	if !slices.ContainsFunc(ac.parts, func(p contentPart) bool { return p.kind == partAttr }) {
+		return
+	}
+	parts, size := make([]contentPart, 0, len(ac.parts)), 0
+	for _, part := range ac.parts { // the ones in ac belong to the rule
+		if part.kind == partAttr {
+			val, _ := attrOf(n, part.text)
+			if size += len(val); size > maxAttrBytes || !m.pay(1+len(val)/8) {
+				ac.parts = []contentPart{{kind: partUnknown}}
+				return
+			}
+			if val == "" {
+				continue
+			}
+			part = contentPart{kind: partText, text: val}
+		}
+		parts = append(parts, part)
+	}
+	ac.parts = parts
 }
 
 // upperExpand returns s with CSS text-transform: uppercase expansion applied,
@@ -479,6 +528,7 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 			// A quote has a mark there without a rule for it.
 			st.content = addedContent{kind: addedValue, parts: []contentPart{{kind: partText, text: "\u00AB"}}}
 		}
+		st.content.fill(&w.m, n)
 	}
 	if stBefore.anyMatched {
 		before = measureAdded(&stBefore, c, c.wide)
