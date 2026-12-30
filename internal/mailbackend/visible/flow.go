@@ -76,6 +76,7 @@ type flow struct {
 	push   float64 // where a short line goes: 0 is the start, 0.5 the middle and 1 the end
 	boxes  float64 // the same for a box that is not as wide as the line
 	grows  bool    // this is a table without a width, so its cells can make it wider
+	keeps  bool    // this is a table that is no wider than the room it has: see tableWide
 	hug    bool    // the boxes on it are as wide as what is in them
 	alone  bool    // the text is all there is in the box around it
 	one    bool    // the block itself does not wrap (white-space: nowrap or pre)
@@ -465,7 +466,7 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 func (f *flow) reachBox(c *computed) {
 	at := max(f.from(), f.from()+f.space()-c.lineW)
 	switch {
-	case c.lineW <= 0 || f.line == 0 || f.x <= at:
+	case c.keepsLine || c.lineW <= 0 || c.lineW == infinite || f.line == 0 || f.x <= at:
 	case f.x+c.lineW > f.from()+f.space()*wrapRoom:
 		f.newline()
 	default:
@@ -1240,6 +1241,16 @@ func (c *computed) push() float64 {
 	return pushOf(v, rtl)
 }
 
+// wider is true for a box that a style makes wider than the box around it by a share of that box.
+func (c *computed) wider() bool {
+	for _, p := range []prop{pWidth, pMinWidth} {
+		if v, _ := c.anyPx(p, 100); strings.Contains(c.own[p], "%") && v > 100 {
+			return true
+		}
+	}
+	return false
+}
+
 // textPush is the same for the text in the element alone. In a flex box with columns the text
 // is in a box that is as wide as a column, unless the boxes there are as wide as what is in them.
 func (c *computed) textPush() float64 {
@@ -1569,7 +1580,12 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			!f.one && f.x > f.left && f.x+v > f.left+f.across()*wrapRoom {
 			f.newline()
 		}
-		f.reachBox(c)
+		if c.leastIn > 0 && f.keeps {
+			// The table is no wider than its room, so the cell starts where it still fits in there.
+			f.x = min(f.x, max(f.left, f.left+f.across()-c.leastIn))
+		} else {
+			f.reachBox(c)
+		}
 		if item && f.later {
 			f.x, f.xBy = f.x+f.gapX, f.xBy.plus(f.gapXBy)
 		}
@@ -1865,6 +1881,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.shared = f.shared || p.before.on && !clips && f.cut.bottom >= infinite
 	}
 	f.push, f.boxes, f.rtl, f.end = c.textPush(), c.push(), c.rtl, f.left+c.wide
+	if f.keeps && f.holds < 0 { // a table in a cell ends where the cell does
+		f.end += f.holds
+	}
 	if c.hard(pOverflowY) && c.maxH < infinite {
 		f.slimExtra = 0
 	}
@@ -1919,17 +1938,32 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if tag == "table" || !tableTags[tag] {
 		f.grows = tag == "table" && c.shrinks(tag, false)
 	}
+	switch partOf(tag, c.own[pDisplay]) {
+	case partTable:
+		f.keeps = c.lineW <= p.before.across() && c.pad(pMarginRight) >= 0
+	case partNone:
+		f.keeps = false
+	}
 	switch {
 	case !p.before.on:
 	case layoutOf(tag, c.own[pDisplay]) == layoutCell:
-		if _, ok := c.size(pWidth); !ok || p.before.past(1.25) || (p.before.cells && p.before.past(1)) || (f.end > p.before.end && !p.before.grows) {
+		if _, ok := c.size(pWidth); !ok || p.before.past(1.25) || (p.before.cells && p.before.past(1)) || (f.end > p.before.end && !p.before.grows && c.colX == 0) {
 			f.end = p.before.end
 			if c.reaches.set {
 				f.end = min(f.end, f.left+c.reaches.inner+edgeRoom)
 			}
 		}
+		// The line ends no later than the room that such a table has.
+		if room := p.before.left + p.before.across() - c.pad(pPadRight) - f.left; f.keeps && !c.nowrap && room > 0 && room < f.across() {
+			f.holds = room - f.width
+		}
 	case c.shrinks(tag, p.side || p.before.hug || c.outOfFlow()):
 		f.end = f.left
+	case p.before.inCell && !p.side && !c.outOfFlow() && p.before.end > p.before.left && p.before.end < p.before.left+p.before.width:
+		// It is in a cell that is not as wide as it is taken to be.
+		if _, ok := c.size(pWidth); !ok && !c.wider() {
+			f.end = min(f.end, p.before.end-c.pad(pPadRight)-c.pad(pMarginRight))
+		}
 	}
 	f.clearInner(c, pClearFirst)
 	f.x, f.xBy = f.x+c.indent, f.xBy.plus(c.rate(pTextIndent, false))
@@ -2150,6 +2184,8 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	if state != lenKnown {
 		width = max(0, f.far-shiftX-p.x+c.pad(pPadRight))
 		wideBy = farBy.plus(c.rate(pPadRight, false))
+	} else if c.leastW > width {
+		width = max(width, min(c.leastW, f.far-shiftX-p.x+c.pad(pPadRight)))
 	}
 	width = c.zoomedBy(width)
 	if c.opaque(pWidth) || c.opaque(pMinWidth) {

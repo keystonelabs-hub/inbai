@@ -152,6 +152,30 @@ func (w *walker) widths(depth int, read func()) bool {
 	return !spent
 }
 
+// leastWide is how wide cell n, which has the style c, is at least by what is in it. The cell
+// after it starts past that, also when a style gives n less.
+func (w *walker) leastWide(n *html.Node, c *computed, depth int) (px float64) {
+	if _, state := c.px(pWidth, 1); state != lenKnown || !w.flow.on || w.flow.rtl || w.flow.cut.right == infinite || c.floats() || c.outOfFlow() ||
+		(w.cols != nil && w.cols.fixed && w.cols.tableSet) || !later(n) {
+		return 0
+	}
+	if w.m.sides < sideSteps/2 {
+		return infinite
+	}
+	w.widths(depth, func() { px = w.fitIn(n, c, depth).least })
+	return px + c.pad(pPadLeft) + c.pad(pPadRight)
+}
+
+// cellLeast is how wide cell n is at least by what is in it, in a table that is no wider than its
+// room. It is 0 when that is not known, and for the first cell of a row.
+func (w *walker) cellLeast(n *html.Node, c *computed, depth int) (px float64) {
+	if f := &w.flow; !f.on || !f.keeps || f.rtl || f.x <= f.left || f.cut.right == infinite || c.floats() || c.outOfFlow() || c.shares() || w.m.sides < sideSteps/2 ||
+		!w.widths(depth, func() { px = w.fitIn(n, c, depth).least }) || px == infinite {
+		return 0
+	}
+	return px + c.pad(pPadLeft) + c.pad(pPadRight)
+}
+
 // lineWide is how wide box n is at least that stands in the middle of a line, with its margins.
 // It is 0 when the line does not end for it.
 func (w *walker) lineWide(n *html.Node, c *computed, item bool, depth int) float64 {
@@ -174,6 +198,24 @@ func (w *walker) lineWide(n *html.Node, c *computed, item bool, depth int) float
 		return 0
 	}
 	return out.low
+}
+
+// tableWide is how wide table n is at least, by what is in it. It is infinite when that is not
+// known.
+func (w *walker) tableWide(n *html.Node, c *computed, depth int) (px float64) {
+	if f := &w.flow; !f.on || f.page || f.rtl || f.cut.right == infinite || w.m.sides < sideSteps/2 ||
+		!w.widths(depth, func() { px = w.boxFit(n, c, depth).least }) {
+		return infinite
+	}
+	return px
+}
+
+// later is true when there is an element after n in the same one.
+func later(n *html.Node) bool {
+	for n = n.NextSibling; n != nil && n.Type != html.ElementNode; {
+		n = n.NextSibling
+	}
+	return n != nil
 }
 
 // pageWide is how wide the page can be. What fits on a desktop is kept on a phone too, so
@@ -693,11 +735,21 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 // linesFit is fitIn for a box with lines and other boxes in it.
 func (w *walker) linesFit(n *html.Node, c *computed, depth int) fit {
 	l := lineFit{w: w}
+	if partOf(n.Data, c.own[pDisplay]) == partCell {
+		_, known := c.size(pWidth)
+		l.cell = !known && !c.partly()
+	}
 	l.read(n, c, depth)
 	if l.end(); l.lost {
 		return unfit
 	}
-	return fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.all.share}
+	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.all.share}
+	if _, one := attrOf(n, "nowrap"); one && partOf(n.Data, c.own[pDisplay]) == partCell {
+		if _, ok := c.size(pWidth); !ok {
+			f.least = f.most
+		}
+	}
+	return f
 }
 
 // lineFit adds up how wide the lines in a box are.
@@ -712,6 +764,7 @@ type lineFit struct {
 	less   float64 // see fit
 	parts  int     // how many things are on the line
 	part   bool    // the width of one of them is a share of the box
+	cell   bool    // a cell with no width: on an old page no line ends at a picture in it
 
 	lowFloats float64 // floats for fit.low
 }
@@ -881,7 +934,14 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 			l.end()
 			defer l.end()
 		}
+		glued := c.nowrap || l.cell // a line can end on each side of a picture
+		if !glued {
+			l.gap()
+		}
 		l.box(f)
+		if !glued {
+			l.gap()
+		}
 		l.part = l.part || in.partly() || hasShare(ch)
 	case part == partRow, part == partRows:
 		l.lost = true

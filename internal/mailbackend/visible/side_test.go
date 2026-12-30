@@ -52,6 +52,40 @@ func TestHTMLWorksOutTheWidthOfABoxThatCuts(t *testing.T) {
 	t.Run("hidden", func(t *testing.T) { checkBoxes(t, false, hidden) })
 }
 
+// A cell with no width of its own is as wide as what is in it, so text at its end is not at the
+// end of the table.
+func TestHTMLReadsTextAtTheEndOfACellInABoxThatCuts(t *testing.T) {
+	const (
+		start = `<div style="overflow:hidden"><table><tr><td>Total</td><td>`
+		end   = `</td></tr></table></div>`
+	)
+	checkBoxes(t, true, []boxCase{
+		{"on the right", start + `<div style="text-align:right">MARKER</div>` + end},
+		{"in the middle", start + `<div align="center">MARKER</div>` + end},
+		{"a box in a line", start + `<div style="text-align:right"><b>One</b> <span style="display:inline-block">MARKER</span></div>` + end},
+		{"in a box with padding", start + `<div style="padding:0 20px;text-align:right">MARKER</div>` + end},
+		{"after a long line", `<div style="width:400px"><div style="overflow:hidden"><table cellpadding="0" cellspacing="0"><tr><td>The oak table is made by hand in Sweden and is ready to ship to your door this week.</td><td>MARKER` + end + `</div>`},
+		{"after a long line, in a box with a width", `<div style="overflow:hidden;width:400px"><table cellpadding="0" cellspacing="0"><tr><td>The oak table is made by hand in Sweden and is ready to ship to your door this week.</td><td>MARKER` + end},
+		{"after a picture", `<div style="width:600px"><div style="overflow:hidden"><table width="600" cellpadding="0" cellspacing="0"><tr><td width="200"><img src="x" width="180" height="60">Kitchen lamp</td><td width="200"><img src="x" width="180" height="60">Wooden chair</td><td width="200"><img src="x" width="180" height="60">MARKER table` + end + `</div>`},
+		{"in a table beside a label", `<div style="overflow:hidden"><table><tr><td>Sale lamp</td><td align="right"><table><tr><td>Total</td><td>MARKER</td></tr></table>` + end},
+		{"in a table after a part of the width", `<div style="overflow:hidden"><table><tr><td style="width:30%">Sale lamp</td><td><table><tr><td>Total</td><td>MARKER</td></tr></table>` + end},
+	})
+	const (
+		cut    = `<div style="overflow:hidden;width:300px"><table`
+		narrow = `<div style="overflow:hidden;width:200px"><table cellpadding="0" cellspacing="0"`
+	)
+	checkBoxes(t, false, []boxCase{
+		{"after a wide box", cut + `><tr><td width="50%"><div style="width:320px">One</div></td><td><div style="text-align:right">MARKER</div>` + end},
+		{"after a wide picture", cut + `><tr><td width="20"><img src="x" width="320" height="20"></td><td><p align="right">MARKER</p>` + end},
+		{"in a box pulled out of the table", `<div style="overflow:hidden;width:600px"><table width="100%"><tr><td>Shoes</td><td align="right"><div style="margin-right:-150px">MARKER</div>` + end},
+		{"after columns wider than the table", cut + ` style="table-layout:fixed;width:100%"><tr><td width="250">One</td><td width="250"><div style="text-align:right">MARKER</div>` + end},
+		{"in a table pulled out of the box", narrow + ` style="margin-right:-60px"><tr><td width="100%">One</td><td>MARKER` + end},
+		{"after padding that is a part of the width", narrow + `><tr><td width="130">One</td><td style="padding-left:50%">MARKER` + end},
+		{"after pictures that touch", narrow + `><tr><td><img src="x" width="100" height="20"><img src="x" width="100" height="20"></td><td>MARKER` + end},
+		{"in a box wider than its cell", narrow + `><tr><td width="100%">One</td><td><div style="width:300%;text-align:right">MARKER</div>` + end},
+	})
+}
+
 // A box that gets as wide as what is in it cuts nothing off, however wide that is.
 func TestHTMLKeepsTextInABoxAsWideAsItsText(t *testing.T) {
 	const wide = `<img width="700" height="9"> some words</div></div>`
@@ -137,7 +171,38 @@ func TestHTMLKeepsBoxesThatGoToTheNextLine(t *testing.T) {
 		{"buttons", line("")},
 		{"buttons in the middle", line(";text-align:center")},
 	})
-	checkBoxes(t, false, []boxCase{{"buttons in one line", line(";white-space:nowrap")}})
+	const table = `<table style="display:inline-table"><tr><td>MARKER</td></tr></table>`
+	checkBoxes(t, false, []boxCase{
+		{"buttons in one line", line(";white-space:nowrap")},
+		{"a table in one line", `<div style="overflow:hidden;width:200px;white-space:nowrap"><span style="display:inline-block;width:190px">Shoes</span> <span style="display:inline-table">MARKER</span></div>`},
+		{"a table in one line of a part", `<div style="overflow:hidden;width:200px"><nobr><img src="x" width="260" height="9"> ` + table + `</nobr></div>`},
+		{"a table in a row", `<div style="display:flex;overflow:hidden;width:200px">One <div style="flex:none;width:260px"></div>` + strings.Replace(table, ` style="display:inline-table"`, "", 1) + `</div>`},
+	})
+}
+
+// The text in a cell breaks at the end of the cell, not at the end of the table.
+func TestHTMLBreaksTheTextInACellAtTheEndOfTheCell(t *testing.T) {
+	const wide = `<table style="width:100%"><tr>`
+	words := strings.Repeat("words ", 60) + `</td></tr></table></div>`
+	for name, c := range map[string]struct {
+		src  string
+		kept bool
+	}{
+		"a table as wide as the box": {`<div style="overflow:hidden;width:600px">` + wide + `<td>Thanks</td><td>` + words, true},
+		"a table with no width":      {`<div style="overflow:hidden;width:600px"><table><tr><td>Thanks</td><td>` + words, true},
+		"half a table":               {`<div style="overflow:hidden">` + wide + `<td width="50%">Thanks</td><td>` + words, true},
+		"a column in pixels":         {`<div style="overflow:hidden">` + wide + `<td width="300">Thanks</td><td>` + words, true},
+		"a table wider than the box": {`<div style="overflow:hidden;width:500px">` + wide +
+			`<td><img src="x" width="150" height="20"></td><td><div style="width:420px">One</div>` + words, false},
+		"a cell with one line": {`<div style="overflow:hidden;width:500px">` + wide + `<td>Thanks</td><td nowrap>` + words, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			text, removed := HTML(c.src)
+			if kept := strings.Count(text, "words") == 60; kept != c.kept || !c.kept && !removed {
+				t.Errorf("HTML = %q, %v; want all the words: %v", text, removed, c.kept)
+			}
+		})
+	}
 }
 
 // A column that is a part of a fixed table has its padding in that part.

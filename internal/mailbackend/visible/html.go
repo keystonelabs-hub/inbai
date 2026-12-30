@@ -1624,7 +1624,15 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.deriveItemWidth(n, c)
 	}
 	w.side(n, c, depth)
-	c.lineW = w.lineWide(n, c, item, depth)
+	if part == partCell {
+		c.leastW, c.leastIn = w.leastWide(n, c, depth), w.cellLeast(n, c, depth)
+	}
+	if part == partTable {
+		c.lineW = w.tableWide(n, c, depth)
+		c.keepsLine = item || w.flow.one || depth > 0 && w.styles[depth-1].nowrap
+	} else {
+		c.lineW = w.lineWide(n, c, item, depth)
+	}
 	outerContainer := w.container
 	defer func() { w.container = outerContainer }()
 	if w.flow.on && part == partTable && c.own[pMaxWidth] != "" && !c.outOfFlow() {
