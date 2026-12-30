@@ -22,6 +22,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - HTML mail: in a box that cuts off its text, inbAI now counts the size and the width that a style gives the signs before the parts of a list with `::marker`. Text that they push out of the box is left out, and `hiddenTextRemoved` is then set. For a sign with letters that a usual font does not have, it is not known how high its line is, so text below one can be left out although a person sees it.
 - HTML mail: in a box that cuts off its text and has no width of its own, inbAI now works out the width from the boxes around it: for a plain box, a table cell, a float, a box that `position` places, and a part of a row, a column or a grid. Text that does not fit is left out, and `hiddenTextRemoved` is then set. The first word directly after a picture that is wider than the box can be left out too although a person sees it. So can text beside something with a margin or a width in percent, in a box that is as wide as its text.
 - HTML mail: text in the middle or at the right side of a line that is wider than the box around it, in a row, a column or a grid, is now placed where a browser puts it. Text that the box cuts off is left out, and `hiddenTextRemoved` is then set.
+- HTML mail: in a box that cuts off its text, inbAI now sees when an animation changes a size, a space or a place. It then does not know where the text is, so text that may be cut off because of it is left out, which can be text a person sees, and `hiddenTextRemoved` is then set.
 
 ## v0.1.0-beta.9 (2026-12-27)
 

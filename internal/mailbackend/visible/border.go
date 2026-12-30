@@ -356,7 +356,7 @@ func resetDecls(out []decl, val string) []decl {
 	}
 	for pr := range nProps {
 		switch pr {
-		case pDirection, pOdd, pOddLine, pOddShape,
+		case pDirection, pOdd, pOddLine, pOddShape, pMotion,
 			pLineTop, pLineRight, pLineBottom, pLineLeft,
 			pDrawTop, pDrawRight, pDrawBottom, pDrawLeft:
 			continue

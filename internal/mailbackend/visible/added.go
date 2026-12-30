@@ -423,6 +423,7 @@ type addedState struct {
 	anyMatched  bool
 	unsureRule  bool
 	wider       bool // its letters can have another width than their size says
+	stirs       bool // an animation can change the room it takes
 }
 
 func (st *addedState) apply(ar addedRule, unsure bool) {
@@ -464,11 +465,12 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 				continue
 			}
 			unsure := ar.r.unsure || w.m.loose || state == maybe || ar.r.part != w.part
-			if ar.side == pClearFirst {
-				stBefore.apply(ar, unsure)
-			} else {
-				stAfter.apply(ar, unsure)
+			st := &stBefore
+			if ar.side != pClearFirst {
+				st = &stAfter
 			}
+			st.apply(ar, unsure)
+			st.stirs = st.stirs || ar.r.moves && w.stirs(ar.r.decls)&stirsAfter != 0
 		}
 	})
 	w.added = stBefore.anyMatched || stAfter.anyMatched
@@ -480,6 +482,7 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 	}
 	if stBefore.anyMatched {
 		before = measureAdded(&stBefore, c, c.wide)
+		before.unsure = before.unsure || before.present && stBefore.stirs
 		before.placed = stBefore.p[pFar].v != ""
 		if c.manyColumns() && (before.w >= c.wide || c.secondColumnOut()) {
 			before.unsure = true // the others go one column on, and that one is past the box
@@ -487,6 +490,7 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 	}
 	if stAfter.anyMatched {
 		after = measureAdded(&stAfter, c, c.wide)
+		after.unsure = after.unsure || after.present && stAfter.stirs
 		after.placed = stAfter.p[pFar].v != ""
 		if c.kids != kidsFlow && after.present {
 			after.unsure = after.unsure || c.manyColumns() && (after.w > minAddedRoom || after.w > 0 && c.secondColumnOut())

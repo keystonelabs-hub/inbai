@@ -33,6 +33,7 @@ type rule struct {
 	unsure bool
 	quirky bool // a declaration in it is valid only as a quirk
 	wider  bool // letters it styles can have other widths than their size says
+	moves  bool // it asks for an animation
 	cond   int  // the index in sheet.conds of the condition it is in
 	order  uint32
 	part   int // the message part it is in. See Parts.
@@ -65,14 +66,16 @@ type sheet struct {
 	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them
 
-	capitals     bool        // a style turns small letters into large ones
-	widens       bool        // a style can make text wider, or add something, in a way that is not worked out here
-	reflows      bool        // a style can change how wide the letters of a font are, or where a line of them breaks
-	counterStyle bool        // a @counter-style rule is declared in the message
-	hasAdded     bool        // a ::before or ::after rule was parsed
-	added        *addedIndex // indexed ::before/::after rules
-	signs        signRules   // what the ::marker rules say
-	counterWidth int         // maximum decimal counter character width seen in counter-reset/set/increment
+	capitals     bool             // a style turns small letters into large ones
+	widens       bool             // a style can make text wider, or add something, in a way that is not worked out here
+	reflows      bool             // a style can change how wide the letters of a font are, or where a line of them breaks
+	counterStyle bool             // a @counter-style rule is declared in the message
+	hasAdded     bool             // a ::before or ::after rule was parsed
+	added        *addedIndex      // indexed ::before/::after rules
+	signs        signRules        // what the ::marker rules say
+	motions      map[string]uint8 // what each animation does to the places in a message: see motionOf
+	motion       uint8            // what any of them does
+	counterWidth int              // maximum decimal counter character width seen in counter-reset/set/increment
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
 }
@@ -226,6 +229,7 @@ func (sh *sheet) enter(pre, body string, cond int) (inner int, ok bool) {
 		sh.counterStyle = true
 		return 0, false
 	case "keyframes", "-webkit-keyframes", "-moz-keyframes":
+		sh.animation(rest, body)
 		if kname, _ := ident(cssTrim(spaced(rest))); kname != "" {
 			if stops := parseKeyframes(body); len(stops) > 0 {
 				if sh.keyframes == nil {
@@ -410,7 +414,7 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	wide := slices.ContainsFunc(decls, func(d decl) bool { return d.p == pWider && strings.HasSuffix(d.v, reflows) })
 	r := &rule{decls: sh.define(decls), wider: wide, unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
-		r.quirky = r.quirky || d.quirk
+		r.quirky, r.moves = r.quirky || d.quirk, r.moves || d.p == pMotion
 	}
 	if len(r.decls) > 0 && len(sels) > 0 {
 		sh.inUse = append(sh.inUse, r)
@@ -420,7 +424,7 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 				of := *s // the element itself
 				of.never = false
 				own := *r
-				own.decls = []decl{{p: s.side, v: "both"}}
+				own.decls, own.moves = []decl{{p: s.side, v: "both"}}, false
 				sh.inUse = append(sh.inUse, &own)
 				sh.index(&own, &of)
 			}

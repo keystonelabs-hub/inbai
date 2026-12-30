@@ -307,6 +307,8 @@ type computed struct {
 	odd            bool          // something not read here can move it, or one around it
 	mixed          bool          // it may have more than one style
 	vague          bool          // it or one around it may
+	stirs          uint8         // what its animations do to the places in and after it: see motionOf
+	astir          bool          // it is in an element with one that moves what is in it, or is one
 	root           bool          // neither margins nor floats go through it, whatever its display says
 	zoom           float64       // how much larger the box is than its lengths say, or 0: see zoomed
 	less           bool          // it can be less high than what is in it, one below the other

@@ -84,6 +84,7 @@ const (
 	pOdd      // set by a property that is not read here and can change a width: see oddDecl and shapeOf
 	pOddLine  // the same for a border
 	pOddShape // the same for aspect-ratio
+	pMotion   // the animations it asks for: see walker.stirs
 	pClear
 	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
 	pClearLast   // the same for one from ::after
@@ -485,6 +486,9 @@ func appendDecl(out []decl, chunk string) []decl {
 					}
 				}
 			}
+		}
+		if strings.HasSuffix(name, "animation") || strings.HasSuffix(name, "animation-name") {
+			out = append(out, decl{p: pMotion, v: val})
 		}
 		if v := widerDecl(name, val); v != "" {
 			out = append(out, decl{p: pWider, v: v})

@@ -110,7 +110,7 @@ var plainTags = words("html body div center p section article aside header foote
 // is, or which box one in it is placed in.
 var oddNames = words("all animation animation-name aspect-ratio backdrop-filter column-count column-width columns " +
 	"container container-type epub-writing-mode logical-width margin-trim max-logical-width min-logical-width " +
-	"offset offset-path padding-end padding-start perspective position-anchor position-area position-try " +
+	"object-view-box offset offset-path padding-end padding-start perspective position-anchor position-area position-try " +
 	"position-try-fallbacks rotate scrollbar-gutter transform-style will-change writing-mode")
 
 // oddValues are values of the properties in oddNames that change nothing.

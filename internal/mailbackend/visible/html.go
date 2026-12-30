@@ -771,6 +771,7 @@ func (w *walker) match(n *html.Node) *matched {
 		if w.inline != always && n.Data != "html" { // a browser reads the html element before the policy
 			r := &rule{decls: f.inline, part: w.part, cond: w.inline}
 			r.quirky = slices.ContainsFunc(r.decls, func(d decl) bool { return d.quirk })
+			r.moves = slices.ContainsFunc(r.decls, func(d decl) bool { return d.p == pMotion })
 			f.rules = append(f.rules, matchedRule{ruleSel: ruleSel{r, &selector{spec: prioInline >> 32}}})
 			f.inline = nil
 		}
@@ -790,6 +791,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	w.hints(n, &p[0])
 	p[1] = p[0]
 	quirky := false
+	stirs := uint8(0)
 	var unsure []ruleSel
 	f := w.match(n)
 	// apply and settle pay for what they read.
@@ -818,6 +820,9 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			continue
 		}
 		quirky = quirky || rs.r.quirky
+		if rs.r.moves {
+			stirs |= w.stirs(rs.r.decls)
+		}
 		if rs.r.unsure || rs.loose || state == maybe || rs.r.part != w.part {
 			unsure = append(unsure, rs.ruleSel)
 			continue
@@ -828,6 +833,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	for _, d := range f.inline {
 		quirky = quirky || d.quirk
 	}
+	stirs |= w.stirs(f.inline)
 	p[0].apply(f.inline, prioInline, false)
 	p[1].apply(f.inline, prioInline, true)
 	several := len(unsure) > 0 || len(alts) > 0 || quirky
@@ -838,6 +844,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		parent.mixed = mixed
 		w.beside(&c)
 		c.mixed, c.vague = several, c.vague || several
+		c.stirs, c.astir = stirs, parent.astir || stirs != 0
 		for i := range own {
 			w.beside(&own[i])
 			own[i].mixed = true
@@ -1132,7 +1139,11 @@ func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth 
 	switch {
 	case c.own[pDisplay] == "none", picture && c.own[pDisplay] == "contents":
 	case picture:
+		from := w.flow
 		w.flow.image(n, &c, item, true, drawn)
+		if w.flow.on && c.stirs&stirsAfter != 0 && !c.outOfFlow() {
+			w.flow.astray(&from, item, item || c.sideways(n.Data) || !c.boxed(n.Data), c.stirs&stirsBack != 0)
+		}
 	case n.Data == "template", c.own[pContentVisibility] == "hidden": // what is in it takes up no room
 		w.flow.leave(&c, n.Data, item, w.flow.enter(&c, n.Data, item))
 	default:
@@ -1468,6 +1479,12 @@ func formControlSize(n *html.Node, c *computed) (intW, intH float64, unsureW, un
 // inside reads an element whose style is known, and what is in it. item is true when it
 // stands beside the others in a flex box, and open when it has the open attribute.
 func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
+	if w.flow.on && c.stirs&stirsAfter != 0 && !c.outOfFlow() {
+		was := w.flow
+		defer func() {
+			w.flow.astray(&was, item, item || c.sideways(n.Data) || !c.boxed(n.Data), c.stirs&stirsBack != 0)
+		}()
+	}
 	switch n.Data {
 	case "br":
 		w.out.br()
@@ -2044,9 +2061,10 @@ func hasShadow(n *html.Node) bool {
 	return false
 }
 
-// unplaced is true in a box that cuts off its text when no place in it is known: see unsure.
+// unplaced is true in a box that cuts off its text when no place in it is known: see unsure
+// and stirs.
 func (w *walker) unplaced(c *computed) bool {
-	return w.unsure && (w.flow.on || c.facing.within)
+	return (w.unsure || c.astir) && (w.flow.on || c.facing.within)
 }
 
 func (w *walker) text(n *html.Node, c *computed, alts []computed) {
