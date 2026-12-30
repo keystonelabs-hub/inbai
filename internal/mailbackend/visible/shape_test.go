@@ -88,9 +88,9 @@ func TestHTMLKeepsTextInsideTheShapeOfABox(t *testing.T) {
 		{"cell with a trimmed edge", `<table width="100%"><tr><td style="padding:10px;clip-path:inset(1px)">MARKER</td><td>More</td></tr></table>`},
 		{"float with a trimmed edge", `<div style="float:right;padding:8px;clip-path:inset(2px)">Order now MARKER</div>`},
 		{"narrow cell with trimmed sides", `<table width="100%"><tr><td width="1" style="padding:4px;clip-path:inset(0 .5px)">MARKER</td><td>More</td></tr></table>`},
-		{"text in the middle of a shape", `<div style="text-align:center;padding:20px;clip-path:inset(0 25%)">MARKER</div>`},
-		{"a middle element with trimmed sides", `<center style="clip-path:inset(0 20%)">MARKER</center>`},
 		{"trimmed below a picture", `<div style="clip-path:inset(0 0 1px 0);padding:10px"><img src="a.png" width="280"><p>MARKER</p></div>`},
+		{"trimmed sides in a padding", `<div style="padding:20px;clip-path:inset(10px)">MARKER</div>`},
+		{"a narrow cell", `<table><tr><td style="clip-path:inset(0)">MARKER</td><td>More</td></tr></table>`},
 		{"not on a phone", `<style>@media (max-width:600px){.a{clip-path:inset(0)}}</style><div class="a"><div style="height:200px">New</div>MARKER</div>`},
 	}...)
 	checkBoxes(t, true, cases)
@@ -191,6 +191,208 @@ func TestHTMLReadsAShapeAroundTextFromRightToLeft(t *testing.T) {
 	})
 }
 
+// A round or slanted shape shows only a part of the box around it. inbAI reads words where the
+// shape is, and leaves out those in its empty corners.
+func TestHTMLReadsARoundOrSlantedShape(t *testing.T) {
+	square := func(shape, text string) string {
+		return `<div style="width:200px;height:200px;clip-path:` + shape + `">` + text + `</div>`
+	}
+	low := `<div style="padding-top:170px">MARKER</div>`
+	arrow := "polygon(0 0,90% 0,100% 50%,90% 100%,0 100%)"
+	checkWhole(t, []boxCase{
+		{"a round badge", `<div style="width:120px;height:120px;line-height:120px;text-align:center;clip-path:circle(50%)">MARKER</div>`},
+		{"a wide round section", `<div style="width:300px;padding:60px;text-align:center;clip-path:ellipse(50% 40%)">MARKER</div>`},
+		{"a trimmed corner", square("polygon(0 0,80% 0,100% 20%,100% 100%,0 100%)", low)},
+		{"an arrow", `<div style="width:300px;padding:12px 40px 12px 16px;clip-path:` + arrow + `">Order now MARKER</div>`},
+		{"an arrow without a width", `<div style="padding:12px 40px 12px 16px;clip-path:` + arrow + `">MARKER</div>`},
+		{"a button like an arrow", `<a style="display:inline-block;padding:12px 40px 12px 16px;clip-path:` + arrow + `">MARKER</a>`},
+		{"an arrow from right to left", `<div dir="rtl" style="width:300px;padding:12px 16px 12px 40px;clip-path:polygon(100% 0,10% 0,0 50%,10% 100%,100% 100%)">MARKER</div>`},
+		{"a cell like an arrow", `<table width="100%"><tr><td style="padding:12px 40px 12px 16px;clip-path:` + arrow + `">MARKER</td><td>More</td></tr></table>`},
+		{"a table without a width like an arrow", `<table style="clip-path:` + arrow + `"><tr><td style="padding:20px 40px">MARKER</td></tr></table>`},
+		{"a section with both edges slanted", `<div style="padding:60px 20px;clip-path:polygon(0 5%,100% 0,100% 95%,0 100%)">MARKER</div>`},
+	})
+	checkFlagged(t, []boxCase{ // much of the square is taken off
+		{"a triangle with the text in its full corner", square("polygon(0 0,100% 0,0 100%)", "MARKER")},
+		{"the lower corner of a triangle", square("polygon(0 0,100% 100%,0 100%)", low)},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"beside a round picture area", square("circle(50%)", "MARKER")},
+		{"the empty corner of a triangle", square("polygon(100% 0,100% 100%,0 100%)", "MARKER")},
+		{"the other empty corner", square("polygon(0 0,100% 0,0 100%)", `<div style="text-align:right;padding-top:170px">MARKER</div>`)},
+		{"beside a narrow shape", square("polygon(45% 0,55% 0,55% 100%,45% 100%,45% 60%,0 60%,0 55%,45% 55%)", "MARKER")},
+		{"a shape with crossing sides", square("polygon(0 0,100% 100%,100% 0,0 100%)", `<div style="padding-top:90px">MARKER</div>`)},
+		{"a frame with a hole", square("polygon(0 0,100% 0,100% 100%,0 100%,0 0,10% 10%,10% 90%,90% 90%,90% 10%,10% 10%)", `<div style="padding:90px 60px">MARKER</div>`)},
+		{"a rule for the parts that are filled", square("polygon(evenodd,0 0,100% 0,100% 100%,0 100%)", "MARKER")},
+		{"a drawing", square("path('M0 0H200V200H0Z')", "MARKER")},
+		{"a drawing with commands", square("shape(from 0 0,hline to 100%,vline to 100%,hline to 0,close)", "MARKER")},
+		{"a drawing somewhere else", square("url(#card)", "MARKER")},
+	})
+}
+
+// The shape of an element in a line, such as a link, is in the part of it on its first line, and
+// nothing of the lines after that is seen.
+func TestHTMLReadsTheShapeOfAnElementInALine(t *testing.T) {
+	const button = `clip-path:inset(0 round 6px);padding:8px 16px`
+	checkWhole(t, []boxCase{
+		{"a link", `<p>Order <a style="` + button + `">shoes MARKER</a> now</p>`},
+		{"after the link", `<p>Order <a style="` + button + `">shoes</a> MARKER</p>`},
+		{"a link in a table", `<table width="600" cellpadding="0" cellspacing="0"><tr><td align="center"><a style="` + button + `">Shoes MARKER</a></td></tr></table>`},
+		{"a link in a table in a table", `<table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center"><table cellpadding="0" cellspacing="0"><tr><td><a style="` + button + `">Shoes MARKER</a></td></tr></table></td></tr></table>`},
+		{"a button in a cell", `<table><tr><td><a style="` + button + `">Shop MARKER</a></td></tr></table>`},
+		{"a button in a table in a table", `<table width="600"><tr><td align="center"><table><tr><td><a style="` + button + `">Shop MARKER</a></td></tr></table></td></tr></table>`},
+		{"a button after an icon", `<style>.i::before{content:"";display:inline-block;width:16px;height:16px}</style><p>Order <a class="i" style="` + button + `">shoes MARKER</a></p>`},
+		{"a link on one line in a narrow cell", `<table><tr><td>Shoes</td><td><a style="` + button + `;white-space:nowrap">Order MARKER</a></td></tr></table>`},
+		{"an item of a list", `<ul><li><a style="clip-path:inset(0)">Shoes MARKER</a></li></ul>`},
+		{"text in the middle", `<p style="text-align:center"><span style="clip-path:inset(0)">Shoes MARKER</span></p>`},
+		{"a shape with four corners", `<p>Order <b style="clip-path:polygon(0 0,100% 0,100% 100%,0 100%)">shoes MARKER</b></p>`},
+		{"an element in the element", `<p><b style="clip-path:inset(0)">Order <i>MARKER</i></b></p>`},
+		{"a class", `<style>.a{clip-path:inset(0)}</style><p>Order <a class="a">shoes MARKER</a></p>`},
+	})
+	narrow := func(in string) string { return `<div style="width:120px">` + in + `</div>` }
+	checkBoxes(t, false, []boxCase{
+		{"the second line of a link", narrow(`<a style="clip-path:inset(0)">Order some shoes and socks MARKER</a>`)},
+		{"a line that ends in the link", `<p><a style="clip-path:inset(0)">Order<br>MARKER</a></p>`},
+		{"a line that ends in front of the text", `<style>.i::before{content:"";display:block}</style><p><a class="i" style="clip-path:inset(0)">MARKER</a></p>`},
+		{"a line that ends in an element in the link", `<style>.i::after{content:"";display:table}</style><p><a style="clip-path:inset(0)">Order <b class="i">shoes</b> MARKER</a></p>`},
+		{"beside the shape", `<p>Order <span style="clip-path:inset(0 0 0 100%)">MARKER</span></p>`},
+		{"beside the shape at the end", `<p><span style="clip-path:inset(0 80% 0 0)">Order your shoes MARKER</span></p>`},
+		{"below the shape", `<p>Order <span style="clip-path:inset(0 0 100% 0)">MARKER</span></p>`},
+		{"a drawing", `<p>Order <span style="clip-path:url(#card)">MARKER</span></p>`},
+	})
+	// The words on the first line are kept, and so is the rest of the text.
+	src := `<p>Hello</p>` + narrow(`See <a style="clip-path:inset(0)">our shoes and all the socks</a> today`)
+	if text, removed := HTML(src); !removed || !strings.HasPrefix(text, "Hello\n\nSee our") || strings.Contains(text, "socks") || !strings.HasSuffix(text, "today") {
+		t.Errorf("a link on two lines: %q, removed %v", text, removed)
+	}
+	// It is the same words in each window, so a line that fits only in a wide one is not lost.
+	src = `<p>See <a style="clip-path:inset(0)">all the shoes, socks, gloves and hats that we have in the shop</a> today</p>`
+	if text, removed := HTML(src); !removed || !strings.HasPrefix(text, "See all the") || !strings.HasSuffix(text, "today") {
+		t.Errorf("a long link: %q, removed %v", text, removed)
+	}
+}
+
+// A box with a place of its own is shown only as far as it is inside the shape of the box around it.
+func TestHTMLReadsABoxPlacedInAShape(t *testing.T) {
+	in := func(more, place string) string {
+		return `<div style="clip-path:inset(0 0 100px 0);height:400px;` + more + `"><p>Shoes</p><div style="position:absolute;` + place + `">MARKER</div></div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"above the lower edge", in("position:relative", "bottom:150px")},
+		{"above the lower edge, with a padding", in("position:relative;padding:20px", "bottom:150px")},
+		{"at the top", in("position:relative", "top:40px")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"at the lower edge", in("position:relative", "bottom:20px")},
+		{"at the lower edge, with a padding", in("position:relative;padding:20px", "bottom:20px")},
+		{"at the end of the page", in("", "bottom:-40px")},
+		{"at the end of the page, with a padding", in("padding:20px", "bottom:-40px")},
+	})
+	// Text in a line that is moved up or down leaves the shape as well.
+	moved := func(top string) string {
+		return `<div style="clip-path:inset(0);height:60px">Shoes <b style="position:relative;top:` + top + `">MARKER</b></div>`
+	}
+	checkWhole(t, []boxCase{{"a small move", moved("2px")}})
+	checkBoxes(t, false, []boxCase{{"a move below the shape", moved("90px")}, {"a move above the shape", moved("-60px")}})
+}
+
+// A cell with a place of its own and no left or right side stands behind the cells before it.
+func TestHTMLReadsACellPlacedBesideItsRow(t *testing.T) {
+	in := func(box, table string) string {
+		return `<div style="` + box + `"><table ` + table + `><tr><td>Order</td><td>shoes</td><td style="position:absolute;top:0">MARKER</td></tr></table>Socks</div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"a wide box", in("position:relative;overflow:hidden;width:300px", "")},
+		{"a box that cuts nothing", in("position:relative", "")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"a narrow box", in("position:relative;overflow:hidden;width:60px", "")},
+		{"a table with a shape", in("", `style="clip-path:inset(0)"`)},
+		{"a table with a shape in a column", `<div style="position:absolute;overflow:hidden"><div style="column-width:100px;padding-top:60px"><table style="clip-path:inset(0)"><tr><td>Shoes</td><td style="position:absolute;top:60px">MARKER</td></tr></table></div>Socks</div>`},
+	})
+}
+
+// A shape that takes much off a box keeps the text inside it, with the flag. A box in it that moves
+// by a part of its own size is left out.
+func TestHTMLSetsTheFlagInAMuchTrimmedBox(t *testing.T) {
+	checkFlagged(t, []boxCase{
+		{"a wide trimmed edge in a wider padding", `<div style="padding:80px 0;clip-path:inset(60px 0)">MARKER</div>`},
+		{"a picture below the text", `<div style="clip-path:inset(0 0 120px 0)"><p>MARKER</p><img src="a.png" width="200" height="200"></div>`},
+		{"text in the middle of a shape", `<div style="text-align:center;padding:20px;clip-path:inset(0 25%)">MARKER</div>`},
+		{"a middle element with trimmed sides", `<center style="clip-path:inset(0 20%)">MARKER</center>`},
+	})
+	checkWhole(t, []boxCase{
+		{"text after the box", `<div style="padding:80px 0;clip-path:inset(60px 0)"><img src="a.png" width="20" height="20"></div><p>MARKER</p>`},
+	})
+	moved := func(shape, by string) string {
+		return `<div style="width:600px;` + shape + `"><div style="width:200px;transform:translateX(` + by + `)">MARKER</div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"moved to the right by its width", moved("clip-path:inset(0 400px 0 0)", "100%")},
+		{"moved to the left by half its width", moved("clip-path:inset(0 0 0 120px)", "-50%")},
+	})
+	checkBoxes(t, true, []boxCase{{"moved by a length", moved("clip-path:inset(0 400px 0 0)", "10px")}})
+	// However the sides are written, and whatever moves the text.
+	for _, shape := range []string{
+		"inset(0 50% 0 0)", "polygon(0 0,50% 0,50% 100%,0 100%)", "rect(0 50% 100% 0)", "xywh(0 0 50% 100%)",
+		"circle(200px at 100px 50%)", "ellipse(150px 90% at 0 50%)", "polygon(0 0,70% 0,30% 100%,0 100%)",
+	} {
+		for _, in := range []string{
+			`<div style="transform:rotate(180deg)">MARKER</div>`, `<div style="transform:scaleX(-1)">MARKER</div>`, `<div style="translate:60%">MARKER</div>`,
+			`<div style="display:grid;grid-template-columns:1fr 1fr"><div>Shoes</div><div>MARKER</div></div>`, `<div style="columns:2"><p>Shoes</p><p>MARKER</p></div>`,
+		} {
+			for _, width := range []string{"", "width:600px;"} {
+				if _, removed := HTML(`<div style="` + width + `clip-path:` + shape + `">` + in + `</div>`); !removed {
+					t.Errorf("%s%s around %s: removed is false", width, shape, in)
+				}
+			}
+		}
+	}
+}
+
+// The numbers past the edge are left out and the ones before it stay.
+func TestHTMLReadsNumbersInANarrowShape(t *testing.T) {
+	src := `<div style="width:300px;white-space:nowrap;clip-path:inset(0 200px 0 0)">w1 w2 w3 w10 w11 w12 w13 w14 w15 w16</div>`
+	text, removed := HTML(src)
+	if !removed || !strings.HasPrefix(text, "w1 w2") || strings.Contains(text, "w13") {
+		t.Errorf("numbers in a narrow shape: %q, removed %v", text, removed)
+	}
+}
+
+// The sides of a rect() can be very far away.
+func TestHTMLReadsARectWithSidesFarAway(t *testing.T) {
+	rect := func(v string) string { return `<div style="position:absolute;clip:rect(` + v + `)">MARKER</div>` }
+	checkWhole(t, []boxCase{
+		{"9999px", rect("0,9999px,9999px,0")}, {"auto", rect("auto,auto,auto,auto")},
+		{"99999999px", rect("0px,99999999px,99999999px,0px")}, {"from far above", rect("-9999px,9999px,9999px,-9999px")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"from too far to the left", rect("0,99999999px,9999px,-99999999px")},
+		{"from too far above", rect("-99999999px,9999px,99999999px,0")},
+	})
+}
+
+// checkFlagged checks that MARKER is kept in each case, with the flag.
+func checkFlagged(t *testing.T, cases []boxCase) {
+	t.Helper()
+	checkBoxes(t, true, cases)
+	for _, c := range cases {
+		if _, removed := HTML(c.src); !removed {
+			t.Errorf("%s: removed is false", c.name)
+		}
+	}
+}
+
+// checkWhole checks that MARKER is kept in each case and that nothing is left out.
+func checkWhole(t *testing.T, cases []boxCase) {
+	t.Helper()
+	checkBoxes(t, true, cases)
+	for _, c := range cases {
+		if _, removed := HTML(c.src); removed {
+			t.Errorf("%s: removed is true", c.name)
+		}
+	}
+}
+
 // Working out a shape is counted, so a message full of them stops at the limit of the work.
 func TestHTMLCountsTheWorkOfShapes(t *testing.T) {
 	const style = `<style>i{display:inline-block;clip-path:polygon(0 0,99% 0,9vw 99%)}</style>`
@@ -250,21 +452,26 @@ func TestShapeSides(t *testing.T) {
 	}
 }
 
-// A polygon is read once, and only its outermost points count.
+// A polygon is read once, and only its outermost points say where it ends. One with very many
+// points is not worked out.
 func TestShapeOfALongPolygon(t *testing.T) {
-	var b strings.Builder
-	b.WriteString("polygon(0 0")
-	for i := range 5000 {
-		fmt.Fprintf(&b, ",%d%% %dpx,%dpx %dem", i%100, i, i, i%7)
+	round := func(n int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "polygon(0 %dpx", (n-1)*(n-1))
+		for i := range n {
+			fmt.Fprintf(&b, ",%dpx %dpx", i, i*i)
+		}
+		return b.String() + ")"
 	}
-	sh := newSheet()
-	v := b.String() + ")"
-	s := sh.shapeOf(v)
-	if !s.known || s.none || len(s.points[0]) > 6 || len(s.points[1]) > 6 || sh.shapeOf(v) != s {
-		t.Errorf("%d and %d places, known %v, none %v", len(s.points[0]), len(s.points[1]), s.known, s.none)
+	sh, c := newSheet(), &computed{font: 16, rem: 16}
+	s := sh.shapeOf(round(100))
+	if !s.known || s.none || len(s.points[0]) != 101 || len(s.ends[0]) > 4 || len(s.ends[1]) > 4 || sh.shapeOf(round(100)) != s {
+		t.Errorf("%d points, %d and %d ends, known %v, none %v", len(s.points[0]), len(s.ends[0]), len(s.ends[1]), s.known, s.none)
 	}
-	c := &computed{font: 16, rem: 16}
-	if got, _ := c.shapeSides(s, "div", frame{tall{px: 200}, tall{px: 100}}); got.right.px != 4999 || got.bottom.px != 4999 {
+	if got, _ := c.shapeSides(s, "div", frame{tall{px: 200}, tall{px: 100}}); got.right.px != 99 || got.bottom.px != 99*99 {
 		t.Errorf("it ends at %v and %v", got.right.px, got.bottom.px)
+	}
+	if s := sh.shapeOf(round(10_000)); !s.known || !s.none {
+		t.Errorf("a polygon with 10,000 points: known %v, none %v", s.known, s.none)
 	}
 }

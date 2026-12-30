@@ -105,8 +105,9 @@ func (w *walker) inColumns(n *html.Node, cell bool, p *place) {
 	if cell {
 		if w.flow.tight && w.columns > 0 && w.span(n, "colspan") >= w.columns {
 			w.flow.tight = p.before.tight
-			if px, ok := w.betweenCells(n, 1); ok && px == 0 {
-				w.flow.guess = p.before.guess
+			if px, ok := w.betweenCells(n, 1); ok {
+				w.flow.guess = p.before.guess || px != 0
+				w.flow.hazy, w.flow.less = p.before.hazy, p.before.less+px
 			}
 		}
 		p.single = w.single

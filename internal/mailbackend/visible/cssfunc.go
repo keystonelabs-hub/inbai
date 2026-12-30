@@ -172,7 +172,7 @@ func validShape(f cssFunc) bool {
 		return false
 	}
 	switch f.name {
-	case "url":
+	case "url", "shape": // what is in a shape() is not read
 		return true
 	case "path":
 		if len(commas) > 1 && fillWords[commas[0]] {

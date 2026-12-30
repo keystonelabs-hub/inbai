@@ -417,6 +417,9 @@ func (f *flow) stand(c *computed, tag string, at *origin) {
 		f.cover = at.lowCover
 		e.by = edgeRate{at.lowBy, e.by.at.plus(e.by.size).after(at.lowBy)}
 	default:
+		if at.whole() && at.cut != noEdges && stateBelow != lenNone { // where the page ends is not known
+			f.yBy = at.lowBy
+		}
 		if strings.Contains(c.own[pTop], "%") && h >= infinite && (f.cut.top > -infinite || f.cut.bottom < infinite || at.foot.set) {
 			f.yBy = f.yBy.plus(unknownRates)
 		}

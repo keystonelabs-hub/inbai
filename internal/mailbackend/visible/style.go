@@ -288,6 +288,8 @@ type computed struct {
 	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
 	found             *found  // what an earlier reading found out about the box, or nil
 	trim              *trim   // what clip-path and clip show of it: see shape.go
+	strip             *trim   // the same for an element in a line: see strip.go
+	lined             bool    // where its lines end has to be known: see sheet.findLines
 
 	// How fast the height of the box, its size when it clips and the height of a line in
 	// px move with the window: see rates. lineSrc is set when the height of a line bends
@@ -397,7 +399,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
-		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim = rates{}, rates{}, rates{}, rates{}, nil, nil
+		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
@@ -1097,6 +1099,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.ends = endsOf(n)
 	}
 	c.measure(n.Data, parent.kids != kidsFlow)
+	c.strips(n.Data)
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
 		v, state := c.px(pTextIndent, c.wide)
 		c.indent = v
@@ -1113,7 +1116,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.box, c.pos = nowhere, nowhere
 	}
 	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed()
-	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
+	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data) || c.cutAway(n.Data)
 	if !c.rightOver && parent.facing.cut && !c.outOfFlow() {
 		pos := c.own[pPosition]
 		shiftR := 0.0
@@ -1502,9 +1505,6 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 			return true
 		}
 	}
-	if out && clipRectHides(own[pClip]) {
-		return true
-	}
 
 	// Extreme line-height pushes text far down even without a clipping box.
 	if !c.lineTiny && (c.linePx-c.win.dip(c.linePxBy) >= farAfter || c.lineTimes*c.font >= farAfter) {
@@ -1557,7 +1557,20 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if skipOffset && c.plainMove() && !c.drawn.turned {
 		return false
 	}
-	return c.transformHides() || c.turnedAway() || clipPathHides(own[pClipPath])
+	return c.transformHides() || c.turnedAway()
+}
+
+// cutAway is true for an element whose clip-path or clip shows nothing of it, as far as that is
+// known without its place: see computed.trims for the rest.
+func (c *computed) cutAway(tag string) bool {
+	path, rect := c.own[pClipPath], c.own[pClip]
+	if pos := c.own[pPosition]; pos != "absolute" && pos != "fixed" && pos != opaqueValue {
+		rect = "" // clip is only for a box out of the flow
+	}
+	if pictures[tag] {
+		return clipPathHides(path) || clipRectHides(rect)
+	}
+	return path == opaqueValue || globalWords[path] || rect == opaqueValue
 }
 
 // pushedOut is true for a box whose padding and borders move its text so far away that

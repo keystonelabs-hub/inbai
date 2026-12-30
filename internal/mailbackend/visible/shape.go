@@ -15,14 +15,15 @@ import (
 // drawn in the box, also a box in it that is out of the flow and counts its place from another
 // one. Neither has a say in where anything stands, so the box is laid out as if it had none.
 //
-// A shape with round or slanted sides counts as the smallest box around it.
+// A shape with round or slanted sides counts as the smallest box around it. When the size of the
+// box is known, figure.go also looks at whether a word is in the shape itself.
 
 // sides are where a shape in a box ends, from the corner of the box.
 type sides struct{ top, right, bottom, left tall }
 
 // shapeGrows is true for a shape with a side that is not at one of the box and moves with its size.
 func shapeGrows(v string) bool {
-	if strings.Contains(v, "circle(") || strings.Contains(v, "ellipse(") || strings.Contains(v, "calc(") {
+	if strings.Contains(v, "circle(") || strings.Contains(v, "ellipse(") || strings.Contains(v, "calc(") || strings.Contains(v, "polygon(") {
 		return true
 	}
 	for i := range len(v) {
@@ -45,12 +46,15 @@ func (b frame) all() sides { return sides{right: b.wide, bottom: b.high} }
 
 // shape is what a clip-path, or the rect() of a clip, says.
 type shape struct {
-	box    string      // the box it is in, such as padding-box, or ""
-	name   string      // inset, circle and so on, or "" for the box itself
-	args   []string    // what is between the brackets
-	points [2][]string // of a polygon: how far its outermost points are to the right and down
-	known  bool        // it is worked out here
-	none   bool        // it takes too much work, and counts as showing nothing
+	box     string      // the box it is in, such as padding-box, or ""
+	name    string      // inset, circle and so on, or "" for the box itself
+	args    []string    // what is between the brackets
+	ends    [2][]string // of a polygon: how far its outermost points are to the right and down
+	points  [2][]string // the same for all its points
+	checked bool        // its points are in one unit, so its form was looked at when it was read
+	known   bool        // it is worked out here
+	none    bool        // it counts as showing nothing
+	much    bool        // it takes a lot off a side
 }
 
 // maxSums is how many places of a polygon can be math.
@@ -80,7 +84,12 @@ func readShape(v string) *shape {
 		case !ok || len(list) != 1 || s.name != "":
 			return &shape{}
 		}
-		if s.name = list[0].name; s.name != "polygon" {
+		switch s.name = list[0].name; s.name {
+		case "polygon":
+		case "shape", "path", "url": // what they draw is not worked out
+			s.none = true
+			continue
+		default:
 			s.args = cssWords(list[0].args, "")
 			continue
 		}
@@ -91,7 +100,8 @@ func readShape(v string) *shape {
 		for i, p := range points {
 			at := cssWords(p, "")
 			if i == 0 && (fillWords[at[0]] || at[0] == "round") {
-				continue // how it is filled
+				s.none = at[0] == "evenodd" // which parts are filled then is not worked out
+				continue
 			}
 			if len(at) != 2 {
 				return &shape{}
@@ -100,10 +110,14 @@ func readShape(v string) *shape {
 		}
 		for i, places := range s.points {
 			var sums int
-			s.points[i], sums = outermost(places)
-			s.known, s.none = s.known && len(places) > 0, s.none || sums > maxSums
+			s.ends[i], sums = outermost(places)
+			s.known, s.none = s.known && len(places) > 0, s.none || sums > maxSums || len(places) > maxPoints
+		}
+		if !s.none {
+			s.look()
 		}
 	}
+	s.much = !s.none && (clipPathHides(v) || clipRectHides(v))
 	return s
 }
 
@@ -177,6 +191,8 @@ func (c *computed) boxSides(word, tag string, b frame) sides {
 	return b.all()
 }
 
+func (t tall) half() tall { return tall{t.px / 2, t.by.times(0.5, 0.5)} }
+
 func (t tall) minus(o tall) tall { return tall{t.px - o.px, t.by.minus(o.by)} }
 
 // shapeReader reads the arguments of a shape in a box that is wide and high. ok is false after
@@ -206,7 +222,7 @@ func (r *shapeReader) fromEnd(v string, all tall) tall {
 
 func (r *shapeReader) read(f *shape) (s sides) {
 	if f.name == "polygon" {
-		return r.polygon(f.points)
+		return r.polygon(f.ends)
 	}
 	args := f.args[:wordAt(f.args, "round")] // round corners take nothing off a side
 	switch n := len(args); {
@@ -249,9 +265,9 @@ func wordAt(list []string, word string) int {
 }
 
 // polygon is the box around the points of the shape.
-func (r *shapeReader) polygon(points [2][]string) (s sides) {
+func (r *shapeReader) polygon(ends [2][]string) (s sides) {
 	end := func(i int, all tall, way float64) (at tall) {
-		for n, v := range points[i] {
+		for n, v := range ends[i] {
 			// The one that ends the shape in this window is in it in every other window too, so the
 			// shape never ends before it.
 			if p := r.place(v, all); n == 0 || (p.px-at.px)*way > 0 {
@@ -300,7 +316,14 @@ func (r *shapeReader) round(circle bool, args []string) sides {
 		}
 		return t
 	}
-	toX, toY := []tall{far(x), far(r.wide.minus(x))}, []tall{far(y), far(r.high.minus(y))}
+	// after is how far it is from at to the end of all.
+	after := func(at, all tall) tall {
+		if at == all.half() {
+			return at // both halves move in the same way
+		}
+		return all.minus(at)
+	}
+	toX, toY := []tall{far(x), far(after(x, r.wide))}, []tall{far(y), far(after(y, r.high))}
 	radius := func(i int, all tall, to []tall) tall {
 		switch {
 		case i >= len(size), size[i] == "closest-side":
@@ -329,14 +352,19 @@ func (r *shapeReader) round(circle bool, args []string) sides {
 	} else {
 		across, down = radius(0, r.wide, toX), radius(1, r.high, toY)
 	}
-	return sides{y.minus(down), x.plus(across), y.plus(down), x.minus(across)}
+	from := func(at, to tall) tall {
+		if to == at {
+			return tall{} // it starts at the side of the box, however large that is
+		}
+		return at.minus(to)
+	}
+	return sides{from(y, down), x.plus(across), y.plus(down), from(x, across)}
 }
 
 // center reads where the middle of a circle is: a place from side to side and one up and down,
 // each a length, a word or a word with a length from that side.
 func (r *shapeReader) center(args []string) (x, y tall) {
-	half := func(all tall) tall { return tall{all.px / 2, all.by.times(0.5, 0.5)} }
-	x, y = half(r.wide), half(r.high)
+	x, y = r.wide.half(), r.high.half()
 	if len(args) == 2 && (args[0] == "top" || args[0] == "bottom" || args[1] == "left" || args[1] == "right") {
 		args = []string{args[1], args[0]}
 	}
@@ -382,6 +410,7 @@ type trim struct {
 	shape string
 	said  *shape // the same, read
 	tag   string
+	clip  bool      // it is the rect() of a clip
 	of    *computed // the style that says so
 	wide  tall      // the width of the box, or infinite when that is not known
 	next  *trim     // what another style of the same element says
@@ -398,6 +427,7 @@ type trimmed struct {
 	wide bool    // the same for the right side
 	box  bool    // it shows nothing outside the box
 	head bool    // it takes nothing off above
+	much bool    // it takes a lot off two opposite sides together
 }
 
 // maxTrims is how many shapes one box can have, in its different styles. With more it shows
@@ -413,13 +443,13 @@ func (c *computed) trims(tag string, wide tall) {
 	if pictures[tag] {
 		return // its text is not where the shape says
 	}
-	for _, v := range [...]string{path, rect} {
+	for i, v := range [...]string{path, rect} {
 		if v == "" || v == "none" || v == "auto" || v == opaqueValue || globalWords[v] {
 			continue
 		}
 		of := *c
 		of.trim = nil
-		t := &trim{shape: v, said: c.sheet.shapeOf(v), tag: tag, of: &of, wide: wide, next: c.trim}
+		t := &trim{shape: v, said: c.sheet.shapeOf(v), tag: tag, clip: i == 1, of: &of, wide: wide, next: c.trim}
 		if t.first = t.at(nil); layoutOf(tag, c.own[pDisplay]) == layoutCell || tableTags[tag] {
 			t.first.box = false // it can be wider than it says
 		}
@@ -433,7 +463,7 @@ func (t *trim) or(o *trim) *trim {
 		n, same := 0, false
 		for has := t; has != nil; has = has.next {
 			n++
-			same = same || has.shape == o.shape && has.first == o.first && has.wide == o.wide
+			same = same || has.shape == o.shape && has.clip == o.clip && has.first == o.first && has.wide == o.wide
 		}
 		if same {
 			continue
@@ -457,9 +487,10 @@ func (c *computed) trimmed() bool {
 	return false
 }
 
-// closes is true for a box that can cut off what is below the end of what is in it.
+// closes is true for a box that can cut off what is below the end of what is in it, or that shows
+// only a part of itself: a box in it can count its place from the lower end.
 func (c *computed) closes() bool {
-	return c.shut != shutNone || c.trim != nil && c.minH < c.maxH
+	return c.shut != shutNone || c.trim != nil
 }
 
 // asks is true for a box whose shape goes by how high it is, or that margins in it can move.
@@ -471,7 +502,7 @@ func (c *computed) asks(tag string, item bool) bool {
 		return true
 	}
 	for t := c.trim; t != nil; t = t.next {
-		if c.minH < c.maxH && (!t.first.head || !t.first.tail) {
+		if c.minH < c.maxH && (!t.first.head || !t.first.tail || t.said.slanted()) {
 			return true
 		}
 		if math.IsInf(t.wide.px, 1) && (!t.first.wide || t.first.left.px > 0) {
@@ -479,6 +510,28 @@ func (c *computed) asks(tag string, item bool) bool {
 		}
 	}
 	return false
+}
+
+// sides is where the shape ends in the box b. One that is not worked out shows nothing.
+func (t *trim) sides(b frame) sides {
+	s, known := t.of.shapeSides(t.said, t.tag, b)
+	switch {
+	case !known:
+		return sides{bottom: tall{px: -infinite}}
+	case t.clip:
+		s.right.px, s.left.px = rectEnds(s.right.px, s.left.px)
+		s.bottom.px, s.top.px = rectEnds(s.bottom.px, s.top.px)
+	}
+	return s
+}
+
+// farthestRect is how far away a side of the rect() of a clip can be, and how far from the other.
+const farthestRect = 1 << 25
+
+// rectEnds are the two ends of such a rect() as a browser has them.
+func rectEnds(end, start float64) (float64, float64) {
+	end, start = max(-farthestRect, min(end, farthestRect)), max(-farthestRect, min(start, farthestRect))
+	return start + min(end-start, farthestRect), start
 }
 
 // at is where the shape cuts the box. h is what is known of its height, or nil. When a size is
@@ -506,11 +559,7 @@ func (t *trim) at(h *found) (is trimmed) {
 	is = trimmed{most: infinite, tail: true, wide: true, box: true, head: true}
 	for i, w := range wides {
 		at := func(high tall) (s sides) {
-			b := frame{w, high}
-			s, known := c.shapeSides(t.said, t.tag, b)
-			if !known {
-				s = b.all()
-			}
+			s = t.sides(frame{w, high})
 			// A box whose size is not known has room for what is in it.
 			if s.right.px-s.left.px <= tinyPx && (len(wides) == 1 || w.px > tinyPx && c.outOfFlow()) ||
 				s.bottom.px-s.top.px <= tinyPx && (c.minH >= c.maxH || high.px > tinyPx) {
@@ -524,6 +573,7 @@ func (t *trim) at(h *found) (is trimmed) {
 		}
 		for j, high := range highs {
 			s := at(high)
+			is.much = is.much || t.much(frame{w, high})
 			if i+j == 0 {
 				is.sides, is.off = s, max(0, high.px-s.bottom.px)
 				continue
@@ -539,18 +589,14 @@ func (t *trim) at(h *found) (is trimmed) {
 			is.most = min(is.most, at(tall{px: most}).bottom.px)
 		}
 	}
+	if wide := t.wide.px + max(0, c.extra, c.extraLeft); wide > t.wide.px && !math.IsInf(wide, 1) {
+		is.much = is.much || t.much(frame{tall{wide, t.wide.by}, highs[0]})
+	}
 	if math.IsInf(t.wide.px, 1) || c.extra+c.extraLeft <= 0 {
 		return is
 	}
 	// One of its sides is where it is on the desktop: see desktopRest.
-	at := func(w float64) (s sides) {
-		b := frame{tall{w, t.wide.by}, highs[0]}
-		s, known := c.shapeSides(t.said, t.tag, b)
-		if !known {
-			s = b.all()
-		}
-		return s
-	}
+	at := func(w float64) sides { return t.sides(frame{tall{w, t.wide.by}, highs[0]}) }
 	now, desk := at(t.wide.px), at(t.wide.px+c.extra+c.extraLeft)
 	slower := func(more float64) (by rates) { // it moves that much less with the window
 		if per := more / (screenWidth - c.win.w); !c.win.still() {
@@ -566,6 +612,29 @@ func (t *trim) at(h *found) (is trimmed) {
 		is.left = tall{is.left.px - more, is.left.by.plus(slower(more))}
 	}
 	return is
+}
+
+// muchPx is how much a shape takes off when there is room for a few words in that part.
+const muchPx = 100
+
+// much is true when the shape takes a lot off two opposite sides of the box b together, or off a
+// line in it that is not near its upper or lower end.
+func (t *trim) much(b frame) bool {
+	s := t.sides(b)
+	off := func(start, end, size float64) float64 { return max(0, start) + max(0, size-end) }
+	if max(off(s.left.px, s.right.px, b.wide.px), off(s.top.px, s.bottom.px, b.high.px)) >= muchPx {
+		return true
+	}
+	if !t.said.slanted() || b.wide.px < muchPx {
+		return false
+	}
+	g := t.drawn(0, 0, b)
+	for _, part := range [...]float64{0.25, 0.5, 0.75} {
+		if g != nil && b.wide.px-g.across(b.high.px*part) >= muchPx {
+			return true
+		}
+	}
+	return false
 }
 
 // sliver is how much can be cut off at the end of a line while every word on it still shows.
@@ -630,9 +699,10 @@ func (f *flow) trim(c *computed, open bool) {
 				down = c.found.down
 			}
 		}
-		if t.said.none {
-			is.bottom.px = -infinite
+		if t.said.none || !t.fills(c.found) {
+			is.bottom.px, is.tail = -infinite, false
 		}
+		f.figure = t.figure(f, f.y+down, c.found)
 		in := edges{f.y + down + is.top.px, f.x + is.right.px, f.y + down + is.bottom.px, f.x + is.left.px}
 		by := edgeRates{
 			top: edgeRate{f.yBy, is.top.by}, right: edgeRate{f.xBy, is.right.by},
@@ -655,6 +725,7 @@ func (f *flow) trim(c *computed, open bool) {
 				in.right, by.right.size = f.x+is.far.px+edgeRoom, is.far.by
 			}
 		}
+		f.shaped, f.muchOff = true, f.muchOff || t.said.much || is.much
 		if in.right < f.cut.right {
 			f.cutBy.held.w = 0
 			if least := c.least(); is.wide && math.IsInf(f.cut.right, 1) && least > tinyPx {
@@ -666,6 +737,41 @@ func (f *flow) trim(c *computed, open bool) {
 		f.origin.narrow(c.win, in, by, end)
 		f.still.narrow(c.win, in, by, end)
 	}
+}
+
+// pastShape is true for the last word on the line, or a part of it that is wide px wide, when its
+// middle is past the right side of a shape in every font that it can be in. The word is taken to
+// stand as far to the left as it can, and each word before it can add to that.
+func (f *flow) pastShape(word *extent, wide float64) bool {
+	if !f.shaped || f.cut.right >= infinite || f.push > 0 || !f.live() || f.fonts != word.set {
+		return false
+	}
+	for i, c := range f.wide {
+		if f.fonts&(1<<i) != 0 && f.from()+c.end-word.hi[i]+wide/2 <= f.cut.right+edgeRoom {
+			return false
+		}
+	}
+	return true
+}
+
+// trimmedMuch is true in a box or an element with a shape that takes a lot off it. Not every style
+// that can move text into the part that is taken off is worked out, so the flag is set for such
+// text, also when it is kept.
+func (f *flow) trimmedMuch() bool {
+	for s := f.strip; s != nil; s = s.outer {
+		for t := s.trim; t != nil; t = t.next {
+			if t.said.much || t.first.much {
+				return true
+			}
+		}
+	}
+	return f.muchOff
+}
+
+// moveUnknown is true for a box that is not drawn where drawn says, or only by about how much.
+func (c *computed) moveUnknown() bool {
+	byPart := func(p prop) bool { return strings.Contains(c.own[p], "%") } // see drawn
+	return !c.plainMove() || byPart(pTranslate) || byPart(pTransform) || byPart(pTransformMoz)
 }
 
 // narrowed are the edges was cut at those of in too.
@@ -683,8 +789,8 @@ func narrowed(win *window, was edges, wasBy edgeRates, in edges, by edgeRates) (
 // narrow cuts the boxes that count their place from o at the edges in too, wherever it stands.
 func (o *origin) narrow(win *window, in edges, by edgeRates, end foot) {
 	for n := 0; o != nil && n < maxOrigins; n++ {
-		if o.w == 0 && o.low == 0 { // the page: how far this box is from its corner is not known
-			o.xBy, o.yBy = o.xBy.or(unknownRates), o.yBy.or(unknownRates)
+		if o.whole() { // how far this box is from its corner, and where it ends, is not known
+			o.xBy, o.yBy, o.lowBy = o.xBy.or(unknownRates), o.yBy.or(unknownRates), o.lowBy.or(unknownRates)
 		}
 		o.cut, o.cutBy = narrowed(win, o.cut, o.cutBy, in, by)
 		o.foot = o.foot.or(end)

@@ -82,7 +82,8 @@ type sheet struct {
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name
 
-	shapes map[string]*shape // each clip-path and clip that was read: see shapeOf
+	lines  map[*html.Node]bool // see findLines
+	shapes map[string]*shape   // each clip-path and clip that was read: see shapeOf
 }
 
 // fontFace tracks metric overrides declared by @font-face rules for one family.

@@ -24,6 +24,9 @@ type origin struct {
 	page, left    bool    // it is the page or the window, and nobody can scroll to what is before its left side
 }
 
+// whole is true for the page itself, which stands around the outermost box that cuts something off.
+func (o *origin) whole() bool { return o.w == 0 && o.low == 0 }
+
 // maxOrigins is how many places one box is looked at from. With more it is not shown.
 const maxOrigins = 8
 
@@ -69,7 +72,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
-		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left {
+		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateOf(c.own[p], at.wBy, false, noLess[p]) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth))

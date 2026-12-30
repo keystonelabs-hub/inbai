@@ -149,6 +149,7 @@ type asks struct {
 	spaces        bool // a space or an offset grows with a box, which can grow with the window
 	dark          bool // color-scheme allows a dark page
 	darkOnly      bool // color-scheme allows no light one
+	shapes        bool // an element has a shape, which can be one in a line
 }
 
 // windowWidths and windowHeights are what a message whose lengths depend on the window is read in, next to
@@ -190,6 +191,7 @@ func (a *asks) add(d decl) {
 	case pContain, pContentVisibility:
 		a.joins = true
 	case pClip, pClipPath:
+		a.shapes = a.shapes || d.p == pClipPath && d.v != "none"
 		if d.v != "auto" && d.v != "none" {
 			a.joins, a.width = true, a.width || shapeGrows(d.v)
 		}
