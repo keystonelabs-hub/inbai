@@ -116,6 +116,7 @@ const (
 	pWhiteSpace
 	pTextWrap
 	pTextAlign
+	pLastLine // text-align-last
 	pDirection
 	pTurned // set by a writing-mode with lines from top to bottom
 	pLineHeight
@@ -245,7 +246,7 @@ var longhands = map[string][]prop{
 	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
 	"line-clamp": {pLineClamp}, "backface-visibility": {pBackface}, "text-wrap": {pTextWrap},
 	"min-width": {pMinWidth}, "justify-content": {pJustify}, "align-items": {pAlignItems},
-	"text-align": {pTextAlign}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
+	"text-align": {pTextAlign}, "text-align-last": {pLastLine}, "direction": {pDirection}, "color-scheme": {pScheme}, "caption-side": {pCaptionSide},
 	"table-layout":        {pTableLayout},
 	"list-style":          {pListStyleType, pListStylePosition},
 	"list-style-type":     {pListStyleType},
@@ -288,6 +289,7 @@ var plainWords = map[string]map[string]bool{
 	"table-layout":        words("auto fixed"),
 	"text-align": words("left right center start end justify " +
 		"-webkit-left -webkit-right -webkit-center -moz-left -moz-right -moz-center"),
+	"text-align-last": words("auto left right center start end justify match-parent"),
 	"flex-wrap":       words("wrap nowrap wrap-reverse"),
 	"justify-content": alignWords,
 	"align-items":     alignWords,
@@ -640,7 +642,7 @@ func appendDecl(out []decl, chunk string) []decl {
 			add(pIntrinsic, size)
 		}
 	case "clear", "-webkit-box-orient", "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
-		"direction", "text-align", "vertical-align", "justify-content", "align-items", "flex-wrap",
+		"direction", "text-align", "text-align-last", "vertical-align", "justify-content", "align-items", "flex-wrap",
 		"align-content", "align-self", "place-content", "place-items", "place-self", "justify-self":
 		for _, w := range f {
 			if !plainWords[name][w] {

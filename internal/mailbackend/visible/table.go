@@ -162,7 +162,8 @@ type tableCols struct {
 }
 
 // solveColumns computes column widths for table n when its width is known.
-// A single-column table always stretches its sole column to the full table width.
+// A single-column table always stretches its sole column to the full table width, and under
+// table-layout: fixed the table grows to a wider one.
 // Under table-layout: fixed, when all columns have explicit widths summing to less than the
 // table width, the remainder is shared across the columns.
 func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSet bool) *tableCols {
@@ -250,6 +251,19 @@ func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSe
 	}
 	avail := max(0, tableW-cols.spacing*float64(cols.n+1))
 	if cols.n == 1 {
+		if firstRow != nil && cols.fixed {
+			// Such a table is as wide as its column. A share of the table does not make it wider.
+			for cell := range firstRow.ChildNodes() {
+				if cell.Data != "td" && cell.Data != "th" {
+					continue
+				}
+				if px, ok := w.colWidth(cell, c, 0, true); ok && px > avail {
+					c.wide += px - avail
+					avail = px
+				}
+				break
+			}
+		}
 		cols.widths = []float64{avail}
 		return cols
 	}

@@ -46,6 +46,37 @@ type pval struct {
 	doubt bool  // see decl
 	log   uint8 // see decl
 	at    int   // where it is among those with the same prio
+	start bool  // the browser's own indent, which is at the start side
+	other *pval // the best one of the other kind: see sided
+}
+
+// sided is true for a value that a name with inline in it gives to the start or the end side.
+// Which side that is, left or right, is known only with the direction of the text.
+func (v pval) sided() bool { return v.log&(logInline|logInlineStart|logInlineEnd) != 0 }
+
+// kinds gives the value that a name with left or right in it sets, and the one from a name
+// with inline in it.
+func (v pval) kinds() (plain, sided pval) {
+	var other pval
+	if v.other != nil {
+		other = *v.other
+	}
+	if v.sided() {
+		return other, v
+	}
+	return v, other
+}
+
+// alone is a copy of v without the value of the other kind.
+func (v pval) alone() *pval {
+	v.other = nil
+	return &v
+}
+
+// cleared is true when own, which was worked out from v, was taken away again: a row of a
+// table has no margins and no padding.
+func (v pval) cleared(own string) bool {
+	return v.set && own == "" && v.v != "" && !globalWords[v.v]
 }
 
 // over is true when v wins over other, which is for the same side by another name.
@@ -115,8 +146,18 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 					}
 				}
 			}
-			*cur = pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log, at: i}
-		} else if cur.doubt {
+			won := pval{v: d.v, prio: pr, set: true, old: d.old, doubt: d.doubt, log: d.log, at: i, other: cur.other}
+			if cur.set && cur.sided() != won.sided() {
+				won.other = cur.alone()
+			}
+			*cur = won
+			continue
+		}
+		if beaten := (pval{v: d.v, prio: pr, set: true, log: d.log, at: i}); beaten.sided() != cur.sided() &&
+			(cur.other == nil || beaten.over(*cur.other)) {
+			cur.other = beaten.alone()
+		}
+		if cur.doubt {
 			if d.p == pBgColour || d.p == pBgImage {
 				cur.v = mergeAlt(cur.v, d.v)
 			} else {
@@ -231,6 +272,7 @@ type computed struct {
 	capped            bool    // a greatest width in px keeps it from growing with the window, or one around it does
 	spare             float64 // how far to the right of it the box that cuts it ends: see spareRoom
 	align             string  // where lines go: text-align
+	lastLine          bool    // the last line can go to another place than the others: text-align-last
 	minH, maxH        float64 // the height of the box, in px
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
 	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
@@ -567,15 +609,18 @@ func (w *walker) hints(n *html.Node, p *props) {
 		}
 	case "ul", "menu", "dir":
 		set(pPadLeft, "40px")
+		p[pPadLeft].start = true
 		set(pListStyleType, "disc")
 	case "ol":
 		set(pPadLeft, "40px")
+		p[pPadLeft].start = true
 		set(pListStyleType, "decimal")
 	case "blockquote", "figure":
 		set(pMarginLeft, "40px")
 		set(pMarginRight, "40px")
 	case "dd":
 		set(pMarginLeft, "40px")
+		p[pMarginLeft].start = true
 	case "mark":
 		set(pColour, "#000000")
 		set(pBgColour, "#ffff00")
@@ -592,6 +637,7 @@ func (w *walker) hints(n *html.Node, p *props) {
 // its parent. hide is true when n and everything in it is not shown.
 func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
+	c.colX = 0
 	for pr := range firstInherited {
 		v := p[pr].v
 		switch {
@@ -849,6 +895,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
 	}
 
+	switch v := p[pLastLine]; {
+	case !v.set, v.v == "inherit", v.v == "unset":
+	default:
+		c.lastLine = v.v != "auto" && v.v != "initial"
+	}
 	switch v := p[pTextAlign]; {
 	case v.set && !globalWords[v.v]:
 		c.align = v.v
@@ -1059,16 +1110,14 @@ func (c *computed) applyLogical(p *props) {
 		return
 	}
 	swap := func(a, b prop) {
-		aLog := p[a].log&(logInlineStart|logInlineEnd) != 0
-		bLog := p[b].log&(logInlineStart|logInlineEnd) != 0
-		if !aLog && !bLog {
+		if !p[a].sided() && !p[b].sided() && p[a].other == nil && p[b].other == nil {
 			return
 		}
 		if c.facing.own == eitherWay {
-			if aLog {
+			if p[a].log&(logInlineStart|logInlineEnd) != 0 {
 				c.own[a] = opaqueValue
 			}
-			if bLog {
+			if p[b].log&(logInlineStart|logInlineEnd) != 0 {
 				c.own[b] = opaqueValue
 			}
 			return
@@ -1076,19 +1125,37 @@ func (c *computed) applyLogical(p *props) {
 		if c.facing.own != rightToLeft {
 			return
 		}
-		origA, origB := c.own[a], c.own[b]
-		if aLog && !bLog {
-			c.own[a] = ""
+		plainA, startA := p[a].kinds()
+		plainB, endB := p[b].kinds()
+		if plainA.start {
+			if !startA.set {
+				startA = plainA
+			}
+			plainA = pval{}
 		}
-		if bLog && !aLog {
-			c.own[b] = ""
+		ownA, ownB := c.own[a], c.own[b]
+		if p[a].cleared(ownA) || p[b].cleared(ownB) {
+			return
 		}
-		if aLog && (bLog || p[a].over(p[b])) {
-			c.own[b] = origA
+		pick := func(plain, sided pval, hereSided bool, own string, thereSided bool, theirs string) string {
+			v, won, other := plain, !hereSided, own
+			if !plain.set || sided.set && !plain.over(sided) {
+				v, won, other = sided, thereSided, theirs
+			}
+			switch {
+			case !v.set:
+				return ""
+			case won:
+				return other
+			case v.v == "inherit":
+				return opaqueValue
+			case globalWords[v.v]:
+				return ""
+			}
+			return v.v
 		}
-		if bLog && (aLog || p[b].over(p[a])) {
-			c.own[a] = origB
-		}
+		c.own[a] = pick(plainA, endB, p[a].sided(), ownA, p[b].sided(), ownB)
+		c.own[b] = pick(plainB, startA, p[b].sided(), ownB, p[a].sided(), ownA)
 	}
 	swap(pPadLeft, pPadRight)
 	swap(pMarginLeft, pMarginRight)
