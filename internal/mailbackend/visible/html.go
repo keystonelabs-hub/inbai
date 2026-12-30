@@ -795,6 +795,14 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		p.apply(rs.r.decls, rulePrio(rs), quirks)
 	}
 	settle := func(p *props, from *computed) (computed, bool) {
+		if old := p[pOldBox].v; old == oldBox || old == oldInline || old == "inherit" {
+			if old == "inherit" {
+				old = from.own[pOldBox]
+			}
+			if old != "" && !w.onlyBlocks(n) {
+				p[pOldBox].v = oldMixed
+			}
+		}
 		// resolve reads the attributes of n again.
 		if !w.m.pay(p.cost(from)+len(n.Attr)/8) || (n.Data == "body" && !w.m.read(n)) {
 			return *from, true

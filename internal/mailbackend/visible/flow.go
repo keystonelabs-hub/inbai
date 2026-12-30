@@ -3182,7 +3182,7 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		c.own[pDisplay] = "block"
 	}
 	w, h := size(pWidth, "width"), size(pHeight, "height")
-	wBy, hBy := c.sized(pWidth), c.sized(pHeight)
+	wBy, hBy := c.sized(pWidth).plus(c.ownBy), c.sized(pHeight)
 	if shape, sure := c.shape(); c.auto(pWidth) && shape > 0 && sure {
 		if _, ok := c.size(pHeight); ok && h > 0 {
 			w = h / shape
@@ -3210,8 +3210,13 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 		}
 		return f.floatImage(c, width, wBy, h, hBy, hidden)
 	}
-	if _, state := c.px(pWidth, c.room); state != lenKnown {
+	width, state := c.px(pWidth, c.room)
+	switch least, set := c.px(pMinWidth, c.room); {
+	case state != lenKnown:
 		f.loose = true
+	case set == lenKnown && least > width && wBy == (rates{}):
+		c.own[pWidth], c.own[pMinWidth] = c.own[pMinWidth], ""
+		w, wBy = size(pWidth, "width"), c.sized(pWidth)
 	}
 	var at place
 	// Whether there is room beside a floating image of a width that is not known is not known
@@ -3237,7 +3242,20 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	if wBy.unknown() && (!at.boxed || at.side) && !item {
 		hBy = hBy.or(unknownMore) // what comes next can be on the line below
 	}
-	w, wBy = c.zoomedBy(w), wBy.times(c.scale(), c.scale())
+	share, state := c.px(pWidth, c.room)
+	if state != lenKnown {
+		share = 0
+	}
+	switch least, state := c.px(pMinWidth, c.room); {
+	case state == lenOpaque:
+		wBy = wBy.or(unknownMore)
+	case state == lenKnown && least > max(w, share):
+		w, wBy = least, wBy.or(c.rate(pMinWidth, false))
+	}
+	w, wBy, share = c.zoomedBy(w), wBy.times(c.scale(), c.scale()), c.zoomedBy(share)
+	if edge := f.from() + f.room(true); !c.nowrap && !at.boxed && f.line > 0 && f.x+w > edge && f.x+w+wBy[2].lo <= edge {
+		f.yBy[2].lo -= max(h, c.lineHeight()) // it can be on this line and on the one below
+	}
 	x, y := f.put(w, w, h, !c.nowrap, hBy, nil, false)
 	f.gap = true // a line can end on each side of a picture
 	f.along(nil, w, h, h)
@@ -3259,6 +3277,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	}
 	seen := !unsure && !f.cut.off(x, y, w, tall, 0)
 	f.xBy = f.xBy.plus(wBy)
+	if c.nowrap && !at.boxed {
+		f.xBy[2].hi += max(0, share-w) // a width that is a part of the line is not in w
+	}
 	f.leave(c, "img", item, at)
 	switch more := c.cover(w, h, hBy); {
 	case c.outOfFlow():
@@ -3287,6 +3308,7 @@ func (f *flow) picture(n *html.Node, c, parent *computed) (drawn *height, ok boo
 		_, ok := attrOf(n, attr)
 		return ok
 	}
+	defer func(high computed) { f.ownWidth(n, c, parent, high) }(*c)
 	set, part := c.own[pHeight], strings.Contains(c.own[pHeight], "%")
 	_, known := c.size(pHeight)
 	if v, ok := attrOf(n, "height"); ok && !known && n.Data != "svg" && (set == "" || n.Data == "canvas") {

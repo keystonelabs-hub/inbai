@@ -260,6 +260,7 @@ type computed struct {
 	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
+	ownBy             rates   // how much the width can differ that ownWidth gives it
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
 	facing            facing  // which way the offsets go: see offset.go
@@ -664,6 +665,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 			v = parent.own[pr]
 		case globalWords[v]:
 			v = ""
+		}
+		if v == "" && p[pr].set && p[pr].v != "revert-layer" && (pr == pWidth || pr == pHeight &&
+			(n.Data == "video" || n.Data == "iframe" || n.Data == "object" || n.Data == "svg")) {
+			v = "auto" // not the one of an attribute
 		}
 		c.own[pr] = v
 	}
@@ -1224,6 +1229,15 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 // blockify works out how the box lays out what is in it, and makes a box of an element
 // that stands in a flex box or a grid.
 func (c *computed) blockify(tag string, parent *computed) {
+	if old := c.own[pOldBox]; (old == oldBox || old == oldInline) && !c.oldColumn() { // it knows none of the names that a flex box got later
+		c.own[pDisplay] = "flex"
+		if old == oldInline {
+			c.own[pDisplay] = "inline-flex"
+		}
+		for _, p := range []prop{pFlexDirection, pFlexWrap, pJustify, pAlignItems, pAlignContent} {
+			c.own[p] = ""
+		}
+	}
 	display := c.own[pDisplay]
 	if display == "table-column" || display == "table-column-group" {
 		switch c.own[pFloat] {
@@ -2273,6 +2287,37 @@ const oldBox = "box"
 
 // oldInline is the same for one that stands in a line.
 const oldInline = "inline-box"
+
+// oldMixed is the same for one of the two with a text, or something in a line, in it. All
+// that is next to each other in a line there makes one part, so it is not read as a row.
+const oldMixed = "mixed-box"
+
+// onlyBlocks is true when each thing in n surely starts a line of its own.
+func (w *walker) onlyBlocks(n *html.Node) bool {
+	for ch := range n.ChildNodes() {
+		switch ch.Type {
+		case html.TextNode:
+			if strings.Trim(ch.Data, cssSpaces) != "" {
+				return false
+			}
+		case html.ElementNode:
+			if kind := layoutOf(ch.Data, ""); ch.Namespace != "" || kind != layoutBlock && kind != layoutPara || !w.m.pay(1) {
+				return false
+			}
+			f, shows := w.match(ch), func(d decl) bool { return d.p == pDisplay || d.p == pOldBox || d.p == pOdd }
+			if w.m.spent || slices.ContainsFunc(f.inline, shows) ||
+				slices.ContainsFunc(f.rules, func(m matchedRule) bool { return slices.ContainsFunc(m.r.decls, shows) }) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// oldColumn is true for such a flex box that puts what is in it below each other.
+func (c *computed) oldColumn() bool {
+	return strings.HasPrefix(c.own[pOrient], "vertical") || c.own[pOrient] == "block-axis" || c.own[pOrient] == opaqueValue
+}
 
 // onlyText is true for a short element with nothing in it but text and line breaks, so that
 // all its lines have the same height.
