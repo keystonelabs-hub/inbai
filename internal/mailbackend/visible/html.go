@@ -372,12 +372,16 @@ func (w *walker) rollbackLineSnap() {
 		return
 	}
 	s := w.lineSnap
-	w.out.b = w.out.b[:s.bLen]
-	w.out.addrs = w.out.addrs[:s.addrsLen]
-	w.out.breaks, w.out.gap, w.out.prefix, w.out.started = s.breaks, s.gap, s.prefix, s.started
-	w.marks = w.marks[:s.marks]
+	// Clipped, so that what is written next does not go over what a box around has kept.
+	if s.bLen <= len(w.out.b) {
+		w.out.b = slices.Clip(w.out.b[:s.bLen])
+		w.out.breaks, w.out.gap, w.out.prefix, w.out.started = s.breaks, s.gap, s.prefix, s.started
+	}
+	// What was written since then can be gone already. A slice must not grow back over it.
+	w.out.addrs = slices.Clip(w.out.addrs[:min(s.addrsLen, len(w.out.addrs))])
+	w.marks = slices.Clip(w.marks[:min(s.marks, len(w.marks))])
 	if s.link != nil && s.link == w.link {
-		s.link.label, s.link.image = s.link.label[:s.label], s.image
+		s.link.label, s.link.image = slices.Clip(s.link.label[:min(s.label, len(s.link.label))]), s.image
 	}
 	w.out.space()
 	w.removed = true
@@ -1012,6 +1016,7 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 	}
 	was, box := *w, *c
 	w.out, w.link, w.blank = writer{}, nil, true
+	w.lineSnap = lineSnap{} // it is a place in the other output
 	w.inside(n, c, nil, item, open, depth)
 	if w.doubt {
 		whole := w.flow
@@ -1033,6 +1038,7 @@ func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
 	}
 	was, box, f := *w, *c, &w.flow
 	w.out, w.link, w.blank, w.sizing = writer{}, nil, true, true
+	w.lineSnap = lineSnap{} // it is a place in the other output
 	f.x, f.line, f.taken, f.floats, f.loose = f.left, 0, beside{}, nil, false
 	from := f.left + c.pad(pMarginLeft)
 	f.far = from
@@ -1878,11 +1884,11 @@ func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
 // what is in the box is not known, and some of it is cut off, it is not known which: then
 // all of it is left out.
 func (w *walker) whole(c *computed, alts []computed) (end func()) {
-	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, len(w.marks)
-	var label int
+	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, w.marks
+	var label []byte
 	var image bool
 	if link != nil {
-		label, image = len(link.label), link.image
+		label, image = link.label, link.image
 	}
 	w.ordered = strings.Contains(c.own[pFlexDirection], "column-reverse") || strings.Contains(c.own[pFlexWrap], "reverse")
 	if w.moved = c.moves() || (c.maybe != nil && c.maybe.moves) || w.moved && c.adrift(); !w.moved {
@@ -1892,10 +1898,10 @@ func (w *walker) whole(c *computed, alts []computed) (end func()) {
 	}
 	return func() {
 		if (w.moved && w.cuts > cuts) || w.flow.under {
-			w.out, w.removed, w.marks = out, true, w.marks[:marks]
+			w.out, w.removed, w.marks = out, true, marks
 			w.out.space()
 			if link != nil {
-				link.label, link.image = link.label[:label], image
+				link.label, link.image = label, image
 			}
 		}
 		w.moved, w.ordered, w.flow.under = moved, ordered, false

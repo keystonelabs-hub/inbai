@@ -85,10 +85,10 @@ func (r *reread) stops() bool { return r.needed && r.boxes == nil }
 func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
 	was, box, others := *w, *c, slices.Clone(alts)
 	was.reread.of, was.reread.needed = n, false
-	var label int
+	var label []byte
 	var image bool
 	if w.link != nil {
-		label, image = len(w.link.label), w.link.image
+		label, image = w.link.label, w.link.image
 	}
 	back := func() {
 		m := w.m
@@ -107,6 +107,7 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	boxes := map[*html.Node]*found{}
 	w.reread.sizes, w.reread.boxes = true, boxes
 	w.out, w.link, w.marks = writer{}, nil, nil
+	w.lineSnap = lineSnap{} // it is a place in the other output
 	w.inside(n, c, slices.Clone(others), item, open, depth)
 	back()
 	if overflow && boxes[n] != nil {
@@ -114,7 +115,7 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	}
 	w.reread.boxes = boxes
 	if w.link != nil {
-		w.link.label, w.link.image = w.link.label[:label], image
+		w.link.label, w.link.image = label, image
 	}
 	w.inside(n, c, others, item, open, depth)
 }

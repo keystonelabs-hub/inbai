@@ -288,3 +288,38 @@ func TestHTMLLowBoxAtCardEndAndRareLineHeights(t *testing.T) {
 		{"grid template-rows inside line-height 0 with room fits", `<div style="overflow:hidden;height:80px"><div style="line-height:0"><div style="display:grid;grid-template-rows:40px"><div>Intro</div></div></div><div>MARKER</div></div>`},
 	})
 }
+
+// A tall box can push down the text before it on its line, and that text is then left out again.
+// What is in a box can be laid out with nothing of it written, and that has no such line.
+func TestHTMLTallBoxOnALineInACard(t *testing.T) {
+	const card = `<p>start</p><div style="font:14px/20px Arial;overflow:hidden;height:60px">`
+	for _, c := range []struct{ name, src, want string }{
+		{"left out, with text", `Our shop is open <span style="display:inline-block;height:100px;opacity:0">new</span></div>`, "start\n\nOur shop is open"},
+		{"left out, in a table", `<table><tr><td>Our shop is open <span style="display:inline-block;height:100px;opacity:0">new</span></td></tr></table></div>`, "start\n\nOur shop is open"},
+		{"left out, below a line", `Our shop<br>is open <span style="display:inline-block;height:100px;opacity:0">new</span></div>`, "start\n\nOur shop\nis open"},
+		{"moved out of view", `Our shop is open <span style="display:inline-block;height:100px;transform:translate(-9000px,0)">new</span></div>`, "start\n\nOur shop is open"},
+		{"in a box that is read again", `Our shop is open <span style="display:inline-block;overflow:hidden"><div style="max-height:80px"><span style="display:inline-block;height:100px"></span></div></span></div>`, "start"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, removed := HTML(card + c.src + `<p>end</p>`); got != c.want+"\n\nend" || !removed {
+				t.Errorf("HTML = %q, %v; want %q, true", got, removed, c.want+"\n\nend")
+			}
+		})
+	}
+}
+
+// A line that is taken back for a box that is read again must not be written over.
+func TestHTMLLineBeforeALinkThatIsReadAgain(t *testing.T) {
+	const box = `<div style="height:100px">shop</div><div style="position:absolute"></div><div style="margin-top:-80px"></div>`
+	for _, display := range []string{"inline-block", "inline-flex;flex-direction:column", "inline-grid", "inline-table"} {
+		link := `Our shop is open all of this week <a href="https://ab.c" style="overflow:hidden;display:` + display + `">` + box + `</a>`
+		for name, src := range map[string]string{"on a line": link, "in a table": `<table><tr><td>` + link + `</td></tr></table>`} {
+			t.Run(display+" "+name, func(t *testing.T) {
+				got, _ := HTML(`<p>start</p><div style="font:14px/20px Arial;overflow:hidden;height:50px">` + src + `</div><p>end</p>`)
+				if want := "start\n\nOur shop is open all of this week\nshop\n(https://ab.c)\n\nend"; got != want {
+					t.Errorf("HTML = %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
