@@ -266,6 +266,8 @@ type computed struct {
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
 	snug              bool    // how wide the nearest box is depends on what is in it or beside it
+	extra             float64 // how much further to the right its shape cuts than in this window: see desktopRest
+	extraLeft         float64 // the same on the left, where its lines go from right to left
 	ownBy             rates   // how much the width can differ that ownWidth gives it
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
@@ -394,7 +396,7 @@ func (c *computed) sameText(o *computed) bool {
 	for _, s := range []*computed{&a, &b} {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
-		s.cutsTop, s.cutsLeft, s.snug = false, false, false
+		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim = rates{}, rates{}, rates{}, rates{}, nil, nil
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false

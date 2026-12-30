@@ -175,6 +175,9 @@ func (w *walker) size(n *html.Node, c *computed, item bool, p place) {
 	h.fits = !item && !p.stack && (c.auto(pWidth) || c.own[pWidth] == "fit-content" || c.own[pWidth] == "max-content") &&
 		(c.floats() || c.outOfFlow() && (c.auto(pLeft) || c.auto(pRight)) || layoutOf(n.Data, c.own[pDisplay]) == layoutBox || c.own[pWidth] != "" && !c.auto(pWidth))
 	r.boxes[n] = h
+	if p.single { // what is in it ends this far before the table does
+		w.flow.far += w.afterCell(n, c)
+	}
 	if (c.kids != kidsRow && !w.flow.row) || !stretches(c.own[pAlignItems]) {
 		return
 	}
@@ -203,6 +206,21 @@ func (w *walker) tableRoom(n *html.Node, c *computed) (px float64) {
 		if n.Data != "table" && c.own[p] == "" {
 			px += t.padding.or(1)
 		}
+	}
+	return px
+}
+
+// afterCell is the room to the right of what is in the cell n that no style asks for.
+func (w *walker) afterCell(n *html.Node, c *computed) (px float64) {
+	t := w.table(n)
+	if t == nil {
+		return 0
+	}
+	if !c.collapses && !t.spacing.unknown {
+		px = max(0, t.spacing.or(0))
+	}
+	if c.own[pPadRight] == "" && !t.padding.unknown {
+		px += max(0, t.padding.or(1))
 	}
 	return px
 }

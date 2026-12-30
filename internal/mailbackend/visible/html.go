@@ -328,6 +328,7 @@ type walker struct {
 	placed    bool                       // it has a box that is placed on the page
 	off       offPage                    // see offpage.go
 	columns   int                        // how many columns the table being read has, or 0 when that is not known
+	single    bool                       // that table has one cell in each row and nothing else
 	cols      *tableCols                 // column widths for the table being read
 	container *containerCtx              // enclosing flex row or grid container
 	marks     []mark                     // the pieces of text in the cells around what is being read
@@ -1838,8 +1839,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on {
 		defer w.whole(n, c, alts)()
 		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
-			outer := w.columns
-			defer func() { w.columns = outer }()
+			outer, single := w.columns, w.single
+			defer func() { w.columns, w.single = outer, single }()
 			w.inColumns(n, kind == layoutCell, &at)
 			if kind == layoutCell && !w.flow.tight && c.fillsRoom() { // it is as wide as the table
 				c.wideBy = c.restBy(pPadLeft, pPadRight).or(rates{})

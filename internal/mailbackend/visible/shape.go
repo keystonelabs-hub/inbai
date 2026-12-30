@@ -250,16 +250,24 @@ func wordAt(list []string, word string) int {
 
 // polygon is the box around the points of the shape.
 func (r *shapeReader) polygon(points [2][]string) (s sides) {
-	var at [2][]tall
-	for i, all := range [...]tall{r.wide, r.high} {
-		for _, v := range points[i] {
-			if at[i] = append(at[i], r.length(v, all)); !r.ok {
-				return s
+	end := func(i int, all tall, way float64) (at tall) {
+		for n, v := range points[i] {
+			// The one that ends the shape in this window is in it in every other window too, so the
+			// shape never ends before it.
+			if p := r.place(v, all); n == 0 || (p.px-at.px)*way > 0 {
+				at = p
 			}
 		}
+		return at
 	}
-	win := r.c.win
-	return sides{win.end(at[1], -1), win.end(at[0], 1), win.end(at[1], 1), win.end(at[0], -1)}
+	return sides{end(1, r.high, -1), end(0, r.wide, 1), end(1, r.high, 1), end(0, r.wide, -1)}
+}
+
+// place is the length v for a point. It moves with all, also when how is not known.
+func (r *shapeReader) place(v string, all tall) tall {
+	l, ok := evalSlopes(v, lenCtx{r.c.font, all.px, r.c.rem, r.c.win}, true)
+	r.ok = r.ok && ok
+	return tall{l.v, l.slope.follows(all.by, r.c.fontBy, r.c.remBy, true)}
 }
 
 // end is the greatest of the places, or the least one when way is -1. One that is the greatest
@@ -531,6 +539,32 @@ func (t *trim) at(h *found) (is trimmed) {
 			is.most = min(is.most, at(tall{px: most}).bottom.px)
 		}
 	}
+	if math.IsInf(t.wide.px, 1) || c.extra+c.extraLeft <= 0 {
+		return is
+	}
+	// One of its sides is where it is on the desktop: see desktopRest.
+	at := func(w float64) (s sides) {
+		b := frame{tall{w, t.wide.by}, highs[0]}
+		s, known := c.shapeSides(t.said, t.tag, b)
+		if !known {
+			s = b.all()
+		}
+		return s
+	}
+	now, desk := at(t.wide.px), at(t.wide.px+c.extra+c.extraLeft)
+	slower := func(more float64) (by rates) { // it moves that much less with the window
+		if per := more / (screenWidth - c.win.w); !c.win.still() {
+			by = rates{{per, per}}
+		}
+		return by
+	}
+	if c.extra > 0 {
+		more := max(0, desk.right.px-now.right.px)
+		is.right = tall{is.right.px + more, is.right.by.minus(slower(more))}
+	} else { // the left side, which is that far from the right side
+		more := max(0, c.extraLeft-desk.left.px+now.left.px)
+		is.left = tall{is.left.px - more, is.left.by.plus(slower(more))}
+	}
 	return is
 }
 
@@ -547,7 +581,9 @@ func (t *trim) widths(h *found) []tall {
 	first, _, _ := strings.Cut(c.own[pDisplay], " ")
 	whole := first == "table" || first == "inline-table" || first == "" && t.tag == "table"
 	if _, state := c.px(pWidth, c.room); whole && state == lenKnown { // a table is never less wide than it says
-		least = larger(least, room)
+		if least = larger(least, room); h != nil && h.wide.px <= least.px {
+			h = nil // what is in it does not make it wider
+		}
 	}
 	if h == nil || h.wide.px <= 0 || math.IsInf(c.win.dip(h.wide.by), 1) {
 		return steps(least.px, max(room.px, least.px))

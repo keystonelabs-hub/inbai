@@ -101,6 +101,96 @@ func TestHTMLKeepsTextInsideTheShapeOfABox(t *testing.T) {
 	}
 }
 
+// A table without a width is as wide as what is in it, so its right side is known.
+func TestHTMLReadsTheShapeOfATableWithoutAWidth(t *testing.T) {
+	table := func(shape string) string {
+		return `<div style="font:14px/21px Arial"><table style="clip-path:` + shape + `"><tr><td style="padding:20px">Order your shoes MARKER</td></tr></table></div>`
+	}
+	around := func(shape, in string) string {
+		return `<div style="font:14px/21px Arial"><div style="display:inline-block;clip-path:` + shape + `">` + in + `</div></div>`
+	}
+	var kept, dropped []boxCase
+	for _, shape := range []string{"inset(4px)", "inset(0 3px)", "inset(0 4px 0 0)", "inset(1%)", "polygon(3% 0,97% 0,97% 100%,3% 100%)", "inset(4px round 8px)"} {
+		kept = append(kept, boxCase{shape, table(shape)})
+	}
+	for _, shape := range []string{"inset(0 60px 0 0)", "inset(0 40% 0 0)", "polygon(0 0,60% 0,60% 100%,0 100%)"} {
+		dropped = append(dropped, boxCase{shape, table(shape)})
+	}
+	kept = append(kept, []boxCase{
+		{"in a box around it", around("inset(4px)", `<table><tr><td style="padding:20px">Order your shoes MARKER</td></tr></table>`)},
+		{"room in the cells", `<table cellpadding="20" style="clip-path:inset(4px)"><tr><td>Order your shoes MARKER</td></tr></table>`},
+		{"cell with a width", `<table style="clip-path:inset(4px)"><tr><td width="240" style="padding:20px">Order your shoes MARKER</td></tr></table>`},
+		{"two rows", `<table style="clip-path:inset(4px)"><tr><td style="padding:20px">Shoes</td></tr><tr><td style="padding:20px">Order your shoes MARKER</td></tr></table>`},
+		{"table in a table", `<table style="clip-path:inset(4px)"><tr><td><table><tr><td style="padding:20px">Order your shoes MARKER</td></tr></table></td></tr></table>`},
+	}...)
+	dropped = append(dropped, []boxCase{
+		{"in a box around it", around("inset(0 60px 0 0)", `<table><tr><td style="padding:20px">Order your shoes MARKER</td></tr></table>`)},
+		{"room in the cells", `<table cellpadding="20" style="clip-path:inset(0 60px 0 0)"><tr><td>Order your shoes MARKER</td></tr></table>`},
+		{"text drawn beside its place", `<table style="clip-path:inset(0 4px)"><tr><td style="padding:20px">Order <span style="position:relative;left:900px">MARKER</span></td></tr></table>`},
+		{"space that is a part of the width", `<table align="left" style="clip-path:inset(0 60px)"><tr><td style="padding:5%">MARKER</td></tr></table>`},
+	}...)
+	checkBoxes(t, true, kept)
+	checkBoxes(t, false, dropped)
+	for _, c := range kept {
+		if _, removed := HTML(c.src); removed {
+			t.Errorf("%s: removed is true", c.name)
+		}
+	}
+}
+
+// Points in px stand beside points in percent, and a 0 can have a unit.
+func TestHTMLReadsASlantedSectionWithPointsInPx(t *testing.T) {
+	section := func(points string) string {
+		return `<div style="padding:30px 20px;clip-path:polygon(` + points + `)"><h1 style="font-size:clamp(24px,5vw,48px);margin:0">MARKER</h1><p>Order your shoes</p></div>`
+	}
+	var kept, dropped []boxCase
+	for _, points := range []string{
+		"0 0,100% 0,100% 100%,20px 100%", "20px 0,100% 0,100% 100%,0 100%", "0px 0px,100% 0px,100% 90%,0px 100%", "0 0,100% 0,calc(100% - 20px) 100%,0 100%",
+		"0 0,100% 0,100% calc(100% - 4vw),0 100%",
+	} {
+		kept = append(kept, boxCase{points, section(points)})
+	}
+	for _, points := range []string{"0 0,100% 0,100% 20px,0 20px", "300px 0,100% 0,100% 100%,60% 100%", "0px 0px,100% 0px,100% 5%,0px 2%"} {
+		dropped = append(dropped, boxCase{points, section(points)})
+	}
+	checkBoxes(t, true, kept)
+	checkBoxes(t, false, dropped)
+	for _, c := range kept {
+		if _, removed := HTML(c.src); removed {
+			t.Errorf("%s: removed is true", c.name)
+		}
+	}
+}
+
+// What is too wide for a box with lines from right to left sticks out on its left. As on the other
+// side, a newsletter that has the room on a desktop keeps its text in a narrower window.
+func TestHTMLReadsAShapeAroundTextFromRightToLeft(t *testing.T) {
+	const phones = `<style>.t{width:600px}@media(max-width:480px){.t{width:100%!important}}</style>`
+	section := func(css, text string) string { return phones + `<div dir="rtl" style="` + css + `">` + text + `</div>` }
+	table := `<table class="t"><tr><td style="padding:20px">MARKER</td></tr></table>`
+	kept := []boxCase{
+		{"a slanted section", section("clip-path:polygon(0 0,100% 0,100% 90%,0 100%)", table)},
+		{"a lower edge that is trimmed", section("clip-path:inset(0 0 10% 0)", table)},
+		{"all sides trimmed", section("clip-path:inset(3px)", table)},
+		{"a table with a width in a section with a padding", section("clip-path:inset(0 0 10% 0);padding:20px", `<table width="600"><tr><td>MARKER</td></tr></table>`)},
+		{"a wide box", section("clip-path:inset(0 0 10% 0)", `<div style="width:600px">MARKER</div>`)},
+		{"no more than the empty right side is trimmed", section("clip-path:inset(0 20px 0 0);padding:0 20px", `<p>MARKER</p>`)},
+	}
+	checkBoxes(t, true, kept)
+	for _, c := range kept {
+		if _, removed := HTML(c.src); removed {
+			t.Errorf("%s: removed is true", c.name)
+		}
+	}
+	checkBoxes(t, false, []boxCase{
+		{"the right side is trimmed", section("clip-path:inset(0 40% 0 0)", `<p>MARKER</p>`)},
+		{"a line to the right of the box", section("clip-path:inset(0)", `<p>Hello</p><p style="margin-right:-3000px">MARKER</p>`)},
+		{"a line at the left of a trimmed box", section("clip-path:inset(0 0 0 200px)", `<p>Hello</p><p style="text-align:left">MARKER</p>`)},
+		{"a box to the left of the box", section("clip-path:inset(0)", `<p>Hello</p><div style="width:300px;position:absolute;left:-600px">MARKER</div>`)},
+		{"a wide box in one with a width", section("clip-path:inset(0);width:300px", `<div style="width:600px"><div dir="ltr">MARKER</div></div>`)},
+	})
+}
+
 // Working out a shape is counted, so a message full of them stops at the limit of the work.
 func TestHTMLCountsTheWorkOfShapes(t *testing.T) {
 	const style = `<style>i{display:inline-block;clip-path:polygon(0 0,99% 0,9vw 99%)}</style>`

@@ -574,6 +574,7 @@ func (c *computed) measure(tag string, item bool) {
 	}
 	c.room, c.roomBy, c.roomSlim, c.sizes, c.reaches, c.holds = c.wide, c.wideBy, c.slim, nil, extentX{}, 0
 	c.minH, c.maxH, c.clipH, c.clipW = 0, infinite, infinite, infinite
+	c.extra, c.extraLeft = 0, 0
 	c.heightBy, c.clipHBy, c.clipWBy, c.shut, c.trim = rates{}, rates{}, rates{}, shutNone, nil
 	c.frame(tag)
 	if !c.boxed(tag) {
@@ -729,10 +730,15 @@ func (c *computed) measure(tag string, item bool) {
 		c.snug = true
 	case set:
 		c.snug = false
-	case !own && !c.snug && !c.rtl && !pageTags[tag]: // as wide as the room it is in, without its margins
+	case !own && !c.snug && !pageTags[tag]: // as wide as the room it is in, without its margins
 		shapeW = tall{wide, wideBy}
 		if c.fillsRoom() {
 			shapeW.by = c.restBy(pMarginLeft, pMarginRight)
+			if more := c.desktopRest(shapeW.by); c.rtl { // what is too wide for it sticks out on the left
+				c.extraLeft = more
+			} else {
+				c.extra = more
+			}
 		}
 	}
 	if own {
@@ -764,6 +770,21 @@ func (c *computed) measure(tag string, item bool) {
 	if c.hard(pOverflowX) {
 		c.clipW = clipW
 	}
+}
+
+// desktopRest is how much wider a box that takes the room it is in, which moves as fast as by,
+// is on the desktop than in a window that is less wide. Many a newsletter is wider than a phone
+// and stands in such a box, so its shape cuts nothing off in a narrow window that it does not
+// cut off on the desktop.
+func (c *computed) desktopRest(by rates) float64 {
+	if c.win == nil {
+		return 0
+	}
+	less := max(0, screenWidth-c.win.w)
+	if !c.win.still() {
+		less *= max(0, by[0].hi) // for each px of the window
+	}
+	return less
 }
 
 // plainKinds are the boxes that stand below each other and are as wide as the room they are
@@ -1533,12 +1554,31 @@ type place struct {
 	inBy     rates // the same for where the box is drawn, which an offset moves
 	holds    bool  // see computed.holdsFloats
 	open     bool  // a margin in the box can go through the top of it: see flow.open
+	single   bool  // it is a cell of a table with one cell in each row: see walker.single
 }
 
 // noBox is true for an element in a line whose own margins, paddings and borders are not drawn.
 func (c *computed) noBox(tag string) bool {
 	first, _, _ := strings.Cut(c.own[pDisplay], " ")
 	return first == "contents" || tag == "wbr"
+}
+
+// sizes is true for the cell c, which is width wide, when its table is as wide as the widest cell.
+func (p *place) sizes(f *flow, c *computed, width float64) bool {
+	if !p.single || strings.Contains(c.own[pPadLeft]+c.own[pPadRight], "%") { // that is a part of the width that is asked for
+		return false
+	}
+	if _, state := c.px(pWidth, c.room); state == lenKnown {
+		if width = c.zoomedBy(c.outer()); f.far-p.x+c.pad(pPadRight) > width {
+			return false
+		}
+	}
+	return p.x+width <= p.before.left+p.before.width
+}
+
+// shifted is true for an element that is drawn to the side of its place.
+func (c *computed) shifted() bool {
+	return c.own[pPosition] == "relative" && (!c.auto(pLeft) || !c.auto(pRight))
 }
 
 // beside is the space that an element in a line has on one of its sides: a margin and a
@@ -2163,6 +2203,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		if f.on {
 			out, by := c.beside(tag, pMarginRight, pPadRight)
 			f.x, f.xBy = f.x+out, f.xBy.plus(by)
+			f.vague = f.vague || c.shifted()
 		}
 		return in
 	case !p.before.on || c.outOfFlow():
@@ -2241,8 +2282,8 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		endBy = endBy.plus(unknownRates)
 	}
 	// A box in a row, one that is a share of the box around it and one that is drawn beside its place.
-	vague := state != lenKnown && f.vague || item || layoutOf(tag, c.own[pDisplay]) == layoutCell ||
-		strings.Contains(c.own[pWidth]+c.own[pMinWidth], "%") || c.own[pPosition] == "relative" && (!c.auto(pLeft) || !c.auto(pRight))
+	vague := state != lenKnown && f.vague || item || layoutOf(tag, c.own[pDisplay]) == layoutCell && !p.sizes(f, c, width) ||
+		strings.Contains(c.own[pWidth]+c.own[pMinWidth], "%") || c.shifted()
 	floats, loose := f.floats, f.loose || (p.holds && len(f.floats) > 0) || wideBy.unknown()
 	rough, drawn, deep, deepBy, first := f.rough, f.drawn, f.deep, f.deepBy, f.first
 	narrowClip, slimExtra, bottomUnsure := f.narrowClip, f.slimExtra, f.bottomUnsure
