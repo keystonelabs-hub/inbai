@@ -74,8 +74,11 @@ const (
 	pJustifySelf
 	pFlexWrap
 	pOrder
-	pPlace
-	pFar // set when that place can leave the first row or the first column
+	pPlace     // set by a place in a grid
+	pFar       // set when that place can leave the first row or the first column
+	pGridStart // the line where the box starts in a grid, and the one where it ends
+	pGridEnd
+	pGridRow // set by a place in the rows of a grid
 	pGapX
 	pGapY
 	pOdd      // set by a property that is not read here and can change a width: see oddDecl and shapeOf
@@ -259,8 +262,9 @@ var longhands = map[string][]prop{
 	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
 	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
-	"grid-area": {pPlace}, "grid-row": {pPlace}, "grid-row-start": {pPlace}, "grid-row-end": {pPlace},
-	"grid-column": {pPlace}, "grid-column-start": {pPlace}, "grid-column-end": {pPlace},
+	"grid-area": {pPlace, pGridStart, pGridEnd, pGridRow},
+	"grid-row":  {pPlace, pGridRow}, "grid-row-start": {pPlace, pGridRow}, "grid-row-end": {pPlace, pGridRow},
+	"grid-column": {pPlace, pGridStart, pGridEnd}, "grid-column-start": {pPlace, pGridStart}, "grid-column-end": {pPlace, pGridEnd},
 	"vertical-align": {pVAlign}, "color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
 }
 
@@ -637,13 +641,22 @@ func appendDecl(out []decl, chunk string) []decl {
 		switch p := props[0]; {
 		case val == "auto", val == "none", val == "initial", val == "unset", val == "auto auto" && p != pGridColumns:
 			add(p, "")
+			if p == pGridColumns {
+				add(pGridTracks, "")
+			}
 		case p == pGridColumns && name == "grid-template-columns" && len(f) == 1 && !strings.Contains(val, "repeat("):
 			add(p, "")
 			add(pGridTracks, val)
 		default:
 			add(p, severalColumns)
-			if p == pGridColumns && name == "grid-template-columns" {
-				add(pGridTracks, val)
+			if p == pGridColumns {
+				_, tracks, ok := strings.Cut(val, "/")
+				if name == "grid-template-columns" {
+					tracks = val
+				} else if !ok || strings.Contains(val, "auto-flow") {
+					tracks = ""
+				}
+				add(pGridTracks, cssTrim(tracks))
 			}
 		}
 	case "contain-intrinsic-size", "contain-intrinsic-height":
@@ -686,6 +699,25 @@ func appendDecl(out []decl, chunk string) []decl {
 		add(pPlace, val)
 		if !firstPlace(name, val) {
 			add(pFar, "1")
+		}
+		at := strings.Split(val, "/")
+		if name == "grid-area" { // the lines are for a row, a column, a row and a column
+			if at = append(at, "", "", ""); len(at) == 4 { // the name of a part of the grid
+				at[1] = at[0]
+			}
+			at = []string{at[1], at[3]}
+		}
+		for i, p := range props[1:] {
+			switch {
+			case p == pGridRow && val == "auto":
+				add(p, "")
+			case p == pGridRow:
+				add(p, val)
+			case i < len(at):
+				add(p, cssTrim(at[i]))
+			default:
+				add(p, "")
+			}
 		}
 	case "gap", "grid-gap", "row-gap", "grid-row-gap", "column-gap", "grid-column-gap":
 		for i, w := range f {

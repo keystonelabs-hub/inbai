@@ -123,10 +123,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		css += cssPerByte * len(src)
 		size += len(valid[i])
 	}
-	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps}
+	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps, sides: sideSteps}
 	more := 0 // the work of reading a part again for the edge of the page
 	defer func() {
-		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + more
+		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + sideSteps - m.sides + more
 	}()
 	docs, err := parseAll(left, valid)
 	if err != nil {
@@ -329,6 +329,7 @@ type walker struct {
 	marks     []mark                     // the pieces of text in the cells around what is being read
 	flow      flow                       // where the next text goes in a box that clips
 	lineSnap  lineSnap                   // start of the current inline line inside a cutting box
+	sizes     *sizeNotes                 // what side works out more than once
 	cuts      int                        // how many pieces of text such a box cut off
 	blank     bool                       // what is being read is not shown, and only takes up room
 	sizing    bool                       // see measure
@@ -1622,6 +1623,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.container != nil && (w.flow.on || c.hard(pOverflowX)) {
 		w.deriveItemWidth(n, c)
 	}
+	w.side(n, c, depth)
 	outerContainer := w.container
 	defer func() { w.container = outerContainer }()
 	if w.flow.on && part == partTable && c.own[pMaxWidth] != "" && !c.outOfFlow() {

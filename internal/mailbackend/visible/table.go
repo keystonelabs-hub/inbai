@@ -6,6 +6,7 @@ package visible
 import (
 	"errors"
 	"strconv"
+	"strings"
 
 	"golang.org/x/net/html"
 )
@@ -353,7 +354,8 @@ func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bo
 		return 0, false
 	}
 	px = l.v
-	if isCell && p[pBoxSizing].v != "border-box" {
+	// The padding is part of a width that is a share of the table.
+	if isCell && p[pBoxSizing].v != "border-box" && !strings.HasSuffix(wv.v, "%") {
 		t := w.table(el)
 		pad := 0.0
 		for _, pr := range [2]prop{pPadLeft, pPadRight} {

@@ -39,11 +39,15 @@ type beside struct {
 	give        [2]float64 // how much less that is in the narrowest window
 }
 
-// from is where the line starts, and space how wide it is.
+// from is where the line starts.
 func (f *flow) from() float64 { return f.left + f.taken.left }
 
+// across is the width of the line for what may or may not fit on it.
+func (f *flow) across() float64 { return f.width + f.holds }
+
+// space is how wide the line is beside the floats.
 func (f *flow) space() float64 {
-	w := f.width - f.taken.left - f.taken.right
+	w := f.across() - f.taken.left - f.taken.right
 	if f.taken.image {
 		w /= wideLetters // a line that ends too late would put the text too high
 	}
@@ -54,7 +58,7 @@ func (f *flow) space() float64 {
 // be narrower than they are taken to be, so that is more than the line has.
 func (f *flow) room(exact bool) float64 {
 	if exact {
-		return f.width - f.taken.left - f.taken.right
+		return f.across() - f.taken.left - f.taken.right
 	}
 	return f.space() * wrapRoom
 }
@@ -157,7 +161,7 @@ func (f *flow) fit(w, most, give, h, high float64) {
 	f.taken = beside{}
 	for range len(f.floats) + 1 {
 		b, next, nextBy := f.at(f.y, h, false)
-		if next == infinite || w <= f.width-b.left-b.right {
+		if next == infinite || w <= f.across()-b.left-b.right {
 			f.taken = b
 			break
 		}
@@ -165,7 +169,7 @@ func (f *flow) fit(w, most, give, h, high float64) {
 	}
 	for range len(f.floats) + 1 {
 		b, next, _ := f.at(low, high, true)
-		if room := b.left + b.right; next == infinite || (most <= f.width-room && w-give <= f.slim-room+b.give[0]+b.give[1]) {
+		if room := b.left + b.right; next == infinite || (most <= f.across()-room && w-give <= f.slim+f.holds-room+b.give[0]+b.give[1]) {
 			break
 		}
 		low = next
@@ -184,7 +188,7 @@ func (f *flow) fit(w, most, give, h, high float64) {
 // is in it has room, so then nothing in it goes past the side.
 func (f *flow) fitBox(c *computed, w, most, high float64) {
 	f.fit(w, most, c.give(), 1, high)
-	if w < most && most > f.width-f.taken.left-f.taken.right {
+	if w < most && most > f.across()-f.taken.left-f.taken.right {
 		f.x, f.xBy, f.taken = f.x-f.taken.left, f.xBy.since(f.taken.leftBy), beside{}
 	}
 }
@@ -334,10 +338,10 @@ func (f *flow) crowded(c *computed, tag string) bool {
 // be as wide as most.
 func (f *flow) drop(c *computed, w, most float64) {
 	x := f.x
-	if f.line > 0 && x+w > f.left+f.width-f.taken.right {
+	if f.line > 0 && x+w > f.left+f.across()-f.taken.right {
 		f.newline()
 	}
-	if f.line > 0 && x+most+f.part > f.left+f.width-f.taken.right {
+	if f.line > 0 && x+most+f.part > f.left+f.across()-f.taken.right {
 		f.yBy[2].hi += f.line
 	}
 	f.line, f.low, f.taken = 0, f.y, beside{}
@@ -412,8 +416,8 @@ func (f *flow) pushRight(c *computed, tag string) bool {
 
 // pullRight moves a box that stands at the right end of its room as far to the right as a
 // margin below 0 on that side pulls it. line is true when others can stand after it on the
-// line, and fits when it is as wide as what is in it.
-func (f *flow) pullRight(c *computed, line, side, fits bool) {
+// line, and fits when it is as wide as what is in it. The box that cuts it ends spare past its room.
+func (f *flow) pullRight(c *computed, line, side, fits bool, spare float64) {
 	out, ends := -c.pad(pMarginRight), c.own[pMarginLeft] == "auto" && (line || !side)
 	if c.own[pFloat] == "right" {
 		ends = true
@@ -431,7 +435,7 @@ func (f *flow) pullRight(c *computed, line, side, fits bool) {
 	}
 	more := f.left + f.width - f.taken.right + out - f.x
 	if fits {
-		if out-c.pad(pPadRight) > 2*edgeRoom { // it is not known where it starts
+		if out-c.pad(pPadRight)-max(0, spare) > 2*edgeRoom { // it is not known where it starts
 			f.xBy[2].hi += max(0, more)
 		}
 		return
@@ -511,7 +515,7 @@ func (c *computed) pulledOut(tag string, parent *computed) bool {
 func (f *flow) floated(c *computed, fl float, w, most float64) {
 	f.rough = true
 	b, next, nextBy := f.at(fl.top, 1, false)
-	for ; w < most && next < infinite && w > f.width-b.left-b.right; b, next, nextBy = f.at(fl.top, 1, false) {
+	for ; w < most && next < infinite && w > f.across()-b.left-b.right; b, next, nextBy = f.at(fl.top, 1, false) {
 		fl.bottom, fl.bottomBy = fl.bottom+next-fl.top, fl.bottomBy.or(nextBy)
 		fl.top = next
 	}
@@ -598,7 +602,7 @@ func (f *flow) floatImage(c *computed, w float64, wBy rates, h float64, hBy rate
 	}
 	at := *f
 	at.drop(c, c.outer(), c.outer())
-	at.pullRight(c, false, true, false)
+	at.pullRight(c, false, true, false, 0)
 	fl := float{image: true, top: at.y, topBy: at.yBy, bottom: at.y + h, edBy: wBy, bottomBy: at.yBy.plus(hBy)}
 	for _, p := range []prop{pPadTop, pPadBottom, pMarginTop, pMarginBottom} {
 		fl.bottom, fl.bottomBy = fl.bottom+c.pad(p), fl.bottomBy.plus(c.rate(p, false))

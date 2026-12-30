@@ -339,7 +339,10 @@ type computed struct {
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
 	maybe          *leeway       // what a rule that may or may not apply can change, or nil
 
-	starts *html.Node // the box that the lines in it are in
+	starts  *html.Node // the box that the lines in it are in
+	sizes   *sizeNotes // what is worked out for the boxes in it, by side
+	reaches extentX    // how wide the box can be, when that is worked out: see side.go
+	holds   float64    // how much wider than wide a line can get in it: see flow.holds
 }
 
 // theme is a color-scheme, and whether the view being read has a dark page for it.
@@ -387,6 +390,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
+		s.sizes, s.reaches, s.holds = nil, extentX{}, 0
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b

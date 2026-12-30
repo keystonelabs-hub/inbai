@@ -68,6 +68,8 @@ type flow struct {
 	pull   float64 // the same for a margin below 0, which is taken from it
 	left   float64 // where a line starts
 	width  float64 // the width of a line
+	spare  float64 // computed.spare of the box around the text, or 0 when that is not known
+	holds  float64 // how much more fits on a line: the box is as wide as its longest line
 	slim   float64 // that in the narrowest window
 	end    float64 // where the line ends; for a cell, where its table ends
 	page   bool    // only the edge of the page counts: see offpage.go
@@ -451,6 +453,9 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		// It is on this line or at the start of the next one, so never past the end of a line.
 		x = min(x, max(f.from(), f.from()+f.space()-w))
 	}
+	if !first && f.holds > 0 { // no word goes past the end of a box that is as wide as its lines
+		x = min(x, max(f.from(), f.from()+f.space()-f.holds-w))
+	}
 	return x, f.y + f.line - h
 }
 
@@ -546,7 +551,7 @@ func (c *computed) measure(tag string, item bool) {
 		from = new(computed)
 		*from = *c
 	}
-	c.room, c.roomBy, c.roomSlim = c.wide, c.wideBy, c.slim
+	c.room, c.roomBy, c.roomSlim, c.sizes, c.reaches, c.holds = c.wide, c.wideBy, c.slim, nil, extentX{}, 0
 	c.minH, c.maxH, c.clipH, c.clipW = 0, infinite, infinite, infinite
 	c.heightBy, c.clipHBy, c.clipWBy, c.shut = rates{}, rates{}, rates{}, shutNone
 	c.frame(tag)
@@ -1349,6 +1354,8 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	w, push := 0.0, f.push
 	if !c.shrinks(tag, side || f.hug) {
 		w = c.wide + c.pad(pPadLeft) + c.pad(pPadRight)
+	} else if c.reaches.set && c.reaches.by == byLines {
+		w = max(0, c.reaches.inner/wideLetters-c.reaches.less) + c.reaches.outer - c.reaches.inner
 	}
 	switch auto := c.own[pMarginLeft] == "auto"; {
 	case c.own[pFloat] == "right":
@@ -1519,7 +1526,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.beside(c)
 		}
 		if v, state := c.px(pWidth, f.width); state == lenKnown && !item && layoutOf(tag, c.own[pDisplay]) == layoutBox &&
-			!f.one && f.x > f.left && f.x+v > f.left+f.width*wrapRoom {
+			!f.one && f.x > f.left && f.x+v > f.left+f.across()*wrapRoom {
 			f.newline()
 		}
 		if item && f.later {
@@ -1617,7 +1624,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.slimmer(c, p.side && !item)
 		}
 		if !f.pushRight(c, tag) {
-			f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug))
+			f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug), p.before.spare)
 		}
 		if c.own[pFloat] == opaqueValue {
 			room := f.width - f.taken.right
@@ -1782,6 +1789,13 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.x, f.y = f.x+c.pad(pPadLeft), f.y+c.pad(pPadTop)
 	f.xBy, f.yBy = f.xBy.plus(c.rate(pPadLeft, false)), f.yBy.plus(c.rate(pPadTop, false))
 	f.reach = -infinite
+	if c.own[pWidth]+c.own[pMaxWidth]+c.own[pBasis] != "" || c.shares() {
+		f.holds = 0
+	}
+	f.holds += c.holds
+	if f.spare = c.spare; f.spare == infinite {
+		f.spare = 0
+	}
 	f.line, f.low, f.left, f.far, f.width, f.leftBy, f.tie = 0, f.y, f.x, f.x, wide, f.xBy, 0
 	f.taken, f.loose, f.more, f.part, f.deep, f.deepBy = beside{}, false, 0, 0, -infinite, rates{}
 	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
@@ -1869,6 +1883,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	case layoutOf(tag, c.own[pDisplay]) == layoutCell:
 		if _, ok := c.size(pWidth); !ok || p.before.past(1.25) || (p.before.cells && p.before.past(1)) || (f.end > p.before.end && !p.before.grows) {
 			f.end = p.before.end
+			if c.reaches.set {
+				f.end = min(f.end, f.left+c.reaches.inner+edgeRoom)
+			}
 		}
 	case c.shrinks(tag, p.side || p.before.hug || c.outOfFlow()):
 		f.end = f.left
@@ -2176,6 +2193,12 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 			width += c.pad(pPadLeft) + c.pad(pPadRight)
 		}
 	}
+	if f.one && !item && tag != "marquee" && layoutOf(tag, c.own[pDisplay]) == layoutBox { // what comes next stays beside it
+		if least, state := c.px(pMinWidth, p.before.width); state == lenKnown {
+			width = max(width, least)
+		}
+		width += max(0, c.pad(pMarginRight))
+	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
 	f.tie = max(0, f.x-f.from()) // a line can end after a box
 	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
@@ -2236,7 +2259,7 @@ func (f *flow) finish(c *computed, p *place) {
 		// With a border the margin stays apart from the one after the box.
 		f.yBy = f.yBy.plus(rates{2: {f.pull, f.margin}})
 	}
-	if c.pad(pPadBottom) > 0 || c.own[pEdgeLow] == edgeLine || p.side || p.stack || (!f.open && c.minH == c.maxH) || c.keepsMargins() || c.clipH < infinite || c.clipW < infinite {
+	if c.pad(pPadBottom) > 0 || c.own[pEdgeLow] == edgeLine || p.side || p.stack || (!f.open && c.minH == c.maxH) || c.keepsMargins() || c.clipH < infinite || c.clipW < infinite && c.own[pOverflowX] != "clip" {
 		f.settle()
 	}
 	if f.open && (c.minH > 0 || c.heightBy != rates{}) {
@@ -2727,7 +2750,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			} else {
 				f.pairWide += 0.62*c.font + ws + wordBound
 				f.pairWords = 2
-				if f.pairWide > f.width {
+				if f.pairWide > f.across() {
 					f.lateUnsure = true
 				}
 			}
@@ -3073,8 +3096,8 @@ func (f *flow) reserve(w float64) {
 // between down and f.higher times that.
 func (f *flow) roomAt(down, h float64) (room, next float64) {
 	b, next, _ := f.at(f.y+down, h+down*(f.higher-1), true)
-	if room = f.width - b.left - b.right; down == 0 {
-		room = min(room, f.width-f.taken.left-f.taken.right)
+	if room = f.across() - b.left - b.right; down == 0 {
+		room = min(room, f.across()-f.taken.left-f.taken.right)
 	}
 	return room, next
 }
