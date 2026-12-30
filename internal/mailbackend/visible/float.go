@@ -32,6 +32,7 @@ type float struct {
 // beside is the room that floats take from a line: from the left and from the right.
 type beside struct {
 	left, right float64
+	lower       float64 // how much farther to the left the rest of the line can be
 	leftBy      rates
 	image       bool
 	give        [2]float64 // how much less that is in the narrowest window

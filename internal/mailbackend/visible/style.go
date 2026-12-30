@@ -607,6 +607,23 @@ func (w *walker) hints(n *html.Node, p *props) {
 				set(pWidth, d)
 			}
 		}
+		if n.Data == "td" || n.Data == "th" { // at the sides it is counted with the width of the table
+			if t := w.table(n); t != nil && t.padding.set && !t.padding.unknown {
+				pad := strconv.FormatFloat(t.padding.px, 'f', -1, 64) + "px"
+				set(pPadTop, pad)
+				set(pPadBottom, pad)
+			}
+		}
+	case "marquee":
+		set(pDisplay, "inline-block")
+		set(pWidth, "100%")
+		for i, attr := range [...]string{"width", "height"} {
+			if v, ok := attrOf(n, attr); ok {
+				if d, ok := dimension(v); ok {
+					set([...]prop{pWidth, pHeight}[i], d)
+				}
+			}
+		}
 	case "ul", "menu", "dir":
 		set(pPadLeft, "40px")
 		p[pPadLeft].start = true
@@ -1006,7 +1023,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	c.root = n.Data == "fieldset" || c.own[pColumns] != ""
-	clamps := c.own[pOldBox] == oldBox && strings.HasSuffix(c.own[pOrient], "l") && c.own[pLineClamp] != ""
+	clamps := c.own[pOldBox] != "" && strings.HasSuffix(c.own[pOrient], "l") && c.own[pLineClamp] != ""
 	c.clamps = clamps && onlyText(n)
 	c.less = c.own[pColumns] != "" || (clamps && !c.clamps)
 	if c.ends = ([2][2]bool{}); c.collapses && (n.Data == "td" || n.Data == "th") {
@@ -2253,6 +2270,9 @@ func (c *computed) zeroSized() bool {
 
 // oldBox is the value of pOldBox for the kind of flex box that line-clamp works in.
 const oldBox = "box"
+
+// oldInline is the same for one that stands in a line.
+const oldInline = "inline-box"
 
 // onlyText is true for a short element with nothing in it but text and line breaks, so that
 // all its lines have the same height.

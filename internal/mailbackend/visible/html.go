@@ -1356,6 +1356,14 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 	w.out.space()
 }
 
+// noWrapAfter says that what comes after a field in a cell with the nowrap attribute can be on
+// the same line, past the end of the cell.
+func (w *walker) noWrapAfter() {
+	if f := &w.flow; f.x > f.from()+f.space()/2 {
+		f.xBy, f.leftBy, f.loose = f.xBy.plus(unknownMore), f.leftBy.plus(unknownMore), true
+	}
+}
+
 // formControl reports whether tag is a replaced HTML form widget.
 func formControl(tag string) bool {
 	return tag == "input" || tag == "textarea" || tag == "select" || tag == "button"
@@ -1489,8 +1497,14 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		return
 	}
 	if n.Data == "select" {
+		if w.flow.on && w.inNowrapCell && !item {
+			defer w.noWrapAfter()
+		}
 		w.insideSelect(n, c, alts, item, depth)
 		return
+	}
+	if w.flow.on && w.inNowrapCell && !item && formControl(n.Data) {
+		defer w.noWrapAfter()
 	}
 	var formMinW float64
 	var formUnsureW, formUnsureH bool
@@ -1696,8 +1710,21 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.flow.guess = false
 		}
 	}
+	var beforeBox, afterBox addedBox
+	w.added = false
+	if w.flow.on && w.sheet.hasAdded {
+		beforeBox, afterBox = w.addedBoxes(n, c)
+	}
+	added := w.added
 	if w.flow.on && (c.kids == kidsRow || partOf(n.Data, c.own[pDisplay]) == partRow) {
-		w.inRow = w.roomInRow(n, c, alts, depth)
+		less, unsure := c.takes(beforeBox, afterBox)
+		c.wide, c.slim = c.wide-less, c.slim-less
+		if unsure || beforeBox.part || afterBox.part {
+			w.inRow.n, w.inRow.shares = nil, nil
+		} else {
+			w.inRow = w.roomInRow(n, c, alts, depth)
+		}
+		c.wide, c.slim = c.wide+less, c.slim+less
 		defer func() { w.inRow = inRow }()
 	}
 	leave := w.inTable(n, c, alts, at)
@@ -1746,12 +1773,22 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		h, _, by := c.line(c.fonts())
 		w.flow.br(h, by, c.lineSrc)
 	}
-	var beforeBox, afterBox addedBox
-	w.added = false
+	w.added = added // the parts of a row are read before
+	spill := 0.0    // how much higher the text can be than it is taken to be
 	if w.flow.on && w.sheet.hasAdded {
-		beforeBox, afterBox = w.addedBoxes(n, c)
 		if beforeBox.present {
 			w.flow.applyAdded(beforeBox, c)
+		}
+		if afterBox.first {
+			w.flow.applyAdded(afterBox, c)
+			afterBox = addedBox{}
+		}
+		if _, unsure := c.takes(afterBox); unsure || afterBox.unsure && c.manyColumns() { // what is before it has less room
+			w.flow.xBy, w.flow.yBy = w.flow.xBy.plus(unknownMore), w.flow.yBy.plus(unknownMore)
+		}
+		if (beforeBox.part || afterBox.part) && c.kids == kidsRow && c.shrinks(n.Data, strings.HasPrefix(c.own[pDisplay], "inline") || c.own[pFloat] != "" || c.outOfFlow()) {
+			spill = c.lineHeight() // the element is as wide as its text, so the text has less room than it needs
+			w.flow.yBy[2].hi += spill
 		}
 		if afterBox.present && afterBox.unsure && w.flow.push > 0 {
 			w.flow.xBy = w.flow.xBy.plus(unknownMore)
@@ -1819,7 +1856,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	in := w.flow.leave(c, n.Data, item, at)
 	if w.flow.on && w.reread.of != nil && w.reread.shut && w.reread.boxes == nil &&
 		!w.blank && !w.sizing && !c.outOfFlow() &&
-		c.maxH < infinite && !c.hard(pOverflowY) && in.full.px > c.maxH+tinyPx {
+		c.maxH < infinite && !c.hard(pOverflowY) && in.full.px+spill > c.maxH+tinyPx {
 		w.reread.needed, w.reread.overflow = true, true
 	}
 	leave(in)
@@ -1838,7 +1875,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.yBy = w.flow.yBy.plus(unknownMore)
 	}
 	if w.flow.on && n.Data == "marquee" && (c.nowrap || w.inNowrapCell || w.flow.grows) {
-		w.flow.xBy = w.flow.xBy.plus(unknownMore)
+		w.flow.xBy, w.flow.leftBy = w.flow.xBy.plus(unknownMore), w.flow.leftBy.plus(unknownMore)
 		w.flow.loose = true
 	}
 	if w.flow.on && inRow.n == n && !inRow.firm && !inRow.unsure {

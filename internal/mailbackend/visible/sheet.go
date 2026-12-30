@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -31,6 +32,7 @@ type rule struct {
 	decls  []decl
 	unsure bool
 	quirky bool // a declaration in it is valid only as a quirk
+	wider  bool // letters it styles can have other widths than their size says
 	cond   int  // the index in sheet.conds of the condition it is in
 	order  uint32
 	part   int // the message part it is in. See Parts.
@@ -402,9 +404,10 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 		}
 	}
 	if allPseudo {
-		decls = stripPseudoContentReflow(decls, body)
+		decls = ownContent(decls, body)
 	}
-	r := &rule{decls: sh.define(decls), unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
+	wide := slices.ContainsFunc(decls, func(d decl) bool { return d.p == pWider && strings.HasSuffix(d.v, reflows) })
+	r := &rule{decls: sh.define(decls), wider: wide, unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky = r.quirky || d.quirk
 	}

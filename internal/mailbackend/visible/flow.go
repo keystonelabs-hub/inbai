@@ -90,6 +90,7 @@ type flow struct {
 	gapX   float64 // the space between boxes beside each other, in a flex box or a grid
 	gapY   float64 // the same for boxes below each other
 	later  bool    // there is a box before the next one
+	sign   float64 // where a sign that a style puts before the first of them ends
 	high   float64 // the height set for the box around the text, or below 0 when it has none that is known
 	highBy rates   // how fast high moves with the window
 	far    float64 // how far to the right the box being read reaches
@@ -1540,7 +1541,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		f.y, f.yBy = f.y+above, f.yBy.plus(aboveBy)
 	default:
-		hadLine := f.line > 0
+		hadLine := f.line > 0 && f.x != f.sign
 		f.newline()
 		p.before.taken, p.before.cover, p.before.reach = f.taken, f.cover, f.reach
 		if p.stack {
@@ -1816,7 +1817,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.lateUnsure, f.pairWide, f.pairWords, f.boxH, f.bare, f.lineNonTop, f.lineClipped = false, 0, 0, 0, 0, false, false
 	f.one = c.nowrap
 	f.hug = f.push > 0 && c.flex()
-	f.start, f.startBy, f.row = f.y, f.yBy, c.grid() && c.own[pGridColumns] == severalColumns
+	f.start, f.startBy, f.row, f.sign = f.y, f.yBy, c.manyColumns(), -infinite
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
 	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||
 		(c.own[pZoom] != "" && ratio(c.own[pZoom], 1) != 1)
@@ -2166,6 +2167,12 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.addMargin(below, belowBy)
 		return in
 	}
+	if tag == "marquee" {
+		width += max(0, c.pad(pMarginRight))
+		if state == lenKnown {
+			width += c.pad(pPadLeft) + c.pad(pPadRight)
+		}
+	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
 	f.tie = max(0, f.x-f.from()) // a line can end after a box
 	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
@@ -2441,7 +2448,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
 		pushed := f.push > 0 && (mid > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
 		footCut := f.foot.set && f.relY >= h && y+h/2-slack >= f.foot.y
-		seen := !pushed && !unsure && !footCut && !f.cut.off(x, y, width, h, slack)
+		seen := !pushed && !unsure && !footCut && !f.cut.off(x, y, width, h, slack) &&
+			(f.taken.lower == 0 || !f.cut.off(x-f.taken.lower, y, width, h, slack))
 		if seen {
 			f.sink(y+h/2-slack, midBy)
 			if c.own[pVAlign] != "top" && c.own[pVAlign] != "text-top" {
