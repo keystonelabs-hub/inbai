@@ -170,7 +170,7 @@ func logicalAxis(name string) uint8 {
 	switch name {
 	case "block-size", "max-block-size", "min-block-size", "contain-intrinsic-block-size",
 		"margin-block", "margin-block-start", "margin-block-end", "-webkit-margin-before", "-webkit-margin-after",
-		"padding-block", "padding-block-start", "padding-block-end",
+		"padding-block", "padding-block-start", "padding-block-end", "-webkit-padding-before", "-webkit-padding-after",
 		"border-block", "border-block-width", "border-block-style",
 		"border-block-start", "border-block-start-width", "border-block-start-style",
 		"border-block-end", "border-block-end-width", "border-block-end-style",
@@ -181,12 +181,12 @@ func logicalAxis(name string) uint8 {
 		"margin-inline", "padding-inline",
 		"border-inline", "border-inline-width", "border-inline-style":
 		return logInline
-	case "margin-inline-start", "-webkit-margin-start", "padding-inline-start",
+	case "margin-inline-start", "-webkit-margin-start", "padding-inline-start", "-webkit-padding-start",
 		"border-inline-start", "border-inline-start-width", "border-inline-start-style",
 		"-webkit-border-start", "-webkit-border-start-width", "-webkit-border-start-style",
 		"-moz-border-start", "-moz-border-start-width", "-moz-border-start-style":
 		return logInlineStart
-	case "margin-inline-end", "-webkit-margin-end", "padding-inline-end",
+	case "margin-inline-end", "-webkit-margin-end", "padding-inline-end", "-webkit-padding-end",
 		"border-inline-end", "border-inline-end-width", "border-inline-end-style",
 		"-webkit-border-end", "-webkit-border-end-width", "-webkit-border-end-style",
 		"-moz-border-end", "-moz-border-end-width", "-moz-border-end-style":
@@ -204,6 +204,9 @@ var aliases = map[string]string{
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
 	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
+	"-webkit-padding-start": "padding-left", "-webkit-padding-end": "padding-right",
+	"-webkit-padding-before": "padding-top", "-webkit-padding-after": "padding-bottom",
+	"-webkit-margin-after": "margin-bottom",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
 	"margin-inline-end": "margin-right", "-webkit-margin-end": "margin-right", "min-inline-size": "min-width",
 	"-webkit-justify-content": "justify-content", "-webkit-align-items": "align-items",
@@ -550,7 +553,7 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return lineDecls(out, name, val)
 	}
-	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns || props[0] == pListStyleType || props[0] == pListStylePosition) {
+	if v := widerDecl(name, val); v != "" && (name == "text-transform" || name == "white-space" || props[0] == pColumns || props[0] == pListStyleType || props[0] == pListStylePosition) {
 		out = append(out, decl{p: pWider, v: v})
 	}
 	val, important, ok := importance(val)
@@ -588,8 +591,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return "", false
 	}
-	if name == "vertical-align" && (val == "initial" || val == "unset" || validLength(val)) {
-		val = "baseline" // or as many px above it
+	switch {
+	case name != "vertical-align":
+	case val == "initial", val == "unset", isZero(val):
+		val = "baseline"
+	case validLength(val) && !isOpaque(val): // so far above it
+		add(pVAlign, val)
+		return out
 	}
 	if isOpaque(val) || globalWords[val] {
 		if (props[0] == pBgColour || props[0] == pBgImage) && (webkitCalc || hasDoubtImage(val)) {

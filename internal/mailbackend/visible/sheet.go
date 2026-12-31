@@ -68,6 +68,7 @@ type sheet struct {
 	work   int             // the work of noting them
 
 	capitals     bool             // a style turns small letters into large ones
+	spaces       bool             // a style can keep the spaces in a way that is not read
 	widens       bool             // a style can make text wider, or add something, in a way that is not worked out here
 	reflows      bool             // a style can change how wide the letters of a font are, or where a line of them breaks
 	counterStyle bool             // a @counter-style rule is declared in the message
@@ -76,6 +77,7 @@ type sheet struct {
 	signs        signRules        // what the ::marker rules say
 	motions      map[string]uint8 // what each animation does to the places in a message: see motionOf
 	motion       uint8            // what any of them does
+	longMarks    bool             // the marks around a quote can be more than marks
 	counterWidth int              // maximum decimal counter character width seen in counter-reset/set/increment
 
 	faces map[string]fontFace // metric overrides declared by @font-face rules, keyed by normalized family name

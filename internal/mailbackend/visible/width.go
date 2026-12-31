@@ -943,18 +943,24 @@ const (
 	capitals = "capitals"
 	wider    = "wider"
 	reflows  = "reflows"
+	spaces   = "spaces"
 )
 
 // widerDecl says that a declaration is of a property that is not read here and can make a word
 // wider, or put something before or after what is in an element. For one that only turns small
 // letters into large ones it is capitals. It ends in reflows when the letters of a known font
-// can be of other widths with it, or the lines can break at other places.
+// can be of other widths with it, or the lines can break at other places. For one that can keep
+// the spaces, in a way that is not read, it is spaces.
 func widerDecl(name, val string) string {
 	val, _, _ = strings.Cut(asciiLower(val), "!")
 	switch val = cssTrim(val); name {
 	case "text-transform":
 		if val != "none" && val != "normal" && val != "lowercase" {
 			return capitals
+		}
+	case "white-space", "white-space-collapse":
+		if strings.Contains(val, " ") || strings.HasPrefix(val, "preserve") || name == "white-space-collapse" && val != "collapse" {
+			return spaces
 		}
 	case "font-variant", "font-variant-caps":
 		if val != "none" && val != "normal" && val != "lowercase" {

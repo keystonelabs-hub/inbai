@@ -1810,7 +1810,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	var beforeBox, afterBox addedBox
 	w.added = false
-	if w.flow.on && w.sheet.hasAdded {
+	if w.flow.on && (w.sheet.hasAdded || w.sheet.longMarks) {
 		beforeBox, afterBox = w.addedBoxes(n, c)
 	}
 	added := w.added
@@ -1873,7 +1873,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	w.added = added // the parts of a row are read before
 	spill := 0.0    // how much higher the text can be than it is taken to be
-	if w.flow.on && w.sheet.hasAdded {
+	if w.flow.on && (w.sheet.hasAdded || w.sheet.longMarks) {
 		if beforeBox.present {
 			w.flow.applyAdded(beforeBox, c)
 		}

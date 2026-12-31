@@ -288,6 +288,149 @@ func TestAddedPseudoLargeCounters(t *testing.T) {
 	}
 }
 
+// A style can add a box before or after what is in an element, and that box takes room too.
+func TestHTMLLeavesOutTextAfterABoxAddedByAStyle(t *testing.T) {
+	const (
+		low  = `<div style="overflow:hidden;width:300px;height:40px">`
+		card = `<div class="card" style="overflow:hidden;width:300px;height:40px">MARKER</div>`
+		line = `<div class="card" style="overflow:hidden;width:300px;white-space:nowrap">MARKER</div>`
+	)
+	before := func(decls string) string { return `<style>.card::before{content:"";` + decls + `}</style>` }
+	checkBoxes(t, false, []boxCase{
+		{"a block with a height", before("display:block;height:60px") + card},
+		{"a block with a least height", before("display:block;min-height:60px") + card},
+		{"a table with a height", before("display:table;height:60px") + card},
+		{"a block with a logical height", before("display:block;block-size:60px") + card},
+		{"a block with padding", before("display:block;padding-top:60px") + card},
+		{"a block with padding on all sides", before("display:block;padding:30px 0 30px") + card},
+		{"a block with padding at the end", before("display:block;padding:0 0 60px") + card},
+		{"a block that is pulled up after a line", `<style>.card::after{content:"";display:block;margin-top:-90px}</style><div style="overflow:hidden"><div class="card">one</div><div>MARKER</div></div>`},
+		{"a block with a margin", before("display:block;margin-bottom:60px") + card},
+		{"a block with a border", before("display:block;border-top:60px solid red") + card},
+		{"a block that pulls up", before("display:block;margin-bottom:-60px") + card},
+		{"a block with a border at the end", before("display:block;border-block-end:60px solid red") + card},
+		{"a block with borders", before("display:block;border:60px solid red") + card},
+		{"a block with a height in percent", before("display:block;height:100%") + card},
+		{"a block with letters", `<style>.card::before{content:"New";display:block;font-size:60px}</style>` + card},
+		{"a block with letters and a high line", `<style>.card::before{content:"New";display:block;line-height:60px}</style>` + card},
+		{"a block with letters and many times the line", `<style>.card::before{content:"New";display:block;line-height:4}</style>` + card},
+		{"a block with letters twice as high", `<style>.card::before{content:"New";display:block;font-size:30px}</style><div class="card" style="overflow:hidden;height:30px;font:16px/20px Arial">MARKER</div>`},
+		{"a block with letters of a named size", `<style>.card::before{content:"New";display:block;font-size:xx-large}</style><div class="card" style="overflow:hidden;height:30px;font:16px/20px Arial">MARKER</div>`},
+		{"high letters in the line", `<style>.card::before{content:"*";font-size:60px}</style>` + low + `<span class="card">one</span><div>MARKER</div></div>`},
+		{"a block in an element with large letters", `<style>.card::before{content:"New";display:block}</style><div class="card" style="overflow:hidden;height:50px;font-size:60px;line-height:1">MARKER</div>`},
+		{"a block with a picture", `<style>.card::before{content:url(photo.png);display:block}</style>` + card},
+		{"a block with a text of its own", `<style>.card::before{content:attr(title);display:block}</style><div class="card" title="Our news for the month of May" style="overflow:hidden;width:300px;height:40px">MARKER</div>`},
+		{"a float", before("float:left;width:290px;height:20px") + `<div class="card" style="overflow:hidden;width:300px;height:20px">MARKER</div>`},
+		{"a narrow float with a height", before("float:left;width:9px;height:60px") + `<div class="card" style="overflow:hidden;width:300px;height:40px"><div style="clear:both">MARKER</div></div>`},
+		{"a line of spaces", `<style>.card:before{content:" ";display:block;white-space:preserve nowrap}</style><div class="card" style="overflow:hidden;width:300px;height:20px;line-height:20px">MARKER</div>`},
+		{"a line of spaces in an element that keeps them", `<style>.card:before{content:" ";display:block}</style><div class="card" style="overflow:hidden;width:300px;height:20px;line-height:20px;white-space-collapse:preserve">MARKER</div>`},
+		{"a space that the text goes below", before("padding-left:290px") + `<div class="card" style="overflow:hidden;width:300px;height:20px">MARKER</div>`},
+		{"a box beside a picture that the text goes below", before("display:inline-block;width:290px;height:10px") + `<div style="overflow:hidden;width:300px;height:60px;font:16px/20px Arial"><img width="80" height="50" style="float:left"><div class="card">New MARKER</div></div>`},
+		{"a float on a line", before("float:left;width:300px;height:20px") + line},
+		{"a box in the line", before("display:inline-block;width:300px") + line},
+		{"padding in the line", before("padding-left:300px") + line},
+		{"padding on both sides in the line", before("padding:0 150px") + line},
+		{"a margin in the line", before("margin-right:300px") + line},
+		{"a logical margin in the line", before("margin-inline:300px") + line},
+		{"many letters in the line", `<style>.card::before{content:"Our news for the month of May: "}</style>` + line},
+		{"a high box in the line", before("display:inline-block;height:60px") + low + `<span class="card">one</span><div>MARKER</div></div>`},
+		{"after the text", `<style>.card::after{content:"";display:block;height:60px}</style>` + low + `<div class="card">one</div><div>MARKER</div></div>`},
+		{"after a part of the line", `<style>.card::after{content:"";padding-left:300px}</style><div style="overflow:hidden;width:300px;white-space:nowrap"><b class="card">one</b> MARKER</div>`},
+		{"a block in a part of the line", `<style>.card::before{content:"";display:block}</style>` + `<div style="overflow:hidden;width:300px;height:20px">one <span class="card">MARKER</span></div>`},
+		{"set by two rules", `<style>p::before,.card::before{content:""}.card::before{display:block;height:60px}</style>` + card},
+		{"put back in the text by a second rule", `<style>.card::before{content:"";position:absolute;display:block;height:60px}.card::before{position:static}</style>` + card},
+		{"shown by a second rule", `<style>.card::before{content:"";display:none;height:60px}.card::before{display:block}</style>` + card},
+		{"set in a nested rule", `<style>.card::before{content:"";@media screen{height:60px;display:block}}</style>` + card},
+		{"with an escape in a name", before(`display:block;h\65ight:60px`) + card},
+		{"set with an important height", before("display:block;height:60px !important") + card},
+		{"a block that an animation makes higher", `<style>@keyframes open{from{height:60px}}</style>` + before("display:block;animation:open 1s") + card},
+		{"an animation in another rule", `<style>@keyframes open{from{height:60px}}.card::before{animation:open 1s}</style>` + before("display:block") + card},
+		{"a line break", `<style>.card::before{content:"\a\a\a";white-space:pre}</style>` + card},
+		{"a line break in an element that keeps it", `<style>.card::before{content:"\a\a\a"}</style><div class="card" style="overflow:hidden;height:40px;white-space:pre">MARKER</div>`},
+		{"spaces that stay", `<style>.card::before{content:"            ";white-space:pre;font-size:30px}</style><div class="card" style="overflow:hidden;width:100px;white-space:nowrap">MARKER</div>`},
+		{"wide letters", `<style>.card::before{content:"WWWWWWWWWWWWWW"}</style><div class="card" style="overflow:hidden;width:240px;white-space:nowrap">MARKER</div>`},
+		{"letters far apart", `<style>.card::before{content:"New";letter-spacing:99px}</style>` + line},
+		{"letters far apart, from the element", `<style>.card::before{content:"New"}</style><div style="overflow:hidden;width:200px;white-space:nowrap"><b class="card" style="letter-spacing:99px"></b>MARKER</div>`},
+		{"words far apart", `<style>.card::before{content:"a b";word-spacing:299px}</style>` + line},
+		{"a first line that starts far in", `<style>.card::before{content:"x";display:inline-block;text-indent:299px}</style>` + line},
+		{"a box that stands high in its line", `<style>.card::before{content:"";display:inline-block;height:9px;vertical-align:90px}</style>` + card},
+		{"a larger box", before("display:block;height:9px;zoom:9") + card},
+		{"a box with a shape", before("display:block;width:40px;aspect-ratio:1/9") + card},
+		{"a grid with a high row", before("display:grid;grid-template-rows:60px") + card},
+		{"a table with space in it", before("display:table;border-spacing:60px") + card},
+		{"a narrow box with some words", `<style>.card::before{content:"Our news for May";display:block;width:1px}</style>` + card},
+		{"an older name of a space", before("display:block;-webkit-padding-before:60px") + card},
+		{"long quote marks", `<style>.card::before{content:open-quote}.card{quotes:"Our news for the month of May: " ""}</style>` + line},
+		{"long quote marks of a quote", `<div style="overflow:hidden;width:300px;white-space:nowrap;quotes:'Our news for the whole month of May: ' ''"><q>MARKER</q></div>`},
+		{"a number with a style of its own", `<style>@counter-style news{system:cyclic;symbols:"Our news for the month of May"}.card::before{content:counter(item,news)}</style>` + line},
+		{"a long sign before a part of a list", `<style>li::marker{content:"Our news for the whole month of May: "}</style><ul style="overflow:hidden;width:300px;white-space:nowrap;list-style-position:inside"><li>MARKER</li></ul>`},
+		{"a large sign before a part of a list", `<style>li::marker{font-size:200px}</style><ul style="overflow:hidden;width:300px;height:40px;list-style-position:inside"><li>MARKER</li></ul>`},
+		{"a long sign from a list style", `<ul style="overflow:hidden;width:300px;white-space:nowrap;list-style:inside 'Our news for the whole month of May: '"><li>MARKER</li></ul>`},
+	})
+}
+
+// Many newsletters add an empty box to end the floats above it, or a sign, or a layer that is
+// drawn over a picture. None of them moves the text out of view.
+func TestHTMLKeepsTextNextToASmallBoxAddedByAStyle(t *testing.T) {
+	const (
+		photo = `<img src="p.png" width="100" height="40" style="float:left">`
+		card  = `<div class="card" style="overflow:hidden;width:300px;height:100px">` + photo + `<p>MARKER</p></div>`
+		tight = `<div class="card" style="overflow:hidden;width:300px;height:20px;line-height:20px">MARKER</div>`
+		inner = `<div style="overflow:hidden;width:300px;height:90px"><div class="card">` + photo + `one</div><p style="margin:0">MARKER</p></div>`
+	)
+	var cases []boxCase
+	for _, row := range []struct{ name, decls string }{
+		{"a table", `content:"";display:table`},
+		{"a table with a space", `content:" ";display:table;clear:both`},
+		{"a block with a dot", `content:".";display:block;height:0;clear:both;visibility:hidden`},
+		{"a block without a line", `content:"\0020";display:block;clear:both;height:0;font-size:0;line-height:0`},
+		{"a block with letters of no size", `content:".";display:block;clear:both;font-size:0;line-height:0`},
+		{"a block with a usual size", `content:"";display:block;height:auto;min-height:initial;margin:auto;padding:unset;block-size:none`},
+		{"a block with a width", `content:"";display:block;clear:both;width:100%;height:0`},
+		{"a table with an important value", `content:""!important;display:table!important;clear:both!important`},
+	} {
+		sheet := `<style>.card::before,.card::after{` + row.decls + `}</style>`
+		cases = append(cases, boxCase{row.name, sheet + card}, boxCase{row.name + ", then a line", sheet + inner})
+		if row.name != "a block with a width" {
+			cases = append(cases, boxCase{row.name + ", in a box as high as its line", sheet + tight})
+		}
+	}
+	for _, row := range []struct{ name, decls string }{
+		{"a sign", `content:"\2022";margin-right:6px`},
+		{"a number", `content:counter(item) ". "`},
+		{"a layer over the box", `content:"";position:absolute;top:0;left:0;width:100%;height:100%`},
+		{"a box that is not shown", `content:"New";display:none;height:90px`},
+		{"a float that is not shown", `content:"New";float:left;height:90px;display:none`},
+		{"no content", `content:none;display:block;height:90px`},
+		{"a small picture", `content:"";display:inline-block;width:16px;height:16px;margin-right:8px`},
+		{"a small picture beside the text", `content:"";float:left;width:24px;height:24px;margin:0 8px 0 0;background:url(i.png) no-repeat`},
+		{"a short label", `content:"New";display:inline-block;padding:2px 6px;letter-spacing:1px;text-transform:uppercase;border-radius:3px`},
+		{"an animation of colors", `content:"";display:block;animation:glow 1s`},
+		{"round corners", `content:"";display:block;border-top-left-radius:60px;border:1px solid red`},
+		{"a thin line", `content:"";display:block;height:2px;margin:4px 0`},
+	} {
+		cases = append(cases, boxCase{row.name, `<style>.card::before{` + row.decls + `}</style>` + card})
+	}
+	cases = append(cases, []boxCase{
+		{"a block without content", `<style>.card::before{display:block;height:90px}</style>` + card},
+		{"a sign with a space around it", `<style>.card::before{content:"\2022";padding:9px 4px}</style>` + tight},
+		{"a high box in a box that cuts nothing off", `<style>.card::before{content:"";display:block;height:90px}</style><div class="card" style="height:40px">MARKER</div>`},
+		{"a red sign before a part of a list", `<style>li::marker{color:red}</style><ul style="overflow:hidden;width:300px;height:40px"><li>MARKER</li></ul>`},
+		{"short quote marks", `<div style="overflow:hidden;width:300px;height:40px;quotes:'\201c' '\201d'"><q>MARKER</q></div>`},
+		{"a high box in another element", `<style>.photo::before{content:"";display:block;height:90px}</style>` + card},
+		{"a high box after the text", `<style>.card::after{content:"";display:block;height:90px}</style>` + card},
+		{"a space that goes away before a box as high as its line", `<style>.card:before{content:" ";display:block;white-space:nowrap}</style>` + tight},
+		{"the size of the letters on a phone", `<style>*,*:before,*:after{-webkit-text-size-adjust:100%;box-sizing:border-box}.card:before{content:"\2022 "}</style>` + card},
+		{"a table with a fixed layout", `<style>.card::before,.card::after{content:" ";display:table;table-layout:fixed}</style>` + card},
+		{"a picture in place of letters", `<style>.icon::before{content:"";display:inline-block;width:16px;height:16px;text-indent:-9999px}</style>` +
+			`<div style="overflow:hidden;width:300px"><p class="icon">MARKER</p></div>`},
+	}...)
+	for i := range cases {
+		cases[i].src = `<style>@keyframes glow{from{color:red}}</style>` + cases[i].src
+	}
+	checkBoxes(t, true, cases)
+}
+
 // A style sheet can end right after an opening quote. The page is still read.
 func TestHTMLReadsAPageWithALoneQuoteInItsStyle(t *testing.T) {
 	for _, quote := range []string{`"`, `'`, `\22`, `\27`} {
