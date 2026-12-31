@@ -14,6 +14,11 @@ func shutCard(in string) string {
 	return `<div style="overflow:hidden;position:relative;border-radius:8px">` + in + `</div>`
 }
 
+// fixedCard is a card with a height or another style of its own that cuts off the rest.
+func fixedCard(style, in string) string {
+	return `<div style="overflow:hidden;position:relative;` + style + `">` + in + `</div>`
+}
+
 // atWidths gives each case at the width of a phone, a tablet and a desktop, and in a mail with
 // a rule for phones, which is read once for each of them.
 func atWidths(cases []boxCase) (all []boxCase) {
@@ -322,4 +327,85 @@ func TestHTMLLineBeforeALinkThatIsReadAgain(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A block for a picture often has a line-height of 0, so that there is no space below the picture.
+// Text in it gives a card no height.
+func TestHTMLDropsTextOnLinesWithNoHeightInACard(t *testing.T) {
+	const block = `<div style="line-height:0">`
+	checkBoxes(t, false, atWidths([]boxCase{
+		{"a block", shutCard(block + `MARKER</div>`)},
+		{"a block with a small line-height", shutCard(`<div style="line-height:.01">MARKER</div>`)},
+		{"a paragraph", shutCard(`<p style="margin:0;line-height:0px">MARKER</p>`)},
+		{"several lines", shutCard(block + `Soft shoes<br>MARKER<br>Free returns</div>`)},
+		{"a list", shutCard(`<ul style="margin:0;line-height:0"><li>Shoes<li>MARKER</ul>`)},
+		{"the card itself", `<div style="overflow:hidden;line-height:0">MARKER</div>`},
+		{"a table", shutCard(`<table cellpadding="0" cellspacing="0" style="line-height:0"><tr><td style="padding:0">MARKER</td></tr></table>`)},
+		{"in a cell", `<table><tr><td>New</td><td>` + shutCard(block+`MARKER</div>`) + `</td></tr></table>`},
+		{"in a row", `<div style="display:flex;align-items:center">` + shutCard(block+`MARKER</div>`) + `<p>Shoes</p></div>`},
+		{"with placed text", shutCard(block + `MARKER</div><div style="position:absolute;top:0">New</div>`)},
+		{"below the end of a low block", shutCard(`<div style="height:20px;line-height:2px">` + strings.Repeat("Shoes<br>", 30) + `MARKER</div>`)},
+	}))
+}
+
+// A field stands on a line of the card and makes it no higher than text does.
+func TestHTMLDropsTextPlacedBelowAFieldInACard(t *testing.T) {
+	below := func(top string) string { return `<div style="position:absolute;top:` + top + `">MARKER</div>` }
+	checkBoxes(t, false, atWidths([]boxCase{
+		{"field", shutCard(`Name <input>` + below("30px"))},
+		{"two buttons in a paragraph", shutCard(`<p><button>Yes</button> <button>No</button></p>` + below("62px"))},
+		{"two fields with a label", shutCard(`<label>Name <input></label><br><label>Town <input></label>` + below("57px"))},
+		{"groups in each other", shutCard(strings.Repeat(`<fieldset style="border:0;padding:0;margin:0">`, 3) + `New` + strings.Repeat(`</fieldset>`, 3) + below("70px"))},
+		{"beside a floating button", shutCard(`New<button style="float:left">Yes</button>` + below("30px"))},
+		{"two fields beside a floating text", shutCard(`<div style="float:right">Shoes<br>Boots<br>Socks<br>Hats</div><div><input></div><div><input></div>` + below("80px"))},
+		{"in a table beside a floating text", shutCard(`<div style="float:right">Shoes<br>Boots<br>Socks<br>Hats</div><table><tr><td style="line-height:0"><input></td></tr></table>` + below("80px"))},
+		{"in a card with a min-height", fixedCard("min-height:40px", `<div style="line-height:0"><input></div>`+below("45px"))},
+		{"a low field on no line", shutCard(`<div style="line-height:0"><input style="height:4px;padding:0;border:0"></div>` + below("6px"))},
+		{"a low field with a max-height on no line", shutCard(`<div style="line-height:0"><input style="height:30px;max-height:4px;padding:0;border:0"></div>` + below("6px"))},
+		{"a field on no line that margins pull at", shutCard(`<div style="line-height:0"><input style="margin:-20px 0"></div><div style="position:absolute;bottom:0">MARKER</div>`)},
+		{"text below a high field on no line", fixedCard("max-height:40px", `<div style="line-height:0"><input style="height:60px"></div><div>MARKER</div><div style="position:absolute;top:0;right:0">New</div>`)},
+		{"text below two high fields on no lines", fixedCard("max-height:60px", `<div style="line-height:0"><input style="height:40px"></div><div style="line-height:0"><input style="min-height:40px"></div><div>MARKER</div><div style="position:absolute;top:0;right:0">New</div>`)},
+		{"a field with a height by its own font", shutCard(`<div style="font-size:28px"><input style="height:3em"></div>` + below("60px"))},
+		{"a list with a height by its own font", shutCard(`<div style="font-size:28px"><select style="height:2lh"><option>One</select></div>` + below("75px"))},
+		{"a field with a height and a smaller max-height", shutCard(`<input style="height:90px;max-height:20px">` + below("60px"))},
+		{"below a floating text and a field with a height", fixedCard("max-height:80px;line-height:20px", `<div style="float:left">Shoes<br>Boots<br>Socks<br>Hats</div><div><input style="height:60px"></div><div style="clear:left">MARKER</div>`)},
+	}))
+}
+
+func TestHTMLKeepsTextOnLinesWithNoHeight(t *testing.T) {
+	const block = `<div style="line-height:0">`
+	checkBoxes(t, true, atWidths([]boxCase{
+		{"no card", block + `MARKER</div>`},
+		{"a part of a line", shutCard(`<p>Take the <span style="line-height:0">MARKER</span> bus</p>`)},
+		{"all of a line", shutCard(`<p><span style="line-height:0">MARKER</span></p>`)},
+		{"a footnote mark", shutCard(`<p>Ten kroner<sup style="line-height:0">MARKER</sup></p>`)},
+		{"beside a picture", shutCard(block + `<img src="cid:shoes" width="60" height="40"> MARKER</div>`)},
+		{"beside a picture with no height in the mail", shutCard(block + `<img src="cid:shoes" width="60"> MARKER</div>`)},
+		{"below a picture with no height in the mail", shutCard(block + `<img src="cid:shoes" width="200" style="display:block">MARKER</div>`)},
+		{"beside a field", shutCard(block + `<input> MARKER</div>`)},
+		{"below a field", shutCard(`<input value="Shoes">` + block + `MARKER</div>`)},
+		{"placed beside a field with a height", shutCard(`<input style="height:60px"><div style="position:absolute;top:30px;right:0">MARKER</div>`)},
+		{"placed beside a field with the font around it", shutCard(`<div style="font-size:28px"><input style="font:inherit;height:3em"></div><div style="position:absolute;top:60px;right:0">MARKER</div>`)},
+		{"placed beside a field with a height by its own font", shutCard(`<div style="font-size:8px"><input style="height:3em"></div><div style="position:absolute;top:20px;right:0">MARKER</div>`)},
+		{"placed beside a field with a min-height", shutCard(block + `<input style="min-height:60px"></div><div style="position:absolute;top:30px">MARKER</div>`)},
+		{"placed beside a field", shutCard(block + `Name</div><input><div style="position:absolute;top:0;right:0">MARKER</div>`)},
+		{"placed over a field that a small margin pulls at", shutCard(block + `<input style="margin:-2px 0"></div><div style="position:absolute;top:0">MARKER</div>`)},
+		{"below a high field on no line", fixedCard("max-height:90px", block+`<input style="height:60px"></div><div>MARKER</div><div style="position:absolute;top:0;right:0">New</div>`)},
+		{"below two fields", shutCard(`<p><input></p><p><input></p>` + block + `MARKER</div>`)},
+		{"at the end of a low block", shutCard(`<div style="height:20px;line-height:2px">` + strings.Repeat("Shoes<br>", 9) + `MARKER</div>`)},
+		{"in a button", shutCard(block + `<a href="https://example.com" style="display:inline-block;padding:12px 20px">MARKER</a></div>`)},
+		{"with a line-height of its own", shutCard(block + `<span style="line-height:20px">MARKER</span></div>`)},
+		{"in a block with a line-height of its own", shutCard(block + `<p style="line-height:20px">MARKER</p></div>`)},
+		{"in a card with space around it", fixedCard("padding:20px", block+`MARKER</div>`)},
+		{"in a card with a height", fixedCard("height:40px", `<p style="margin:10px 0;line-height:0">MARKER</p>`)},
+		{"below buttons", shutCard(`<button>Yes</button> <button>No</button>` + block + `MARKER</div>`)},
+		{"below a line and buttons", shutCard(`<p>Shoes</p><button>Yes</button>` + block + `MARKER</div>`)},
+		{"in a cell with cellpadding", shutCard(`<table cellpadding="10"><tr><td style="line-height:0">MARKER</td></tr></table>`)},
+		{"above other text", shutCard(`<div style="line-height:0;padding-top:10px">MARKER</div><p>Shoes</p>`)},
+		{"below other text", shutCard(`<p>Shoes</p><p>Boots</p>` + block + `MARKER</div>`)},
+		{"beside a card in a row", `<div style="display:flex;align-items:center">` + shutCard(block+`New</div>`) + `<p>MARKER</p></div>`},
+		{"after a card", shutCard(block+`New</div>`) + `<p>MARKER</p>`},
+		{"placed on a box around the card, beside a block", `<div style="position:relative;height:80px"><div style="overflow:hidden"><div style="line-height:.01">New</div><div style="position:absolute;line-height:20px">MARKER</div></div></div>`},
+		{"placed on a box around the card", `<div style="position:relative;height:80px"><div style="overflow:hidden"><table cellpadding="0" cellspacing="0"><tr><td style="line-height:.01">New</td><td><div style="position:absolute;line-height:20px">MARKER</div></td></tr></table></div></div>`},
+	}))
 }

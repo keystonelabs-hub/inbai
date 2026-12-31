@@ -134,6 +134,8 @@ func (w *walker) side(n *html.Node, c *computed, depth int) {
 	}
 	c.clipWBy = by
 	c.clipW = wide
+	_, sized := c.size(pWidth)
+	c.asWide = at.by != byRoom || part == partCell && !sized
 	if in := max(0, wide-pads) + edgeRoom; in < c.wide {
 		if at.by != byRoom {
 			c.holds = c.wide - in
@@ -817,7 +819,7 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 	case c.kids != kidsFlow && c.own[pDisplay] != "contents":
 		f = w.itemsFit(n, c, depth, fitAll)
 	default:
-		f = w.linesFit(n, c, depth, w.old)
+		f = w.linesFit(n, c, depth, w.age == oldAge)
 	}
 	if w.m.spent || w.m.steps < 0 {
 		return unfit
@@ -830,7 +832,7 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 // placed.
 func (w *walker) tiedIn(n *html.Node, c *computed, depth int) fit {
 	f := w.fitIn(n, c, depth)
-	if w.old || f == unfit || c.kids != kidsFlow {
+	if w.age == oldAge || f == unfit || c.kids != kidsFlow {
 		return f
 	}
 	key := fitKey{n, c.wide, fitTied, w.sizes.bare}
@@ -1516,7 +1518,7 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 	t := columnFit{w: w}
 	// cell is a table with all that is in it in one cell.
 	cell := func() fit {
-		f := w.linesFit(n, c, depth, w.old)
+		f := w.linesFit(n, c, depth, w.age == oldAge)
 		if fixed {
 			f.least = 0
 		}

@@ -19,8 +19,9 @@ type origin struct {
 	cover         float64 // see flow.cover
 	low, lowCover float64 // where the box ends, or infinite, and cover there
 	lowBy         rates
-	gridPad       bool    // position:relative grid with padding-top: evaluate static top at both padding and content edge
+	gridPad       bool    // a grid with padding-top that positions what is in it: evaluate static top at both padding and content edge
 	outer         *origin // the one that counts in a browser that does not go by this box, or nil
+	hugs          bool    // see flow.hugs
 	page, left    bool    // it is the page or the window, and nobody can scroll to what is before its left side
 }
 
@@ -233,3 +234,53 @@ func plainPx(v string) bool {
 func plainAmountPx(v string) bool { return plainPx(v) && !belowZero(v) }
 
 func plainAmount(v string) bool { return plainNumber(strings.TrimSuffix(v, "%")) && !belowZero(v) }
+
+// standsAt keeps the text of a box out of the flow, which f has just placed, inside the edges from
+// each place where the box can be when it goes by what is before it. on is the line there, and next
+// is where the line after it starts. A browser puts text on the line, and a block below it.
+func (f *flow) standsAt(c *computed, tag string, item bool, on, next *flow) {
+	upright, along := c.auto(pTop) && c.auto(pBottom), c.auto(pLeft) && c.auto(pRight)
+	if !on.on || !upright && !along {
+		return
+	}
+	kind := layoutOf(tag, c.own[pDisplay])
+	at, below := *next, *next
+	switch inLine := kind == layoutInline || kind == layoutBox || kind == layoutCell; {
+	case on.stack || item: // it is alone in the row or the column
+		at.y, at.yBy, at.cover = on.start, on.startBy, on.cover
+	case on.line > 0:
+		at.y, at.yBy, at.cover = on.y, on.yBy, on.cover
+		if inLine {
+			at.x, at.xBy = on.x, on.xBy
+		}
+	case inLine:
+		if at.x, at.xBy = on.x, on.xBy; len(at.floats) > 0 {
+			at.fit(0, 0, 0, 1, 1)
+		}
+	}
+	if !on.stack && !item && kind != layoutBlock && on.push > 0 && !on.rtl {
+		at.x += max(0, on.end-at.x) * on.push
+	}
+	if along && f.origin.hugs && c.own[pPosition] == "absolute" && at.x > on.left {
+		// The box that cuts is taken to be as wide as it can be. Of that room, this much is not
+		// for the words before the text here.
+		rest := f.cut.right - on.left - on.flat
+		if math.IsInf(rest, 1) {
+			rest = 0
+		}
+		f.cut.right = min(f.cut.right, max(on.x+max(0, rest), on.far, on.farOut))
+	}
+	placed := *f
+	for _, to := range []*flow{&at, &below} {
+		here := placed
+		if upright {
+			here.y, here.yBy, here.cover = to.y, to.yBy, to.cover
+		}
+		if along {
+			here.x, here.xBy = to.x, to.xBy
+		}
+		if here.x != f.x || here.y != f.y || here.xBy != f.xBy || here.yBy != f.yBy {
+			f.within(c.win, &here)
+		}
+	}
+}

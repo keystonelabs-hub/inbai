@@ -260,6 +260,8 @@ type computed struct {
 	scheme       theme   // the color-scheme
 	dark         bool    // it makes this element dark
 	quirk        bool    // this is the style in a mail app that reads the message as an old page
+	aged         bool    // the lines in this reading are as low as in old pages: see aged.go
+	forgets      bool    // and a table does not take over the letters around it
 
 	// The fields below are for flow.go.
 	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
@@ -338,6 +340,7 @@ type computed struct {
 	indent         float64       // how far to the right the first line in it starts, in px
 	indentBy       rates         // how that changes as the window grows
 	indentPart     string        // the indent when a part of the room is in it, which each box works out for itself
+	asWide         bool          // how wide a box that cuts off its text is goes by what is in it: see flow.hugs
 	indented       bool          // the first line starts at another place, here or in a box around it
 	shows          sight         // what the boxes that clip it show of it
 	posShows       sight         // the same for the box that places what is in it and out of the flow
@@ -355,6 +358,7 @@ type computed struct {
 	ends           [2][2]bool    // where a cell stands in such a table
 	lines          [2][2]float64 // how wide the borders are that such a table has itself
 	tableHidden    [2][2]bool    // whether a collapsed table has border-style: hidden on each side
+	stand          stand         // where it stands on its line: see line.go
 	rise           rise          // where what is in a cell of a table stands in a row that is higher
 	captionDown    bool          // caption-side: bottom or block-end
 	listPos        uint8         // list-style-position: outside, inside, or unsure
@@ -418,9 +422,10 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false, rates{}, ""
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false, rates{}, "", false
 		s.listPos, s.listType, s.listNum = 0, "", 0
 		s.corner = corner{}
+		s.stand = stand{kind: s.stand.kind, shift: s.stand.shift}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
@@ -752,6 +757,9 @@ func (w *walker) hints(n *html.Node, p *props) {
 func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
 	c.colX = 0
+	if c.forgets && n.Data == "table" {
+		p.startAgain()
+	}
 	for pr := range firstInherited {
 		v := p[pr].v
 		switch {
@@ -846,6 +854,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.font, c.fontUnknown, c.fontBy, ownFont = fontSize(n.Data, size, from)
 	if size.set && c.inCut {
 		c.fontBy = c.fontBy.plus(rates{2: from.offBy(size.v)})
+	}
+	if formControl(n.Data) && p.fieldFont() {
+		c.font, c.fontUnknown, c.fontBy = 13.34, false, rates{2: {11 - 13.34, 0}}
 	}
 	c.typeface.read(n.Data, p)
 	if v := p[pFontFamily]; v.set && (!globalWords[v.v] || v.v == "initial") && c.sheet != nil {
@@ -1068,6 +1079,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.vertical = true
 	}
 	c.face(n.Data, p)
+	c.stands(n, parent)
 	if c.facing.turned && (c.own[pTallX] != c.own[pOverflowX] || c.own[pTallY] != c.own[pOverflowY]) {
 		v := hardest(c.own[pTallX], c.own[pTallY], c.own[pOverflowX], c.own[pOverflowY])
 		c.own[pOverflowX], c.own[pOverflowY] = v, v
@@ -1362,6 +1374,24 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 		}
 	}
 	return math.Max(0, size.v), unknown, by, true
+}
+
+// fieldFont reports whether p gives a form field a size that goes by its font, and no font size.
+// Browsers do not let a field have the font size of what is around it.
+func (p *props) fieldFont() bool {
+	if v := p[pFontSize]; v.set && v.v != "revert" && v.v != "revert-layer" && v.v != "revert-rule" {
+		return false
+	}
+	for _, pr := range [...]prop{pHeight, pMinHeight, pMaxHeight, pWidth, pMinWidth, pMaxWidth,
+		pMarginTop, pMarginRight, pMarginBottom, pMarginLeft, pPadTop, pPadRight, pPadBottom, pPadLeft} {
+		v := strings.ReplaceAll(p[pr].v, "rem", "")
+		for _, unit := range [...]string{"em", "ex", "ch", "cap", "ic", "lh"} {
+			if strings.Contains(v, unit) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // blockify works out how the box lays out what is in it, and makes a box of an element

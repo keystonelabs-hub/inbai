@@ -623,9 +623,13 @@ func (c *computed) line(set families) (h, high float64, by rates) {
 	if h, by = c.lineHeight(), c.lineBy(); set == 0 || c.lineSaid {
 		return h, h, by
 	}
-	own, block := reachOf(set, c.font, c.typeface.weights), reachOf(c.block.set, c.block.font, c.block.weights)
+	own := reachOf(set, c.font, c.typeface.weights)
+	block := own
+	if !c.aged { // else only what is on a line counts
+		block = reachOf(c.block.set, c.block.font, c.block.weights)
+	}
 	h, high = max(own.lo, block.lo), max(own.hi, block.hi)
-	if c.block != c.strut() {
+	if !c.aged && c.block != c.strut() {
 		// Two fonts on one line: the one can reach further up and the other further down.
 		high = max(high, max(own.up, block.up)+max(own.down, block.down))
 	}

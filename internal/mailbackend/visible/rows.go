@@ -98,14 +98,19 @@ type mark struct {
 	y         float64 // the middle of the line
 	by        *rates  // how fast that moves with the window, or nil
 	cut       bool    // it is cut off
+	free      bool    // no end around it cuts it off, also when one cuts off the table it is in
+	on        onLine  // its line: see line.go
 }
+
+// marked is true when the pieces of text are noted, because they can turn out to be lower.
+func (f *flow) marked() bool { return f.pieces || f.on && f.cut.bottom < infinite }
 
 // mark notes the piece of text that is about to be written.
 func (w *walker) mark() {
-	if !w.flow.pieces || !w.m.pay(1) {
+	if !w.flow.marked() || !w.m.pay(1) {
 		return
 	}
-	m := mark{at: len(w.out.b), link: w.link, y: w.flow.piece.px}
+	m := mark{at: len(w.out.b), link: w.link, y: w.flow.piece.px, free: math.IsInf(w.flow.cut.bottom, 1), on: w.flow.pieceOn}
 	if m.link != nil {
 		m.label = len(m.link.label)
 	}
@@ -272,7 +277,7 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 			}
 			w.settle(t, extra, tbl, c, p)
 		}
-		if outer == nil && !w.flow.pieces {
+		if outer == nil && !w.flow.marked() {
 			w.marks = w.marks[:0] // no cell is left that can move them
 		}
 	}
@@ -581,7 +586,7 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 				m.by = &by
 			}
 			dip := tblStyle.win.dip(f.cutBy.bottom.size.minus(by.since(f.cutBy.bottom.at)))
-			if room := f.cut.bottom - m.y; room <= 0 || (dip > 0 && room < dip) {
+			if room := f.cut.bottom - m.y; !m.free && (room <= 0 || (dip > 0 && room < dip)) {
 				m.cut, first = true, min(first, i)
 				continue
 			}
@@ -595,11 +600,15 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 
 // takeOut takes the text of the marks that are cut off out again. first is the first of them.
 func (w *walker) takeOut(first int) {
-	b, addrs, marks := w.out.b, w.out.addrs, w.marks[first:]
+	b, addrs, said, marks := w.out.b, w.out.addrs, w.out.said, w.marks[first:]
 	at := marks[0].at // where what is kept goes
 	next := len(addrs)
 	for next > 0 && addrs[next-1].start >= at {
 		next--
+	}
+	told := len(said)
+	for told > 0 && said[told-1].at >= at {
+		told--
 	}
 	var label []byte
 	named := 0 // where what is kept of the label goes
@@ -612,12 +621,12 @@ func (w *walker) takeOut(first int) {
 			}
 		}
 	}
-	if !w.m.pay((len(b)-at+len(label)-named)/16 + len(addrs) - next + len(marks)) {
+	if !w.m.pay((len(b)-at+len(label)-named)/16 + len(addrs) - next + (len(said)-told)/8 + len(marks)) {
 		return
 	}
 	w.removed = true
 	w.cuts++
-	w.out.addrs, w.marks = addrs[:next], w.marks[:first]
+	w.out.addrs, w.out.said, w.marks = addrs[:next], said[:told], w.marks[:first]
 	for i, m := range marks {
 		from, end := m.at, len(b)
 		if i+1 < len(marks) {
@@ -640,6 +649,11 @@ func (w *walker) takeOut(first int) {
 		for ; next < len(addrs) && (i+1 == len(marks) || addrs[next].start < marks[i+1].at); next++ {
 			if a := addrs[next]; !m.cut {
 				w.out.addrs = append(w.out.addrs, address{a.start - moved, a.end - moved, a.image})
+			}
+		}
+		for ; told < len(said) && (i+1 == len(marks) || said[told].at < marks[i+1].at); told++ {
+			if p := said[told]; !m.cut {
+				w.out.said = append(w.out.said, piece{max(m.at, p.at-moved), p.n, p.part})
 			}
 		}
 		if m.link != nil && m.link == w.link {

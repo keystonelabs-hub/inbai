@@ -248,7 +248,7 @@ func TestFlexShorthand(t *testing.T) {
 }
 
 func TestVerticalAlignAboveTheLine(t *testing.T) {
-	for val, want := range map[string]string{"4px": "4px", "0": "baseline", "initial": "baseline", "middle": "middle", "top": "top"} {
+	for val, want := range map[string]string{"4px": "4px", "-0.2em": "-0.2em", "50%": "50%", "0": "baseline", "initial": "baseline", "middle": "middle", "top": "top"} {
 		got := parseDecls("vertical-align:"+val, nil)
 		if len(got) != 1 || got[0].p != pVAlign || got[0].v != want {
 			t.Errorf("vertical-align: %s is read as %v, want %s", val, got, want)

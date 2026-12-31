@@ -135,10 +135,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	if err != nil {
 		return texts, true, 0
 	}
-	altDocs, old := make([]*html.Node, len(docs)), make([]bool, len(docs))
+	altDocs, age := make([]*html.Node, len(docs)), newAge
 	hasAlt := false
 	for i, doc := range docs {
-		old[i] = oldPage(doc, valid[i])
+		age = max(age, ageOf(doc, valid[i]))
 		if !hasTableInParagraph(doc) {
 			continue
 		}
@@ -223,6 +223,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	edge := m                         // for the readings that look for the edge of the page: see offpage.go
 	styles := new([maxDepth + 1]*computed)
 	outside := &cutWords{words: map[cutWord]bool{}}
+	labels := map[*html.Node]*html.Node{}
 	for v, grown, again := 0, false, false; v < len(views); v++ {
 		root := rootStyle
 		root.win, root.wide, root.wideBy = &views[v].win, views[v].win.w, rates{}
@@ -238,9 +239,15 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		root.facing.letters = letters
 		root.scheme.on, root.scheme.asked = views[v].scheme, views[v].dark
 		for i, doc := range docs {
-			read := func(doc *html.Node, m *matcher, off offPage, page, single bool) *walker {
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, old: old[i] && doc != altDocs[i]}
-				w.flow.page, w.outside = page, outside
+			read := func(doc *html.Node, m *matcher, off offPage, page, single, aged bool) *walker {
+				root := root
+				root.aged, root.forgets = aged, aged && age == oldAge
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels}
+				if aged {
+					w.age = age
+				}
+				w.flow.page, w.flow.aged, w.flow.lines, w.outside = page, aged, &lineLog{old: age == oldAge}, outside
+				w.out.keeps = age != newAge && !page && doc != altDocs[i]
 				for n := doc.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {
 						w.element(n, &root, nil, 0)
@@ -252,22 +259,35 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			late := false // the reading without what is outside the page took too long
 			// whole reads doc without what is outside the page.
 			whole := func(doc *html.Node, single bool) (w *walker) {
-				again := m
+				again, dated, twice := m, m, m
+				var off offPage
 				if !placed[i] {
-					w = read(doc, &m, nil, false, single)
+					w = read(doc, &m, nil, false, single, false)
 				}
 				if placed[i] && !m.spent {
 					// What this takes is not taken from what is left for the reading without it.
 					was := edge.left() + again.left()
-					at := read(doc, &edge, offPage{}, true, false)
+					at := read(doc, &edge, offPage{}, true, false, false)
+					off = at.off
 					removed = removed || at.cuts > 0
 					if w == nil {
-						w = read(doc, &m, at.off, false, single)
+						w = read(doc, &m, at.off, false, single, false)
 					} else if len(at.off) > 0 {
-						w = read(doc, &again, at.off, false, single)
+						w = read(doc, &again, at.off, false, single, false)
 						late = late || again.spent || again.steps < 0
 					}
 					more += was - edge.left() - again.left()
+				}
+				if w.out.keeps && w.laid && w.flow.lines.aged && !m.spent && !late {
+					was := dated.left() + twice.left()
+					at := read(doc, &dated, off, false, single, true)
+					w.m.steps = m.steps
+					if all, less := w.unseenIn(at, off); less {
+						w = read(doc, &twice, all, false, single, false)
+						w.removed = true
+					}
+					late = late || dated.spent || dated.steps < 0 || twice.spent || twice.steps < 0
+					more += was - dated.left() - twice.left()
 				}
 				return w
 			}
@@ -345,9 +365,13 @@ type walker struct {
 	cols      *tableCols                 // column widths for the table being read
 	container *containerCtx              // enclosing flex row or grid container
 	marks     []mark                     // the pieces of text in the cells around what is being read
-	old       bool                       // see oldPage
+	age       pageAge                    // how old the page is that the message is read as: see aged.go
+	laid      bool                       // it has a box that cuts off what is in it
+	unseen    []*html.Node               // the images that are cut off, when it is read in both ways
+	labels    map[*html.Node]*html.Node  // the text of the options that are shown, the same in each reading
 	flow      flow                       // where the next text goes in a box that clips
-	lineSnap  lineSnap                   // start of the current inline line inside a cutting box
+	since     int                        // where in out the box being read starts
+	kept      int                        // what is before it in out is needed again as it is: see again
 	sizes     *sizeNotes                 // what side works out more than once
 	cuts      int                        // how many pieces of text such a box cut off
 	late      []cutWord                  // the words outside the shape of an element in a line
@@ -378,69 +402,6 @@ type walker struct {
 
 	listNum  int // next ordinal for an item in the current list
 	listStep int // +1 for normal lists, -1 for reversed <ol>, 0 outside a list
-}
-
-// lineSnap remembers the output position at the start of the current line inside a cutting
-// box so a taller inline-block that pushes earlier non-top content past cut.bottom can drop it.
-type lineSnap struct {
-	active   bool
-	bLen     int
-	addrsLen int
-	breaks   int
-	gap      byte
-	prefix   string
-	started  bool
-	marks    int
-	label    int
-	image    bool
-	link     *link
-}
-
-func (w *walker) saveLineSnap() {
-	if !w.flow.on || w.flow.cut.bottom >= infinite || w.flow.line != 0 || w.lineSnap.active {
-		return
-	}
-	s := lineSnap{
-		active:   true,
-		bLen:     len(w.out.b),
-		addrsLen: len(w.out.addrs),
-		breaks:   w.out.breaks,
-		gap:      w.out.gap,
-		prefix:   w.out.prefix,
-		started:  w.out.started,
-		marks:    len(w.marks),
-		link:     w.link,
-	}
-	if w.link != nil {
-		s.label, s.image = len(w.link.label), w.link.image
-	}
-	w.lineSnap = s
-}
-
-func (w *walker) rollbackLineSnap() {
-	w.flow.lineClipped = w.flow.lineClipped && w.blank && !w.lineSnap.active
-	if !w.lineSnap.active {
-		return
-	}
-	s := w.lineSnap
-	if !w.m.pay(s.bLen / 1024) { // what stays is copied when more is written, which is fast
-		return
-	}
-	// Clipped, so that what is written next does not go over what a box around has kept.
-	if s.bLen <= len(w.out.b) {
-		w.out.b = slices.Clip(w.out.b[:s.bLen])
-		w.out.breaks, w.out.gap, w.out.prefix, w.out.started = s.breaks, s.gap, s.prefix, s.started
-	}
-	// What was written since then can be gone already. A slice must not grow back over it.
-	w.out.addrs = slices.Clip(w.out.addrs[:min(s.addrsLen, len(w.out.addrs))])
-	w.marks = slices.Clip(w.marks[:min(s.marks, len(w.marks))])
-	if s.link != nil && s.link == w.link {
-		s.link.label, s.link.image = slices.Clip(s.link.label[:min(s.label, len(s.link.label))]), s.image
-	}
-	w.out.space()
-	w.removed = true
-	w.cuts++
-	w.lineSnap.active = false
 }
 
 // link is an a element with an address that can be shown.
@@ -943,6 +904,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		if alt.block != c.block || alt.lineSaid != c.lineSaid {
 			c.block.set = 0
 		}
+		c.stand.or(&alt.stand)
 		if alt.own[pClear] != c.own[pClear] {
 			c.own[pClear] = opaqueValue
 		}
@@ -1164,7 +1126,6 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 	}
 	was, box := *w, *c
 	w.out, w.link, w.blank = writer{}, nil, true
-	w.lineSnap = lineSnap{} // it is a place in the other output
 	w.inside(n, c, nil, item, open, depth)
 	if w.doubt {
 		whole := w.flow
@@ -1172,8 +1133,6 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 		w.flow.leave(&box, n.Data, item, w.flow.enter(&box, n.Data, item))
 		w.flow.fills(&whole, &was.flow, item || box.sideways(n.Data))
 	}
-	was.removed = was.removed || w.flow.lineClipped // what is before it on the line can be cut off
-	w.flow.lineClipped = false
 	w.flow.leftOut(&was.flow)
 	was.flow, was.m, was.doubt = w.flow, w.m, w.doubt
 	*w = was
@@ -1188,7 +1147,6 @@ func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
 	}
 	was, box, f := *w, *c, &w.flow
 	w.out, w.link, w.blank, w.sizing = writer{}, nil, true, true
-	w.lineSnap = lineSnap{} // it is a place in the other output
 	f.x, f.line, f.taken, f.floats, f.loose = f.left, 0, beside{}, nil, false
 	from := f.left + c.pad(pMarginLeft)
 	f.far = from
@@ -1397,6 +1355,7 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 			return
 		}
 		defer w.boxAgain(n, c, alts, item)()
+		from := len(w.marks)
 		at := w.flow.enter(c, n.Data, item)
 		w.out.space()
 		for ch := n.FirstChild; ch != nil && !w.m.spent && !w.reread.stops(); ch = ch.NextSibling {
@@ -1412,6 +1371,7 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 		}
 		w.size(n, c, item, at)
 		w.flow.leave(c, n.Data, item, at)
+		w.lineEnds(from)
 		w.out.space()
 		return
 	}
@@ -1435,6 +1395,7 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 		shownIdx = 0
 	}
 
+	from := len(w.marks)
 	at := w.flow.enter(c, n.Data, item)
 	w.out.space()
 	if shownIdx >= 0 {
@@ -1448,7 +1409,12 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 				style = c
 				oAlts = alts
 			}
-			w.text(&html.Node{Type: html.TextNode, Data: text}, style, oAlts)
+			label := w.labels[shown.node]
+			if label == nil {
+				label = &html.Node{Type: html.TextNode, Data: text}
+				w.labels[shown.node] = label
+			}
+			w.text(label, style, oAlts)
 		}
 	}
 	if !w.blank {
@@ -1464,6 +1430,7 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 	}
 	w.size(n, c, item, at)
 	w.flow.leave(c, n.Data, item, at)
+	w.lineEnds(from)
 	w.out.space()
 }
 
@@ -1582,7 +1549,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.out.br()
 		if w.flow.on {
 			h, _, by := c.line(c.fonts())
-			w.flow.br(h, by, c.lineSrc)
+			w.flow.br(c, h, by, c.lineSrc)
+			w.lineEnds(-1)
 			if side := c.clears(); side != "" {
 				w.flow.clear(side)
 			}
@@ -1607,6 +1575,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			seen = false
 		} else if !seen && w.flow.page {
 			w.off[n] = nil
+		}
+		if !seen && (w.age != newAge || w.out.keeps) && !w.blank && !w.sizing {
+			w.unseen = append(w.unseen, n)
 		}
 		if w.link != nil && !tinyImage(n) && seen {
 			w.link.image = true
@@ -1812,16 +1783,17 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.listNum, w.listStep = 1, 1
 		}
 	}
-	if w.flow.on && w.flow.line == 0 {
-		w.lineSnap.active = false
-	}
-	w.saveLineSnap()
-	outerSnap := w.lineSnap
-	if w.flow.on && !item && layoutOf(n.Data, c.own[pDisplay]) == layoutBox {
-		w.lineSnap.active = false
-	}
 	c.lined = w.sheet.lines[n] && !w.unsure && !w.flow.page
+	marks := len(w.marks)
 	at := w.flow.enter(c, n.Data, item)
+	w.laid = w.laid || w.flow.on
+	w.flow.lines.aged = w.flow.lines.aged || w.flow.lines.old && n.Data == "table"
+	if late := w.flow.late; w.flow.on {
+		// A line that ends where this box starts is looked at before the box is read.
+		if w.lineEnds(-1); w.flow.late && !late {
+			at.before.late = true
+		}
+	}
 	if w.flow.col.many > 0 && at.before.col.many == 0 && !w.blank && !w.sizing {
 		w.removed = true // where each line in the columns ends up is not worked out: see asOneColumn
 	}
@@ -1919,7 +1891,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	closed, summary := n.Data == "details" && !open, false
 	if w.flow.on && n.Data == "details" && !hasSummary(n) { // a browser writes a line of its own there
 		h, _, by := c.line(c.fonts())
-		w.flow.br(h, by, c.lineSrc)
+		w.flow.br(c, h, by, c.lineSrc)
+		w.lineEnds(-1)
 	}
 	w.added = added // the parts of a row are read before
 	spill := 0.0    // how much higher the text can be than it is taken to be
@@ -2009,6 +1982,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	w.size(n, c, item, at)
 	in := w.flow.leave(c, n.Data, item, at)
+	w.lineEnds(marks)
 	if w.flow.on && w.reread.of != nil && w.reread.shut && (w.reread.boxes == nil || w.reread.sizes) &&
 		!w.blank && !w.sizing && !c.outOfFlow() &&
 		c.maxH < infinite && !c.hard(pOverflowY) && in.full.px+spill > c.maxH+tinyPx {
@@ -2020,14 +1994,6 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	leave(in)
 	if c.strip != nil {
 		w.flow.strip = w.flow.strip.leave()
-	}
-	if w.flow.on && !item && layoutOf(n.Data, c.own[pDisplay]) == layoutBox {
-		w.lineSnap = outerSnap
-		if w.flow.lineClipped {
-			w.rollbackLineSnap()
-		}
-	} else if w.flow.line == 0 {
-		w.lineSnap.active = false
 	}
 	if w.flow.on && formUnsureW && !item {
 		w.flow.grow(unknownMore, nil)
@@ -2136,6 +2102,8 @@ func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
 // all of it is left out.
 func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) {
 	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, w.marks
+	since := w.since
+	w.since = len(out.b)
 	var label []byte
 	var image bool
 	if link != nil {
@@ -2158,7 +2126,7 @@ func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) 
 				link.label, link.image = label, image
 			}
 		}
-		w.moved, w.ordered, w.flow.under = moved, ordered, false
+		w.moved, w.ordered, w.flow.under, w.since = moved, ordered, false, since
 	}
 }
 
@@ -2199,7 +2167,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		w.m.steps -= size * (1 + bits.OnesCount8(c.ways)) // see flow.anyWay
 	}
 	w.m.steps -= w.flow.figure.cost(len(n.Data)) + w.flow.strip.cost(len(n.Data))
-	hidden, aside, over := w.blank || w.unplaced(c) || c.hideSelfOffset || textHidden(c), c.aside, c.over
+	hidden, aside, over := w.blank || w.unplaced(c) || c.hideSelfOffset || textHidden(c) || w.flow.noRoom(), c.aside, c.over
 	for i := range alts {
 		hidden, aside, over = hidden || w.unplaced(&alts[i]) || textHidden(&alts[i]), aside || alts[i].aside, over || alts[i].over
 	}
@@ -2218,15 +2186,32 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		}
 		if w.flow.on {
 			was := w.flow
-			w.flow.anyWay(n.Data, c, nil)
-			w.flow.leftOut(&was)
+			if w.flow.anyWay(n.Data, c, nil); visibleText(n.Data) { // a line with only a space on it is as high as said
+				w.flow.leftOut(&was)
+			}
 		}
 		return
 	}
 	if w.flow.trimmedMuch() {
 		w.removed = w.removed || visibleText(n.Data) // see trimmedMuch
 	}
+	if c.lineTiny && w.flow.strutTiny() {
+		// Such lines do not make the box around them higher, so it can have no room for them.
+		w.reread.needed = w.reread.needed || w.reread.shut && !w.sizing && visibleText(n.Data)
+		if f := &w.flow; f.on && f.foot.set && !f.foot.least && f.line <= tinyPx && !f.lineBy.unknown() {
+			// They go on past the end of the box, and the letters stand out above their line.
+			cut, by, grown := f.cut.bottom, f.cutBy.bottom, f.grown
+			e := f.foot
+			e.y, e.by = e.y+c.font/2, edgeRate{at: f.yBy}
+			if f.stopAt(c.win, e); f.cut.bottom < cut {
+				up := cut - f.cut.bottom
+				defer func() { f.cut.bottom, f.cutBy.bottom, f.grown = f.cut.bottom+up, by, grown }()
+			}
+		}
+	}
+	at := 0
 	show := func(s string, shown bool) {
+		defer func() { at += len(s) }()
 		if !shown {
 			if visibleText(s) {
 				w.removed = true
@@ -2236,7 +2221,9 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			w.out.space()
 			return
 		}
+		w.lineEnds(-1)
 		w.mark()
+		w.out.say(piece{len(w.out.b), n, part{at, at + len(s)}})
 		w.out.text(s, c.space)
 		if w.link != nil {
 			w.link.label = append(w.link.label, s...)
@@ -2248,10 +2235,6 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		show = without(off, show)
 	}
 	if w.flow.on {
-		if w.flow.line == 0 {
-			w.lineSnap.active = false
-		}
-		w.saveLineSnap()
 		w.flow.alone = false
 		if p := n.Parent; p != nil && p.FirstChild == n && p.LastChild == n {
 			kind := layoutOf(p.Data, c.own[pDisplay])
@@ -2405,6 +2388,8 @@ func layoutOf(tag, display string) layout {
 type writer struct {
 	b       []byte
 	addrs   []address
+	said    []piece // the pieces of text in b, when they are kept: see aged.go
+	keeps   bool
 	breaks  int    // line breaks owed
 	gap     byte   // a space or a tab owed, or 0
 	prefix  string // a list marker owed

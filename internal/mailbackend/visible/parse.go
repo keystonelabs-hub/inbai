@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -128,9 +129,17 @@ func hasTableInParagraph(doc *html.Node) bool {
 	return false
 }
 
-// oldPage is true for a page that a browser reads the way old pages are read, because of its
-// doctype, or because it has none. doc is what the parser made of src.
-func oldPage(doc *html.Node, src string) bool {
+// pageAge is how a browser reads a page because of its doctype: see aged.go.
+type pageAge int
+
+const (
+	newAge  pageAge = iota
+	nearAge         // only its lines are read the way those of old pages are
+	oldAge          // it is an old page, or it has no doctype
+)
+
+// ageOf is how old the page doc is, which is what the parser made of src.
+func ageOf(doc *html.Node, src string) pageAge {
 	for n := doc.FirstChild; n != nil; n = n.NextSibling {
 		if n.Type != html.DoctypeNode {
 			continue
@@ -138,13 +147,22 @@ func oldPage(doc *html.Node, src string) bool {
 		name, public, system, ok := readDoctype(src)
 		switch public = strings.ToLower(public); {
 		case !ok, !strings.EqualFold(name, "html"), strings.EqualFold(system, oldSystem):
-			return true
-		case strings.HasPrefix(public, "-//w3c//dtd html 4.01"):
-			return system == ""
+			return oldAge
+		case strings.HasPrefix(public, "-//w3c//dtd html 4.01") && system == "":
+			return oldAge
+		case hasAnyPrefix(public, "-//w3c//dtd xhtml 1.0 transitional//", "-//w3c//dtd xhtml 1.0 frameset//",
+			"-//w3c//dtd html 4.01 transitional//", "-//w3c//dtd html 4.01 frameset//"):
+			return nearAge
+		case public == "", hasAnyPrefix(public, "-//w3c//dtd xhtml 1.", "-//w3c//dtd html 4.01"):
+			return newAge
 		}
-		return public != "" && !strings.HasPrefix(public, "-//w3c//dtd xhtml 1.")
+		return oldAge
 	}
-	return true
+	return oldAge
+}
+
+func hasAnyPrefix(s string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(s, p) })
 }
 
 // oldSystem is the one address in a doctype that makes a page an old one.

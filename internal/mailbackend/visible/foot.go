@@ -88,6 +88,13 @@ func (r *reread) stops() bool { return r.needed && r.boxes == nil }
 // again reads an element, and once more with the heights of the boxes in it when text in it
 // goes by them. The arguments are those of inside.
 func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bool, depth int) {
+	kept := w.kept
+	w.kept = len(w.out.b)
+	defer func() {
+		if w.kept != 0 {
+			w.kept = kept // else the one around it does not share it either
+		}
+	}()
 	was, box, others := *w, *c, slices.Clone(alts)
 	was.reread.of, was.reread.needed = n, false
 	var label []byte
@@ -114,8 +121,8 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	boxes := map[*html.Node]*found{}
 	w.reread.sizes, w.reread.boxes = true, boxes
 	w.out, w.link, w.marks = writer{}, nil, nil
-	w.lineSnap = lineSnap{} // it is a place in the other output
 	w.inside(n, c, slices.Clone(others), item, open, depth)
+	overflow = overflow || w.reread.overflow
 	back()
 	if overflow && boxes[n] != nil {
 		boxes[n].overflow = true
@@ -329,6 +336,7 @@ type foot struct {
 	y     float64
 	cover float64 // how much further down the pictures above it can move it: see flow.cover
 	by    edgeRate
+	least bool // the box can be any amount higher than this
 }
 
 // shutAt sets the lower end of the box c, which starts at f.y.
@@ -338,26 +346,33 @@ func (f *flow) shutAt(c *computed) {
 		return
 	}
 	if h.overflow && c.shut == shutQuite && !h.high.by.unknown() && h.high.px > 0 {
-		at := foot{true, f.y + h.down + h.high.px - c.rims.bottom, f.cover + h.cover, edgeRate{f.yBy, h.high.by.minus(c.rimBy(pPadBottom))}}
+		at := foot{true, f.y + h.down + h.high.px - c.rims.bottom, f.cover + h.cover, edgeRate{f.yBy, h.high.by.minus(c.rimBy(pPadBottom))}, false}
 		if !f.brim.set || at.y+at.cover < f.brim.y+f.brim.cover {
 			f.brim = at
 		}
 	}
 	px, by := h.high.px, h.high.by
-	if math.IsInf(c.win.dip(by), 1) { // then only its least height is sure
+	least := math.IsInf(c.win.dip(by), 1)
+	if least { // then only its least height is sure
 		px, by = c.minH, rates{}
 	}
 	if c.shut == shutSoon && px+h.cover-c.rims.top-c.rims.bottom >= scrollable {
 		return
 	}
-	at := foot{true, f.y + h.down + px - c.rims.bottom, f.cover + h.cover, edgeRate{f.yBy, by.minus(c.rimBy(pPadBottom))}}
+	at := foot{true, f.y + h.down + px - c.rims.bottom, f.cover + h.cover, edgeRate{f.yBy, by.minus(c.rimBy(pPadBottom))}, least}
 	if h.high.by == (rates{}) && px+h.cover-c.rims.top-c.rims.bottom <= 0 {
 		at.y = -infinite // there is no room in it at all, so no half of a line shows either
+	}
+	if inner := px + h.cover - c.rims.top - c.rims.bottom; !least && inner+max(by[2].hi, c.win.dip(rates{}.minus(by))) <= tinyPx {
+		f.cut.bottom, at.y = -infinite, -infinite // nor is there room for a line in the flow
 	}
 	if !f.foot.set || at.y+at.cover < f.foot.y+f.foot.cover {
 		f.foot = at
 	}
 }
+
+// noRoom is true in a box that has no room for a line.
+func (f *flow) noRoom() bool { return f.on && math.IsInf(f.cut.bottom, -1) }
 
 // stopAt also cuts what is read next at the end e.
 func (f *flow) stopAt(win *window, e foot) {
