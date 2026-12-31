@@ -371,6 +371,13 @@ func (f *flow) shutAt(c *computed) {
 	}
 }
 
+// roomy is true for a box that can be so high that what is in it never reaches that height.
+func (c *computed) roomy() bool {
+	h := c.found
+	return c.shut != shutNone && c.minH < c.maxH && h.known() && !h.high.by.unknown() &&
+		h.high.px+h.cover+max(h.high.by[2].hi, c.win.dip(rates{}.minus(h.high.by)))+c.lineHeight() < min(c.maxH, c.clipH)
+}
+
 // noRoom is true in a box that has no room for a line.
 func (f *flow) noRoom() bool { return f.on && math.IsInf(f.cut.bottom, -1) }
 

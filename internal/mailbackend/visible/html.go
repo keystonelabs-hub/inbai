@@ -371,6 +371,16 @@ type walker struct {
 	labels    map[*html.Node]*html.Node  // the text of the options that are shown, the same in each reading
 	flow      flow                       // where the next text goes in a box that clips
 	since     int                        // where in out the box being read starts
+	selfUp    float64                    // the upFactor of the box being read in a row, or below 0 when the row says it
+	selfDown  float64                    // the same for alignFactor
+	item      *html.Node                 // the box in a row that was read last
+	itemHigh  tall                       // and how high that is
+	itemDown  float64                    // and how far down in the row it is already: see place.down
+	itemMore  float64                    // and how much higher it can be: see squeezed
+	itemTurn  float64                    // and how far what is in it goes down when it gets 1px higher
+	slid      float64                    // how much further down than they were read rising.goDown puts words
+	lifts     bool                       // a box around what is read moves it up or down by how high it is
+	tilted    bool                       // moved, and not only by where the row or the box itself puts it up and down
 	kept      int                        // what is before it in out is needed again as it is: see again
 	sizes     *sizeNotes                 // what side works out more than once
 	cuts      int                        // how many pieces of text such a box cut off
@@ -1057,6 +1067,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		w.led = led
 		defer func() { w.led = true }()
 	}
+	if item && w.flow.on {
+		c.slimIn(parent, n.Data)
+	}
 	w.inRow.give(n, c)
 	w.placed = w.placed || c.opens()
 	for i := range alts {
@@ -1106,6 +1119,11 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	if w.flow.on && parent.kids != kidsFlow {
 		w.ordered = w.ordered || c.ordered()
 		w.moved = w.moved || c.moved() || (c.maybe != nil && c.maybe.moved)
+		w.tilted = w.tilted || len(alts) > 0 || c.maybe != nil || c.ordered() || c.own[pMarginTop] == "auto" || c.own[pMarginBottom] == "auto" || c.own[pAlignSelf] == lastBaseline || c.own[pAlignSelf] == opaqueValue
+		if self := c.own[pAlignSelf]; item && parent.kids == kidsRow && self != "" && self != "auto" {
+			w.selfUp, w.selfDown = upFactor(self), alignFactor(self)
+			w.lifts = w.lifts || w.selfDown > 0
+		}
 		for i := range alts {
 			w.moved = w.moved || alts[i].moved()
 			w.ordered = w.ordered || alts[i].ordered()
@@ -1713,6 +1731,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		if px, there := w.needs(n, row, row.wide); there {
 			c.leastW = px - c.pad(pMarginLeft) - c.pad(pMarginRight)
 		}
+		c.wordsW = w.itemWords(n, c, depth)
 	}
 	if part == partTable {
 		c.lineW = w.tableWide(n, c, depth)
@@ -1723,6 +1742,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	c.rightW, c.rightLess, c.rightShare = w.rightWide(n, c, item, depth)
 	w.snugly(n, c, item, depth)
 	w.lengthens(n, c, item, depth)
+	if item && depth > 0 {
+		c.tooWide = w.over(n.Parent, w.styles[depth-1], n, depth-1)
+	}
 	outerContainer := w.container
 	defer func() { w.container = outerContainer }()
 	if w.flow.on && part == partTable && c.own[pMaxWidth] != "" && !c.outOfFlow() {
@@ -1785,6 +1807,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	c.lined = w.sheet.lines[n] && !w.unsure && !w.flow.page
 	marks := len(w.marks)
+	w.flow.shut = w.reread.shut
 	at := w.flow.enter(c, n.Data, item)
 	w.laid = w.laid || w.flow.on
 	w.flow.lines.aged = w.flow.lines.aged || w.flow.lines.old && n.Data == "table"
@@ -1820,6 +1843,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	inRow := w.inRow
 	_, hasShare := inRow.lookup(n)
+	c.unshared = item && inRow.n == nil && !hasShare
 	switch {
 	case !w.flow.on || (inRow.n != n && !hasShare):
 	case inRow.n == n && inRow.unsure:
@@ -1840,7 +1864,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		less, unsure := c.takes(beforeBox, afterBox)
 		c.wide, c.slim = c.wide-less, c.slim-less
 		if unsure || beforeBox.part || afterBox.part {
-			w.inRow.n, w.inRow.shares = nil, nil
+			w.inRow.n, w.inRow.shares, w.inRow.after = nil, nil, nil
 		} else {
 			w.inRow = w.roomInRow(n, c, alts, depth)
 		}
@@ -1918,6 +1942,15 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.flow.xBy = w.flow.xBy.plus(unknownMore)
 		}
 	}
+	addedWide := 0.0
+	if beforeBox.present {
+		if addedWide = beforeBox.w; beforeBox.unsure || beforeBox.part {
+			addedWide = -1
+		}
+	}
+	lines := w.lineUp(n, c, alts, depth, addedWide)
+	each := c.flex() && !c.column() && lines == nil // each box in such a row goes up by itself
+	rises := w.riseIn(c, each)
 	for ch := n.FirstChild; ch != nil && !w.m.spent && !w.reread.stops(); ch = ch.NextSibling {
 		if shadow {
 			w.drop(ch)
@@ -1930,15 +1963,24 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			}
 			summary = true
 		}
+		w.flow.lineBox(lines, ch, c)
+		if w.flow.on && w.inRow.after == ch { // the boxes before it can be wider than they are taken to be
+			w.flow.xBy[2].hi += w.inRow.more
+		}
+		rises.next(w, each)
 		switch ch.Type {
 		case html.TextNode:
 			if w.flow.on {
 				if s, ok := w.inRow.lookup(ch); ok && s.isText {
 					item := *c
-					item.wide, item.slim, item.wideBy = s.wide, s.slim, rates{}
+					item.wide, item.slim, item.wideBy, item.tooWide = s.wide, s.slim, rates{}, w.over(n, c, ch, depth)
 					item.own[pDisplay] = "block"
 					item.kids = kidsFlow
 					item.minH, item.maxH = 0, infinite
+					for _, p := range []prop{pPadTop, pPadBottom, pPadLeft, pPadRight} {
+						item.own[p] = "" // these are of the row, not of the text in it
+					}
+					item.rims = rims{}
 					item.clipH, item.clipW = infinite, infinite
 					item.shut, item.trim, item.strip = shutNone, nil, nil
 					atItem := w.flow.enter(&item, "div", true)
@@ -1948,7 +1990,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 					w.text(ch, &item, alts)
 					w.out.space()
 					w.flow.guess, w.flow.hazy, w.flow.snug = wasGuess, wasHazy, wasSnug
-					w.flow.leave(&item, "div", true, atItem)
+					w.item, w.itemHigh, w.itemDown = ch, w.flow.leave(&item, "div", true, atItem).high, atItem.down
+					w.itemMore, w.itemTurn = 0, 0
+					rises.read(w, ch, c, each)
 					continue
 				}
 			}
@@ -1956,7 +2000,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		case html.ElementNode:
 			w.element(ch, c, alts, depth+1)
 		}
+		w.flow.boxRead(lines, ch, c)
+		rises.read(w, ch, c, each)
 	}
+	w.flow.linesEnd(lines)
+	rises.end(w, n, c, each)
 
 	if w.flow.on && (w.ordered && c.piles() || w.moved && c.kids != kidsFlow) && w.flow.overflows(c.win) {
 		w.cuts++ // and any of it can be what does not fit
@@ -1982,6 +2030,20 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	w.size(n, c, item, at)
 	in := w.flow.leave(c, n.Data, item, at)
+	if item {
+		w.item, w.itemHigh, w.itemDown = n, in.high, at.down
+		w.itemHigh.px += c.margin(pMarginTop, n.Data) + c.margin(pMarginBottom, n.Data)
+		if w.itemMore, w.itemTurn = 0, 0; depth > 0 && c.stretched(w.styles[depth-1]) {
+			w.itemTurn = max(rises.turn, c.drops())
+		}
+		if w.lifts {
+			if w.itemMore = min(w.squeezed(n, c, depth, in.high), unknownPx); w.itemMore > 0 {
+				by := rates{2: {0, w.itemMore}}
+				w.itemHigh.by = w.itemHigh.by.plus(by)
+				w.flow.grow(by, nil)
+			}
+		}
+	}
 	w.lineEnds(marks)
 	if w.flow.on && w.reread.of != nil && w.reread.shut && (w.reread.boxes == nil || w.reread.sizes) &&
 		!w.blank && !w.sizing && !c.outOfFlow() &&
@@ -2102,7 +2164,8 @@ func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
 // all of it is left out.
 func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) {
 	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, w.marks
-	since := w.since
+	since, tilted := w.since, w.tilted
+	w.tilted = len(alts) > 0 || c.maybe != nil || !c.onlyLevel()
 	w.since = len(out.b)
 	var label []byte
 	var image bool
@@ -2116,6 +2179,9 @@ func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) 
 		}
 	}
 	return func() {
+		if !w.tilted { // each box in the row goes up or down by itself
+			cuts = w.cuts
+		}
 		switch all := (w.moved && w.cuts > cuts) || w.flow.under; {
 		case all && w.flow.page:
 			w.allOff(n)
@@ -2126,7 +2192,7 @@ func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) 
 				link.label, link.image = label, image
 			}
 		}
-		w.moved, w.ordered, w.flow.under, w.since = moved, ordered, false, since
+		w.moved, w.ordered, w.flow.under, w.since, w.tilted = moved, ordered, false, since, tilted
 	}
 }
 

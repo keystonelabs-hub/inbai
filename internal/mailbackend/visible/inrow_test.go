@@ -220,6 +220,17 @@ func TestHTMLReadsManyRows(t *testing.T) {
 	}
 }
 
+// The work for a row grows with the number of boxes in it and no faster.
+func TestHTMLReadsARowOfManyBoxes(t *testing.T) {
+	const boxes = 200000
+	many := strings.Repeat("<p>a", boxes)
+	for _, style := range []string{"align-items:center", "flex-wrap:wrap;align-items:center"} {
+		if text, _ := timed(t, card("width:400px;height:100px", flexRow(style, many))+"<p>after</p>"); !strings.Contains(text, "after") {
+			t.Errorf("%q: the text after the row is missing", style)
+		}
+	}
+}
+
 func TestFlexShorthand(t *testing.T) {
 	unknown := [3]string{opaqueValue, opaqueValue, opaqueValue}
 	for _, c := range []struct {

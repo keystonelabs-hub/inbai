@@ -652,6 +652,9 @@ type extent struct {
 // most is how wide it is in the widest font.
 func (e *extent) most() float64 { return slices.Max(e.hi[:]) }
 
+// gapMost is the same for a space.
+func (e *extent) gapMost() float64 { return slices.Max(e.gap[:]) }
+
 // forms is the letters that r can be shown as.
 func (t *typeface) forms(r rune) (f [3]rune, n int) {
 	switch t.cases {

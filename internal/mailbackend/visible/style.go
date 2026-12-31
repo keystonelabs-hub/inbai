@@ -275,6 +275,9 @@ type computed struct {
 	thin              bool    // the box around the text is no wider than its widest word
 	spreads           bool    // a table cell that takes a share of a table with no width of its own, so it can be longer still
 	longer            float64 // how much longer than wide a line in it can be, in px: see longer.go
+	tooWide           float64 // how much wider than their row the boxes in it are when each is as narrow as it gets: see over
+	oneLiner          bool    // longer is infinite because it is as wide as all of its text on one line
+	unshared          bool    // a box in a row, when it is not known how much of the room in it is for the box
 	leaned            bool    // its room or its most width goes by a font that comes with the message
 	keepsLines        bool    // more of its lines stand in one column together than usual
 	snug              bool    // how wide the nearest box is depends on what is in it or beside it
@@ -367,6 +370,7 @@ type computed struct {
 	colX           float64       // how far from the first column a cell starts, as far as that is known
 	leastW         float64       // how wide a table cell or a box in a row is at least: see leastWide and needs
 	leastIn        float64       // see cellLeast
+	wordsW         float64       // see itemWords
 	lineW          float64       // see lineWide, and tableWide for a table
 	rightW         float64       // see rightWide
 	rightLess      float64       // the same
@@ -422,14 +426,14 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false, rates{}, "", false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, 0, false, false, rates{}, "", false
 		s.listPos, s.listType, s.listNum = 0, "", 0
 		s.corner = corner{}
 		s.stand = stand{kind: s.stand.kind, shift: s.stand.shift}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
-		s.sizes, s.reaches, s.holds, s.sway, s.longer, s.spreads = nil, extentX{}, 0, sway{}, 0, false
+		s.sizes, s.reaches, s.holds, s.sway, s.longer, s.tooWide, s.oneLiner, s.spreads, s.unshared = nil, extentX{}, 0, sway{}, 0, 0, false, false, false
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
@@ -1189,6 +1193,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if c.ends = ([2][2]bool{}); c.collapses && (n.Data == "td" || n.Data == "th") {
 		c.ends = endsOf(n)
 	}
+	c.highIn(parent, n)
 	c.measure(n.Data, parent.kids != kidsFlow)
 	c.strips(n.Data)
 	c.indents(n.Data, p[pTextIndent])

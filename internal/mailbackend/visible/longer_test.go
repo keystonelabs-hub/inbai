@@ -72,3 +72,84 @@ func TestHTMLReadsIndentsAndLeastWidths(t *testing.T) {
 		{"the least width of an empty float, with room", cutting("width:300px;height:60px", `<div style="float:left;height:300px;min-width:190px"></div><div>one</div>`), true},
 	})
 }
+
+// A box as wide as its words on one line goes past the edge, also when they would fit on more lines.
+func TestHTMLReadsBoxesAsWideAsTheirWords(t *testing.T) {
+	const words = "two three four five six seven eight nine ten eleven twelve one"
+	checkPlaces(t, []placeRow{
+		{"a box as wide as its words on one line", cutting("width:300px", `<div style="width:max-content">`+words+`</div>`), false},
+		{"a box as wide as its words, with room", cutting("width:300px", `<div style="width:max-content">two three one</div>`), true},
+		{"a box as wide as its words up to a width", cutting("width:300px", `<div style="width:max-content;max-width:280px">`+words+`</div>`), true},
+		{"a box as wide as its words up to a width with no room for it", cutting("width:300px", `<div style="width:max-content;max-width:600px">`+words+`</div>`), false},
+		{"a table in a box as wide as its words up to a width", cutting("width:300px", `<div style="width:max-content;max-width:600px"><table><tr><td>`+words+`</td></tr></table></div>`), false},
+		{"a paragraph in a box as wide as its words", cutting("width:300px", `<div style="width:-moz-max-content;width:-webkit-max-content"><p>`+words+`</p></div>`), false},
+		{"a part of a row that keeps its width", cutting("width:300px", `<div style="display:flex"><div style="flex:none">`+words+`</div></div>`), false},
+		{"a part of a row that keeps its width, with room", cutting("width:300px", `<div style="display:flex"><div style="flex:none">two three one</div></div>`), true},
+		{"a part of a row that scrolls and keeps its width", cutting("width:300px", `<div style="display:flex"><div style="flex:none;overflow:auto">`+words+`</div></div>`), false},
+		{"a part of a row that keeps some of its width", cutting("width:300px", `<div style="display:flex"><div style="flex-shrink:.1">`+words+`</div></div>`), false},
+		{"a part of a row that gives way", cutting("width:300px", `<div style="display:flex"><div style="flex:0 1 auto">`+words+`</div></div>`), true},
+		{"a part of rows that keeps its width", cutting("width:300px", `<div style="display:flex;flex-wrap:wrap"><span>first</span><div style="flex:none">`+words+`</div></div>`), false},
+		{"a part of rows that gives way", cutting("width:300px", `<div style="display:flex;flex-wrap:wrap"><span>first</span><div>`+words+`</div></div>`), true},
+		{"a column as wide as its words", cutting("width:300px", `<div style="display:grid;grid-template-columns:max-content"><div>`+words+`</div></div>`), false},
+		{"a column as wide as its room", cutting("width:300px", `<div style="display:grid;grid-template-columns:auto"><div>`+words+`</div></div>`), true},
+		{"a table in a part of a grid as wide as its words", cutting("width:300px", `<div style="display:grid"><div style="width:max-content"><table><tr><td>`+words+`</td></tr></table></div></div>`), false},
+		{"an everyday sentence that just fits", cutting("width:300px", `<div style="display:flex"><div style="flex:none">Your order 48213 from Monday is on its one</div></div>`), true},
+		{"an everyday sentence that just fits, in a box as wide as its words", cutting("width:300px", `<div style="width:max-content">Your order 48213 <b>from Monday</b> is on its one</div>`), true},
+		{"an everyday sentence that does not fit", cutting("width:300px", `<div style="display:flex"><div style="flex:none">Your order 48213 from Monday is on its way to you again one</div></div>`), false},
+	})
+}
+
+// What has no room in a row that stands in the middle or at the right goes out at the left side too.
+func TestHTMLPlacesBoxesPastTheLeftSide(t *testing.T) {
+	in := func(style, in string) string {
+		return cutting("width:270px", `<div style="display:flex;`+style+`">`+in+`</div>`)
+	}
+	const wide, small = `<div style="flex:none;width:500px">one</div>`, `<div style="flex:none;width:200px">one</div>`
+	const picture, icon = `<div style="flex:none">one</div><img src="a.png" width="500" height="20">`, `<div style="flex:none">one</div><img src="a.png" width="200" height="20">`
+	const long, short = `one <div style="flex:none;width:500px">two</div>`, `one <div style="flex:none;width:200px">two</div>`
+	for _, style := range []string{"justify-content:center", "justify-content:flex-end", "flex-direction:row-reverse"} {
+		checkPlaces(t, []placeRow{
+			{style, in(style, wide), false},
+			{style + ", with room", in(style, small), true},
+			{style + ", rows", in(style+";flex-wrap:wrap", small), true},
+		})
+	}
+	for _, style := range []string{"justify-content:center", "justify-content:flex-end"} {
+		checkPlaces(t, []placeRow{
+			{style + ", before a wide picture", in(style, picture), false},
+			{style + ", before a picture, with room", in(style, icon), true},
+			{style + ", text before a wide box", in(style, long), false},
+			{style + ", text before a box, with room", in(style, short), true},
+			{style + ", rows, no room", in(style+";flex-wrap:wrap", wide), false},
+		})
+	}
+	checkPlaces(t, []placeRow{
+		{"at the left", in("", wide), true},
+		{"at the left, before a wide picture", in("", picture), true},
+		{"in the middle of a column", in("flex-direction:column;align-items:center", wide), false},
+		{"in the middle of a column, with room", in("flex-direction:column;align-items:center", small), true},
+		{"at the right of a column", in("flex-direction:column;align-items:flex-end", wide), false},
+		{"at the left of a column", in("flex-direction:column;align-items:flex-start", wide), true},
+		{"box that says it stands at the right of a column", in("flex-direction:column", `<div style="align-self:flex-end;width:500px">one</div>`), false},
+		{"box that says it stands at the left of a column", in("flex-direction:column;align-items:center", `<div style="align-self:flex-start;width:500px">one</div>`), true},
+	})
+}
+
+// Boxes that get narrower until they fit do not go out at the left side.
+func TestHTMLKeepsBoxesThatGetNarrower(t *testing.T) {
+	const said = "Your order is packed and will reach you on Friday one"
+	in := func(style, in string) string {
+		return cutting("width:480px", `<div style="display:flex;`+style+`">`+in+`</div>`)
+	}
+	for _, style := range []string{"justify-content:center", "justify-content:flex-end"} {
+		checkPlaces(t, []placeRow{
+			{style + ", wide box", in(style, tag("width:600px", said)), true},
+			{style + ", all of the width and a padding", in(style, tag("width:100%;padding:20px", said)), true},
+			{style + ", two boxes and a gap", in(style+";gap:20px", tag("width:240px", said)+tag("width:240px", "two")), true},
+			{style + ", box that keeps its width", in(style, tag("width:600px;flex-shrink:0", "one")), false},
+			{style + ", box with a wide least width", in(style, tag("width:600px;min-width:600px", "one")), false},
+			{style + ", two boxes that keep their width", in(style+";gap:20px", tag("flex:0 0 300px", "one")+tag("flex:0 0 300px", "two")), false},
+			{style + ", box with a long word", in(style, "one"+tag("width:600px", strings.Repeat("abcdefgh", 12))), false},
+		})
+	}
+}

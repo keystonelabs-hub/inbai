@@ -18,9 +18,9 @@ import (
 func (c *computed) lengthen(was, wide float64) {
 	switch _, set := c.size(pWidth); {
 	case c.opaque(pWidth):
-		c.longer = infinite
+		c.longer, c.oneLiner = infinite, false
 	case set:
-		c.longer = 0
+		c.longer, c.oneLiner = 0, false
 	}
 	if v, state := c.px(pMaxWidth, c.room); state == lenKnown && !strings.Contains(c.own[pMaxWidth], "%") {
 		pads := c.pad(pPadLeft) + c.pad(pPadRight)
@@ -33,7 +33,7 @@ func (c *computed) lengthen(was, wide float64) {
 		c.longer = max(0, c.longer-(wide-was))
 	}
 	if c.opaque(pMinWidth) || sizeWord(c.own[pMinWidth]) == "max-content" {
-		c.longer = infinite
+		c.longer, c.oneLiner = infinite, false
 	}
 	if c.own[pColumns] != "" && c.own[pColumns] != oneColumn || c.vertical {
 		c.longer = 0 // see thin
@@ -48,17 +48,21 @@ func (w *walker) lengthens(n *html.Node, c *computed, item bool, depth int) {
 		return
 	}
 	part := partOf(n.Data, c.own[pDisplay])
-	least := 0.0
+	least, limit := 0.0, false
 	switch part {
 	case partRows, partRow, partCaption:
 		return
 	case partTable:
-		if n.Data == "table" { // its cells see to themselves
+		if limit = item && c.auto(pWidth) && c.auto(pBasis) && c.keepsWidth(w.styles[max(0, depth-1)], item); n.Data == "table" && !limit { // its cells see to themselves
 			return
 		}
 	case partCell:
 		if table, at := w.tableOf(n, depth); table != nil && at < depth {
+			around, wide := c.longer, w.styles[at].own[pWidth]
 			c.longer = 0
+			if _, state := c.px(pWidth, c.room); state == lenNone && (wide == "" || wide == "auto" || strings.HasSuffix(wide, "%")) {
+				defer func() { c.longer = max(c.longer, around) }()
+			}
 			if w.spare(at, func() { least = w.columnLeast(n, c, table, at) }) {
 				c.longer = max(0, least-c.wide)
 				c.spreads = strings.HasSuffix(c.own[pWidth], "%") && w.styles[at].auto(pWidth)
@@ -66,7 +70,8 @@ func (w *walker) lengthens(n *html.Node, c *computed, item bool, depth int) {
 			return
 		}
 	default:
-		if in := w.styles[max(0, depth-1)]; !item && depth > 0 && in != nil && in.grid() && !in.manyColumns() && !c.outOfFlow() {
+		in := w.styles[max(0, depth-1)]
+		if limit = depth > 0 && c.keepsWidth(in, item); !limit && !item && depth > 0 && in != nil && in.grid() && !in.manyColumns() && !c.outOfFlow() {
 			if t := tracksOf(in, 0); len(t) > 0 && !t[0].holds && !t[0].words {
 				return // its width does not go by what is in it
 			}
@@ -77,9 +82,10 @@ func (w *walker) lengthens(n *html.Node, c *computed, item bool, depth int) {
 			return
 		}
 		switch {
+		case limit:
 		case item && c.scrollBox():
 			return
-		case item, c.floats(), c.outOfFlow(), layoutOf(n.Data, c.own[pDisplay]) == layoutBox, sizeWord(c.own[pWidth]) == "fit-content", sizeWord(c.own[pWidth]) == "max-content":
+		case item, c.floats(), c.outOfFlow(), layoutOf(n.Data, c.own[pDisplay]) == layoutBox, sizeWord(c.own[pWidth]) == "fit-content":
 		default:
 			return
 		}
@@ -87,12 +93,143 @@ func (w *walker) lengthens(n *html.Node, c *computed, item bool, depth int) {
 	if _, state := c.px(pWidth, c.room); state != lenNone && part == partNone && !item {
 		return
 	}
-	if v, state := c.px(pMaxWidth, c.room); state == lenKnown && v <= c.wide {
+	most := infinite
+	if v, state := c.px(pMaxWidth, c.room); state == lenKnown {
+		if v <= c.wide {
+			return
+		}
+		most = v
+	}
+	if !w.spare(depth, func() {
+		in := w.fitIn(n, c, depth)
+		if least = in.least; limit {
+			least = min(in.most, most)
+		}
+	}) || least <= c.wide {
 		return
 	}
-	if w.spare(depth, func() { least = w.fitIn(n, c, depth).least }) && least > c.wide && least < infinite {
+	switch {
+	case limit && most == infinite:
+		c.longer, c.oneLiner = infinite, true
+	case least < infinite:
 		c.longer = max(c.longer, least-c.wide)
 	}
+}
+
+// over is how much wider than the row n, with the style c, the boxes in it are together, when that
+// goes out at the left side too. In a row that wraps it is that for the box ch in it alone.
+func (w *walker) over(n *html.Node, c *computed, ch *html.Node, depth int) (px float64) {
+	if f := &w.flow; !f.on || f.page || f.cut.right == infinite || c.kids != kidsRow || c.push() <= 0 {
+		return 0
+	}
+	if !w.spare(depth, func() {
+		if c.flexWraps() {
+			px, _ = w.firm(ch, c, depth)
+		} else {
+			px = w.firmIn(n, c, depth)
+		}
+	}) {
+		return 0
+	}
+	return max(0, px-c.wide)
+}
+
+// firmIn is how wide the boxes in the row n are together when each is as narrow as it gets.
+func (w *walker) firmIn(n *html.Node, c *computed, depth int) (sum float64) {
+	key := fitKey{n, c.wide, fitFirm, w.sizes.bare}
+	if f, ok := w.sizes.fits[key]; ok {
+		return f.least
+	}
+	items := 0
+	before, after := w.addedBoxes(n, c)
+	for _, b := range []addedBox{before, after} {
+		if b.unsure || b.part {
+			sum += unknownPx
+		} else if b.present {
+			sum += b.w
+			items++
+		}
+	}
+	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
+		if px, there := w.firm(ch, c, depth); there {
+			sum += px
+			items++
+		}
+	}
+	sum += c.gap(pGapX) * float64(max(0, items-1))
+	w.keep(key, fit{least: sum})
+	return sum
+}
+
+// firm is how wide ch, a box or a text in a row with the style c, is at least there, with its
+// margins. there is false when it takes up no room.
+func (w *walker) firm(ch *html.Node, c *computed, depth int) (px float64, there bool) {
+	if ch.Type == html.TextNode {
+		if strings.Trim(ch.Data, cssSpaces) == "" {
+			return 0, false
+		}
+		l := lineFit{w: w}
+		l.text(ch.Data, c)
+		if l.end(); l.lost {
+			return 0, true
+		}
+		return l.all.least, true
+	}
+	if ch.Type != html.ElementNode {
+		return 0, false
+	}
+	in, ok := w.styled(ch, c)
+	if !ok {
+		return 0, false
+	}
+	// length is what a style says, for a room that is known.
+	pads := in.padsIn(c.wide)
+	length := func(p prop) (float64, bool) {
+		v, state := in.px(p, c.wide)
+		return in.boxOf(ch.Data, v, pads), state == lenKnown && in.own[p] != ""
+	}
+	sides := in.margin(pMarginLeft, ch.Data) + in.margin(pMarginRight, ch.Data)
+	wide, set := length(pWidth)
+	least, most := pads, wide
+	if isPicture(ch) || ch.Data == "table" || !set {
+		f := w.boxFit(ch, &in, depth+1)
+		if least, most = f.least-sides, max(f.most-sides, wide); f.least >= infinite {
+			least = pads
+		}
+	} else if f := w.fitIn(ch, &in, depth+1); f.least < infinite {
+		least = min(f.least+pads, wide)
+	}
+	if v, ok := length(pBasis); ok {
+		most = v
+	}
+	if in.scrollBox() || !in.auto(pMinWidth) {
+		least = pads
+	}
+	if by, known := in.factor(pShrink, 1); !known || by < 1 {
+		least = max(least, min(most, unknownPx))
+	}
+	if v, ok := length(pMaxWidth); ok {
+		least = min(least, v)
+	}
+	if v, ok := length(pMinWidth); ok {
+		least = max(least, v)
+	}
+	return max(0, least+sides), true
+}
+
+// keepsWidth is true for a box in in that is as wide as what is in it is on one line, also when there
+// is less room: by its style, or as an item of a flex row that gets no narrower, or by its column.
+func (c *computed) keepsWidth(in *computed, item bool) bool {
+	switch {
+	case sizeWord(c.own[pWidth]) == "max-content":
+		return true
+	case in == nil:
+		return false
+	case item && in.kids == kidsRow:
+		by, known := c.factor(pShrink, 1)
+		return !known || by < 1
+	}
+	return in.grid() && sizeWord(in.own[pGridTracks]) == "max-content" && !c.outOfFlow()
 }
 
 // columnLeast is how wide the text in cell n is at least by the words in its columns.
@@ -165,7 +302,11 @@ func (f *flow) overLine(c *computed, word string, px, wide float64) bool {
 	if from+most <= edge {
 		return false
 	}
-	if f.longer == infinite {
+	switch {
+	case f.oneLiner && f.longer == infinite:
+		// The word starts before the edge, or, when it is short, its middle is close to it.
+		return from+f.flat-wide+px/2 > f.cut.right+min(edgeRoom, px/2)-1
+	case f.longer == infinite:
 		return from+f.flat > edge
 	}
 	more, over, thin := max(0, f.flat-f.ran.flat), false, 1.0

@@ -75,6 +75,7 @@ type sizeNotes struct {
 	tracks map[fitKey][]track    // the columns of the grids and tables: see holding and columnsOf
 	order  map[*html.Node]*turns // see turns and cells
 	bare   bool                  // a picture that does not say how wide it is asks for no room
+	grows  map[*html.Node]growing
 }
 
 type fitKind uint8
@@ -85,6 +86,7 @@ const (
 	fitItem                   // the widest box in a grid, as for tracksFit: see holding
 	fitTaken                  // see taken
 	fitTied                   // see tiedIn
+	fitFirm                   // see firmIn
 	fitColumns                // see columnLeast
 )
 
@@ -159,7 +161,7 @@ func (w *walker) spare(depth int, read func()) bool {
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}, false}
+	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}, false, nil}
 	if depth > 0 { // it holds for the other boxes in the same one too
 		if in := w.styles[depth-1]; in.sizes == nil {
 			in.sizes = w.sizes
@@ -204,6 +206,47 @@ func (w *walker) cellLeast(n *html.Node, c *computed, depth int) (px float64) {
 		return 0
 	}
 	return px + c.pad(pPadLeft) + c.pad(pPadRight) + room
+}
+
+// beforeMore is true when an element or text comes after n.
+func beforeMore(n *html.Node) bool {
+	for n = n.NextSibling; n != nil; n = n.NextSibling {
+		if n.Type == html.ElementNode || n.Type == html.TextNode && strings.Trim(n.Data, cssSpaces) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// slimIn makes the least width of the box c in the row p the one that its flex-basis says, when it
+// does not grow.
+func (c *computed) slimIn(p *computed, tag string) {
+	if grow, known := c.factor(pGrow, 0); !known || grow != 0 || !p.flex() || p.column() || sizeWord(c.own[pBasis]) == "" {
+		return
+	}
+	basis, state := c.px(pBasis, p.wide)
+	if state != lenKnown || basis <= 0 {
+		return
+	}
+	pads := c.pad(pPadLeft) + c.pad(pPadRight)
+	if least, state := c.px(pMinWidth, p.wide); state == lenKnown {
+		basis = max(basis, least)
+	}
+	c.slim = min(c.slim, max(0, c.boxOf(tag, basis, pads)-pads))
+}
+
+// itemWords is how wide the box n in a flex row can be at least by what is in it: the browser
+// makes it no narrower, also when the row has no room for it. It is 0 when nothing comes after it.
+func (w *walker) itemWords(n *html.Node, c *computed, depth int) (px float64) {
+	if f := &w.flow; !f.on || f.cut.right == infinite || c.outOfFlow() || c.scrollBox() || !c.auto(pMinWidth) || !beforeMore(n) || w.m.sides < sideSteps/2 ||
+		!w.widths(depth, func() { px = w.fitIn(n, c, depth).least }) || px == infinite {
+		return 0
+	}
+	px += c.pad(pPadLeft) + c.pad(pPadRight)
+	if v, state := c.px(pMaxWidth, c.room); state == lenKnown {
+		px = min(px, c.boxOf(n.Data, v, c.pad(pPadLeft)+c.pad(pPadRight)))
+	}
+	return px
 }
 
 // lineWide is how wide box n is at least that stands in the middle of a line, with its margins.
