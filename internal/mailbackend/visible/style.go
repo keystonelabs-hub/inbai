@@ -129,7 +129,7 @@ func (p *props) apply(decls []decl, prio uint64, quirks bool) {
 		}
 		cur := &p[d.p]
 		// A browser that knows the plain name leaves the old ones out, in whatever rule they are.
-		if !cur.set || cur.old && !d.old || cur.old == d.old && pr >= cur.prio {
+		if !cur.set || cur.old && !d.old || (cur.old == d.old || cur.v == "visible") && pr >= cur.prio {
 			if d.doubt {
 				if d.p == pBgColour || d.p == pBgImage {
 					prev := ""
@@ -186,7 +186,8 @@ func (p *props) cost(parent *computed) int {
 		pr, v := prop(i), p[i].v
 		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
 			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v ||
-			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v {
+			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v ||
+			pr == pTallX && v == p[pOverflowX].v || pr == pTallY && v == p[pOverflowY].v {
 			continue // read once
 		}
 		if v == "inherit" && pr < firstInherited {
@@ -264,6 +265,9 @@ type computed struct {
 	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
+	snug              bool    // how wide the nearest box is depends on what is in it or beside it
+	extra             float64 // how much further to the right its shape cuts than in this window: see desktopRest
+	extraLeft         float64 // the same on the left, where its lines go from right to left
 	ownBy             rates   // how much the width can differ that ownWidth gives it
 	ways              uint8   // the other ways it may treat spaces and lines: see computed.way
 	rtl               bool    // lines go from right to left
@@ -283,6 +287,9 @@ type computed struct {
 	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
 	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
 	found             *found  // what an earlier reading found out about the box, or nil
+	trim              *trim   // what clip-path and clip show of it: see shape.go
+	strip             *trim   // the same for an element in a line: see strip.go
+	lined             bool    // where its lines end has to be known: see sheet.findLines
 
 	// How fast the height of the box, its size when it clips and the height of a line in
 	// px move with the window: see rates. lineSrc is set when the height of a line bends
@@ -391,8 +398,8 @@ func (c *computed) sameText(o *computed) bool {
 	for _, s := range []*computed{&a, &b} {
 		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
-		s.cutsTop, s.cutsLeft = false, false
-		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc = rates{}, rates{}, rates{}, rates{}, nil
+		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
+		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
 		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
@@ -984,6 +991,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.vertical = true
 	}
 	c.face(n.Data, p)
+	if c.facing.turned && (c.own[pTallX] != c.own[pOverflowX] || c.own[pTallY] != c.own[pOverflowY]) {
+		v := hardest(c.own[pTallX], c.own[pTallY], c.own[pOverflowX], c.own[pOverflowY])
+		c.own[pOverflowX], c.own[pOverflowY] = v, v
+	}
 	c.resolveFloat(parent.facing.own)
 	c.applyLogical(p)
 
@@ -1088,6 +1099,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.ends = endsOf(n)
 	}
 	c.measure(n.Data, parent.kids != kidsFlow)
+	c.strips(n.Data)
 	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
 		v, state := c.px(pTextIndent, c.wide)
 		c.indent = v
@@ -1103,8 +1115,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if n.Data == "body" && (wideMargin(n, "marginwidth") || wideMargin(n, "leftmargin")) {
 		c.box, c.pos = nowhere, nowhere
 	}
-	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
-	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data)
+	clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed()
+	hide = c.pulledOut(n.Data, parent) || c.hides(clips, parent.inClip) || c.pushedOut(n.Data) || c.cutAway(n.Data)
 	if !c.rightOver && parent.facing.cut && !c.outOfFlow() {
 		pos := c.own[pPosition]
 		shiftR := 0.0
@@ -1493,9 +1505,6 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 			return true
 		}
 	}
-	if out && clipRectHides(own[pClip]) {
-		return true
-	}
 
 	// Extreme line-height pushes text far down even without a clipping box.
 	if !c.lineTiny && (c.linePx-c.win.dip(c.linePxBy) >= farAfter || c.lineTimes*c.font >= farAfter) {
@@ -1548,7 +1557,20 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if skipOffset && c.plainMove() && !c.drawn.turned {
 		return false
 	}
-	return c.transformHides() || c.turnedAway() || clipPathHides(own[pClipPath])
+	return c.transformHides() || c.turnedAway()
+}
+
+// cutAway is true for an element whose clip-path or clip shows nothing of it, as far as that is
+// known without its place: see computed.trims for the rest.
+func (c *computed) cutAway(tag string) bool {
+	path, rect := c.own[pClipPath], c.own[pClip]
+	if pos := c.own[pPosition]; pos != "absolute" && pos != "fixed" && pos != opaqueValue {
+		rect = "" // clip is only for a box out of the flow
+	}
+	if pictures[tag] {
+		return clipPathHides(path) || clipRectHides(rect)
+	}
+	return path == opaqueValue || globalWords[path] || rect == opaqueValue
 }
 
 // pushedOut is true for a box whose padding and borders move its text so far away that

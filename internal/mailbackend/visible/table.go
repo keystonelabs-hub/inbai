@@ -105,15 +105,19 @@ func (w *walker) inColumns(n *html.Node, cell bool, p *place) {
 	if cell {
 		if w.flow.tight && w.columns > 0 && w.span(n, "colspan") >= w.columns {
 			w.flow.tight = p.before.tight
-			if px, ok := w.betweenCells(n, 1); ok && px == 0 {
-				w.flow.guess = p.before.guess
+			if px, ok := w.betweenCells(n, 1); ok {
+				w.flow.guess = p.before.guess || px != 0
+				w.flow.hazy, w.flow.less = p.before.hazy, p.before.less+px
 			}
 		}
-		w.columns = 0
+		p.single = w.single
+		w.columns, w.single = 0, false
 		return
 	}
-	w.columns = 0
+	w.columns, w.single = 0, false
+	other := false
 	for part := range n.ChildNodes() {
+		other = other || part.Type == html.ElementNode && partOf(part.Data, "") != partRows
 		for row := range part.ChildNodes() {
 			if !w.m.pay(1) {
 				return
@@ -127,6 +131,7 @@ func (w *walker) inColumns(n *html.Node, cell bool, p *place) {
 			w.columns = max(w.columns, count)
 		}
 	}
+	w.single = !other && w.columns == 1
 }
 
 // span reads how many columns or rows an element takes.

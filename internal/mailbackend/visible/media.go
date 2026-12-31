@@ -144,11 +144,13 @@ func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
 // attribute can ask it as well as a rule.
 type asks struct {
 	width, height bool // the size of the window, in a length
+	grows         bool // a side of a shape goes with the window
 	both          bool // one length depends on the two
 	joins         bool // two lengths can hide text together: see add
 	spaces        bool // a space or an offset grows with a box, which can grow with the window
 	dark          bool // color-scheme allows a dark page
 	darkOnly      bool // color-scheme allows no light one
+	shapes        bool // an element has a shape, which can be one in a line
 }
 
 // windowWidths and windowHeights are what a message whose lengths depend on the window is read in, next to
@@ -185,10 +187,15 @@ func (a *asks) add(d decl) {
 	}
 	// In a box that clips, text is cut off by where the lengths before it put it.
 	switch d.p {
-	case pOverflowX, pOverflowY:
+	case pOverflowX, pOverflowY, pTallX, pTallY:
 		a.joins = a.joins || clipping(d.v)
 	case pContain, pContentVisibility:
 		a.joins = true
+	case pClip, pClipPath:
+		a.shapes = a.shapes || d.p == pClipPath && d.v != "none"
+		if d.v != "auto" && d.v != "none" {
+			a.joins, a.grows = true, a.grows || shapeGrows(d.v)
+		}
 	case pLeft, pRight, pLeftRTL, pRightRTL:
 		// Where it puts a box on the page depends on how wide the window is.
 		a.width = a.width || d.v == opaqueValue || offsets(d.v)

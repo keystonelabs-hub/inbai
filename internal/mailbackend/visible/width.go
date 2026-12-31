@@ -523,12 +523,13 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 	}
 	c.box = b
 	if x, y := c.own[pOverflowX], c.own[pOverflowY]; tag != "body" && tag != "html" &&
-		(clipping(x) || clipping(y) && y != "clip" || c.containsPaint()) && b.err < infinite {
+		(clipping(x) || clipping(y) && y != "clip" || c.containsPaint() || c.trimmed()) && b.err < infinite {
 		from, to := b.at-pl+c.rims.left, b.at-pl+full-c.rims.right+b.slack
-		if !c.hard(pOverflowX) { // it can be scrolled to what is past the end
+		hard := c.hard(pOverflowX) || c.trimmed()
+		if !hard { // it can be scrolled to what is past the end
 			to = infinite
 		}
-		cuts := c.hard(pOverflowX) || c.cuts() || (c.shows.cuts && from <= c.shows.from)
+		cuts := hard || c.cuts() || (c.shows.cuts && from <= c.shows.from)
 		c.shows = sight{max(from, c.shows.from), min(to, c.shows.to), max(b.err, c.shows.err), cuts}
 	}
 	if placing {

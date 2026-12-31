@@ -11,13 +11,14 @@ const (
 	stirsBack               // which it can also move back
 )
 
-// drawnDecls are the properties that move a box, or cut it off, and nothing after it.
+// drawnDecls are the properties that move a box and nothing after it.
 var drawnDecls = words("transform transform-origin translate scale rotate perspective perspective-origin " +
-	"left right top bottom inset clip clip-path")
+	"left right top bottom inset")
 
 // paintDecls are the properties that change no place. A name that starts with background or
-// outline, or ends in color or radius, changes none either.
-var paintDecls = words("opacity visibility box-shadow text-shadow text-decoration text-decoration-line text-decoration-style " +
+// outline, or ends in color or radius, changes none either. What clip and clip-path cut off is
+// worked out from the steps: see walker.runs.
+var paintDecls = words("opacity visibility clip clip-path box-shadow text-shadow text-decoration text-decoration-line text-decoration-style " +
 	"fill stroke filter z-index cursor animation-timing-function")
 
 // motionOf says what an animation with the steps in body does to the places in a message.

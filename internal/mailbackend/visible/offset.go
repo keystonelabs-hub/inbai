@@ -155,7 +155,7 @@ func (c *computed) faces(tag string) {
 		f.placed = f.own
 	}
 	c.cutsAcross(tag)
-	f.within = f.within || tag != "body" && tag != "html" && (clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint())
+	f.within = f.within || tag != "body" && tag != "html" && (clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed())
 	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" || (c.own[pRotate] != "" && c.own[pRotate] != "none") ||
 		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
 }
@@ -185,7 +185,7 @@ func (c *computed) places(tag string) {
 	}
 	if tag != "body" && tag != "html" {
 		x, y := c.own[pOverflowX], c.own[pOverflowY]
-		f.cuts = clipping(y) || clipping(x) && x != "clip" || c.containsPaint()
+		f.cuts = clipping(y) || clipping(x) && x != "clip" || c.containsPaint() || c.trimmed()
 	}
 }
 
@@ -201,7 +201,7 @@ func (c *computed) cutsAcross(tag string) {
 	x, y := c.own[pOverflowX], c.own[pOverflowY]
 	switch {
 	case tag == "body", tag == "html": // the window cuts it, and that can be scrolled
-	case clipping(x), clipping(y) && y != "clip", c.containsPaint():
+	case clipping(x), clipping(y) && y != "clip", c.containsPaint(), c.trimmed():
 		f.cut, f.whole = true, true
 	case !c.auto(pWidth), !c.auto(pMaxWidth), c.floats(), c.outOfFlow(), layoutOf(tag, c.own[pDisplay]) != layoutBlock:
 		f.whole = false

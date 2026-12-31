@@ -473,6 +473,11 @@ type addedBox struct {
 	placed  bool   // it names its place in the grid
 }
 
+// breaks is true when the box can end the line that it is in.
+func (b addedBox) breaks() bool {
+	return b.unsure || b.block || b.part || b.side != "" || b.w > minAddedRoom
+}
+
 type addedState struct {
 	p           props
 	content     addedContent
@@ -1215,6 +1220,7 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 		return
 	}
 	if ab.block && c.manyColumns() && !ab.placed { // the others stand beside it
+		f.flat += ab.w
 		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
 		f.xBy[2].lo -= ab.w // its column can be narrower than it is
 		f.taken.lower += ab.w
@@ -1242,9 +1248,11 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 	}
 	if ab.line {
 		h, _, by := c.line(c.fonts())
+		f.flat += ab.w
 		f.put(ab.w, ab.w, max(ab.h, h), !c.nowrap, rates{}, nil, false)
 		f.grow(by, c.lineSrc)
 	} else if ab.w > 0 || ab.h > 0 {
+		f.flat += ab.w
 		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
 	}
 	f.lineBy[2].hi += ab.extraH
