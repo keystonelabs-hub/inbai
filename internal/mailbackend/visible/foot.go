@@ -60,10 +60,12 @@ func (h *found) known() bool { return h != nil && h.high.px < infinite }
 
 // reread is what is known about the readings of the box being read.
 type reread struct {
-	of       *html.Node // the box that is read again when that is needed, or nil
-	needed   bool       // it is needed
-	overflow bool       // an in-flow box overflowed its own height or max-height inside a shut card
-	sizes    bool       // this is the reading for the heights
+	of       *html.Node          // the box that is read again when that is needed, or nil
+	needed   bool                // it is needed
+	overflow bool                // an in-flow box overflowed its own height or max-height inside a shut card
+	box      *html.Node          // the nearest box around what is being read that is shut, or nil
+	spills   map[*html.Node]bool // the shut boxes that such a box is in
+	sizes    bool                // this is the reading for the heights
 	boxes    map[*html.Node]*found
 	shut     bool // a box around what is being read is shut
 	loose    bool // that box is not as high as the floats in it
@@ -100,6 +102,8 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	}
 	outer := w.reread
 	defer func() { w.reread = outer }()
+	spills := map[*html.Node]bool{}
+	was.reread.spills = spills
 	w.reread = was.reread
 	w.inside(n, c, alts, item, open, depth)
 	if !w.reread.needed || w.m.spent {
@@ -115,6 +119,11 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	back()
 	if overflow && boxes[n] != nil {
 		boxes[n].overflow = true
+	}
+	for box := range spills {
+		if boxes[box] != nil {
+			boxes[box].overflow = true
+		}
 	}
 	w.reread.boxes = boxes
 	if w.link != nil {
@@ -143,12 +152,15 @@ func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool)
 			c.found = notFound
 		}
 	}
-	shut, loose := r.shut, r.loose
+	shut, loose, box := r.shut, r.loose, r.box
 	r.shut = shut || c.closes()
+	if c.shut != shutNone {
+		r.box = n
+	}
 	r.loose = !c.holdsFloats(n.Data, item) && (loose || c.closes())
 	cuts := w.cuts
 	return func() {
-		r.shut, r.loose = shut, loose
+		r.shut, r.loose, r.box = shut, loose, box
 		if always && c.found.known() {
 			w.cuts = cuts // where the others are does not go by it
 		}

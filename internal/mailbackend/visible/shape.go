@@ -690,7 +690,8 @@ func steps(least, most float64) (all []tall) {
 
 // trim cuts what is read next, and all that is in the box c wherever it stands, at the shapes of
 // the box, which starts at f.x and f.y. open is true when margins in the box go through its top.
-func (f *flow) trim(c *computed, open bool) {
+func (f *flow) trim(c *computed, open bool) (right float64, rightBy edgeRate) {
+	right = infinite
 	for t := c.trim; t != nil; t = t.next {
 		is := t.at(c.found)
 		down, cover := 0.0, 0.0
@@ -721,12 +722,15 @@ func (f *flow) trim(c *computed, open bool) {
 		}
 		if is.wide && math.IsInf(t.wide.px, 1) {
 			in.right = infinite
-			if c.found != nil && c.found.wide.px > 0 {
-				in.right, by.right.size = f.x+is.far.px+edgeRoom, is.far.by
-			}
+		}
+		// What is in a box as wide as that can be taken to stand further to the right than it does.
+		placed, placedBy := in, by
+		if in.right == infinite && c.found != nil && c.found.wide.px > 0 {
+			placed.right, placedBy.right.size = f.x+is.far.px+edgeRoom, is.far.by
+			right, rightBy = min(right, placed.right), nearer(c.win, right, rightBy, placed.right, placedBy.right.at, placedBy.right.size, true)
 		}
 		f.shaped, f.muchOff = true, f.muchOff || t.said.much || is.much
-		if in.right < f.cut.right {
+		if placed.right < f.cut.right {
 			f.cutBy.held.w = 0
 			if least := c.least(); is.wide && math.IsInf(f.cut.right, 1) && least > tinyPx {
 				f.cutBy.held.x, f.cutBy.held.w, f.cutBy.held.by = f.x, least, f.xBy
@@ -734,9 +738,10 @@ func (f *flow) trim(c *computed, open bool) {
 		}
 		f.cut, f.cutBy = narrowed(c.win, f.cut, f.cutBy, in, by)
 		f.foot = f.foot.or(end)
-		f.origin.narrow(c.win, in, by, end)
-		f.still.narrow(c.win, in, by, end)
+		f.origin.narrow(c.win, placed, placedBy, end)
+		f.still.narrow(c.win, placed, placedBy, end)
 	}
+	return right, rightBy
 }
 
 // pastShape is true for the last word on the line, or a part of it that is wide px wide, when its

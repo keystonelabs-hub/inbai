@@ -295,6 +295,43 @@ func TestHTMLReadsABoxPlacedInAShape(t *testing.T) {
 	checkBoxes(t, false, []boxCase{{"a move below the shape", moved("90px")}, {"a move above the shape", moved("-60px")}})
 }
 
+// A box that is only as wide as what is in it ends its shape there, and so does what is placed
+// from its right side.
+func TestHTMLKeepsABadgeOnAButtonWithAShape(t *testing.T) {
+	var kept, left []boxCase
+	for name, display := range map[string]string{
+		"in a line": "display:inline-block", "a float": "float:left", "as wide as its text": "width:fit-content",
+		"a table": "display:table", "placed": "position:absolute",
+	} {
+		for _, shape := range []string{"inset(0 round 12px)", "polygon(0 0,100% 0,100% 98%,0 100%)"} {
+			box := func(in string) string {
+				return `<div style="font:16px/24px Arial"><div style="position:relative;` + display + `;padding:24px 60px;clip-path:` + shape + `">` + in + `</div></div>`
+			}
+			kept = append(kept,
+				boxCase{name + ", " + shape, box(`<span style="position:absolute;top:4px;right:8px">MARKER</span>Order your shoes`)},
+				boxCase{name + ", after the text, " + shape, box(`Order your shoes<span style="position:absolute;top:4px;right:8px">MARKER</span>`)})
+			left = append(left, boxCase{name + ", past the right side, " + shape, box(`Order your shoes<span style="position:absolute;top:4px;left:700px">MARKER</span>`)})
+		}
+	}
+	checkBoxes(t, true, kept)
+	checkBoxes(t, false, left)
+}
+
+// The text of a low box can end below the box around it, also when a box around both has a shape.
+func TestHTMLReadsALowBoxInABoxWithAShape(t *testing.T) {
+	low := `<div style="overflow:hidden;line-height:40px">two shoes<div style="height:10px">MARKER</div></div>`
+	checkBoxes(t, false, []boxCase{
+		{"in a shape", `<div style="clip-path:inset(0)">` + low + `</div>`},
+		{"with text after it", `<div style="clip-path:inset(0)">` + low + `<p>more</p></div>`},
+		{"in a round shape", `<div style="clip-path:circle(80%)">` + low + `</div>`},
+		{"in a cell", `<table><tr><td style="clip-path:inset(0)">` + low + `</td></tr></table>`},
+		{"in a box that cuts", `<div style="overflow:hidden">` + low + `<p>more</p></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"a high box", `<div style="clip-path:inset(0)"><div style="overflow:hidden;line-height:40px">two shoes<div style="height:40px">MARKER</div></div></div>`},
+	})
+}
+
 // A cell with a place of its own and no left or right side stands behind the cells before it.
 func TestHTMLReadsACellPlacedBesideItsRow(t *testing.T) {
 	in := func(box, table string) string {

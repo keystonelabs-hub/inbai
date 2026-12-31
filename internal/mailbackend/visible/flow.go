@@ -1907,7 +1907,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.held = false
 	}
 	f.shutAt(c)
-	f.trim(c, p.open)
+	right, rightBy := f.trim(c, p.open)
 	if c.maxH < infinite || c.clipH < infinite {
 		f.held = true
 		f.stopAt(c.win, f.brim)
@@ -1921,11 +1921,17 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if c.wideUnsure {
 			by = by.plus(unknownMore)
 		}
+		if h := c.found; c.trim != nil && h != nil && h.wide.px > 0 && (h.fits || partOf(tag, c.own[pDisplay]) == partTable && c.auto(pWidth)) {
+			if inner := h.wide.px - c.rims.left - c.rims.right; inner < room { // a box as wide as what is in it
+				room, by = max(0, inner), h.wide.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
+			}
+		}
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
 			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && pos == "relative" && c.pad(pPadTop) > c.rims.top, nil, false, false,
 		}
+		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
 		if h := c.found; h.known() {
 			if p.open {
 				here.y = f.y + h.down + c.rims.top

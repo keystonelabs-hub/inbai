@@ -1993,10 +1993,13 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	w.size(n, c, item, at)
 	in := w.flow.leave(c, n.Data, item, at)
-	if w.flow.on && w.reread.of != nil && w.reread.shut && w.reread.boxes == nil &&
+	if w.flow.on && w.reread.of != nil && w.reread.shut && (w.reread.boxes == nil || w.reread.sizes) &&
 		!w.blank && !w.sizing && !c.outOfFlow() &&
 		c.maxH < infinite && !c.hard(pOverflowY) && in.full.px+spill > c.maxH+tinyPx {
 		w.reread.needed, w.reread.overflow = true, true
+		if w.reread.box != nil {
+			w.reread.spills[w.reread.box] = true
+		}
 	}
 	leave(in)
 	if c.strip != nil {
