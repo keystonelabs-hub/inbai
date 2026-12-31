@@ -1617,10 +1617,14 @@ func (c *computed) beside(tag string, margin, pad prop) (px float64, by rates) {
 // beside each other.
 func (f *flow) enter(c *computed, tag string, item bool) place {
 	inLine := !c.boxed(tag) && !item
+	around := f.strip
 	if f.strip != nil && !inLine {
 		f.shutStrips()
 	}
 	p := place{before: *f}
+	if c.outOfFlow() { // it is not on the line
+		p.before.strip = around
+	}
 	if inLine || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !c.lined && !(c.hard(pOverflowX) && c.slim < c.wide) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			f.clearInner(c, pClearFirst)

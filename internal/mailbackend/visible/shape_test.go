@@ -420,6 +420,23 @@ func TestHTMLKeepsALabelOnAButtonWithALeastWidth(t *testing.T) {
 	})
 }
 
+// A placed label is not on the line of the link that it is in, so the link's own words stay in the
+// first line of its shape.
+func TestHTMLKeepsTheWordsOfALinkWithALabelAndAShape(t *testing.T) {
+	const link = `<p style="font:16px/24px Arial">Hi <a style="position:relative;clip-path:inset(0)">`
+	const label = `<span style="position:absolute;top:2px;left:2px">New</span>`
+	checkBoxes(t, true, []boxCase{
+		{"no label", link + `MARKER</a> and more</p>`},
+		{"an empty label", link + `<span style="position:absolute;top:2px;left:2px"></span>MARKER</a> and more</p>`},
+	})
+	if text, _ := HTML(link + label + `Order now</a> and more</p>`); !strings.Contains(text, "Order now") {
+		t.Errorf("the words of the link are left out: %q", text)
+	}
+	checkBoxes(t, false, []boxCase{
+		{"a later line", `<div style="width:120px">` + link + label + `Order this now<br>MARKER</a></p></div>`},
+	})
+}
+
 // A word past the side of the page is found beside a box that cuts at its right side.
 func TestHTMLSetsTheFlagForAWideBoxBesideAShape(t *testing.T) {
 	const wide = `<div style="width:3000px;text-align:right">MARKER</div>end`
