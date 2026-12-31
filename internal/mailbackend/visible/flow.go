@@ -2932,6 +2932,7 @@ func (f *flow) follows(c *computed) bool {
 func (f *flow) pastPicture(c *computed, r rune) bool {
 	return f.split && !c.nowrap && !f.one && !f.inCell && f.line > 0 && f.xBy == f.leftBy &&
 		math.Abs(f.x-f.from()-f.room(true)) < tinyPx && f.flat <= f.x-f.from()+tinyPx &&
+		f.x > f.from()+f.tie-1 && // not pulled back from the end of the picture
 		(unicode.IsLetter(r) || unicode.IsDigit(r))
 }
 

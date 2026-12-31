@@ -568,6 +568,25 @@ func TestHTMLStartsALineAfterAPictureAsWideAsItsLine(t *testing.T) {
 	})
 }
 
+// Text that is pulled back after a picture wider than its card is on the next line, and the pull
+// counts there too.
+func TestHTMLCountsThePullOfTextAfterAWidePicture(t *testing.T) {
+	page := func(picture, style, in string) string {
+		return `<div style="font:14px/16px Arial;overflow:hidden;width:120px"><img src="cid:shop" ` + picture + ` height="20"><span style="` + style + `">` + in + `</span></div>`
+	}
+	const words = "MARKER&nbsp;is&nbsp;packed&nbsp;and&nbsp;sent"
+	checkBoxes(t, false, []boxCase{
+		{"a word", page(`width="150"`, "margin-left:-30px", "MARKER is packed")},
+		{"a sentence", page(`width="350"`, "margin-left:-230px", words)},
+		{"a sentence, a bit less far", page(`width="350"`, "margin-left:-228px", words)},
+		{"a sentence, a bit further", page(`width="350"`, "margin-left:-232px", words)},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"a picture as wide as the card", page(`width="120"`, "", "MARKER is packed")},
+		{"a gap after a picture with a pull of its own", page(`width="120" style="margin-right:-3px"`, "margin-left:5px", "MARKER is packed")},
+	})
+}
+
 // A box that is as wide as what is in it, or that starts near a side, leaves little room for low
 // text in it. That text then has many short lines, and its first ones are far up.
 func TestHTMLPlacesLowTextInANarrowBox(t *testing.T) {
