@@ -144,6 +144,7 @@ func (sh *sheet) media(parent int, params string) (cond int, ok bool) {
 // attribute can ask it as well as a rule.
 type asks struct {
 	width, height bool // the size of the window, in a length
+	grows         bool // a side of a shape goes with the window
 	both          bool // one length depends on the two
 	joins         bool // two lengths can hide text together: see add
 	spaces        bool // a space or an offset grows with a box, which can grow with the window
@@ -193,7 +194,7 @@ func (a *asks) add(d decl) {
 	case pClip, pClipPath:
 		a.shapes = a.shapes || d.p == pClipPath && d.v != "none"
 		if d.v != "auto" && d.v != "none" {
-			a.joins, a.width = true, a.width || shapeGrows(d.v)
+			a.joins, a.grows = true, a.grows || shapeGrows(d.v)
 		}
 	case pLeft, pRight, pLeftRTL, pRightRTL:
 		// Where it puts a box on the page depends on how wide the window is.

@@ -1621,7 +1621,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.shutStrips()
 	}
 	p := place{before: *f}
-	if inLine || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !c.lined && !(c.hard(pOverflowX) && c.slim < c.wide && c.win.still()) && (!c.clipsAcross(tag) || c.rtl)) {
+	if inLine || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !c.lined && !(c.hard(pOverflowX) && c.slim < c.wide) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			f.clearInner(c, pClearFirst)
 			in, by := c.beside(tag, pMarginLeft, pPadLeft)

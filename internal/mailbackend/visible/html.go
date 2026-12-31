@@ -198,6 +198,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	}
 	ask.fits()
 	narrow := !ask.width // the narrowest window goes for all of them
+	ask.width = ask.width || ask.grows
 	for _, doc := range docs {
 		if ask.shapes && all.findLines(doc, &m) {
 			ask.width = true // where a line ends goes with the window

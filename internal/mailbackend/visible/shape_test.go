@@ -392,6 +392,17 @@ func TestHTMLSetsTheFlagForALongLineBesideAShape(t *testing.T) {
 	checkFlagged(t, []boxCase{
 		{"no shape", `<body style="overflow:hidden"><b>MARKER</b>` + long},
 		{"a shape", `<body style="overflow:hidden"><b style="clip-path:inset(0)">MARKER</b>` + long},
+		{"a shape that grows", `<body style="overflow:hidden"><b style="clip-path:circle(100%)">MARKER</b>` + long},
+		{"a shape with corners", `<body style="overflow:hidden"><b style="clip-path:polygon(0 0,100% 0,100% 100%,0 100%)">MARKER</b>` + long},
+	})
+}
+
+// A word past the side of the page is found beside a box that cuts at its right side.
+func TestHTMLSetsTheFlagForAWideBoxBesideAShape(t *testing.T) {
+	const wide = `<div style="width:3000px;text-align:right">MARKER</div>end`
+	checkFlagged(t, []boxCase{
+		{"no shape", `<body style="margin:0;overflow:hidden"><b>hi</b>` + wide},
+		{"a shape", `<body style="margin:0;overflow:hidden"><b style="clip-path:inset(0)">hi</b>` + wide},
 	})
 }
 
