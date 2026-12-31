@@ -362,3 +362,20 @@ func TestHTMLCountsThePaddingInAPartOfAFixedTable(t *testing.T) {
 	}
 	checkBoxes(t, true, []boxCase{{"some", row("10")}, {"more", row("20")}})
 }
+
+// A table at the right that is wider than its room starts further to the left.
+func TestHTMLReadsWideTablesAtTheRight(t *testing.T) {
+	checkPlaces(t, []placeRow{
+		{"a table with a wide box", cutting("width:400px", `<table cellpadding="10" cellspacing="0" align="right"><tr><td width="100"><div style="width:500px">one</div></td></tr></table>`), false},
+		{"a table with a box with room", cutting("width:400px", `<table cellpadding="10" cellspacing="0" align="right"><tr><td width="100"><div style="width:200px">one</div></td></tr></table>`), true},
+		{"a table with a set width and a wide box", cutting("width:400px", `<table width="150" style="float:right"><tr><td><div style="width:700px">one</div></td></tr></table>`), false},
+		{"a cell on one line", cutting("width:150px", `<table align="right"><tr><td nowrap>one two three four five six seven eight nine ten</td></tr></table>`), false},
+		{"a cell on one line, with room", cutting("width:400px", `<table align="right"><tr><td nowrap>one two three four five six</td></tr></table>`), true},
+		{"text beside a float in a cell", cutting("width:480px", `<table cellspacing="0" cellpadding="0" style="table-layout:fixed;width:160px"><tr><td>x</td><td nowrap><div style="float:left;width:390px">x</div>two three one</td></tr></table>`), false},
+		{"text beside a float in a cell, with room", cutting("width:480px", `<table cellspacing="0" cellpadding="0" style="table-layout:fixed;width:160px"><tr><td>x</td><td nowrap><div style="float:left;width:200px">x</div>one</td></tr></table>`), true},
+		{"a box with a width by a capital letter", cutting("width:240px", `<div style="float:right;width:50cap">one</div>`), false},
+		{"a word below a wide picture", cutting("width:300px", `<table align="right"><tr><td width="60"><img src="a.png" width="400" height="10">one</td></tr></table>`), false},
+		{"a word before a wide picture in a cell on one line", cutting("width:300px", `<table align="right"><tr><td nowrap>one <img src="a.png" width="400" height="10"></td></tr></table>`), false},
+		{"a cell at the right", cutting("width:180px", `<table><tr><td nowrap style="float:right"><img src="a.png" width="200" height="10">one</td></tr></table>`), false},
+	})
+}

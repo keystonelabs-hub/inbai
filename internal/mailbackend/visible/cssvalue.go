@@ -46,7 +46,7 @@ func asciiLower(s string) string {
 }
 
 func isOpaque(v string) bool {
-	if strings.Contains(v, "cq") && hasUnit(v, containerUnits) {
+	if strings.Contains(v, "cq") && hasUnit(v, containerUnits) || strings.Contains(v, "cap") && hasUnit(v, capUnits) {
 		return true
 	}
 	if hasFunc(v, "-webkit-calc") {
@@ -875,6 +875,9 @@ var windowUnits = map[string]bool{
 
 // containerUnits are a part of a container. Which box that is, is not worked out here.
 var containerUnits = words("cqw cqh cqi cqb cqmin cqmax")
+
+// capUnits are as high as a capital letter, which goes by the font. Not every browser knows them.
+var capUnits = words("cap rcap")
 
 // part is what one of a window unit is worth, and what of it comes from each side.
 func (w *window) part(unit string) (px, byW, byH float64) {

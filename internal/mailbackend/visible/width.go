@@ -109,7 +109,7 @@ var plainTags = words("html body div center p section article aside header foote
 // oddNames are properties that this package does not read, and that can change how wide a box
 // is, or which box one in it is placed in.
 var oddNames = words("all animation animation-name aspect-ratio backdrop-filter column-count column-width columns " +
-	"container container-type epub-writing-mode logical-width margin-trim max-logical-width min-logical-width " +
+	"container container-type epub-writing-mode field-sizing logical-width margin-trim max-logical-width min-logical-width " +
 	"object-view-box offset offset-path padding-end padding-start perspective position-anchor position-area position-try " +
 	"position-try-fallbacks rotate scrollbar-gutter transform-style will-change writing-mode")
 
@@ -176,6 +176,9 @@ func shapeOf(v string) string {
 
 // pictures are the elements that are drawn in the shape they have.
 var pictures = words("img svg canvas video iframe object embed audio")
+
+// gauges are the elements that a percentage in max-width does not take the room in a column from.
+var gauges = words("meter progress")
 
 // shapeDecl adds what aspect-ratio says about the height of a box: "auto", a number as for
 // shapeOf, both of them with a space between them, or "odd" for a value that is not read here.
@@ -416,7 +419,7 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 		slack = c.boxSlack(kind, out, &in)
 	}
 	pl, pr := c.pad(pPadLeft), c.pad(pPadRight)
-	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateOf(c.own[pPadLeft], in.wideBy, true, true)).plus(c.rateOf(c.own[pPadRight], in.wideBy, true, true)).
+	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateIn(pPadLeft, in.wideBy, true)).plus(c.rateIn(pPadRight, in.wideBy, true)).
 		plus(c.rimBy(pPadLeft)).plus(c.rimBy(pPadRight))
 	set := func(p prop) bool { return c.own[p] != "" && c.own[p] != "auto" }
 	switch {

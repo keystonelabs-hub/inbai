@@ -715,7 +715,7 @@ func (f *flow) trim(c *computed, open bool) (right float64, rightBy edgeRate) {
 		end := foot{}
 		if t.of.minH < t.of.maxH {
 			if is.tail && c.found.known() { // the text in it can only be below its end when it is out of the flow
-				end = foot{true, in.bottom, f.cover + cover, by.bottom}
+				end = foot{true, in.bottom, f.cover + cover, by.bottom, false}
 			}
 			if is.tail && math.IsInf(t.of.maxH, 1) {
 				in.bottom = infinite

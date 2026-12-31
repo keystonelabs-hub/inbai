@@ -218,6 +218,7 @@ type pxOffset struct {
 // computed is the style of one element as far as this package reads it.
 type computed struct {
 	own [firstInherited]string // the properties that are not inherited; "" is the initial value
+	far [firstInherited]bool   // the lengths that are more than a browser may count to: see findFar
 
 	font         float64 // font size in px
 	fontUnknown  bool    // the font size comes from a value that is not known here
@@ -235,6 +236,9 @@ type computed struct {
 	bgAlt        string // extra background colours a browser may paint ("|"-separated hex specs)
 	sway         sway   // how light the text and what is under it can be in an animation
 	inClip       bool   // this element or one around it clips what overflows
+	inCut        bool   // the same, as far as its overflow says
+	leans        uint8  // which of the sizes it takes over depend on a font that comes with the message
+	rootBrought  bool   // the html element has such a font
 	space        uint8
 	rem          float64 // the font size of the html element in px
 	remUnknown   bool
@@ -247,6 +251,9 @@ type computed struct {
 	behindWebkit behind  // behind in such a mail app
 	spacing      float64 // letter spacing in px
 	wordSpace    float64 // word spacing in px
+	breakAny     bool    // a line can end inside a word, so that a word asks for no room: see word-break
+	wrapAny      bool    // the same by overflow-wrap
+	wrapLong     bool    // the same for a word that is wider than the box, which it asks room for
 	tabSpaces    float64 // tab-size in number of spaces (when tabPx == 0)
 	tabPx        float64 // tab-size in px (when > 0)
 	tabUnsure    bool    // tab-size is var(), invalid, or uses an unresolvable unit
@@ -254,6 +261,8 @@ type computed struct {
 	scheme       theme   // the color-scheme
 	dark         bool    // it makes this element dark
 	quirk        bool    // this is the style in a mail app that reads the message as an old page
+	aged         bool    // the lines in this reading are as low as in old pages: see aged.go
+	forgets      bool    // and a table does not take over the letters around it
 
 	// The fields below are for flow.go.
 	lineTimes, linePx float64 // the height of a line: times the font size, or in px when that is 0
@@ -265,6 +274,13 @@ type computed struct {
 	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
 	thin              bool    // the box around the text is no wider than its widest word
+	spreads           bool    // a table cell that takes a share of a table with no width of its own, so it can be longer still
+	longer            float64 // how much longer than wide a line in it can be, in px: see longer.go
+	tooWide           float64 // how much wider than their row the boxes in it are when each is as narrow as it gets: see over
+	oneLiner          bool    // longer is infinite because it is as wide as all of its text on one line
+	unshared          bool    // a box in a row, when it is not known how much of the room in it is for the box
+	leaned            bool    // its room or its most width goes by a font that comes with the message
+	keepsLines        bool    // more of its lines stand in one column together than usual
 	snug              bool    // how wide the nearest box is depends on what is in it or beside it
 	extra             float64 // how much further to the right its shape cuts than in this window: see desktopRest
 	extraLeft         float64 // the same on the left, where its lines go from right to left
@@ -303,6 +319,7 @@ type computed struct {
 	// moves with them: see computed.rateOf.
 	fontBy, remBy, spacingBy, wordSpaceBy rates
 	wideBy, roomBy                        rates
+	faced                                 bool // a form field with a font that a style names
 
 	// Where the box is, and the one around it, from side to side. pos is the box that places
 	// what is in this one and out of the flow, and out the one that places this element when
@@ -326,6 +343,9 @@ type computed struct {
 	most           float64       // how wide the text in it can be on one line, or 0 when that is not known
 	clamps         bool          // it shows no more lines than line-clamp says
 	indent         float64       // how far to the right the first line in it starts, in px
+	indentBy       rates         // how that changes as the window grows
+	indentPart     string        // the indent when a part of the room is in it, which each box works out for itself
+	asWide         bool          // how wide a box that cuts off its text is goes by what is in it: see flow.hugs
 	indented       bool          // the first line starts at another place, here or in a box around it
 	shows          sight         // what the boxes that clip it show of it
 	posShows       sight         // the same for the box that places what is in it and out of the flow
@@ -338,20 +358,30 @@ type computed struct {
 	kept           bool          // it or one around it is shown only because of that
 	rims           rims          // how wide its borders are: see border.go
 	lineDoubt      [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
+	cellGap        spread        // the room between the cells of a table: see spacing.go
 	collapses      bool          // the borders of the cells in this table are drawn as one
 	vertical       bool          // writing-mode has vertical lines
 	ends           [2][2]bool    // where a cell stands in such a table
 	lines          [2][2]float64 // how wide the borders are that such a table has itself
 	tableHidden    [2][2]bool    // whether a collapsed table has border-style: hidden on each side
+	stand          stand         // where it stands on its line: see line.go
 	rise           rise          // where what is in a cell of a table stands in a row that is higher
 	captionDown    bool          // caption-side: bottom or block-end
 	listPos        uint8         // list-style-position: outside, inside, or unsure
 	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
 	listNum        int           // item ordinal inside an <ol>/<ul>
 	colX           float64       // how far from the first column a cell starts, as far as that is known
-	leastW         float64       // how wide a table cell is at least, by what is in it: see leastWide
+	colGap         float64       // the room before the first column in it
+	colSure        bool          // colX is so in every browser
+	leastW         float64       // how wide a table cell or a box in a row is at least: see leastWide and needs
 	leastIn        float64       // see cellLeast
+	wordsW         float64       // see itemWords
 	lineW          float64       // see lineWide, and tableWide for a table
+	rightW         float64       // see rightWide
+	rightLess      float64       // the same
+	rightShare     bool          // the same
+	hugs           fit           // how wide a box with a position of its own is that is as wide as what is in it, with its margins
+	isSnug         bool          // that is known
 	keepsLine      bool          // a table that does not go to the next line, also when it does not fit on this one
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
 	maybe          *leeway       // what a rule that may or may not apply can change, or nil
@@ -389,28 +419,57 @@ const (
 var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, alphaWebkit: 1, tabSpaces: 8, facing: pageFacing,
 	lineTimes: normalLine, wide: screenWidth, shows: allShown, posShows: allShown, maxH: infinite, clipH: infinite, clipW: infinite,
 	typeface: typeface{set: sansFonts | serifFonts, list: "-", weights: weightRegular},
-	block:    strut{sansFonts | serifFonts, "-", 16, 0}}
+	block:    strut{sansFonts | serifFonts, "-", 16, 0, false}}
 
 // sameText is true when two styles hide and show the same text below them.
 func (c *computed) sameText(o *computed) bool {
 	a, b := *c, *o
 	a.own, b.own = [firstInherited]string{}, [firstInherited]string{}
 	for _, s := range []*computed{&a, &b} {
-		s.quirk, s.nowrap, s.thin, s.ways, s.rtl, s.align, s.kids = false, false, false, 0, false, "", kidsFlow
+		s.quirk, s.nowrap, s.thin, s.keepsLines, s.leaned, s.ways, s.rtl, s.align, s.kids = false, false, false, false, false, 0, false, "", kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.lineW, s.keepsLine, s.indented = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.colGap, s.colSure, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, false, 0, 0, 0, 0, false, false, rates{}, "", false
 		s.listPos, s.listType, s.listNum = 0, "", 0
-		s.corner = corner{}
+		s.corner, s.cellGap = corner{}, spread{}
+		s.stand = stand{kind: s.stand.kind, shift: s.stand.shift}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
-		s.sizes, s.reaches, s.holds, s.sway = nil, extentX{}, 0, sway{}
+		s.sizes, s.reaches, s.holds, s.sway, s.longer, s.tooWide, s.oneLiner, s.spreads, s.unshared = nil, extentX{}, 0, sway{}, 0, 0, false, false, false
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
+}
+
+// indents works out where the first line in the element starts, by the value that is set or that
+// it takes from the box around it.
+func (c *computed) indents(tag string, set pval) {
+	switch v := c.own[pTextIndent]; {
+	case v != "" && strings.Contains(v, "%"):
+		c.indentPart = v
+	case v != "":
+		c.indentPart = ""
+	case tag == "table", formControl(tag), set.set && (set.v == "" || set.v == "initial"):
+		c.indent, c.indentBy, c.indentPart, c.indented = 0, rates{}, "", false
+		return
+	case c.indentPart == "":
+		return
+	}
+	of := c
+	if c.own[pTextIndent] == "" {
+		around := *c
+		around.own[pTextIndent] = c.indentPart
+		of = &around
+	}
+	v, state := of.px(pTextIndent, c.wide)
+	c.indent, c.indentBy = v, of.rate(pTextIndent, false)
+	if c.snug && c.indentPart != "" { // a part of a width that depends on what is in it
+		c.indent, c.indentBy = min(v, 0), c.indentBy.plus(rates{2: {0, math.Abs(v)}})
+	}
+	c.indented = v != 0 || state != lenKnown || c.indentBy != (rates{})
 }
 
 // opacity is how much of the element is seen in the mail app that shows the least of it.
@@ -474,6 +533,7 @@ func (c *computed) hiddenOn(bg rgba) bool {
 var uaFontSize = map[string]string{
 	"h1": "2em", "h2": "1.5em", "h3": "1.17em", "h5": "0.83em", "h6": "0.67em",
 	"small": "smaller", "sub": "smaller", "sup": "smaller", "big": "larger",
+	"button": fieldFont, "input": fieldFont, "select": fieldFont, "textarea": fieldFont,
 }
 
 var preTags = words("pre textarea listing xmp plaintext")
@@ -643,6 +703,11 @@ func (w *walker) hints(n *html.Node, p *props) {
 				set(pVAlign, v)
 			}
 		}
+		if t := w.table(n); n.Data == "table" && t != nil && t.spacing.set && !t.spacing.unknown {
+			room := strconv.FormatFloat(t.spacing.px, 'f', -1, 64) + "px"
+			set(pSpreadX, room)
+			set(pSpreadY, room)
+		}
 		if v, ok := attrOf(n, "height"); ok {
 			if d, ok := dimension(v); ok {
 				set(pHeight, d)
@@ -654,10 +719,16 @@ func (w *walker) hints(n *html.Node, p *props) {
 			}
 		}
 		if n.Data == "td" || n.Data == "th" { // at the sides it is counted with the width of the table
-			if t := w.table(n); t != nil && t.padding.set && !t.padding.unknown {
-				pad := strconv.FormatFloat(t.padding.px, 'f', -1, 64) + "px"
+			if t := w.table(n); t != nil && (!t.padding.set || !t.padding.unknown) {
+				pad := strconv.FormatFloat(t.padding.or(1), 'f', -1, 64) + "px"
 				set(pPadTop, pad)
 				set(pPadBottom, pad)
+			}
+		}
+	case "col", "colgroup":
+		if v, ok := attrOf(n, "width"); ok {
+			if d, ok := dimension(v); ok {
+				set(pWidth, d)
 			}
 		}
 	case "marquee":
@@ -693,6 +764,15 @@ func (w *walker) hints(n *html.Node, p *props) {
 	case "input", "select", "textarea":
 		set(pColour, "fieldtext")
 		set(pBgColour, "field")
+		if kind, _ := attrOf(n, "type"); n.Data == "input" && strings.EqualFold(cssTrim(kind), "image") {
+			for i, attr := range [...]string{"width", "height"} {
+				if v, ok := attrOf(n, attr); ok {
+					if d, ok := dimension(v); ok {
+						set([...]prop{pWidth, pHeight}[i], d)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -700,7 +780,10 @@ func (w *walker) hints(n *html.Node, p *props) {
 // its parent. hide is true when n and everything in it is not shown.
 func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
-	c.colX = 0
+	c.colX, c.colGap = 0, 0
+	if c.forgets && n.Data == "table" {
+		p.startAgain()
+	}
 	for pr := range firstInherited {
 		v := p[pr].v
 		switch {
@@ -770,6 +853,14 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 			c.own[pr] = ""
 		}
 	}
+	c.inCut = c.inCut || clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint()
+	from := parent
+	if c.inCut && c.leans != 0 {
+		c.forget()
+		known := *parent
+		known.forget()
+		from = &known
+	}
 	c.zoom, c.maybe, c.rise = 0, nil, riseOf(n.Data, c.own[pVAlign], parent)
 
 	root := n.Data == "html" && n.Parent != nil && n.Parent.Type == html.DocumentNode
@@ -783,12 +874,32 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	var ownFont bool
-	c.font, c.fontUnknown, c.fontBy, ownFont = fontSize(n.Data, p[pFontSize], parent)
+	size := c.inherited(pFontSize, p[pFontSize], leansFont)
+	c.font, c.fontUnknown, c.fontBy, ownFont = fontSize(n.Data, size, from)
+	if size.set && c.inCut {
+		c.fontBy = c.fontBy.plus(rates{2: from.offBy(size.v)})
+	}
+	if formControl(n.Data) && p.fieldFont() {
+		c.font, c.fontUnknown, c.fontBy = 13.34, false, rates{2: {11 - 13.34, 0}}
+	}
+	c.typeface.read(n.Data, p)
+	c.faced = formControl(n.Data) && p[pFontFamily].set && p[pFontFamily].v != "initial" && !strings.HasPrefix(p[pFontFamily].v, "revert")
+	if v := p[pFontFamily]; v.set && (!globalWords[v.v] || v.v == "initial") && c.sheet != nil {
+		if v.v == "initial" {
+			c.typeface.brought, c.typeface.wide, c.typeface.tall = false, false, false
+		} else {
+			c.typeface.brought, c.typeface.wide, c.typeface.tall = c.sheet.faceFlags(v.v)
+		}
+	}
 	if root {
 		c.rem, c.remUnknown, c.remBy = c.font, c.fontUnknown, c.fontBy
+		c.mark(leansRoot, c.leans&leansFont != 0)
+		c.rootBrought = c.typeface.brought
 	}
 
-	switch v := p[pLetterSpacing]; {
+	switch v := c.inherited(pLetterSpacing, p[pLetterSpacing], leansSpacing); {
+	case formControl(n.Data) && (!v.set || strings.HasPrefix(v.v, "revert")): // it does not take the one around it
+		c.spacing, c.spacingBy = 0, rates{}
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	case v.v == opaqueValue:
 		c.spacing, c.spacingBy = math.Inf(-1), rates{}
@@ -799,7 +910,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
-	switch v := p[pWordSpacing]; {
+	c.spaceCells(n.Data, p)
+	switch v := c.inherited(pWordSpacing, p[pWordSpacing], leansWords); {
+	case formControl(n.Data) && (!v.set || strings.HasPrefix(v.v, "revert")): // it does not take the one around it
+		c.wordSpace, c.wordSpaceBy = 0, rates{}
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
 	case v.v == opaqueValue:
 		c.wordSpace, c.wordSpaceBy = math.Inf(-1), rates{}
@@ -814,6 +928,17 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		} else {
 			c.wordSpace, c.wordSpaceBy = math.Inf(-1), rates{}
 		}
+	}
+
+	switch v := p[pWordBreak]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	default:
+		c.breakAny = v.v == "break-all" || v.v == "break-word"
+	}
+	switch v := p[pOverflowWrap]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	default:
+		c.wrapAny, c.wrapLong = v.v == "anywhere", v.v == "break-word"
 	}
 
 	switch v := p[pTabSize]; {
@@ -842,14 +967,6 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	default:
 		c.masked = v.v != "none" && v.v != "initial"
 	}
-	c.typeface.read(n.Data, p)
-	if v := p[pFontFamily]; v.set && (!globalWords[v.v] || v.v == "initial") && c.sheet != nil {
-		if v.v == "initial" {
-			c.typeface.brought, c.typeface.wide, c.typeface.tall = false, false, false
-		} else {
-			c.typeface.brought, c.typeface.wide, c.typeface.tall = c.sheet.faceFlags(v.v)
-		}
-	}
 	if layoutOf(n.Data, c.own[pDisplay]) != layoutInline || c.floats() || c.outOfFlow() {
 		if c.block = c.strut(); c.fontUnknown {
 			c.block.set = 0
@@ -860,7 +977,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.alpha, c.behind = through(parent, parent.alpha, parent.behind, share(pOpacity))
 	c.alphaWebkit, c.behindWebkit = through(parent, parent.alphaWebkit, parent.behindWebkit, share(pOpacityWebkit))
 
-	switch v := p[pLineHeight]; {
+	switch v := c.inherited(pLineHeight, p[pLineHeight], leansLine); {
+	case formControl(n.Data) && (!v.set || strings.HasPrefix(v.v, "revert")): // it does not take the one around it
+		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineOff = false, normalLine, 0, rates{}, rate{}
+		c.lineSaid, c.lineSrc = false, c.lineBy().source()
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 		if ownFont && c.lineTimes > 0 { // the line is as high as this font asks
 			c.lineSrc = c.lineBy().source()
@@ -966,6 +1086,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	} else if v.set && v.v == "initial" {
 		c.nowrap, c.ways, c.typeface.odd = false, 0, false
 	}
+	c.keepsLines = c.keepsLines || p[pKeepLines].set
 	if _, ok := attrOf(n, "nowrap"); ok && (n.Data == "td" || n.Data == "th") {
 		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
 	}
@@ -991,12 +1112,15 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.vertical = true
 	}
 	c.face(n.Data, p)
+	c.stands(n, parent)
 	if c.facing.turned && (c.own[pTallX] != c.own[pOverflowX] || c.own[pTallY] != c.own[pOverflowY]) {
 		v := hardest(c.own[pTallX], c.own[pTallY], c.own[pOverflowX], c.own[pOverflowY])
 		c.own[pOverflowX], c.own[pOverflowY] = v, v
 	}
 	c.resolveFloat(parent.facing.own)
 	c.applyLogical(p)
+	c.settle()
+	c.findFar(n.Data)
 
 	base, ground := c.sway.ground, glow{} // of what is around it, and of each way it can be painted
 	paintBg := func(under rgba, underKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
@@ -1098,15 +1222,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if c.ends = ([2][2]bool{}); c.collapses && (n.Data == "td" || n.Data == "th") {
 		c.ends = endsOf(n)
 	}
+	c.highIn(parent, n)
 	c.measure(n.Data, parent.kids != kidsFlow)
 	c.strips(n.Data)
-	if c.own[pTextIndent] != "" || c.indent > 0 { // only one to the left is followed further down
-		v, state := c.px(pTextIndent, c.wide)
-		c.indent = v
-		if c.own[pTextIndent] != "" {
-			c.indented = v != 0 || state != lenKnown || c.rate(pTextIndent, false) != (rates{})
-		}
-	}
+	c.indents(n.Data, p[pTextIndent])
 	c.parentShiftX, c.shiftX = parent.shiftX, parent.shiftX
 	c.hideSelfOffset = false
 	c.rightOver = parent.rightOver
@@ -1291,6 +1410,24 @@ func fontSize(tag string, v pval, parent *computed) (px float64, unknown bool, b
 	return math.Max(0, size.v), unknown, by, true
 }
 
+// fieldFont reports whether p gives a form field a size that goes by its font, and no font size.
+// Browsers do not let a field have the font size of what is around it.
+func (p *props) fieldFont() bool {
+	if v := p[pFontSize]; v.set && v.v != "revert" && v.v != "revert-layer" && v.v != "revert-rule" {
+		return false
+	}
+	for _, pr := range [...]prop{pHeight, pMinHeight, pMaxHeight, pWidth, pMinWidth, pMaxWidth,
+		pMarginTop, pMarginRight, pMarginBottom, pMarginLeft, pPadTop, pPadRight, pPadBottom, pPadLeft} {
+		v := strings.ReplaceAll(p[pr].v, "rem", "")
+		for _, unit := range [...]string{"em", "ex", "ch", "cap", "ic", "lh"} {
+			if strings.Contains(v, unit) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // blockify works out how the box lays out what is in it, and makes a box of an element
 // that stands in a flex box or a grid.
 func (c *computed) blockify(tag string, parent *computed) {
@@ -1392,6 +1529,29 @@ func (c *computed) anyPx(p prop, pct float64) (float64, lenState) {
 		}
 	}
 	return l.v, lenKnown
+}
+
+// movers has the lengths that say where a box or the text in it stands, the margins first.
+var movers = [...]prop{pMarginTop, pMarginRight, pMarginBottom, pMarginLeft, pPadTop, pPadRight, pPadBottom, pPadLeft,
+	pTop, pRight, pBottom, pLeft, pLeftRTL, pRightRTL, pTextIndent, pGapX, pGapY}
+
+// findFar notes the lengths that move the box by more than farthest. A browser has a greatest
+// length, and each has its own, so how far off such a length can be is not known: see
+// computed.rateIn. The length itself stays what the style says, for all that asks how large it
+// is. A size is no part of this, as a larger box only shows more of what is in it, and
+// flow.settleFar looks at what stands after it.
+func (c *computed) findFar(tag string) {
+	c.far = [firstInherited]bool{}
+	list := movers[:]
+	if layoutOf(tag, c.own[pDisplay]) == layoutCell && !c.floats() && !c.outOfFlow() {
+		list = list[4:] // a cell of a table has no margins
+	}
+	// Lines as high as a number can be take back a margin that is as far up, in every browser.
+	back := max(c.lineTimes, c.linePx) >= mostNumber && c.own[pHeight] == "" && c.own[pMinHeight] == ""
+	for _, p := range list {
+		v, state := c.anyPx(p, max(c.wide, mailWidth))
+		c.far[p] = state == lenKnown && math.Abs(v) > farthest && !(back && p == pMarginTop && v <= -mostNumber)
+	}
 }
 
 // when is true for a value that is not known, and for a length that test is true for. A
@@ -1521,6 +1681,9 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if v, state := c.px(pTextIndent, farAfter); state == lenKnown && v+c.reach(pTextIndent) >= farAfter && (clips || inClip) {
 		return true
 	}
+	if c.far[pTextIndent] && !out && !c.floats() { // a part of a width that is far more than a small one
+		return true
+	}
 	for _, p := range []prop{pMarginLeft, pMarginTop} {
 		if c.when(p, func(v float64) bool { return v <= farMargin || v >= farAfter }, mailWidth) {
 			if !c.placed {
@@ -1548,7 +1711,7 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if c.when(pPadTop, func(v float64) bool { return v >= farAfter }, mailWidth) {
 		return true
 	}
-	if c.opaque(pPadLeft) && (clips || inClip) {
+	if (c.opaque(pPadLeft) || c.far[pPadLeft] && out) && (clips || inClip) {
 		return true
 	}
 	if v := own[pOffsetPath]; v != "" && v != "none" {

@@ -63,6 +63,7 @@ func (f *flow) anyWay(s string, c *computed, emit func(piece string, shown bool)
 			continue
 		}
 		g, as, at := *f, *c, 0
+		g.lines, g.mixed = nil, true
 		as.space, as.nowrap = i/2, i%2 == 1
 		var note func(string, bool)
 		if emit != nil {
@@ -74,6 +75,7 @@ func (f *flow) anyWay(s string, c *computed, emit func(piece string, shown bool)
 			}
 		}
 		g.text(s, &as, note)
+		f.late = f.late || g.late
 		others = append(others, g)
 	}
 	at := 0
@@ -90,6 +92,7 @@ func (f *flow) anyWay(s string, c *computed, emit func(piece string, shown bool)
 			at += len(piece)
 		}
 	}
+	f.mixed = true
 	f.text(s, c, show)
 	// What comes next stands somewhere between where it does after each of them.
 	for i := range others {

@@ -61,6 +61,12 @@ func TestHTMLFailsClosedOnTooManyRules(t *testing.T) {
 	}
 }
 
+// lowBoxes is a card with n times deep boxes in each other, each with text at its bottom.
+func lowBoxes(style string, n, deep int) string {
+	one := strings.Repeat(`<div style="`+style+`">a b`, deep) + strings.Repeat(`<p style="position:absolute;bottom:0">x y z</p></div>`, deep)
+	return `<div style="overflow:hidden;height:100px;width:300px">` + strings.Repeat(one, n) + `</div>`
+}
+
 func TestHTMLHandlesHardInputFast(t *testing.T) {
 	const mib = 1 << 20
 	fill := func(unit string) string { return strings.Repeat(unit, mib/len(unit)) }
@@ -101,6 +107,8 @@ func TestHTMLHandlesHardInputFast(t *testing.T) {
 		"invalid bytes":         fill("\xff\xc0<\x80"),
 		"line breaks":           fill("<br>"),
 		"unclosed formatting":   fill("<b>x<p>"),
+		"floats with low text":  lowBoxes("position:relative;float:left", 100, 30),
+		"boxes with low text":   lowBoxes("position:relative", 4, 400),
 		"misnested tables":      fill("<table><td><table>"),
 		"select and option":     fill("<select><option>x"),
 		"svg and math":          fill("<svg><math><mi>x"),

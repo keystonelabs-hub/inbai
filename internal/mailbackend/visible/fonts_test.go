@@ -165,13 +165,27 @@ var orderCards = []orderCard{
 		inP, orderPL, 57, 16, 16},
 }
 
+// oldCards are the cards that a browser shows less of when the message has no doctype: the table
+// then starts with a font size of 16px, by the height of the box. shown and gone are as in
+// orderCard, in Chromium, Firefox and WebKit.
+var oldCards = map[string]struct{ shown, gone int }{
+	"table, 50 px": {17, 23},
+	// Only Firefox cuts off half of the last three words. In the others more than half is above the edge.
+	"table, 100 px":                      {41, 44},
+	"picture in a cell, Verdana, 47 px":  {12, 17},
+	"picture in a cell, Verdana, 114 px": {28, 33},
+}
+
+// cardStarts are what stands before a card, and what that adds to the name of a test.
+var cardStarts = []struct{ name, doctype string }{{"", ""}, {", with a doctype", "<!DOCTYPE html>"}}
+
 var anyTag = regexp.MustCompile(`<[^>]*>`)
 
 // read reads the card at a height. What is kept must be the first words of its text: kept is
 // how many of them, and of how many the text has.
-func (c orderCard) read(t *testing.T, height int) (kept, of int, removed bool) {
+func (c orderCard) read(t *testing.T, doctype string, height int) (kept, of int, removed bool) {
 	t.Helper()
-	text, removed := HTML(fmt.Sprintf(`<div style="width:%dpx;height:%dpx;overflow:hidden;%s">%s</div>`,
+	text, removed := HTML(doctype + fmt.Sprintf(`<div style="width:%dpx;height:%dpx;overflow:hidden;%s">%s</div>`,
 		c.width, height, c.style, strings.Replace(c.in, "TEXT", c.text, 1)))
 	got, want := strings.Fields(text), strings.Fields(anyTag.ReplaceAllString(c.text, ""))
 	if len(got) > len(want) || !slices.Equal(got, want[:len(got)]) {
@@ -180,15 +194,24 @@ func (c orderCard) read(t *testing.T, height int) (kept, of int, removed bool) {
 	return len(got), len(want), removed
 }
 
-// A card that is as high as its text shows all of it, whichever of its fonts the reader has.
+// A card that is as high as its text shows all of it, whichever of its fonts the reader has. Without
+// a doctype the end of some of them is below the edge: see oldCards.
 func TestHTMLKeepsAllTheTextOfACard(t *testing.T) {
 	for _, c := range orderCards {
 		for _, height := range []int{c.high, 2 * c.high} {
-			t.Run(fmt.Sprintf("%s, %d px", c.name, height), func(t *testing.T) {
-				if kept, of, removed := c.read(t, height); kept != of || removed {
-					t.Errorf("%d of %d words are kept, removed: %v", kept, of, removed)
-				}
-			})
+			name := fmt.Sprintf("%s, %d px", c.name, height)
+			for _, start := range cardStarts {
+				t.Run(name+start.name, func(t *testing.T) {
+					kept, of, removed := c.read(t, start.doctype, height)
+					if old, less := oldCards[name]; less && start.doctype == "" {
+						if kept < old.shown || kept > old.gone || removed != (kept < of) {
+							t.Errorf("%d of %d words are kept, removed: %v; want %d to %d", kept, of, removed, old.shown, old.gone)
+						}
+					} else if kept != of || removed {
+						t.Errorf("%d of %d words are kept, removed: %v", kept, of, removed)
+					}
+				})
+			}
 		}
 	}
 }
@@ -196,18 +219,24 @@ func TestHTMLKeepsAllTheTextOfACard(t *testing.T) {
 // A card that is lower than its text shows the first lines of it, and no word below its edge.
 func TestHTMLDropsTheTextBelowTheEdgeOfACard(t *testing.T) {
 	for _, c := range orderCards {
-		t.Run(c.name, func(t *testing.T) {
-			kept, _, removed := c.read(t, c.cut)
-			if kept > c.gone {
-				t.Errorf("%d words are kept, and word %d is below the edge", kept, c.gone+1)
-			}
-			if kept < c.shown {
-				t.Errorf("%d words are kept, and %d are shown", kept, c.shown)
-			}
-			if !removed {
-				t.Error("removed is false")
-			}
-		})
+		for _, start := range cardStarts {
+			t.Run(c.name+start.name, func(t *testing.T) {
+				shown, gone := c.shown, c.gone
+				if old, less := oldCards[fmt.Sprintf("%s, %d px", c.name, c.cut)]; less && start.doctype == "" {
+					shown, gone = old.shown, old.gone
+				}
+				kept, _, removed := c.read(t, start.doctype, c.cut)
+				if kept > gone {
+					t.Errorf("%d words are kept, and word %d is below the edge", kept, gone+1)
+				}
+				if kept < shown {
+					t.Errorf("%d words are kept, and %d are shown", kept, shown)
+				}
+				if !removed {
+					t.Error("removed is false")
+				}
+			})
+		}
 	}
 }
 

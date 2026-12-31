@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"unicode"
@@ -32,29 +33,29 @@ type inRow struct {
 	wideBy     rates
 	firm       bool // the others keep their width
 	unsure     bool // the box is wider than the room, and how wide is not known
-	shares     []flexShare
+	shares     map[*html.Node]flexShare
+	after      *html.Node // the box after the first one that is as wide as its words in a full row
+	more       float64    // how much further along that box can start
 }
 
 // flexShare holds the solved inner content width of one item in a flex row.
 type flexShare struct {
-	n          *html.Node
 	wide, slim float64
 	isText     bool
 }
 
 // lookup returns the solved share for direct flex child n, if any.
 func (r *inRow) lookup(n *html.Node) (flexShare, bool) {
-	for _, s := range r.shares {
-		if s.n == n {
-			return s, true
-		}
-	}
-	return flexShare{}, false
+	s, ok := r.shares[n]
+	return s, ok
 }
 
 // lineSlack is how much wider each box can be than its lengths say: a thin border on each
 // side.
 const lineSlack = 2 * thinBorder
+
+// looseSlack is the part of its width that a box that is as wide as its words can be wider by.
+const looseSlack = 0.05
 
 // rowSteps is the work done to find the room of such boxes in a message, in steps. When there is
 // no more left, the boxes after that are taken to be as wide as the row.
@@ -173,6 +174,8 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 		return r
 	case words.wider:
 		return inRow{n: box, unsure: true}
+	case r.slim <= 0:
+		return fallback()
 	}
 	return inRow{}
 }
@@ -189,6 +192,8 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 	type item struct {
 		n        *html.Node
 		isText   bool
+		loose    bool    // as wide as what is in it, and no less wide in a full row
+		words    float64 // inner width of what is in it on one line
 		grow     float64
 		shrink   float64
 		base     float64 // inner flex base size
@@ -197,6 +202,7 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 		padX     float64 // padding + border
 		marginX  float64
 		size     float64 // solved outer size (excluding margin)
+		want     float64 // the same without a min-width and a max-width
 		frozen   bool
 		minOuter float64
 		maxOuter float64
@@ -217,6 +223,7 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 				grow:     0,
 				shrink:   1,
 				base:     maxW,
+				words:    maxW,
 				minW:     minW,
 				maxW:     infinite,
 				minOuter: minW,
@@ -274,7 +281,7 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 		}
 		m.endLine()
 		minW, maxW := m.minW, m.maxW
-		base := maxW
+		base, loose := maxW, shrink == 0
 		basisRaw := in.own[pBasis]
 		if basisRaw == "" || basisRaw == "auto" || basisRaw == "content" {
 			basisRaw = in.own[pWidth]
@@ -292,10 +299,16 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 			} else {
 				px, st = in.px(pWidth, c.wide)
 			}
+			if st == lenNone && ch.Data == "img" { // its width is only in the attribute
+				l, known := evalLength(basisRaw, lenCtx{in.font, c.wide, in.rem, in.win})
+				if px = l.v; known {
+					st = lenKnown
+				}
+			}
 			if st != lenKnown || px < 0 {
 				return inRow{}
 			}
-			base = px
+			base, loose = px, false
 			if in.own[pBoxSizing] == "border-box" {
 				base = max(0, base-padX)
 			}
@@ -311,6 +324,18 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 			minW = px
 		} else {
 			minW = min(minW, maxW)
+			if px, st := in.px(pWidth, c.wide); !in.auto(pWidth) && st == lenKnown { // nor less wide than its width says
+				if in.own[pBoxSizing] == "border-box" {
+					px -= padX
+				}
+				minW = min(minW, max(0, px))
+			}
+			if in.cuts() {
+				minW = 0
+			}
+			if ch.Data == "img" { // it is not made less wide than it says
+				minW = base
+			}
 		}
 		limitW := infinite
 		if in.own[pMaxWidth] != "" && in.own[pMaxWidth] != "none" {
@@ -323,8 +348,24 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 			}
 			limitW = px
 		}
+		if in.auto(pMinWidth) {
+			minW = min(minW, limitW)
+		}
+		if ch.Data == "img" {
+			minW, base = min(minW, limitW), min(base, limitW)
+		}
+		if ch.Data == "table" { // it has room for its columns, whatever its width says
+			least := infinite
+			if !w.spare(depth, func() { least = w.boxFit(ch, &in, depth+1).least }) || least >= infinite {
+				return inRow{}
+			}
+			minW = max(minW, least-marginX-padX)
+			base, limitW = max(base, minW), max(limitW, minW)
+		}
 		items = append(items, item{
 			n:        ch,
+			loose:    loose,
+			words:    m.maxW,
 			grow:     grow,
 			shrink:   shrink,
 			base:     base,
@@ -343,109 +384,113 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 	if avail <= 0 {
 		return inRow{}
 	}
-	sumBase := 0.0
+	least := 0.0 // how wide they are before they share what is left, or what is too much
 	for i := range items {
-		items[i].size = items[i].base + items[i].padX
-		sumBase += items[i].size + items[i].marginX
+		it := &items[i]
+		it.size = max(min(it.base+it.padX, it.maxOuter), it.minOuter)
+		least += it.size + it.marginX
 	}
-	growing := sumBase < avail
-	if growing {
+	growing := least < avail
+	for i := range items {
+		it := &items[i]
+		if growing {
+			it.frozen = it.grow == 0 || it.base+it.padX > it.size
+		} else {
+			it.frozen = it.shrink == 0 || it.base+it.padX < it.size
+		}
+	}
+	// Each box gets its part. When that is too much or too little for some of them, these get what
+	// they can have, and the others share again.
+	for first := math.NaN(); ; {
+		if !w.m.pay(len(items) / 16) {
+			return inRow{}
+		}
+		left, all, parts := avail, 0.0, 0.0
 		for i := range items {
-			if items[i].grow == 0 || items[i].size >= items[i].maxOuter {
-				items[i].frozen = true
-				items[i].size = min(items[i].size, items[i].maxOuter)
+			it := &items[i]
+			if left -= it.marginX; it.frozen {
+				left -= it.size
+				continue
+			}
+			left -= it.base + it.padX
+			if growing {
+				all, parts = all+it.grow, parts+it.grow
+			} else {
+				all, parts = all+it.shrink, parts+it.shrink*it.base
 			}
 		}
-		for range len(items) + 1 {
-			free := avail
-			totalGrow := 0.0
-			for i := range items {
-				free -= items[i].marginX
-				if items[i].frozen {
-					free -= items[i].size
-				} else {
-					free -= items[i].base + items[i].padX
-					totalGrow += items[i].grow
-				}
-			}
-			if free <= 0.01 || totalGrow <= 0 {
-				break
-			}
-			if totalGrow < 1 {
-				free *= totalGrow
-			}
-			anyFrozen := false
-			for i := range items {
-				if items[i].frozen {
-					continue
-				}
-				target := items[i].base + items[i].padX + free*items[i].grow/totalGrow
-				if target > items[i].maxOuter {
-					items[i].size = items[i].maxOuter
-					items[i].frozen = true
-					anyFrozen = true
-				} else {
-					items[i].size = target
-				}
-			}
-			if !anyFrozen {
-				break
-			}
+		if parts <= 0 {
+			break
 		}
-	} else {
+		if math.IsNaN(first) {
+			first = left
+		}
+		if some := first * all; all < 1 && math.Abs(some) < math.Abs(left) {
+			left = some // they do not take all of it
+		}
+		if growing {
+			left = max(0, left)
+		} else {
+			left = min(0, left)
+		}
+		off := 0.0
 		for i := range items {
-			if items[i].shrink == 0 || items[i].size <= items[i].minOuter {
-				items[i].frozen = true
-				items[i].size = max(items[i].size, items[i].minOuter)
+			it := &items[i]
+			if it.frozen {
+				continue
+			}
+			part := it.grow
+			if !growing {
+				part = it.shrink * it.base
+			}
+			it.want = it.base + it.padX + left*part/parts
+			it.size = max(min(it.want, it.maxOuter), it.minOuter)
+			off += it.size - it.want
+		}
+		again := false
+		for i := range items {
+			it := &items[i]
+			if !it.frozen && it.size != it.want && (off > 0 == (it.size > it.want) || off == 0) {
+				it.frozen, again = true, true
 			}
 		}
-		for range len(items) + 1 {
-			remaining := avail
-			scaledSum := 0.0
-			for i := range items {
-				remaining -= items[i].marginX
-				if items[i].frozen {
-					remaining -= items[i].size
-				} else {
-					remaining -= items[i].base + items[i].padX
-					scaledSum += items[i].shrink * items[i].base
-				}
-			}
-			if remaining >= -0.01 || scaledSum <= 0 {
-				break
-			}
-			anyFrozen := false
-			for i := range items {
-				if items[i].frozen {
-					continue
-				}
-				target := items[i].base + items[i].padX + remaining*(items[i].shrink*items[i].base)/scaledSum
-				if target < items[i].minOuter {
-					items[i].size = items[i].minOuter
-					items[i].frozen = true
-					anyFrozen = true
-				} else {
-					items[i].size = target
-				}
-			}
-			if !anyFrozen {
-				break
-			}
+		if !again {
+			break
 		}
 	}
 	total := 0.0
 	for i := range items {
 		total += items[i].size + items[i].marginX
 	}
-	if total > avail+edgeRoom {
+	full := total > avail+edgeRoom
+	if full && w.flow.cut.right == infinite {
 		return inRow{}
 	}
-	shares := make([]flexShare, len(items))
+	shares := make(map[*html.Node]flexShare, len(items))
+	// How wide the words of a loose box are is not known well enough to say where the boxes after
+	// it stand. These get no share, and the one after the first of them can start further along.
+	first, last := len(items), -1
 	for i, it := range items {
-		inner := max(0, it.size-it.padX)
-		shares[i] = flexShare{n: it.n, wide: inner, slim: inner, isText: it.isText}
+		if full && it.loose {
+			first, last = min(first, i), i
+		}
 	}
-	return inRow{shares: shares, firm: true}
+	more, r := 0.0, inRow{firm: true}
+	for i, it := range items {
+		if i <= first && !it.loose {
+			more += max(0, min(max(it.base, it.words)+it.padX, c.wide)-it.size)
+		}
+		if i == first+1 {
+			r.after, r.more = it.n, more+items[first].size*looseSlack
+		}
+		if i > last && last >= 0 || full && it.loose {
+			continue
+		}
+		inner := max(0, it.size-it.padX)
+		shares[it.n] = flexShare{wide: inner, slim: inner, isText: it.isText}
+	}
+	r.shares = shares
+	return r
 }
 
 // measureText returns conservative (minW, maxW) content widths for plain text s.
@@ -575,7 +620,7 @@ func (m *itemMeasurer) read(n *html.Node, c *computed, depth int) bool {
 func (m *itemMeasurer) added(ab addedBox) bool {
 	switch {
 	case !ab.present:
-	case ab.unsure || ab.part:
+	case ab.unsure || ab.part || ab.said != "":
 		return false
 	case ab.block:
 		m.endLine()
@@ -813,7 +858,7 @@ func (s *share) length(in *computed, p prop, row *computed, times float64) bool 
 		part, _ := in.px(p, 1)
 		s.part -= part * times
 	} else {
-		s.rest = s.rest.plus(in.rateOf(v, rates{}, true, true).times(times, times))
+		s.rest = s.rest.plus(in.rateIn(p, rates{}, true).times(times, times))
 	}
 	s.px, s.slim = s.px-px*times, s.slim-thin*times
 	return true

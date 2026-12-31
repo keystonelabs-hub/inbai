@@ -5,7 +5,9 @@ package visible
 
 import (
 	"math"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -21,6 +23,9 @@ const sideSteps = maxSteps / 10
 
 // buttonRoom is how much wider a button is than what is in it, in px.
 const buttonRoom = 20
+
+// narrowLetters is how much narrower text can be than in the widest letters, as a part of that.
+const narrowLetters = 0.4
 
 // longList is the number that the sign before an item of a list is taken to have.
 const longList = 3888
@@ -61,6 +66,7 @@ type fitKey struct {
 	n    *html.Node
 	room float64
 	kind fitKind
+	bare bool // see sizeNotes
 }
 
 // sizeNotes is what is remembered while the box around has the same style.
@@ -68,16 +74,20 @@ type sizeNotes struct {
 	fits   map[fitKey]fit        // how wide what is in a box is: see fitIn
 	tracks map[fitKey][]track    // the columns of the grids and tables: see holding and columnsOf
 	order  map[*html.Node]*turns // see turns and cells
+	bare   bool                  // a picture that does not say how wide it is asks for no room
+	grows  map[*html.Node]growing
 }
 
 type fitKind uint8
 
 const (
-	fitAll    fitKind = iota // see fitIn
-	fitTracks                // see tracksFit
-	fitItem                  // the widest box in a grid, as for tracksFit: see holding
-	fitTaken                 // see taken
-	fitTied                  // see tiedIn
+	fitAll     fitKind = iota // see fitIn
+	fitTracks                 // see tracksFit
+	fitItem                   // the widest box in a grid, as for tracksFit: see holding
+	fitTaken                  // see taken
+	fitTied                   // see tiedIn
+	fitFirm                   // see firmIn
+	fitColumns                // see columnLeast
 )
 
 // extentX is how wide a box can be: outer with its borders, and inner without its padding. A box
@@ -126,6 +136,8 @@ func (w *walker) side(n *html.Node, c *computed, depth int) {
 	}
 	c.clipWBy = by
 	c.clipW = wide
+	_, sized := c.size(pWidth)
+	c.asWide = at.by != byRoom || part == partCell && !sized
 	if in := max(0, wide-pads) + edgeRoom; in < c.wide {
 		if at.by != byRoom {
 			c.holds = c.wide - in
@@ -134,12 +146,22 @@ func (w *walker) side(n *html.Node, c *computed, depth int) {
 	}
 }
 
+// spare is widths for what is only read while there is enough left for the boxes that cut off what
+// is outside them. It says so when something is not read for that reason.
+func (w *walker) spare(depth int, read func()) bool {
+	if w.m.sides < sideSteps/2 {
+		w.removed = true
+		return false
+	}
+	return w.widths(depth, read)
+}
+
 // widths works out with read how wide boxes are, for a box at depth. It is false when there are
 // no more steps for that.
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}}
+	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}, false, nil}
 	if depth > 0 { // it holds for the other boxes in the same one too
 		if in := w.styles[depth-1]; in.sizes == nil {
 			in.sizes = w.sizes
@@ -175,8 +197,8 @@ func (w *walker) leastWide(n *html.Node, c *computed, depth int) (px float64) {
 // cellLeast is how wide cell n is at least by what is in it, in a table that is no wider than its
 // room. It is 0 when that is not known, and for the first cell of a row.
 func (w *walker) cellLeast(n *html.Node, c *computed, depth int) (px float64) {
-	if f := &w.flow; !f.on || !f.keeps || f.rtl || f.x <= f.left || f.cut.right == infinite || c.floats() || c.outOfFlow() || c.shares() || w.m.sides < sideSteps/2 ||
-		!w.widths(depth, func() { px = w.tiedIn(n, c, depth).least }) || px == infinite {
+	if f := &w.flow; !f.on || !f.keeps || f.rtl || f.x <= f.left || f.cut.right == infinite || c.floats() || c.outOfFlow() || c.shares() ||
+		!w.spare(depth, func() { px = w.tiedIn(n, c, depth).least }) || px == infinite {
 		return 0
 	}
 	room, ok := w.cellRoom(n, c)
@@ -186,11 +208,52 @@ func (w *walker) cellLeast(n *html.Node, c *computed, depth int) (px float64) {
 	return px + c.pad(pPadLeft) + c.pad(pPadRight) + room
 }
 
+// beforeMore is true when an element or text comes after n.
+func beforeMore(n *html.Node) bool {
+	for n = n.NextSibling; n != nil; n = n.NextSibling {
+		if n.Type == html.ElementNode || n.Type == html.TextNode && strings.Trim(n.Data, cssSpaces) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// slimIn makes the least width of the box c in the row p the one that its flex-basis says, when it
+// does not grow.
+func (c *computed) slimIn(p *computed, tag string) {
+	if grow, known := c.factor(pGrow, 0); !known || grow != 0 || !p.flex() || p.column() || sizeWord(c.own[pBasis]) == "" {
+		return
+	}
+	basis, state := c.px(pBasis, p.wide)
+	if state != lenKnown || basis <= 0 {
+		return
+	}
+	pads := c.pad(pPadLeft) + c.pad(pPadRight)
+	if least, state := c.px(pMinWidth, p.wide); state == lenKnown {
+		basis = max(basis, least)
+	}
+	c.slim = min(c.slim, max(0, c.boxOf(tag, basis, pads)-pads))
+}
+
+// itemWords is how wide the box n in a flex row can be at least by what is in it: the browser
+// makes it no narrower, also when the row has no room for it. It is 0 when nothing comes after it.
+func (w *walker) itemWords(n *html.Node, c *computed, depth int) (px float64) {
+	if f := &w.flow; !f.on || f.cut.right == infinite || c.outOfFlow() || c.scrollBox() || !c.auto(pMinWidth) || !beforeMore(n) || w.m.sides < sideSteps/2 ||
+		!w.widths(depth, func() { px = w.fitIn(n, c, depth).least }) || px == infinite {
+		return 0
+	}
+	px += c.pad(pPadLeft) + c.pad(pPadRight)
+	if v, state := c.px(pMaxWidth, c.room); state == lenKnown {
+		px = min(px, c.boxOf(n.Data, v, c.pad(pPadLeft)+c.pad(pPadRight)))
+	}
+	return px
+}
+
 // lineWide is how wide box n is at least that stands in the middle of a line, with its margins.
 // It is 0 when the line does not end for it.
 func (w *walker) lineWide(n *html.Node, c *computed, item bool, depth int) float64 {
 	f := &w.flow
-	if !f.on || f.page || f.one || item || f.line == 0 || f.x <= f.from() || f.cut.right == infinite || w.m.sides < sideSteps/2 ||
+	if !f.on || f.page || f.one || item || f.line == 0 || f.x <= f.from() || f.cut.right == infinite ||
 		layoutOf(n.Data, c.own[pDisplay]) != layoutBox || c.outOfFlow() || c.floats() || isPicture(n) {
 		return 0
 	}
@@ -205,7 +268,7 @@ func (w *walker) lineWide(n *html.Node, c *computed, item bool, depth int) float
 	}
 	var out, in fit
 	beside := true
-	if !w.widths(depth, func() {
+	if !w.spare(depth, func() {
 		if beside = !f.rtl || depth > 0 && w.afterBoxes(n, w.styles[depth-1]); beside {
 			out, in = w.boxFit(n, c, depth), w.fitIn(n, c, depth)
 		}
@@ -245,6 +308,18 @@ func (w *walker) tableWide(n *html.Node, c *computed, depth int) (px float64) {
 		return infinite
 	}
 	return px
+}
+
+// rightWide is how wide box n is at least with its margins, by what is in it, when it floats at
+// the right. It is 0 for any other box, and when that is not known. In narrow letters it can be less
+// narrower, and share is true when something in it goes by how wide the box is.
+func (w *walker) rightWide(n *html.Node, c *computed, item bool, depth int) (px, less float64, share bool) {
+	var in fit
+	if f := &w.flow; !f.on || f.page || f.cut.left == -infinite || item || c.own[pFloat] != "right" || c.outOfFlow() || partOf(n.Data, "") == partCell ||
+		!w.spare(depth, func() { in = w.boxFit(n, c, depth) }) || in.least == infinite {
+		return 0, 0, false
+	}
+	return in.least, min(in.less, narrowLetters*in.least), in.share
 }
 
 // later is true when there is an element after n in the same one.
@@ -655,7 +730,7 @@ func (w *walker) columnsOf(n, table *html.Node, c *computed, room float64) (px f
 	if _, state := c.px(pWidth, 0); state != lenKnown || c.own[pTableLayout] != "fixed" || room == infinite {
 		return 0, false
 	}
-	key := fitKey{table, room, fitTaken}
+	key := fitKey{table, room, fitTaken, w.sizes.bare}
 	list, ok := w.sizes.tracks[key]
 	if !ok {
 		cols := w.solveColumns(table, c, room, true)
@@ -747,9 +822,35 @@ func (w *walker) placer(n *html.Node, c *computed, depth int) (wide float64, by 
 	return max(wide, c.pageWide()), byRoom
 }
 
+// snugly works out c.hugs.
+func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
+	f := &w.flow
+	c.hugs, c.isSnug = fit{}, false
+	if !f.on || f.page || f.cut.right == infinite || item || !c.auto(pWidth) ||
+		c.own[pPosition] == "" || c.own[pPosition] == "static" || partOf(n.Data, c.own[pDisplay]) == partCell {
+		return
+	}
+	if _, ok := c.size(pMinWidth); !ok && !c.auto(pMinWidth) {
+		return
+	}
+	if c.outOfFlow() && !c.auto(pLeft) || !c.outOfFlow() && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) != layoutBox {
+		return
+	}
+	var in fit
+	if w.spare(depth, func() { in = w.boxFit(n, c, depth) }) && in.most < infinite && !in.share {
+		c.hugs, c.isSnug = in, true
+	}
+}
+
+// snugIn is how wide the box c.hugs is about is in this room, and how much narrower it can be.
+func (c *computed) snugIn(room float64) (px, less float64) {
+	px = min(c.hugs.most, max(room, c.hugs.least))
+	return px, min(px, max(0, px-c.hugs.low, c.hugs.less-(c.hugs.most-px)))
+}
+
 // fitIn is how wide what is in n is, without the padding of n.
 func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
-	key := fitKey{n, c.wide, fitAll}
+	key := fitKey{n, c.wide, fitAll, w.sizes.bare}
 	if f, ok := w.sizes.fits[key]; ok {
 		return f
 	}
@@ -761,7 +862,7 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 	case c.kids != kidsFlow && c.own[pDisplay] != "contents":
 		f = w.itemsFit(n, c, depth, fitAll)
 	default:
-		f = w.linesFit(n, c, depth, w.old)
+		f = w.linesFit(n, c, depth, w.age == oldAge)
 	}
 	if w.m.spent || w.m.steps < 0 {
 		return unfit
@@ -774,10 +875,10 @@ func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
 // placed.
 func (w *walker) tiedIn(n *html.Node, c *computed, depth int) fit {
 	f := w.fitIn(n, c, depth)
-	if w.old || f == unfit || c.kids != kidsFlow {
+	if w.age == oldAge || f == unfit || c.kids != kidsFlow {
 		return f
 	}
-	key := fitKey{n, c.wide, fitTied}
+	key := fitKey{n, c.wide, fitTied, w.sizes.bare}
 	if tied, ok := w.sizes.fits[key]; ok {
 		return tied
 	}
@@ -855,7 +956,7 @@ func (l *lineFit) box(f fit) {
 func (l *lineFit) added(b addedBox) {
 	switch {
 	case !b.present:
-	case b.unsure, b.part:
+	case b.unsure, b.part, b.said != "":
 		l.lost = true
 	case b.block:
 		l.end()
@@ -877,7 +978,7 @@ func (l *lineFit) read(n *html.Node, c *computed, depth int) {
 		l.add(px, px)
 		l.lost = l.lost || unsure
 	}
-	if c.opaque(pTextIndent) {
+	if c.indentBy.unknown() {
 		l.lost = true
 	}
 	if min(c.spacing, c.wordSpace) < 0 {
@@ -917,7 +1018,20 @@ func (l *lineFit) text(s string, c *computed) {
 			end = len(s)
 		}
 		if end > 0 {
-			l.add(c.oneLine(s[:end], 0, 0), c.lowest(s[:end]))
+			for word := s[:end]; word != ""; {
+				at := len(word)
+				if !c.nowrap {
+					if c.breakAny || c.wrapAny {
+						_, at = utf8.DecodeRuneInString(word)
+					} else {
+						at = pieceEnd(word)
+					}
+				}
+				l.add(c.oneLine(word[:at], 0, 0), c.lowest(word[:at]))
+				if word = word[at:]; word != "" {
+					l.gap()
+				}
+			}
 		}
 		if end == len(s) {
 			return
@@ -941,6 +1055,28 @@ func (l *lineFit) text(s string, c *computed) {
 			s = strings.TrimLeftFunc(s, space)
 		}
 	}
+}
+
+// pieceEnd is where a line can end in a word: where partEnd says, or beside signs as wide as they
+// are high, such as the ones of Japanese. No line ends at some of those, so two are taken
+// together. It is one pass that stops at the first of the two.
+func pieceEnd(word string) int {
+	wide := 0
+	for i, r := range word {
+		if runeWidth(r) == wideRune {
+			if wide++; wide > 2 {
+				return i
+			}
+		}
+		if i > 0 && i+1 < len(word) && (r == '?' || r == '-') {
+			next := word[i+1]
+			letter, digit := next|0x20 >= 'a' && next|0x20 <= 'z', next >= '0' && next <= '9'
+			if r == '?' && (letter || digit) || r == '-' && word[i-1] != '-' && letter {
+				return i + 1
+			}
+		}
+	}
+	return len(word)
 }
 
 // lowest is how wide a word with the style c is in narrow letters.
@@ -1105,8 +1241,8 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 	switch {
 	case isPicture(n):
 		f = w.pictureFit(n, c).wider(pads)
-	case n.Data == "input", n.Data == "select", n.Data == "textarea":
-		f = unfit
+	case isField(n.Data):
+		f = w.fieldFit(n, c).wider(pads)
 	case known && part != partTable && part != partCell:
 	default:
 		if f = w.fitIn(n, c, depth).wider(pads); n.Data == "button" {
@@ -1131,6 +1267,9 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 	if v, ok := c.size(pMaxWidth); ok && c.own[pMaxWidth] != "" && part != partTable && part != partCell {
 		v = c.boxOf(n.Data, v, pads)
 		f.least, f.most, f.low = min(f.least, v), min(f.most, v), min(f.low, v)
+	}
+	if isPicture(n) && !gauges[n.Data] && strings.Contains(c.own[pMaxWidth], "%") { // it asks its column for no room
+		f.least = pads
 	}
 	if v, ok := c.size(pMinWidth); ok && c.own[pMinWidth] != "" {
 		v = c.boxOf(n.Data, v, pads)
@@ -1174,13 +1313,112 @@ func (w *walker) pictureFit(n *html.Node, c *computed) fit {
 			return exactly(300)
 		}
 	}
+	if w.sizes.bare {
+		return fit{most: infinite, less: infinite, loss: infinite}
+	}
 	return unfit
+}
+
+// isField is true for the fields of a form that a browser gives a width of their own.
+func isField(tag string) bool {
+	switch tag {
+	case "input", "select", "textarea", "meter", "progress":
+		return true
+	}
+	return false
+}
+
+// fieldFit is how wide a field is that has no width in px, in one browser or another.
+func (w *walker) fieldFit(n *html.Node, c *computed) fit {
+	if strings.Contains(c.own[pWidth], "%") {
+		return fit{most: infinite, less: infinite, loss: infinite}
+	}
+	if !c.auto(pWidth) || c.fontUnknown || c.opaque(pAppearance) {
+		return unfit
+	}
+	between := func(low, most float64) fit {
+		return fit{least: most, most: most, less: most - low, low: low, loss: most - low}
+	}
+	letters := func(count int) fit {
+		most := 0.7
+		if c.typeface.wide || c.typeface.brought {
+			most = 1.1
+		}
+		return between(float64(count)*0.45*c.font, float64(count)*most*c.font+24+float64(count)*max(0, c.spacing))
+	}
+	count := func(name string) int {
+		if v, ok := attrOf(n, name); ok {
+			if i, err := strconv.Atoi(cssTrim(v)); err == nil && i > 0 {
+				return min(i, 1000)
+			}
+		}
+		return 20
+	}
+	switch n.Data {
+	case "meter":
+		return exactly(5 * c.font)
+	case "progress":
+		return exactly(10 * c.font)
+	case "textarea":
+		return letters(count("cols"))
+	case "select":
+		l := lineFit{w: w}
+		l.options(n, c, 0)
+		if l.lost {
+			return unfit
+		}
+		return between(l.all.low, l.all.most+44)
+	}
+	typ, _ := attrOf(n, "type")
+	switch strings.ToLower(cssTrim(typ)) {
+	case "hidden":
+		return fit{}
+	case "checkbox", "radio":
+		return between(13, 24)
+	case "range", "color", "file", "date", "datetime-local", "time", "month", "week":
+		return between(40, 270)
+	case "image":
+		return w.pictureFit(n, c)
+	case "submit", "button", "reset":
+		l := lineFit{w: w}
+		if text, ok := attrOf(n, "value"); ok {
+			l.add(c.oneLine(text, 0, 0), c.lowest(text))
+		} else {
+			l.add(100, 40)
+		}
+		l.end()
+		return between(l.all.low, l.all.most+buttonRoom)
+	}
+	return letters(count("size"))
+}
+
+// options reads the texts of a list to choose from. It is as wide as the widest of them.
+func (l *lineFit) options(n *html.Node, c *computed, depth int) {
+	for ch := n.FirstChild; ch != nil && !l.lost; ch = ch.NextSibling {
+		if !l.w.m.pay(1) || depth > 2 {
+			l.lost = true
+			return
+		}
+		if ch.Type == html.ElementNode {
+			l.options(ch, c, depth+1)
+			continue
+		}
+		if text := cssTrim(ch.Data); ch.Type == html.TextNode && text != "" {
+			l.w.m.pay(len(text) / 8)
+			l.add(c.oneLine(text, 0, 0), c.lowest(text))
+			l.end()
+		}
+	}
+	if label, ok := attrOf(n, "label"); ok {
+		l.add(c.oneLine(label, 0, 0), c.lowest(label))
+		l.end()
+	}
 }
 
 // tracksFit is how wide what is in a grid is, when the columns only have to be as wide as the
 // boxes in them cannot be less than.
 func (w *walker) tracksFit(n *html.Node, c *computed, depth int) fit {
-	key := fitKey{n, c.wide, fitTracks}
+	key := fitKey{n, c.wide, fitTracks, w.sizes.bare}
 	f, ok := w.sizes.fits[key]
 	if !ok {
 		if f = w.fitIn(n, c, depth); f.least < infinite {
@@ -1217,7 +1455,7 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 	}
 	before, after := w.addedBoxes(n, c)
 	for _, b := range []addedBox{before, after} {
-		if b.unsure || b.part {
+		if b.unsure || b.part || b.said != "" {
 			return unfit
 		}
 		if b.present {
@@ -1323,7 +1561,7 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 	t := columnFit{w: w}
 	// cell is a table with all that is in it in one cell.
 	cell := func() fit {
-		f := w.linesFit(n, c, depth, w.old)
+		f := w.linesFit(n, c, depth, w.age == oldAge)
 		if fixed {
 			f.least = 0
 		}
@@ -1379,11 +1617,19 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 	if t.lost {
 		return unfit
 	}
+	if !fixed {
+		list := make([]track, len(t.cols))
+		for i, col := range t.cols {
+			list[i].high = col.least
+		}
+		w.sizes.tracks[fitKey{n, c.wide, fitColumns, w.sizes.bare}] = list
+	}
 	between := 0.0
-	if hints := w.table(n); n.Data == "table" && !c.collapses {
-		if between = hints.spacing.or(2); hints.spacing.set && hints.spacing.unknown {
+	if n.Data == "table" && !c.collapses {
+		if hints := w.table(n); hints.spacing.set && hints.spacing.unknown || c.cellGap.across.by != (rates{}) {
 			return unfit
 		}
+		between = c.cellGap.across.px
 	}
 	var all, px fit
 	for i, col := range t.cols {

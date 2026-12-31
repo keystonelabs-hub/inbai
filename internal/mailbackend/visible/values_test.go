@@ -347,6 +347,80 @@ func TestHTMLReadsVeryLargeNumbers(t *testing.T) {
 	}
 }
 
+// Browsers do not agree on the greatest length. Where a box stands after one of more than 1,000,000
+// pixels, or after many that add up to more, is not known.
+func TestHTMLReadsLengthsUpToAMillion(t *testing.T) {
+	const box = `<div style="overflow:hidden;width:300px;height:80px;white-space:nowrap;font-size:20px">`
+	span := func(style string) string { return `<span style="` + style + `"></span>` }
+	for _, row := range []struct {
+		name, src string
+		kept      bool
+	}{
+		{"margins", span("margin-left:900000px") + span("margin-left:-900000px") + "one", true},
+		{"larger margins", span("margin-left:1100000px") + span("margin-left:-1100000px") + "one", false},
+		{"margins in em", span("margin-left:45000em") + span("margin-left:-45000em") + "one", true},
+		{"larger margins in em", span("margin-left:55000em") + span("margin-left:-55000em") + "one", false},
+		{"a padding", span("padding-left:900000px") + span("margin-left:-900000px") + "one", true},
+		{"a larger padding", span("padding-left:1100000px") + span("margin-left:-900000px") + span("margin-left:-200000px") + "one", false},
+		{"margins that add up", strings.Repeat(span("margin-left:300000px"), 4) + strings.Repeat(span("margin-left:-300000px"), 4) + "one", false},
+		{"margins that add up to less", strings.Repeat(span("margin-left:200000px"), 4) + strings.Repeat(span("margin-left:-200000px"), 4) + "one", true},
+		{"the width of a picture", `<img src="a.png" width="900000" height="10">` + span("margin-left:-900000px") + "one", true},
+		{"a larger width of a picture", `<img src="a.png" width="1100000" height="10">` + span("margin-left:-900000px") + span("margin-left:-200000px") + "one", false},
+		{"the width of a canvas", `<canvas width="900000" height="10"></canvas>` + span("margin-left:-900000px") + "one", true},
+		{"a larger width of a canvas", `<canvas width="1100000" height="10"></canvas>` + span("margin-left:-900000px") + span("margin-left:-200000px") + "one", false},
+		{"a height", `<div style="height:900000px"></div><div style="margin-top:-900000px"></div>one`, true},
+		{"a larger height", `<div style="height:1100000px"></div><div style="margin-top:-1100000px"></div>one`, false},
+		{"heights that add up", strings.Repeat(`<div style="height:300000px"></div>`, 4) + strings.Repeat(`<div style="height:1px;margin-top:-300001px"></div>`, 4) + "one", false},
+		{"text at the start of a large box", `<div style="overflow:hidden;width:3000000px;height:3000000px">one</div>`, true},
+		{"a box that may be large", `<div style="overflow:hidden;max-width:3000000px;max-height:3000000px">one</div>`, true},
+	} {
+		want := ""
+		if row.kept {
+			want = "one"
+		}
+		text, removed := HTML(box + row.src + `</div><p>two</p>`)
+		if text = strings.Join(strings.Fields(text), " "); text != strings.TrimSpace(want+" two") || removed == row.kept {
+			t.Errorf("%s: %q, removed %v; want %q", row.name, text, removed, want)
+		}
+	}
+}
+
+// A space of more than 1,000,000 pixels is not known to the pixel, but it is still a large space,
+// and text that it moves out of view is left out as with a smaller one.
+func TestHTMLReadsVeryLargeSpaces(t *testing.T) {
+	const (
+		box   = `<div style="overflow:hidden;width:300px">`
+		right = `<div dir="rtl" style="overflow:hidden;width:300px">`
+	)
+	for _, row := range []struct {
+		name, src string
+		kept      bool
+	}{
+		{"a padding on the left", `<p style="padding-left:20px">one</p>`, true},
+		{"a very large padding on the left", `<p style="padding-left:2000000px">one</p>`, false},
+		{"a very large padding on the left in a box", box + `<p style="padding-left:2000000px">one</p></div>`, false},
+		{"a very large padding above", `<p style="padding-top:2000000px">one</p>`, false},
+		{"a very large padding below", box + `<p style="padding-bottom:2000000px">one</p></div>`, true},
+		{"a very large padding on the right", box + `<p style="padding-right:2000000px">one</p></div>`, true},
+		{"a padding on the right, right to left", right + `<p style="padding-right:20px">one</p></div>`, true},
+		{"a very large padding on the right, right to left", right + `<p style="padding-right:2000000px">one</p></div>`, false},
+		{"a margin below", box + `<p style="margin-bottom:-5px">one</p></div>`, true},
+		{"a very large negative margin below", box + `<p style="margin-bottom:-2000000px">one</p></div>`, false},
+		{"a very large margin below", box + `<p style="margin-bottom:2000000px">one</p></div>`, true},
+		{"a margin on the right, right to left", right + `<p style="margin-right:5px">one</p></div>`, true},
+		{"a very large negative margin on the right, right to left", right + `<p style="margin-right:-2000000px">one</p></div>`, false},
+	} {
+		want := "two"
+		if row.kept {
+			want = "one two"
+		}
+		text, removed := HTML(row.src + `<p>two</p>`)
+		if text = strings.Join(strings.Fields(text), " "); text != want || removed == row.kept {
+			t.Errorf("%s: %q, removed %v; want %q", row.name, text, removed, want)
+		}
+	}
+}
+
 // A browser reads the size of a column, and draws nothing that stands in one.
 func TestHTMLLeavesOutTableColumns(t *testing.T) {
 	for _, display := range []string{"table-column", "table-column-group"} {

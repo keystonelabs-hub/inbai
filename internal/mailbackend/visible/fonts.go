@@ -406,6 +406,9 @@ type typeface struct {
 	tall    bool  // @font-face line metric overrides exceed normalLine or are unreadable
 }
 
+// grown is true when the message can make the lines in the font higher than other fonts do.
+func (t *typeface) grown() bool { return t.wide || t.tall }
+
 // or is what holds when the style is t or u.
 func (t typeface) or(u typeface) typeface {
 	if t.set == 0 || u.set == 0 || t.slanted != u.slanted {
@@ -572,13 +575,14 @@ type strut struct {
 	list    string
 	font    float64
 	weights uint8 // of a font whose letters do not reach as far in each weight, else 0
+	grown   bool  // see typeface.grown
 }
 
 // strut is the strut of a block with the text of c. Of a font with more weights than two,
 // only the upright regular and bold letters are in the table.
 func (c *computed) strut() strut {
 	t := &c.typeface
-	s := strut{t.set, t.list, c.font, 0}
+	s := strut{t.set, t.list, c.font, 0, t.grown()}
 	if t.set&moreWeights != 0 {
 		if s.weights = t.weights; t.slanted || t.weights == 0 || t.weights&weightBetween != 0 {
 			s.set = 0
@@ -619,9 +623,13 @@ func (c *computed) line(set families) (h, high float64, by rates) {
 	if h, by = c.lineHeight(), c.lineBy(); set == 0 || c.lineSaid {
 		return h, h, by
 	}
-	own, block := reachOf(set, c.font, c.typeface.weights), reachOf(c.block.set, c.block.font, c.block.weights)
+	own := reachOf(set, c.font, c.typeface.weights)
+	block := own
+	if !c.aged { // else only what is on a line counts
+		block = reachOf(c.block.set, c.block.font, c.block.weights)
+	}
 	h, high = max(own.lo, block.lo), max(own.hi, block.hi)
-	if c.block != c.strut() {
+	if !c.aged && c.block != c.strut() {
 		// Two fonts on one line: the one can reach further up and the other further down.
 		high = max(high, max(own.up, block.up)+max(own.down, block.down))
 	}
@@ -643,6 +651,9 @@ type extent struct {
 
 // most is how wide it is in the widest font.
 func (e *extent) most() float64 { return slices.Max(e.hi[:]) }
+
+// gapMost is the same for a space.
+func (e *extent) gapMost() float64 { return slices.Max(e.gap[:]) }
 
 // forms is the letters that r can be shown as.
 func (t *typeface) forms(r rune) (f [3]rune, n int) {

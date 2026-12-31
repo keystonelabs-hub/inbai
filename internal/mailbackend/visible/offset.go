@@ -113,6 +113,7 @@ func (c *computed) mirrored() (o computed, ok bool) {
 	}
 	o = *c
 	o.own[pLeft], o.own[pRight] = c.own[pLeftRTL], c.own[pRightRTL]
+	o.far[pLeft], o.far[pRight] = c.far[pLeftRTL], c.far[pRightRTL]
 	return o, true
 }
 
@@ -157,7 +158,7 @@ func (c *computed) faces(tag string) {
 	c.cutsAcross(tag)
 	f.within = f.within || tag != "body" && tag != "html" && (clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed())
 	f.late = f.cut && (f.late || c.kids != kidsFlow || c.floats() || c.own[pTextIndent] != "" || c.own[pTransform]+c.own[pTransformMoz] != "" || c.own[pTranslate] != "" || (c.own[pRotate] != "" && c.own[pRotate] != "none") ||
-		c.opaque(pMarginLeft) || c.opaque(pMarginRight) || c.opaque(pPadLeft) || c.opaque(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
+		c.unsure(pMarginLeft) || c.unsure(pMarginRight) || c.unsure(pPadLeft) || c.unsure(pPadRight) || c.inset(pMarginLeft, pPadLeft) || c.inset(pMarginRight, pPadRight))
 }
 
 // bounds is true for a style with which an html or a body element does not pass its direction
