@@ -46,7 +46,7 @@ func (s *signRules) add(decls []decl, body string) {
 		}
 	}
 	for _, part := range extractContent(body).parts {
-		if s.own = true; part.kind == partUnknown && part.style == "" || part.kind == partText && !plainSign(part.text) {
+		if s.own = true; part.kind == partAttr || part.kind == partUnknown && part.style == "" || part.kind == partText && !plainSign(part.text) {
 			s.odd = true
 		}
 	}

@@ -186,7 +186,7 @@ func (p *props) cost(parent *computed) int {
 		pr, v := prop(i), p[i].v
 		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
 			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v ||
-			pr == pTransformMoz && v == p[pTransform].v {
+			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v {
 			continue // read once
 		}
 		if v == "inherit" && pr < firstInherited {
@@ -232,6 +232,7 @@ type computed struct {
 	bg           rgba // the nearest background colour under the text
 	bgKnown      bool
 	bgAlt        string // extra background colours a browser may paint ("|"-separated hex specs)
+	sway         sway   // how light the text and what is under it can be in an animation
 	inClip       bool   // this element or one around it clips what overflows
 	space        uint8
 	rem          float64 // the font size of the html element in px
@@ -240,6 +241,9 @@ type computed struct {
 	typeface     typeface
 	sheet        *sheet  // the styles of the message: what they say of all letters can change as they are read
 	alpha        float64 // the opacity of this element times that of all around it
+	behind       behind  // what is seen through it when alpha is less than 1
+	alphaWebkit  float64 // alpha in a mail app that also reads -webkit-opacity
+	behindWebkit behind  // behind in such a mail app
 	spacing      float64 // letter spacing in px
 	wordSpace    float64 // word spacing in px
 	tabSpaces    float64 // tab-size in number of spaces (when tabPx == 0)
@@ -307,6 +311,8 @@ type computed struct {
 	odd            bool          // something not read here can move it, or one around it
 	mixed          bool          // it may have more than one style
 	vague          bool          // it or one around it may
+	stirs          uint8         // what its animations do to the places in and after it: see motionOf
+	astir          bool          // it is in an element with one that moves what is in it, or is one
 	root           bool          // neither margins nor floats go through it, whatever its display says
 	zoom           float64       // how much larger the box is than its lengths say, or 0: see zoomed
 	less           bool          // it can be less high than what is in it, one below the other
@@ -373,7 +379,7 @@ const (
 	kidsStack             // below each other, as a grid or a flex column does
 )
 
-var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, tabSpaces: 8, facing: pageFacing,
+var rootStyle = computed{font: 16, colour: black, link: linkBlue, bg: white, bgKnown: true, rem: 16, alpha: 1, alphaWebkit: 1, tabSpaces: 8, facing: pageFacing,
 	lineTimes: normalLine, wide: screenWidth, shows: allShown, posShows: allShown, maxH: infinite, clipH: infinite, clipW: infinite,
 	typeface: typeface{set: sansFonts | serifFonts, list: "-", weights: weightRegular},
 	block:    strut{sansFonts | serifFonts, "-", 16, 0}}
@@ -394,11 +400,14 @@ func (c *computed) sameText(o *computed) bool {
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
 		s.shows, s.posShows = sight{}, sight{}
-		s.sizes, s.reaches, s.holds = nil, extentX{}, 0
+		s.sizes, s.reaches, s.holds, s.sway = nil, extentX{}, 0, sway{}
 		s.odd, s.mixed, s.root, s.less, s.clamps, s.strays, s.past, s.placed, s.off = false, false, false, false, false, false, false, false, false
 	}
 	return a == b
 }
+
+// opacity is how much of the element is seen in the mail app that shows the least of it.
+func (c *computed) opacity() float64 { return min(c.alpha, c.alphaWebkit) }
 
 // textHidden says whether a person cannot see text with this style. A font size or a
 // letter spacing that goes both up and down as the window grows can hide the text only in
@@ -417,21 +426,42 @@ func textHidden(c *computed) bool {
 	if c.fillSet {
 		colour, hidden = c.fill, c.fillHidden
 	}
-	colour.a *= c.alpha
+	colour.a *= c.opacity()
 	if hidden || colour.a < minAlpha {
 		return true
 	}
-	if c.bgKnown && contrast(over(colour, c.bg), c.bg) < minContrast {
+	if c.bgKnown && c.hiddenOn(c.bg) {
 		return true
 	}
 	if c.bgAlt != "" {
 		for _, alt := range strings.Split(c.bgAlt, "|") {
-			if bg, kind := parseColour(alt); kind == colourValue && contrast(over(colour, bg), bg) < minContrast {
+			if bg, kind := parseColour(alt); kind == colourValue && c.hiddenOn(bg) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// hiddenOn is true when the text cannot be read on this background.
+func (c *computed) hiddenOn(bg rgba) bool {
+	ink := c.colour
+	if c.fillSet {
+		ink = c.fill
+	}
+	if c.behind.hides(ink, bg, c.sway, c.alpha) ||
+		(c.alphaWebkit != c.alpha || c.behindWebkit != c.behind) && c.behindWebkit.hides(ink, bg, c.sway, c.alphaWebkit) {
+		return true
+	}
+	ink.a *= c.opacity()
+	sway := c.sway
+	if sway.solid > 0 {
+		full := ink
+		full.a = min(1, full.a*(1+sway.solid))
+		l := luminance(over(full, bg))
+		sway.text = sway.text.join(glow{l, l, true})
+	}
+	return sway.hides(over(ink, bg), bg)
 }
 
 var uaFontSize = map[string]string{
@@ -819,7 +849,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
-	c.alpha = parent.alpha * math.Max(0, math.Min(1, ratio(c.own[pOpacity], 1)))
+	share := func(p prop) float64 { return math.Max(0, math.Min(1, ratio(c.own[p], 1))) }
+	c.alpha, c.behind = through(parent, parent.alpha, parent.behind, share(pOpacity))
+	c.alphaWebkit, c.behindWebkit = through(parent, parent.alphaWebkit, parent.behindWebkit, share(pOpacityWebkit))
 
 	switch v := p[pLineHeight]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
@@ -890,6 +922,12 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
+	// An element with a colour of its own does not take the one an animation around it sets.
+	if c.fillSet && p[pFill].set && !follows[p[pFill].v] ||
+		!c.fillSet && (c.colour != parent.colour || p[pColour].set && !follows[p[pColour].v]) {
+		c.sway.text = glow{}
+	}
+
 	was := c.ways | c.way()
 	switch v := p[pWhiteSpace]; {
 	case v.set && (v.v == "pre" || v.v == "pre-wrap" || v.v == "break-spaces"):
@@ -949,14 +987,16 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.resolveFloat(parent.facing.own)
 	c.applyLogical(p)
 
-	paintBg := func(base rgba, baseKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
-		bg, known, opaque := base, baseKnown, false
+	base, ground := c.sway.ground, glow{} // of what is around it, and of each way it can be painted
+	paintBg := func(under rgba, underKnown bool, colSpec, imgSpec string) (rgba, bool, bool) {
+		bg, known, opaque := under, underKnown, false
+		light := base
 		paint := func(col rgba) {
 			switch {
 			case col.a >= 1:
-				bg, known, opaque = col, true, true
+				bg, known, opaque, light = col, true, true, glow{}
 			case col.a > 0 && known:
-				bg = over(col, bg)
+				bg, light = over(col, bg), light.under(col)
 			}
 		}
 		switch colSpec {
@@ -968,6 +1008,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 				known = false
 			} else {
 				paint(c.colour)
+				light = light.join(c.sway.text)
 			}
 		default:
 			if col, kind := c.parse(colSpec); kind == colourValue {
@@ -983,6 +1024,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 			} else {
 				known, opaque = false, false
 			}
+		}
+		if known {
+			ground = ground.join(light)
 		}
 		return bg, known, opaque
 	}
@@ -1034,6 +1078,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 		c.bgAlt = strings.Join(alts, "|")
 	}
+	c.sway.ground = ground
 
 	c.root = n.Data == "fieldset" || c.own[pColumns] != ""
 	clamps := c.own[pOldBox] != "" && strings.HasSuffix(c.own[pOrient], "l") && c.own[pLineClamp] != ""
@@ -1402,7 +1447,7 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if v := own[pMask]; v != "" && v != "none" {
 		return true
 	}
-	if c.alpha < minAlpha || ratio(own[pZoom], 1) < minAlpha || filterHides(own[pFilter]) {
+	if c.opacity() < minAlpha || ratio(own[pZoom], 1) < minAlpha || filterHides(own[pFilter]) {
 		return true
 	}
 
@@ -1497,10 +1542,13 @@ func (c *computed) hidesCheck(clips, inClip, skipOffset bool) bool {
 	if c.opaque(pPadLeft) && (clips || inClip) {
 		return true
 	}
+	if v := own[pOffsetPath]; v != "" && v != "none" {
+		return true // it is not known where on the path the box is drawn
+	}
 	if skipOffset && c.plainMove() && !c.drawn.turned {
 		return false
 	}
-	return c.transformHides() || clipPathHides(own[pClipPath])
+	return c.transformHides() || c.turnedAway() || clipPathHides(own[pClipPath])
 }
 
 // pushedOut is true for a box whose padding and borders move its text so far away that
@@ -2244,13 +2292,15 @@ func parseRotate(f []string) (rx, ry, rz, deg float64, ok bool) {
 		if !ok {
 			return 0, 0, 0, 0, false
 		}
-		rx, ok1 := cssNumber(xs[0])
-		ry, ok2 := cssNumber(xs[1])
-		rz, ok3 := cssNumber(xs[2])
-		if !ok1 || !ok2 || !ok3 {
-			return 0, 0, 0, 0, false
+		var axis [3]float64
+		for i, x := range xs {
+			if !isShare(x) || strings.Contains(x, "%") {
+				return 0, 0, 0, 0, false
+			}
+			l, _ := evalLength(x, lenCtx{16, 1, 16, nil})
+			axis[i] = l.v
 		}
-		return rx, ry, rz, deg, true
+		return axis[0], axis[1], axis[2], deg, true
 	}
 	return 0, 0, 0, 0, false
 }

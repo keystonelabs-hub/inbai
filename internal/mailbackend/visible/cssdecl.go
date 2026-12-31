@@ -18,6 +18,7 @@ const (
 	pDisplay prop = iota
 	pContentVisibility
 	pOpacity
+	pOpacityWebkit // the same in a mail app that also reads it under the name -webkit-opacity
 	pFilter
 	pZoom
 	pOverflowX
@@ -46,6 +47,7 @@ const (
 	pOriginYAlt
 	pScale
 	pTranslate
+	pOffsetPath // a path that the box is moved along, or "none": see offsetDecl
 	pRotate
 	pClip
 	pClipPath
@@ -84,6 +86,8 @@ const (
 	pOdd      // set by a property that is not read here and can change a width: see oddDecl and shapeOf
 	pOddLine  // the same for a border
 	pOddShape // the same for aspect-ratio
+	pMotion   // the animations it asks for: see walker.stirs
+	pPace     // how they run, by a name that says one thing of it: see paceOf
 	pClear
 	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
 	pClearLast   // the same for one from ::after
@@ -151,6 +155,7 @@ type decl struct {
 	quirk     bool  // valid only in a mail app that reads the message the way old pages are read
 	old       bool  // under a name only old browsers read, so the one beside it with the plain name wins
 	doubt     bool  // a browser may drop it, and then an earlier one holds
+	reset     bool  // it comes from "all"
 	log       uint8 // logical axis flags: see logBlock and friends
 }
 
@@ -166,7 +171,7 @@ func logicalAxis(name string) uint8 {
 	switch name {
 	case "block-size", "max-block-size", "min-block-size", "contain-intrinsic-block-size",
 		"margin-block", "margin-block-start", "margin-block-end", "-webkit-margin-before", "-webkit-margin-after",
-		"padding-block", "padding-block-start", "padding-block-end",
+		"padding-block", "padding-block-start", "padding-block-end", "-webkit-padding-before", "-webkit-padding-after",
 		"border-block", "border-block-width", "border-block-style",
 		"border-block-start", "border-block-start-width", "border-block-start-style",
 		"border-block-end", "border-block-end-width", "border-block-end-style",
@@ -177,12 +182,12 @@ func logicalAxis(name string) uint8 {
 		"margin-inline", "padding-inline",
 		"border-inline", "border-inline-width", "border-inline-style":
 		return logInline
-	case "margin-inline-start", "-webkit-margin-start", "padding-inline-start",
+	case "margin-inline-start", "-webkit-margin-start", "padding-inline-start", "-webkit-padding-start",
 		"border-inline-start", "border-inline-start-width", "border-inline-start-style",
 		"-webkit-border-start", "-webkit-border-start-width", "-webkit-border-start-style",
 		"-moz-border-start", "-moz-border-start-width", "-moz-border-start-style":
 		return logInlineStart
-	case "margin-inline-end", "-webkit-margin-end", "padding-inline-end",
+	case "margin-inline-end", "-webkit-margin-end", "padding-inline-end", "-webkit-padding-end",
 		"border-inline-end", "border-inline-end-width", "border-inline-end-style",
 		"-webkit-border-end", "-webkit-border-end-width", "-webkit-border-end-style",
 		"-moz-border-end", "-moz-border-end-width", "-moz-border-end-style":
@@ -200,6 +205,9 @@ var aliases = map[string]string{
 	"-o-transform": "transform", "-webkit-filter": "filter", "-webkit-clip-path": "clip-path",
 	"contain-intrinsic-block-size": "contain-intrinsic-height", "block-size": "height", "inline-size": "width", "max-block-size": "max-height", "max-inline-size": "max-width",
 	"margin-inline-start": "margin-left", "margin-block-start": "margin-top",
+	"-webkit-padding-start": "padding-left", "-webkit-padding-end": "padding-right",
+	"-webkit-padding-before": "padding-top", "-webkit-padding-after": "padding-bottom",
+	"-webkit-margin-after": "margin-bottom",
 	"-webkit-margin-start": "margin-left", "-webkit-margin-before": "margin-top",
 	"margin-inline-end": "margin-right", "-webkit-margin-end": "margin-right", "min-inline-size": "min-width",
 	"-webkit-justify-content": "justify-content", "-webkit-align-items": "align-items",
@@ -218,7 +226,7 @@ var aliases = map[string]string{
 // longhands lists the read properties each name sets.
 var longhands = map[string][]prop{
 	"display": {pDisplay, pOldBox}, "content-visibility": {pContentVisibility},
-	"opacity": {pOpacity}, "filter": {pFilter}, "zoom": {pZoom},
+	"opacity": {pOpacity, pOpacityWebkit}, "-webkit-opacity": {pOpacityWebkit}, "filter": {pFilter}, "zoom": {pZoom},
 	"overflow": {pOverflowX, pOverflowY}, "overflow-x": {pOverflowX}, "overflow-y": {pOverflowY},
 	"height": {pHeight}, "max-height": {pMaxHeight}, "width": {pWidth}, "max-width": {pMaxWidth},
 	"position": {pPosition}, "left": {pLeft, pLeftRTL}, "top": {pTop}, "right": {pRight, pRightRTL}, "bottom": {pBottom},
@@ -434,6 +442,38 @@ func oneBlock(before, after string) bool {
 	return name != "" && strings.Trim(rest, cssSpaces+commentMark) == ":" && (after == "" || after[0] == ';' || after[0] == '!')
 }
 
+// importance takes "!important" off a value. ok is false when something else follows the "!".
+func importance(val string) (rest string, important, ok bool) {
+	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
+		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
+			return val[:bang], true, true
+		} else if !strings.ContainsAny(val, `"'`) {
+			return "", false, false
+		}
+	}
+	return val, false, true
+}
+
+// offsetDecl adds what offset or offset-path says of the path of a box. Where on a path the box
+// is drawn is not worked out, so all that is kept is whether there can be one.
+func offsetDecl(out []decl, name, val string) []decl {
+	val, important, ok := importance(val)
+	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
+	if !ok || val == "" || notValid(val) {
+		return out
+	}
+	if val == "auto" || val == "normal" {
+		if name == "offset-path" {
+			return out // not a value of it, so an earlier one holds
+		}
+		val = "none"
+	}
+	if isOpaque(val) {
+		val = opaqueValue
+	}
+	return append(out, decl{p: pOffsetPath, v: val, important: important})
+}
+
 // appendDecl adds the declaration in chunk when it sets a read property to a valid value.
 // An invalid declaration is dropped, as in a browser, so it does not replace an earlier one.
 func appendDecl(out []decl, chunk string) []decl {
@@ -486,6 +526,14 @@ func appendDecl(out []decl, chunk string) []decl {
 				}
 			}
 		}
+		if strings.HasSuffix(name, "animation") || strings.HasSuffix(name, "animation-name") {
+			out = append(out, decl{p: pMotion, v: spaced(val)})
+		} else if strings.Contains(name, "animation-") {
+			if isOpaque(val) && (strings.HasSuffix(name, "function") || strings.HasSuffix(name, "composition")) {
+				val = oddPace
+			}
+			out = append(out, decl{p: pPace, v: spaced(val)})
+		}
 		if v := widerDecl(name, val); v != "" {
 			out = append(out, decl{p: pWider, v: v})
 		}
@@ -497,6 +545,8 @@ func appendDecl(out []decl, chunk string) []decl {
 			out = append(out, decl{p: pEdgeLow, v: below})
 		}
 		switch name {
+		case "offset", "offset-path":
+			return offsetDecl(out, name, val)
 		case "aspect-ratio":
 			return shapeDecl(out, val)
 		case "all":
@@ -504,16 +554,12 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return lineDecls(out, name, val)
 	}
-	if v := widerDecl(name, val); v != "" && (name == "text-transform" || props[0] == pColumns || props[0] == pListStyleType || props[0] == pListStylePosition) {
+	if v := widerDecl(name, val); v != "" && (name == "text-transform" || name == "white-space" || props[0] == pColumns || props[0] == pListStyleType || props[0] == pListStylePosition) {
 		out = append(out, decl{p: pWider, v: v})
 	}
-	important := false
-	if bang := strings.LastIndexByte(val, '!'); bang >= 0 {
-		if asciiLower(cssTrim(unescape(val[bang+1:]))) == "important" {
-			important, val = true, val[:bang]
-		} else if !strings.ContainsAny(val, `"'`) {
-			return out
-		}
+	val, important, ok := importance(val)
+	if !ok {
+		return out
 	}
 	raw := val
 	val = asciiLower(strings.Join(cssFields(unescape(val)), " "))
@@ -546,8 +592,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 		return "", false
 	}
-	if name == "vertical-align" && (val == "initial" || val == "unset" || validLength(val)) {
-		val = "baseline" // or as many px above it
+	switch {
+	case name != "vertical-align":
+	case val == "initial", val == "unset", isZero(val):
+		val = "baseline"
+	case validLength(val) && !isOpaque(val): // so far above it
+		add(pVAlign, val)
+		return out
 	}
 	if isOpaque(val) || globalWords[val] {
 		if (props[0] == pBgColour || props[0] == pBgImage) && (webkitCalc || hasDoubtImage(val)) {
@@ -594,11 +645,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		if val == "visible" || val == "auto" || val == "hidden" {
 			add(pContentVisibility, val)
 		}
-	case "opacity", "zoom":
+	case "opacity", "-webkit-opacity", "zoom":
 		v, ok := evalLength(val, lenCtx{16, 1, 16, nil})
 		// A negative opacity is valid and counts as 0. A negative zoom is not valid.
-		if (ok && isShare(val) && (v.v >= 0 || name == "opacity")) || (name == "zoom" && val == "normal") {
-			add(props[0], val)
+		if (ok && isShare(val) && (v.v >= 0 || name != "zoom")) || (name == "zoom" && val == "normal") {
+			for _, p := range props {
+				add(p, val)
+			}
 		}
 	case "filter":
 		// Only old mail apps know alpha() and progid. They count when they hide the text, and do
