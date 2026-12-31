@@ -109,7 +109,7 @@ var plainTags = words("html body div center p section article aside header foote
 // oddNames are properties that this package does not read, and that can change how wide a box
 // is, or which box one in it is placed in.
 var oddNames = words("all animation animation-name aspect-ratio backdrop-filter column-count column-width columns " +
-	"container container-type epub-writing-mode logical-width margin-trim max-logical-width min-logical-width " +
+	"container container-type epub-writing-mode field-sizing logical-width margin-trim max-logical-width min-logical-width " +
 	"object-view-box offset offset-path padding-end padding-start perspective position-anchor position-area position-try " +
 	"position-try-fallbacks rotate scrollbar-gutter transform-style will-change writing-mode")
 

@@ -2711,6 +2711,14 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		width += max(0, c.pad(pMarginRight))
 	}
 	f.flat += max(0, p.x-f.x) + width + max(0, c.pad(pMarginRight))
+	if formControl(tag) && !item {
+		if state == lenKnown {
+			wideBy = wideBy.plus(farBy)
+		}
+		if back := c.pad(pMarginRight); back < 0 { // what comes next starts over it, or before it
+			width, wideBy = width+back, wideBy.plus(c.rate(pMarginRight, false))
+		}
+	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
 	f.tie = max(0, f.x-f.from()) // a line can end after a box
 	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
@@ -2805,7 +2813,7 @@ func (c *computed) fit(full tall) tall {
 	switch {
 	case c.minH == c.maxH, c.heightBy.unknown():
 		high.by = c.heightBy
-	case c.minH > 0 || c.maxH < infinite:
+	case c.minH > 0 || c.maxH < infinite || c.heightBy != rates{}:
 		within := func(v float64) float64 { return min(max(full.px+v, c.minH), c.maxH) - high.px }
 		high.by[2] = rate{within(high.by[2].lo), within(high.by[2].hi)}
 		high.by = high.by.or(c.heightBy)

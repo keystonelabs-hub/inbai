@@ -1325,33 +1325,17 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 	}
 	isOpen := multiple || size > 1
 	opts := collectSelectOptions(n)
-	minW := selectLabelWidth(opts, c)
-	if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
-		minW = min(minW, max(0, mw))
-	}
+	var f fieldSize
 	if w.flow.on {
 		if c.auto(pHeight) {
 			w.flow.bottomUnsure = true
 		}
-		_, intH, unsureW, unsureH := formControlSize(n, c)
-		padY := c.pad(pPadTop) + c.pad(pPadBottom)
-		if unsureH {
-			c.heightBy = c.heightBy.or(unknownMore)
-		}
-		if unsureW {
-			c.wideBy = c.wideBy.or(unknownMore)
-		}
-		if c.auto(pHeight) && intH > 0 {
-			h := intH + padY
-			if c.maxH < infinite {
-				h = min(h, c.maxH)
-			}
-			c.minH = max(c.minH, h)
-		}
-		if unsureW && !item {
+		f = w.field(n, c, alts)
+		c.setField(f)
+		if f.unsureW && !item {
 			defer func() { w.flow.grow(unknownMore, nil) }()
 		}
-		if unsureH {
+		if f.unsureH {
 			defer func() { w.flow.yBy = w.flow.yBy.plus(unknownMore) }()
 		}
 	}
@@ -1362,13 +1346,11 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 			w.selectRowH, w.selectRows, w.selectIdx = outerRowH, outerRows, outerIdx
 		}()
 		if c.maxH < infinite {
-			rowH := c.lineHeight()
+			rowH := c.font * normalLine
 			doubt := w.doubt
 			for _, o := range opts {
 				oc, _, _ := w.style(o.node, c, alts)
-				if lh := oc.lineHeight(); lh > rowH {
-					rowH = lh
-				}
+				rowH = max(rowH, oc.font*normalLine)
 			}
 			w.doubt = doubt
 			avail := c.maxH - c.pad(pPadTop) - c.pad(pPadBottom)
@@ -1398,8 +1380,9 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 				w.element(ch, c, alts, depth+1)
 			}
 		}
-		if w.flow.on && c.auto(pWidth) && minW > 0 {
-			w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+minW)
+		w.flow.fieldEnds(c, f, at.x)
+		if c.auto(pHeight) { // the other rows of it are there after scrolling
+			c.maxH = min(c.maxH, c.minH)
 		}
 		w.size(n, c, item, at)
 		w.flow.leave(c, n.Data, item, at)
@@ -1457,8 +1440,9 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 			}
 		}
 	}
-	if w.flow.on && c.auto(pWidth) && minW > 0 {
-		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+minW)
+	w.flow.fieldEnds(c, f, at.x)
+	if c.auto(pHeight) { // it does not read the height of a line that a style gives
+		c.maxH = min(c.maxH, c.minH)
 	}
 	w.size(n, c, item, at)
 	w.flow.leave(c, n.Data, item, at)
@@ -1479,89 +1463,275 @@ func formControl(tag string) bool {
 	return tag == "input" || tag == "textarea" || tag == "select" || tag == "button"
 }
 
-// formControlSize returns conservative intrinsic content width/height for a form widget
-// and whether its horizontal or vertical size is uncertain in a cutting box.
-func formControlSize(n *html.Node, c *computed) (intW, intH float64, unsureW, unsureH bool) {
-	font := c.font
-	if font <= 0 {
-		font = 16
+// fieldSize is how big a browser draws a form field that has no size of its own. The browsers
+// do not agree, so without the padding and the border that a style gives it, it is slim to wide
+// from side to side, and low to high. unsureW and unsureH are for one that can be any size.
+type fieldSize struct {
+	slim, wide, low, high float64
+	sideEdge, edge        float64 // the most that a browser adds to a size that a style gives it
+	unsureW, unsureH      bool
+	framed                bool // that size holds the padding and the border
+}
+
+const (
+	fieldFont = "13.333px" // the size of the letters in a field, whatever the ones around it have
+	fieldLow  = 13         // no browser draws a line of such letters lower than this
+)
+
+// fieldEdge is the most that the padding and the border of a browser add to a field, for the
+// padding at two sides of it and what the browser has for that. A style can take the place of
+// the one, the other or both.
+func (c *computed) fieldEdge(from, to prop, pad float64) float64 {
+	line := func(p prop) bool { return c.own[lineProps[p][0]] != "" || c.own[lineProps[p][1]] != "" }
+	pads, lines := c.own[from] != "" && c.own[to] != "", line(from) && line(to)
+	switch {
+	case pads && lines:
+		return 1
+	case pads:
+		return 4
+	case lines:
+		return pad
 	}
-	lh := c.lineHeight()
-	if lh <= 0 {
-		lh = font * normalLine
+	return 4 + pad
+}
+
+// framesOwn reports whether a style says something of the padding or the border above or below c.
+func (c *computed) framesOwn() bool {
+	for _, p := range []prop{pPadTop, pPadBottom} {
+		if c.own[p] != "" || c.own[lineProps[p][0]] != "" || c.own[lineProps[p][1]] != "" {
+			return true
+		}
 	}
-	// Check vertical/horizontal size uncertainty (percentages, variables, or native appearance).
+	return false
+}
+
+// field is the size of the form field n with the style c.
+func (w *walker) field(n *html.Node, c *computed, alts []computed) (f fieldSize) {
+	font, none := c.font, c.own[pAppearance] == "none"
+	odd := func(auto prop, all ...prop) (odd bool) {
+		if ap := c.own[pAppearance]; ap == opaqueValue || (ap != "" && !none && c.auto(auto)) {
+			return true
+		}
+		for _, p := range all {
+			odd = odd || c.opaque(p)
+		}
+		return odd || c.fontUnknown || c.vertical
+	}
+	f.unsureH = odd(pHeight, pHeight, pMinHeight, pMaxHeight, pPadTop, pPadBottom)
+	f.unsureW = odd(pWidth, pWidth, pMinWidth, pMaxWidth, pPadLeft, pPadRight)
 	for _, p := range []prop{pHeight, pMinHeight, pMaxHeight, pPadTop, pPadBottom} {
-		if c.opaque(p) || strings.Contains(c.own[p], "%") {
-			unsureH = true
-		}
+		f.unsureH = f.unsureH || strings.Contains(c.own[p], "%")
 	}
-	for _, p := range []prop{pWidth, pMinWidth, pMaxWidth, pPadLeft, pPadRight} {
-		if c.opaque(p) {
-			unsureW = true
+	number := func(name string, def int) int {
+		v, _ := attrOf(n, name)
+		v = strings.TrimPrefix(cssTrim(v), "+") // a browser reads the digits it starts with
+		if i, err := strconv.Atoi(v[:len(v)-len(strings.TrimLeft(v, "0123456789"))]); err == nil && i > 0 {
+			return min(i, 1000)
 		}
+		return def
 	}
-	if ap := c.own[pAppearance]; ap != "" && ap != "none" {
-		if ap == opaqueValue || c.auto(pHeight) {
-			unsureH = true
-		}
-		if ap == opaqueValue || c.auto(pWidth) {
-			unsureW = true
-		}
+
+	// The letters are as big as the browser or a style says, and in the font of the browser
+	// when a style names no other one.
+	lineLow, lineHigh, least, most := min(fieldLow, font), 1.28*font, 0.5*font, 0.7*font
+	if c.faced {
+		lineLow, lineHigh, least, most = min(lineLow, 0.85*font), 1.6*font, 0.3*font, 0.8*font
 	}
-	posAttr := func(name string, def int) int {
-		v, ok := attrOf(n, name)
-		if !ok {
-			return def
-		}
-		i, err := strconv.Atoi(cssTrim(v))
-		if err != nil || i < 1 {
-			return def
-		}
-		return min(i, 1000)
+	low, high := lineLow, lineHigh
+	if c.lineSaid { // a list and a menu do not read it
+		low, high = min(low, c.lineHeight()), max(high, c.lineHeight())
 	}
+	f.edge, f.sideEdge = c.fieldEdge(pPadTop, pPadBottom, max(4, 0.6*font-4)), c.fieldEdge(pPadLeft, pPadRight, max(12, 1.1*font))
+	edge := 0.0
+	if !none && !c.framesOwn() { // no style takes the edges of the browser away
+		edge = min(4, font)
+	}
+	letters := func(slim, wide float64) {
+		f.slim, f.wide = slim*least, wide*(most+max(0, c.spacing))+f.sideEdge
+	}
+
 	switch n.Data {
 	case "input":
 		typ, _ := attrOf(n, "type")
 		switch strings.ToLower(cssTrim(typ)) {
 		case "checkbox", "radio":
-			s := max(font, 13)
-			return s, s, unsureW, unsureH
-		case "range", "color", "file", "image":
-			return 150, max(lh, 24), true, true
+			f.slim, f.wide, f.low, f.high, f.edge, f.sideEdge, f.framed = 12, 14, 12, 14, 0, 0, true
+			if none {
+				f.slim, f.low = 0, 0
+			}
+		case "color":
+			f.slim, f.wide, f.low, f.high, f.framed = 44, 64, 14, 34, true
+		case "range":
+			f.slim, f.wide, f.low, f.high, f.edge, f.sideEdge = min(129, 12*font), max(129, 12*font), 12, max(20, 1.3*font)+8, 0, 0
+			if _, turned := attrOf(n, "orient"); turned {
+				f.unsureW, f.unsureH = true, true
+			}
+		case "file": // with words in the language of the browser
+			f.slim, f.wide = 10*font, 20.5*font+20+40*max(0, c.spacing)
+			if c.faced {
+				f.wide += 6 * font
+			}
+			f.low, f.high, f.edge, f.sideEdge = low+edge, max(high+f.edge, 16), 0, 0
+		case "image": // it is as big as the picture
+			_, tall := c.size(pHeight)
+			_, broad := c.size(pWidth)
+			line := c.own[pDisplay] == "inline"
+			f.unsureH, f.edge, f.sideEdge = f.unsureH || !tall || line, 0, 0
+			if !broad { // the words in it, when it does not load
+				f.wide = 100
+			}
 		case "submit", "button", "reset":
-			val, _ := attrOf(n, "value")
-			if val == "" {
-				val = "Submit"
+			val, said := attrOf(n, "value")
+			if val == "" && (said || strings.EqualFold(cssTrim(typ), "button")) {
+				f.wide = f.sideEdge
+			} else {
+				if val == "" {
+					val = "Submit Query"
+				}
+				long := 0.0
+				for _, line := range strings.Split(val, "\n") {
+					w := 0.0
+					for _, r := range line {
+						w += runeWidth(r) * font
+					}
+					long = max(long, w)
+				}
+				f.slim, f.wide = 0.8*long, 1.3*long+float64(len(val))*max(0, c.spacing)+f.sideEdge
+				if own, _ := attrOf(n, "value"); own == "" { // no word, or one in the language of the browser
+					f.slim = 0
+				}
 			}
-			var w float64
-			for _, r := range val {
-				w += runeWidth(r)*font + max(0, c.spacing)
+			lines := float64(1 + strings.Count(val, "\n"))
+			f.low, f.high, f.framed = low+edge, max(lines*high+f.edge, 16), true
+			if !c.auto(pWidth) && c.space != spaceNormal { // its words can stand below each other
+				f.unsureH = true
 			}
-			return max(w+12, 24), lh, unsureW, unsureH
+		case "date", "time", "month", "week": // the number of letters says nothing
+			letters(5, 20)
+			f.low, f.high = low+edge, high+f.edge+4
+		case "datetime-local":
+			letters(15, 28)
+			f.low, f.high = low+edge, high+f.edge+4
+		case "number": // not every browser reads size
+			least := min(20, number("size", 20))
+			if _, ends := attrOf(n, "max"); ends { // it can be as wide as its longest number
+				least = 1
+			}
+			letters(float64(least), float64(max(20, number("size", 20))))
+			f.low, f.high = low+edge, high+f.edge
 		default:
-			cols := posAttr("size", 20)
-			return float64(cols)*0.5*font + 6, lh, unsureW, unsureH
+			letters(float64(number("size", 20)), float64(number("size", 20)))
+			f.low, f.high, f.framed = low+edge, high+f.edge, strings.EqualFold(cssTrim(typ), "search")
 		}
 	case "textarea":
-		rows := posAttr("rows", 2)
-		cols := posAttr("cols", 20)
-		return float64(cols)*0.5*font + 6, float64(rows) * lh, unsureW, unsureH
+		rows := float64(number("rows", 2))
+		letters(float64(number("cols", 20)), float64(number("cols", 20)))
+		f.wide += 20 // a place to scroll
+		f.low, f.high = rows*low+edge, rows*high+f.edge
 	case "select":
 		_, multiple := attrOf(n, "multiple")
-		size := 1
-		if sv, ok := attrOf(n, "size"); ok {
-			if v, err := strconv.Atoi(cssTrim(sv)); err == nil && v > 0 {
-				size = v
-			}
-		} else if multiple {
-			size = 4
+		_, sized := attrOf(n, "size")
+		rows := number("size", 1)
+		if !sized && multiple {
+			rows = 4
 		}
-		return 0, float64(size) * lh, unsureW, unsureH
-	case "button":
-		return 0, lh, unsureW, unsureH
+		opts := collectSelectOptions(n)
+		long := selectLabelWidth(opts, c)
+		f.edge, f.framed = min(f.edge, 6), true
+		if !multiple && rows == 1 {
+			if f.slim, f.wide = 0.8*long+14, 1.3*long+0.4*font+24+f.sideEdge; none {
+				f.slim = 0.8 * long
+			}
+			f.low, f.high = lineLow+edge/2, lineHigh+f.edge
+			break
+		}
+		line, big := lineHigh+4, font
+		doubt := w.doubt
+		for _, o := range opts { // a row is as high as the highest of them
+			oc, _, _ := w.style(o.node, c, alts)
+			if line, big = max(line, 1.28*oc.font+4), max(big, oc.font); oc.fontUnknown || oc.pad(pPadTop)+oc.pad(pPadBottom) > 0 ||
+				!oc.auto(pHeight) || !oc.auto(pMinHeight) {
+				f.unsureH = true
+			}
+			f.unsureW = f.unsureW || oc.fontUnknown || oc.pad(pPadLeft)+oc.pad(pPadRight) > 0
+		}
+		w.doubt = doubt
+		f.slim, f.wide = 0.8*long, 1.3*long*big/max(font, 1)+24+f.sideEdge
+		f.low, f.high = float64(rows)*lineLow, float64(rows)*line+f.edge
+	case "button": // it is as big as what is in it, with its edges
+		f.wide, f.high, f.framed = f.sideEdge, f.edge, true
+		for k := n.FirstChild; k != nil && c.lineSaid; k = k.NextSibling {
+			if k.Type == html.ElementNode && k.Data != "br" { // it can have lower lines than the button
+				f.high += c.lineHeight()
+				break
+			}
+		}
 	}
-	return 0, 0, unsureW, unsureH
+	if c.containsSize() || c.own[pShape] != "" || c.own[pContentVisibility] != "" || c.oddly() || c.vertical ||
+		c.opaque(pHeight) || c.opaque(pMaxHeight) ||
+		strings.Contains(c.own[pHeight], "%") || strings.Contains(c.own[pMaxHeight], "%") {
+		f.low = 0 // it can be lower than its line
+	}
+	if c.containsSize() || c.own[pShape] != "" || c.oddly() || c.vertical || c.opaque(pWidth) || c.opaque(pMaxWidth) {
+		f.slim = 0
+	}
+	return f
+}
+
+// setField gives the box c of a form field the height f says. What comes after the field and
+// what holds it then count with each height it can have.
+func (c *computed) setField(f fieldSize) {
+	pads := c.pad(pPadTop) + c.pad(pPadBottom)
+	was, by := max(c.minH, pads), rate{}
+	if _, set := c.size(pHeight); set {
+		if by.hi = f.edge; c.own[pBoxSizing] == "border-box" || (f.framed && c.own[pBoxSizing] == "") {
+			by.hi = max(0, pads+by.hi-c.minH) // the edges are in it when there is room for them
+		}
+	} else {
+		c.minH = max(c.minH, min(f.low+pads, c.maxH))
+		by.hi = min(f.high+pads, c.maxH+f.edge) - max(c.minH, pads)
+		if c.own[pMinHeight] != "" {
+			by.hi = max(by.hi, was+f.edge-max(c.minH, pads))
+		}
+	}
+	if f.framed {
+		by.lo = -pads
+	}
+	c.heightBy = c.heightBy.or(rates{2: {min(0, by.lo), max(0, by.hi)}})
+	if f.unsureH {
+		c.heightBy = c.heightBy.or(unknownMore)
+	}
+	if f.unsureW {
+		c.wideBy = c.wideBy.or(unknownMore)
+	}
+}
+
+// fieldEnds makes the line in the form field c, which starts at x, as wide as size says, and
+// what comes after it can stand at each place where the field can end.
+func (f *flow) fieldEnds(c *computed, size fieldSize, x float64) {
+	if !f.on {
+		return
+	}
+	pads, by := c.pad(pPadLeft)+c.pad(pPadRight), rate{}
+	if c.auto(pWidth) {
+		slim, wide := size.slim, size.wide
+		if most, st := c.px(pMaxWidth, c.room); st == lenKnown {
+			slim, wide = min(slim, max(0, most)), min(wide, max(0, most)+size.sideEdge)
+		}
+		f.far = max(f.far, x+c.pad(pPadLeft)+slim)
+		if by.hi = max(0, wide-slim); c.own[pMinWidth] != "" {
+			by.hi = max(by.hi, size.sideEdge)
+		}
+	} else if by.hi = size.sideEdge; c.own[pBoxSizing] == "border-box" || (size.framed && c.own[pBoxSizing] == "") {
+		by.hi = 0
+	}
+	if size.framed {
+		by.lo = -pads
+	}
+	f.xBy = f.xBy.plus(rates{2: by})
+	if size.unsureW {
+		f.xBy = f.xBy.plus(unknownMore)
+	}
 }
 
 // inside reads an element whose style is known, and what is in it. item is true when it
@@ -1634,42 +1804,25 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && w.inNowrapCell && !item && formControl(n.Data) {
 		defer w.noWrapAfter()
 	}
-	var formMinW float64
-	var formUnsureW, formUnsureH bool
+	var field fieldSize
 	if w.flow.on && formControl(n.Data) {
-		var intH float64
-		formMinW, intH, formUnsureW, formUnsureH = formControlSize(n, c)
-		padY := c.pad(pPadTop) + c.pad(pPadBottom)
-		if formUnsureH {
-			c.heightBy = c.heightBy.or(unknownMore)
-		}
-		if formUnsureW {
-			c.wideBy = c.wideBy.or(unknownMore)
-		}
-		if c.auto(pHeight) && intH > 0 {
-			h := intH + padY
-			if c.maxH < infinite {
-				h = min(h, c.maxH)
-			}
-			c.minH = max(c.minH, h)
-		}
+		field = w.field(n, c, alts)
+		c.setField(field)
 		if n.Data == "input" {
 			at := w.flow.enter(c, n.Data, item)
-			if c.auto(pWidth) && formMinW > 0 {
-				if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
-					formMinW = min(formMinW, max(0, mw))
-				}
-				w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
-			}
+			w.flow.fieldEnds(c, field, at.x)
 			w.size(n, c, item, at)
 			w.flow.leave(c, n.Data, item, at)
-			if formUnsureW && !item {
+			if field.unsureW && !item {
 				w.flow.grow(unknownMore, nil)
 			}
-			if formUnsureH {
+			if field.unsureH {
 				w.flow.yBy = w.flow.yBy.plus(unknownMore)
 			}
 			return
+		}
+		if n.Data == "textarea" && c.auto(pHeight) && c.own[pOdd] == "" && !c.mixed { // its words do not make it higher, it scrolls
+			c.maxH = min(c.maxH, c.minH)
 		}
 	}
 	if n.Data == "option" && w.selectRows >= 0 {
@@ -2059,11 +2212,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.removed = w.removed || w.flow.takesDown(afterBox, c)
 		w.flow.applyAdded(afterBox, c)
 	}
-	if w.flow.on && formMinW > 0 && c.auto(pWidth) {
-		if mw, st := c.px(pMaxWidth, c.room); st == lenKnown {
-			formMinW = min(formMinW, max(0, mw))
-		}
-		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
+	if w.flow.on && formControl(n.Data) {
+		w.flow.fieldEnds(c, field, at.x)
 	}
 	w.size(n, c, item, at)
 	if w.flow.on && part == partTable && w.rows != nil {
@@ -2100,10 +2250,10 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if c.strip != nil {
 		w.flow.strip = w.flow.strip.leave()
 	}
-	if w.flow.on && formUnsureW && !item {
+	if w.flow.on && field.unsureW && !item {
 		w.flow.grow(unknownMore, nil)
 	}
-	if w.flow.on && formUnsureH {
+	if w.flow.on && field.unsureH {
 		w.flow.yBy = w.flow.yBy.plus(unknownMore)
 	}
 	if w.flow.on && n.Data == "marquee" && (c.nowrap || w.inNowrapCell || w.flow.grows) {

@@ -319,6 +319,7 @@ type computed struct {
 	// moves with them: see computed.rateOf.
 	fontBy, remBy, spacingBy, wordSpaceBy rates
 	wideBy, roomBy                        rates
+	faced                                 bool // a form field with a font that a style names
 
 	// Where the box is, and the one around it, from side to side. pos is the box that places
 	// what is in this one and out of the flow, and out the one that places this element when
@@ -532,6 +533,7 @@ func (c *computed) hiddenOn(bg rgba) bool {
 var uaFontSize = map[string]string{
 	"h1": "2em", "h2": "1.5em", "h3": "1.17em", "h5": "0.83em", "h6": "0.67em",
 	"small": "smaller", "sub": "smaller", "sup": "smaller", "big": "larger",
+	"button": fieldFont, "input": fieldFont, "select": fieldFont, "textarea": fieldFont,
 }
 
 var preTags = words("pre textarea listing xmp plaintext")
@@ -762,6 +764,15 @@ func (w *walker) hints(n *html.Node, p *props) {
 	case "input", "select", "textarea":
 		set(pColour, "fieldtext")
 		set(pBgColour, "field")
+		if kind, _ := attrOf(n, "type"); n.Data == "input" && strings.EqualFold(cssTrim(kind), "image") {
+			for i, attr := range [...]string{"width", "height"} {
+				if v, ok := attrOf(n, attr); ok {
+					if d, ok := dimension(v); ok {
+						set([...]prop{pWidth, pHeight}[i], d)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -872,6 +883,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		c.font, c.fontUnknown, c.fontBy = 13.34, false, rates{2: {11 - 13.34, 0}}
 	}
 	c.typeface.read(n.Data, p)
+	c.faced = formControl(n.Data) && p[pFontFamily].set && p[pFontFamily].v != "initial" && !strings.HasPrefix(p[pFontFamily].v, "revert")
 	if v := p[pFontFamily]; v.set && (!globalWords[v.v] || v.v == "initial") && c.sheet != nil {
 		if v.v == "initial" {
 			c.typeface.brought, c.typeface.wide, c.typeface.tall = false, false, false
@@ -886,6 +898,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	switch v := c.inherited(pLetterSpacing, p[pLetterSpacing], leansSpacing); {
+	case formControl(n.Data) && (!v.set || strings.HasPrefix(v.v, "revert")): // it does not take the one around it
+		c.spacing, c.spacingBy = 0, rates{}
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	case v.v == opaqueValue:
 		c.spacing, c.spacingBy = math.Inf(-1), rates{}
@@ -898,6 +912,8 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 
 	c.spaceCells(n.Data, p)
 	switch v := c.inherited(pWordSpacing, p[pWordSpacing], leansWords); {
+	case formControl(n.Data) && (!v.set || strings.HasPrefix(v.v, "revert")): // it does not take the one around it
+		c.wordSpace, c.wordSpaceBy = 0, rates{}
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
 	case v.v == opaqueValue:
 		c.wordSpace, c.wordSpaceBy = math.Inf(-1), rates{}
@@ -962,6 +978,9 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	c.alphaWebkit, c.behindWebkit = through(parent, parent.alphaWebkit, parent.behindWebkit, share(pOpacityWebkit))
 
 	switch v := c.inherited(pLineHeight, p[pLineHeight], leansLine); {
+	case formControl(n.Data) && (!v.set || strings.HasPrefix(v.v, "revert")): // it does not take the one around it
+		c.lineTiny, c.lineTimes, c.linePx, c.linePxBy, c.lineOff = false, normalLine, 0, rates{}, rate{}
+		c.lineSaid, c.lineSrc = false, c.lineBy().source()
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 		if ownFont && c.lineTimes > 0 { // the line is as high as this font asks
 			c.lineSrc = c.lineBy().source()

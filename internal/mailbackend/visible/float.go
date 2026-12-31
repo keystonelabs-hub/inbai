@@ -275,7 +275,7 @@ func (f *flow) float(fl float) {
 // holdsFloats is true for a box that floats around it do not reach into, and that is as
 // high as the floats in it.
 func (c *computed) holdsFloats(tag string, side bool) bool {
-	return side || c.outOfFlow() || c.keepsMargins() || tag == "table" || tag == "hr" || strings.HasPrefix(c.own[pDisplay], "table") ||
+	return side || c.outOfFlow() || c.keepsMargins() || tag == "button" || tag == "table" || tag == "hr" || strings.HasPrefix(c.own[pDisplay], "table") ||
 		c.containsLayout()
 }
 
