@@ -165,19 +165,23 @@ Earlier versions of this file published Stalwart's HTTPS on port 443 of every in
 
 ## Which commit inbaid is built from
 
-The build leaves out `.git`, so the image records the commit only when you pass it. After you update your clone, build and restart `inbaid` with the commit. Export the variables of the earlier steps first:
+The build leaves out `.git`, so the image records the commit only when you pass it. After you update your clone, build and restart with the commit:
 
-```sh
-INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build
-```
+1. Look at the versions in the updated `compose.yaml`. If it names another Stalwart, PostgreSQL, or Caddy version, make the backup in [Upgrade Stalwart](#upgrade-stalwart) first, because the command in step 3 replaces them too.
+2. Export `PG_PASSWORD`, `STALWART_RECOVERY_ADMIN_PASSWORD`, and `INBAI_CONFIG_DIR` again with the values you saved, and every other variable you set, such as `API_HOST` and `INBAI_PUBLIC_URL`. Do not make new passwords. Leave `STALWART_RECOVERY_MODE` unset or `0`, or Stalwart starts in recovery mode.
+3. Build and restart:
 
-Read the commit of the running `inbaid` container:
+   ```sh
+   INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build
+   ```
+
+To read the commit of the running `inbaid` container, export the three variables named first in step 2, then run:
 
 ```sh
 docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$(docker compose ps -q inbaid)"
 ```
 
-Without `INBAI_COMMIT` the build still works and the label is empty. A later rebuild without it empties the label. The value is what the person who builds says it is: uncommitted changes in the clone are built into the image, and the label does not show them.
+Without `INBAI_COMMIT` the build still works and the label is empty. A later rebuild without it empties the label. Set it on the command itself, as above: a value you export or keep in an `.env` file goes out of date with the next commit. The value is what the person who builds says it is: uncommitted changes in the clone are built into the image, and the label does not show them.
 
 ## Upgrade Stalwart
 
