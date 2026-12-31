@@ -813,7 +813,7 @@ func (s *share) length(in *computed, p prop, row *computed, times float64) bool 
 		part, _ := in.px(p, 1)
 		s.part -= part * times
 	} else {
-		s.rest = s.rest.plus(in.rateOf(v, rates{}, true, true).times(times, times))
+		s.rest = s.rest.plus(in.rateIn(p, rates{}, true).times(times, times))
 	}
 	s.px, s.slim = s.px-px*times, s.slim-thin*times
 	return true

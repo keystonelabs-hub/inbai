@@ -274,7 +274,7 @@ func (f *flow) inPlace(c *computed, tag string) {
 	v := c.own[pVAlign]
 	down, downBy := c.offsetIn(-1, rates{}, true)
 	if tag == "wbr" || v != "" && v != "baseline" || c.own[pPosition] == "relative" && (c.shifted() || down != 0 || downBy != (rates{})) ||
-		min(c.pad(pMarginLeft), c.pad(pMarginRight)) < 0 || c.opaque(pMarginLeft) || c.opaque(pMarginRight) {
+		min(c.pad(pMarginLeft), c.pad(pMarginRight)) < 0 || c.unsure(pMarginLeft) || c.unsure(pMarginRight) {
 		f.shutStrips()
 	}
 }

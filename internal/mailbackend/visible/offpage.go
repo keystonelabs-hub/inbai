@@ -46,12 +46,12 @@ func (f *flow) onPage(c *computed, tag string, at *origin) {
 		win = &desktopWindow
 	}
 	if v, state := c.px(pTop, win.h); state == lenKnown {
-		f.y, f.yBy = at.y+v, at.yBy.plus(c.rateOf(c.own[pTop], rates{1: {1, 1}}, false, false))
+		f.y, f.yBy = at.y+v, at.yBy.plus(c.rateIn(pTop, rates{1: {1, 1}}, false))
 		f.cutBy.top = nearer(c.win, f.cut.top, f.cutBy.top, at.y, at.yBy, rates{}, false)
 		f.cut.top = max(f.cut.top, at.y)
 	}
 	if v, state := c.px(pLeft, win.w); state == lenKnown {
-		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateOf(c.own[pLeft], rates{{1, 1}}, false, false))
+		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateIn(pLeft, rates{{1, 1}}, false))
 		if at.left && win.w >= screenWidth { // on a phone, a wide box can start before it: that is not a way to hide text
 			f.cutBy.left = nearer(c.win, f.cut.left, f.cutBy.left, at.x, at.xBy, rates{}, false)
 			f.cut.left = max(f.cut.left, at.x)

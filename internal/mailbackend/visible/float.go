@@ -86,6 +86,9 @@ func (f *flow) at(y, h float64, most bool) (b beside, next float64, nextBy rates
 				b.right, b.give[1] = room, fl.give
 			}
 		case room <= 0:
+			if by := fl.edBy.since(f.leftBy); by[2].hi > 0 { // how wide it is is not known
+				b.leftBy = b.leftBy.or(by)
+			}
 			continue
 		case room > b.left:
 			b.left, b.leftBy, b.give[0] = room, fl.edBy.since(f.leftBy), fl.give
@@ -315,7 +318,7 @@ func (c *computed) need() (w, most float64) {
 	}
 	pads := c.pad(pPadLeft) + c.pad(pPadRight) + c.pad(pMarginLeft) + c.pad(pMarginRight)
 	if c.most == 0 || c.own[pMinWidth] != "" {
-		return pads, infinite
+		return pads + c.leastInner(), infinite
 	}
 	return pads, max(pads, c.most+c.pad(pMarginLeft)+c.pad(pMarginRight))
 }
@@ -390,6 +393,25 @@ func (c *computed) floatOverhang(tag string, room float64) float64 {
 	return w
 }
 
+// rightWide is how wide the box is at least by what is in it, without its margins. Only a table is
+// wider than its own width.
+func (c *computed) rightWide(tag string, room float64) float64 {
+	w := c.rightW - c.pad(pMarginLeft) - c.pad(pMarginRight)
+	if c.rightW <= 0 || partOf(tag, c.own[pDisplay]) == partTable {
+		return max(0, w)
+	}
+	if !c.auto(pWidth) {
+		return 0
+	}
+	if v, state := c.px(pMaxWidth, room); state == lenKnown {
+		if c.own[pBoxSizing] != "border-box" {
+			v += c.pad(pPadLeft) + c.pad(pPadRight)
+		}
+		w = min(w, v)
+	}
+	return max(0, w)
+}
+
 // pushRight shifts a right-floated box left when its width (or min-width) exceeds the room
 // beside it, so overhanging first words are clipped on the left. It returns true when it
 // already positioned the box (including margin-right).
@@ -398,17 +420,36 @@ func (f *flow) pushRight(c *computed, tag string) bool {
 		return false
 	}
 	room := f.width - f.taken.right
+	mr := c.pad(pMarginRight)
 	w := c.floatOverhang(tag, room)
+	if c.opaque(pWidth) || c.opaque(pMinWidth) { // it can start further to the left
+		f.xBy[2].lo -= c.longer
+	}
+	if by := c.rightWide(tag, room) - w; by > 0 { // what is in it can be wider
+		if w += by; !c.rightShare && (partOf(tag, c.own[pDisplay]) == partTable || !c.opaque(pMaxWidth)) {
+			by = min(by, c.rightLess)
+		}
+		if c.auto(pWidth) {
+			by = max(0, min(by, w+mr-room)) // as far as it hangs out
+		}
+		f.xBy[2].hi, f.slides = f.xBy[2].hi+by, f.slides+by
+	}
 	if w <= 0 {
 		return false
 	}
-	mr := c.pad(pMarginRight)
-	if c.opaque(pMarginRight) {
+	if c.unsure(pMarginRight) {
 		f.xBy = f.xBy.plus(unknownMore)
 	}
 	leftEdge := f.left + room - mr - w
 	if leftEdge >= f.left {
 		return false
+	}
+	switch { // the box around it can be longer, and then it hangs out less
+	case f.longer == infinite, f.longer > 0 && f.spreads:
+		f.xBy = f.xBy.plus(unknownMore)
+	case f.longer > 0:
+		by := min(f.left-leftEdge, f.longer)
+		f.xBy[2].hi, f.slides = f.xBy[2].hi+by, f.slides+by
 	}
 	f.x = leftEdge
 	return true
@@ -427,7 +468,7 @@ func (f *flow) pullRight(c *computed, line, side, fits bool, spare float64) {
 	switch {
 	case f.rtl || !ends:
 		return
-	case c.opaque(pMarginRight):
+	case c.unsure(pMarginRight):
 		f.xBy = f.xBy.plus(unknownMore)
 		return
 	case out <= 0:

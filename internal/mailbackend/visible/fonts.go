@@ -406,6 +406,9 @@ type typeface struct {
 	tall    bool  // @font-face line metric overrides exceed normalLine or are unreadable
 }
 
+// grown is true when the message can make the lines in the font higher than other fonts do.
+func (t *typeface) grown() bool { return t.wide || t.tall }
+
 // or is what holds when the style is t or u.
 func (t typeface) or(u typeface) typeface {
 	if t.set == 0 || u.set == 0 || t.slanted != u.slanted {
@@ -572,13 +575,14 @@ type strut struct {
 	list    string
 	font    float64
 	weights uint8 // of a font whose letters do not reach as far in each weight, else 0
+	grown   bool  // see typeface.grown
 }
 
 // strut is the strut of a block with the text of c. Of a font with more weights than two,
 // only the upright regular and bold letters are in the table.
 func (c *computed) strut() strut {
 	t := &c.typeface
-	s := strut{t.set, t.list, c.font, 0}
+	s := strut{t.set, t.list, c.font, 0, t.grown()}
 	if t.set&moreWeights != 0 {
 		if s.weights = t.weights; t.slanted || t.weights == 0 || t.weights&weightBetween != 0 {
 			s.set = 0

@@ -93,7 +93,8 @@ const (
 	pClear
 	pClearFirst  // set when a box first in the element, from ::before, can go below the floats
 	pClearLast   // the same for one from ::after
-	pColumns     // set to severalColumns when text is set in columns
+	pColumns     // set to severalColumns when text is set in columns, or to how many: see columnCount
+	pColumnWide  // set when a style says how wide the columns are at least
 	pGridColumns // the same for a grid
 	pGridFlow    // set when each box in a grid gets a column of its own
 	pGridAuto    // grid-auto-columns, the width of the columns that no list names
@@ -119,6 +120,10 @@ const (
 	pCollapse // border-collapse
 	pTableLayout
 	pAppearance
+	pColumnHeight // how high the columns are, when that is not the height of the box
+	pBreakBefore  // where a column can end: see breakDecl
+	pBreakAfter
+	pBreakInside
 	pShape // aspect-ratio: see shapeDecl
 	// The properties from here on are inherited.
 	pVisibility
@@ -127,6 +132,7 @@ const (
 	pFill
 	pWhiteSpace
 	pTextWrap
+	pKeepLines // set by orphans and widows that keep more lines together than usual
 	pTextAlign
 	pLastLine // text-align-last
 	pDirection
@@ -135,6 +141,8 @@ const (
 	pLetterSpacing
 	pWordSpacing
 	pTabSize
+	pWordBreak
+	pOverflowWrap
 	pFontFamily
 	pFontWeight
 	pFontStyle
@@ -173,7 +181,8 @@ func logicalAxis(name string) uint8 {
 	switch name {
 	case "block-size", "max-block-size", "min-block-size", "contain-intrinsic-block-size",
 		"margin-block", "margin-block-start", "margin-block-end", "-webkit-margin-before", "-webkit-margin-after",
-		"padding-block", "padding-block-start", "padding-block-end", "-webkit-padding-before", "-webkit-padding-after",
+		"-webkit-logical-height", "-webkit-min-logical-height", "-webkit-max-logical-height", "-webkit-padding-before", "-webkit-padding-after",
+		"padding-block", "padding-block-start", "padding-block-end",
 		"border-block", "border-block-width", "border-block-style",
 		"border-block-start", "border-block-start-width", "border-block-start-style",
 		"border-block-end", "border-block-end-width", "border-block-end-style",
@@ -181,6 +190,7 @@ func logicalAxis(name string) uint8 {
 		"-webkit-border-after", "-webkit-border-after-width", "-webkit-border-after-style":
 		return logBlock
 	case "inline-size", "max-inline-size", "min-inline-size",
+		"-webkit-logical-width", "-webkit-min-logical-width", "-webkit-max-logical-width",
 		"margin-inline", "padding-inline",
 		"border-inline", "border-inline-width", "border-inline-style":
 		return logInline
@@ -216,6 +226,8 @@ var aliases = map[string]string{
 	"margin-block-end": "margin-bottom", "min-block-size": "min-height",
 	"padding-inline-start": "padding-left", "padding-inline-end": "padding-right",
 	"padding-block-start": "padding-top", "padding-block-end": "padding-bottom",
+	"-webkit-logical-width": "width", "-webkit-min-logical-width": "min-width", "-webkit-max-logical-width": "max-width",
+	"-webkit-logical-height": "height", "-webkit-min-logical-height": "min-height", "-webkit-max-logical-height": "max-height",
 	"-webkit-box-sizing": "box-sizing", "-moz-box-sizing": "box-sizing", "-webkit-line-clamp": "line-clamp",
 	"-webkit-flex-direction": "flex-direction", "-webkit-flex-flow": "flex-flow", "text-wrap-mode": "text-wrap",
 	"-webkit-align-content": "align-content", "-webkit-align-self": "align-self", "-webkit-order": "order",
@@ -250,14 +262,19 @@ var longhands = map[string][]prop{
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
 	"font-family": {pFontFamily}, "font-weight": {pFontWeight}, "font-style": {pFontStyle}, "text-transform": {pTextTransform},
 	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing}, "word-spacing": {pWordSpacing}, "tab-size": {pTabSize},
+	"word-break": {pWordBreak}, "overflow-wrap": {pOverflowWrap}, "word-wrap": {pOverflowWrap},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
 	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat}, "clear": {pClear},
-	"columns": {pColumns}, "column-count": {pColumns}, "column-width": {pColumns},
-	"-webkit-columns": {pColumns}, "-webkit-column-count": {pColumns}, "-webkit-column-width": {pColumns},
+	"columns": {pColumns, pColumnWide}, "column-count": {pColumns}, "column-width": {pColumns, pColumnWide},
+	"-webkit-columns": {pColumns, pColumnWide}, "-webkit-column-count": {pColumns}, "-webkit-column-width": {pColumns, pColumnWide},
 	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
 	"grid-auto-flow": {pGridFlow}, "grid-auto-columns": {pGridAuto}, "grid-template-rows": {pGridRows}, "grid-auto-rows": {pGridRows},
+	"column-height": {pColumnHeight}, "orphans": {pKeepLines}, "widows": {pKeepLines},
+	"break-before": {pBreakBefore}, "break-after": {pBreakAfter}, "break-inside": {pBreakInside},
+	"page-break-before": {pBreakBefore}, "page-break-after": {pBreakAfter}, "page-break-inside": {pBreakInside},
+	"-webkit-column-break-before": {pBreakBefore}, "-webkit-column-break-after": {pBreakAfter}, "-webkit-column-break-inside": {pBreakInside},
 	"contain-intrinsic-size": {pIntrinsic}, "contain-intrinsic-height": {pIntrinsic}, "-webkit-box-orient": {pOrient},
 	"flex-direction": {pFlexDirection}, "flex-flow": {pFlexDirection, pFlexWrap}, "flex-wrap": {pFlexWrap}, "contain": {pContain},
 	"flex": {pGrow, pShrink, pBasis}, "flex-grow": {pGrow}, "flex-shrink": {pShrink}, "flex-basis": {pBasis},
@@ -278,6 +295,9 @@ var longhands = map[string][]prop{
 	"grid-column": {pPlace, pGridStart, pGridEnd}, "grid-column-start": {pPlace, pGridStart}, "grid-column-end": {pPlace, pGridEnd},
 	"vertical-align": {pVAlign}, "color": {pColour}, "-webkit-text-fill-color": {pFill}, "white-space": {pWhiteSpace},
 }
+
+// longColumns are the names that set one part of columns.
+var longColumns = words("column-count column-width -webkit-column-count -webkit-column-width")
 
 func words(list string) map[string]bool {
 	m := map[string]bool{}
@@ -337,7 +357,7 @@ var (
 		"-moz-min-content -moz-max-content -moz-fit-content")
 	fontSizeWords = map[string]float64{
 		"xx-small": 9, "x-small": 10, "small": 13, "medium": 16, "large": 18, "x-large": 24,
-		"xx-large": 32, "xxx-large": 48,
+		"xx-large": 32, "xxx-large": 48, "-webkit-xxx-large": 48,
 	}
 	fontLeadWords = words("normal italic oblique bold bolder lighter small-caps ultra-condensed " +
 		"extra-condensed condensed semi-condensed semi-expanded expanded extra-expanded ultra-expanded")
@@ -606,6 +626,9 @@ func appendDecl(out []decl, chunk string) []decl {
 		add(pVAlign, val)
 		return out
 	}
+	if longColumns[name] && (val == "auto" || globalWords[val] && val != "inherit") {
+		return out // the other part can still make columns
+	}
 	if isOpaque(val) || globalWords[val] {
 		if (props[0] == pBgColour || props[0] == pBgImage) && (webkitCalc || hasDoubtImage(val)) {
 			doubt = true
@@ -695,6 +718,13 @@ func appendDecl(out []decl, chunk string) []decl {
 		}
 	case "columns", "column-count", "column-width", "-webkit-columns", "-webkit-column-count", "-webkit-column-width",
 		"grid", "grid-template", "grid-template-columns":
+		if props[0] == pColumns && !strings.HasSuffix(name, "count") {
+			wide := ""
+			if val != "auto" && val != "initial" && val != "unset" && (name != "columns" && name != "-webkit-columns" || columnCount(val) == 0) {
+				wide = severalColumns
+			}
+			add(pColumnWide, wide)
+		}
 		// A value that is not read closely counts as several columns.
 		if name == "grid" || name == "grid-template" {
 			add(pGridTracks, "") // a list from before does not count
@@ -705,6 +735,10 @@ func appendDecl(out []decl, chunk string) []decl {
 			if p == pGridColumns {
 				add(pGridTracks, "")
 			}
+		case p == pColumns && (val == "1" || val == "1 auto" || val == "auto 1"):
+			add(p, oneColumn)
+		case p == pColumns && !strings.HasSuffix(name, "width") && columnCount(val) > 0:
+			add(p, val)
 		case p == pGridColumns && name == "grid-template-columns" && len(f) == 1 && !strings.Contains(val, "repeat("):
 			add(p, "")
 			add(pGridTracks, val)
@@ -720,6 +754,18 @@ func appendDecl(out []decl, chunk string) []decl {
 				add(pGridTracks, cssTrim(tracks))
 			}
 		}
+	case "column-height":
+		if val != "auto" {
+			val = opaqueValue
+		}
+		add(pColumnHeight, val)
+	case "orphans", "widows":
+		if n, err := strconv.Atoi(val); err == nil && n > 2 {
+			add(pKeepLines, val)
+		}
+	case "break-before", "break-after", "break-inside", "page-break-before", "page-break-after", "page-break-inside",
+		"-webkit-column-break-before", "-webkit-column-break-after", "-webkit-column-break-inside":
+		add(props[0], breakDecl(name, val))
 	case "contain-intrinsic-size", "contain-intrinsic-height":
 		size := ""
 		for i, w := range f {
@@ -1037,6 +1083,16 @@ func appendDecl(out []decl, chunk string) []decl {
 			} else {
 				add(pWordSpacing, opaqueValue)
 			}
+		}
+	case "word-break":
+		switch val {
+		case "normal", "break-all", "break-word", "keep-all", "initial", "inherit", "unset", "revert", "revert-layer":
+			add(pWordBreak, val)
+		}
+	case "overflow-wrap", "word-wrap":
+		switch val {
+		case "normal", "break-word", "anywhere", "initial", "inherit", "unset", "revert", "revert-layer":
+			add(pOverflowWrap, val)
 		}
 	case "tab-size":
 		switch {

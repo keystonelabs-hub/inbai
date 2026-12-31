@@ -393,6 +393,9 @@ func (c *computed) enterCell(w *walker, n *html.Node) {
 	for at < len(cols.taken) && cols.taken[at] > 0 {
 		at++
 	}
+	if at > 0 && w.flow.broad { // a cell before it, in this row or one above
+		w.flow.xBy = w.flow.xBy.plus(unknownMore)
+	}
 	cs := w.span(n, "colspan")
 	rs := w.span(n, "rowspan")
 	if rs > 1 {

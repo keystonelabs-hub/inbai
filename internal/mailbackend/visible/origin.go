@@ -59,7 +59,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 	f.cut, f.cutBy = at.cut, at.cutBy
 	f.stand(c, tag, at)
 	if v, state := c.px(pLeft, at.w); state == lenKnown {
-		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateOf(c.own[pLeft], at.wBy, false, false))
+		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateIn(pLeft, at.wBy, false))
 	} else if v, state := c.px(pRight, at.w); state == lenKnown {
 		w, set := c.px(pWidth, at.w)
 		x := at.x + at.w - v - w
@@ -72,10 +72,16 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
+		less := 0.0
+		if set == lenNone && c.isSnug {
+			w, less = c.snugIn(at.w - v)
+			x = at.x + at.w - v - w
+		}
 		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
-			by := func(p prop) rates { return c.rateOf(c.own[p], at.wBy, false, noLess[p]) }
-			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth))
+			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
+			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).plus(rates{2: {0, less}})
+			f.slides += less
 		}
 	}
 }

@@ -409,7 +409,7 @@ func (f *flow) stand(c *computed, tag string, at *origin) {
 		e.by = edgeRate{f.yBy, e.by.at.plus(e.by.size).after(at.lowBy).plus(highBy.times(1-part, 1-part))}
 	case atBottom && own.known():
 		f.y = at.low - below - own.high.px - margins
-		f.yBy = at.lowBy.minus(own.high.by).minus(c.rateOf(c.own[pBottom], highBy, false, false)).
+		f.yBy = at.lowBy.minus(own.high.by).minus(c.rateIn(pBottom, highBy, false)).
 			minus(c.marginBy(pMarginTop, tag)).minus(c.marginBy(pMarginBottom, tag))
 		f.cover = at.lowCover
 		e.by = edgeRate{at.lowBy, e.by.at.plus(e.by.size).after(at.lowBy)}
@@ -424,7 +424,7 @@ func (f *flow) stand(c *computed, tag string, at *origin) {
 			ownH = v
 		}
 		f.y = at.low - below - ownH - margins
-		f.yBy = at.lowBy.minus(c.rateOf(c.own[pBottom], highBy, false, false)).
+		f.yBy = at.lowBy.minus(c.rateIn(pBottom, highBy, false)).
 			minus(c.marginBy(pMarginTop, tag)).minus(c.marginBy(pMarginBottom, tag))
 		f.cover = at.lowCover
 		e.by = edgeRate{at.lowBy, e.by.at.plus(e.by.size).after(at.lowBy)}

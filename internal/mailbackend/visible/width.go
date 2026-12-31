@@ -177,6 +177,9 @@ func shapeOf(v string) string {
 // pictures are the elements that are drawn in the shape they have.
 var pictures = words("img svg canvas video iframe object embed audio")
 
+// gauges are the elements that a percentage in max-width does not take the room in a column from.
+var gauges = words("meter progress")
+
 // shapeDecl adds what aspect-ratio says about the height of a box: "auto", a number as for
 // shapeOf, both of them with a space between them, or "odd" for a value that is not read here.
 func shapeDecl(out []decl, val string) []decl {
@@ -416,7 +419,7 @@ func (c *computed) known(n *html.Node, parent *computed, item, floated, pulled b
 		slack = c.boxSlack(kind, out, &in)
 	}
 	pl, pr := c.pad(pPadLeft), c.pad(pPadRight)
-	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateOf(c.own[pPadLeft], in.wideBy, true, true)).plus(c.rateOf(c.own[pPadRight], in.wideBy, true, true)).
+	full, fullBy := c.wide+pl+pr, c.wideBy.plus(c.rateIn(pPadLeft, in.wideBy, true)).plus(c.rateIn(pPadRight, in.wideBy, true)).
 		plus(c.rimBy(pPadLeft)).plus(c.rimBy(pPadRight))
 	set := func(p prop) bool { return c.own[p] != "" && c.own[p] != "auto" }
 	switch {

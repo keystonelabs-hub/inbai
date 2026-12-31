@@ -1574,6 +1574,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.flow.astray(&was, item, item || c.sideways(n.Data) || !c.boxed(n.Data), c.stirs&stirsBack != 0)
 		}()
 	}
+	if w.flow.on && c.leaned && !w.blank && !w.sizing {
+		w.removed = true // a font of the message can have letters of any size
+	}
 	switch n.Data {
 	case "br":
 		w.out.br()
@@ -1734,6 +1737,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	w.side(n, c, depth)
 	if part == partCell {
 		c.leastW, c.leastIn = w.leastWide(n, c, depth), w.cellLeast(n, c, depth)
+	} else if item && w.flow.on && depth > 0 && w.styles[depth-1].kids == kidsRow && !w.styles[depth-1].flexWraps() {
+		row := w.styles[depth-1]
+		if px, there := w.needs(n, row, row.wide); there {
+			c.leastW = px - c.pad(pMarginLeft) - c.pad(pMarginRight)
+		}
 	}
 	if part == partTable {
 		c.lineW = w.tableWide(n, c, depth)
@@ -1741,6 +1749,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	} else {
 		c.lineW = w.lineWide(n, c, item, depth)
 	}
+	c.rightW, c.rightLess, c.rightShare = w.rightWide(n, c, item, depth)
+	w.snugly(n, c, item, depth)
+	w.lengthens(n, c, item, depth)
 	outerContainer := w.container
 	defer func() { w.container = outerContainer }()
 	if w.flow.on && part == partTable && c.own[pMaxWidth] != "" && !c.outOfFlow() {
@@ -1811,6 +1822,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	c.lined = w.sheet.lines[n] && !w.unsure && !w.flow.page
 	at := w.flow.enter(c, n.Data, item)
+	if w.flow.col.many > 0 && at.before.col.many == 0 && !w.blank && !w.sizing {
+		w.removed = true // where each line in the columns ends up is not worked out: see asOneColumn
+	}
 	if c.strip != nil {
 		w.strip(n, c, &at.before, depth)
 	} else if !at.boxed {

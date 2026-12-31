@@ -16,7 +16,7 @@ import (
 // taken is how much of the room of a flex row the boxes in it beside n take for sure, where row
 // is the style of the row and rowNode the box it is.
 func (w *walker) taken(n, rowNode *html.Node, row *computed, room float64) float64 {
-	all, ok := w.sizes.fits[fitKey{rowNode, room, fitTaken}]
+	all, ok := w.sizes.fits[fitKey{rowNode, room, fitTaken, w.sizes.bare}]
 	if !ok {
 		if room == infinite || row.own[pOldBox] != "" {
 			return 0
@@ -32,12 +32,12 @@ func (w *walker) taken(n, rowNode *html.Node, row *computed, room float64) float
 			}
 			count++
 			all.least += px
-			w.keep(fitKey{ch, room, fitTaken}, fit{least: px})
+			w.keep(fitKey{ch, room, fitTaken, w.sizes.bare}, fit{least: px})
 		}
 		all.least += row.gap(pGapX) * float64(max(0, count-1))
-		w.keep(fitKey{rowNode, room, fitTaken}, all)
+		w.keep(fitKey{rowNode, room, fitTaken, w.sizes.bare}, all)
 	}
-	return max(0, all.least-w.sizes.fits[fitKey{n, room, fitTaken}].least)
+	return max(0, all.least-w.sizes.fits[fitKey{n, room, fitTaken, w.sizes.bare}].least)
 }
 
 // keep remembers f.
@@ -215,7 +215,7 @@ func tracksOf(c *computed, room float64) []track {
 // holding is the columns of a grid with the style row, which is the box rowNode at depth. Each
 // is at least as wide as held for the boxes in it. It is empty when they are not known.
 func (w *walker) holding(rowNode *html.Node, row *computed, depth int, room float64) []track {
-	key := fitKey{rowNode, room, fitItem}
+	key := fitKey{rowNode, room, fitItem, w.sizes.bare}
 	if list, ok := w.sizes.tracks[key]; ok {
 		return list
 	}
