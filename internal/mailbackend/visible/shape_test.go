@@ -437,6 +437,33 @@ func TestHTMLKeepsTheWordsOfALinkWithALabelAndAShape(t *testing.T) {
 	})
 }
 
+// A shape that an animation leaves on an element counts as one in its style. One that it takes away
+// again does not.
+func TestHTMLReadsAShapeThatAnAnimationSets(t *testing.T) {
+	steps := func(body, src string) string {
+		return `<style>@keyframes open{` + body + `}.x{animation:open 1s both}</style>` + src
+	}
+	const (
+		half = `to{clip-path:inset(0 50% 0 0)}`
+		all  = `from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}`
+		wide = `<div class="x" style="width:300px"><p style="margin:0 0 0 200px">MARKER</p></div>`
+		link = `<div style="width:120px;font:16px/24px Arial">Hi <a class="x">Order this<br>MARKER</a></div>`
+	)
+	checkBoxes(t, false, []boxCase{
+		{"a box", steps(half, wide)},
+		{"a box that cuts off its text", steps(half, `<div style="overflow:hidden">`+wide+`</div>`)},
+		{"a second line", steps(all, link)},
+		{"a second line, in the style attribute", `<style>@keyframes open{` + all + `}</style>` + strings.Replace(link, `class="x"`, `style="animation:open 1s both"`, 1)},
+		{"at any step", strings.Replace(steps(all, wide), "both", "infinite", 1)},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"a box that opens", steps(all, wide)},
+		{"a box that opens in one that cuts off its text", steps(all, `<div style="overflow:hidden">`+wide+`</div>`)},
+		{"a shape that ends", strings.Replace(steps(half, wide), " both", "", 1)},
+		{"a first line", steps(all, `<p>Hi <a class="x">MARKER</a></p>`)},
+	})
+}
+
 // A word past the side of the page is found beside a box that cuts at its right side.
 func TestHTMLSetsTheFlagForAWideBoxBesideAShape(t *testing.T) {
 	const wide = `<div style="width:3000px;text-align:right">MARKER</div>end`

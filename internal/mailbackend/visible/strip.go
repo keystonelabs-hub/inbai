@@ -316,9 +316,13 @@ func shapesLines(decls []decl) bool {
 // findLines notes each box in doc with an element in its lines that can have a shape, for those
 // lines have to be followed. It returns whether there is one.
 func (sh *sheet) findLines(doc *html.Node, m *matcher) (found bool) {
+	moving := false // an animation gives an element a shape
+	for _, steps := range sh.steps {
+		moving = moving || slices.ContainsFunc(steps, func(s step) bool { return shapesLines(s.r.decls) })
+	}
 	shaped := map[*rule]bool{}
 	for _, r := range sh.inUse {
-		if shapesLines(r.decls) {
+		if shapesLines(r.decls) || moving && r.moves {
 			shaped[r] = true
 		}
 	}
@@ -327,9 +331,9 @@ func (sh *sheet) findLines(doc *html.Node, m *matcher) (found bool) {
 			continue
 		}
 		is := false
-		if style, ok := attrOf(n, "style"); ok && mayAsk(style) {
+		if style, ok := attrOf(n, "style"); ok && (moving || mayAsk(style)) {
 			decls := sh.define(parseDecls(stripComments(style), nil))
-			is = shapesLines(decls)
+			is = shapesLines(decls) || moving && slices.ContainsFunc(decls, func(d decl) bool { return d.p == pMotion })
 		}
 		if len(shaped) > 0 && !is {
 			sh.each(n, func(list []ruleSel) {

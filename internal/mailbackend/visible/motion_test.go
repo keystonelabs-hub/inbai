@@ -23,7 +23,7 @@ func TestHTMLLeavesOutTextThatAnAnimationMovesInABox(t *testing.T) {
 	for _, decls := range []string{"height:200px", "max-height:none", "padding:90px 0", "margin-top:90px", "font-size:90px", "line-height:90px", "display:block", "position:static", "border-width:90px", "--gap:90px", "-webkit-padding-before:90px"} {
 		cases = append(cases, boxCase{decls + " before the text", steps(decls) + low + photo + after})
 	}
-	for _, decls := range []string{"transform:translateX(-400px)", "-webkit-transform:scale(0)", "translate:-400px", "left:-400px", "clip-path:inset(50%)", "margin-left:-400px", "text-indent:-400px"} {
+	for _, decls := range []string{"transform:translateX(-400px)", "-webkit-transform:scale(0)", "translate:-400px", "left:-400px", "margin-left:-400px", "text-indent:-400px"} {
 		cases = append(cases, boxCase{decls + " around the text", steps(decls) + card + `<div style="animation:open 1s"><p>MARKER</p></div></div>`})
 	}
 	cases = append(cases, []boxCase{
@@ -71,6 +71,7 @@ func TestHTMLKeepsTextNextToAnAnimationThatMovesNothing(t *testing.T) {
 	const open = `<style>@keyframes open{from{height:200px}}</style>`
 	cases = append(cases, []boxCase{
 		{"an animation that no element asks for", open + `<div style="overflow:hidden;height:60px"><div style="animation:glow 1s">photo</div><div>MARKER</div></div>`},
+		{"a shape that the text gets back", `<style>@keyframes open{from{clip-path:inset(50%)}}</style><div style="overflow:hidden"><div style="animation:open 1s"><p>MARKER</p></div></div>`},
 		{"an animation with another name in quotes", `<style>@keyframes "open"{from{height:200px}}</style><div style="overflow:hidden;height:60px"><div style="animation-name:'glow'">photo</div><div>MARKER</div></div>`},
 		{"a line after a box that gets higher", open + `<div style="overflow:hidden;width:300px;white-space:nowrap"><div style="animation:open 1s"></div>New MARKER</div>`},
 		{"a box that cuts nothing off", open + `<div style="height:60px"><div style="animation:open 1s">photo</div><div>MARKER</div></div>`},
