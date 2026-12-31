@@ -1893,7 +1893,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.cutBy.held.x, f.cutBy.held.w, f.cutBy.held.by = f.x, least, f.xBy
 		}
 	}
-	if c.hard(pOverflowX) && c.slim < c.wide && c.win.still() {
+	if c.hard(pOverflowX) && c.slim < c.wide {
 		edge := f.x + c.pad(pPadLeft) + c.pad(pPadRight) - c.rims.right
 		f.slimCutX, f.wideCutX = min(f.slimCutX, edge+c.slim), min(f.wideCutX, edge+c.wide)
 	}

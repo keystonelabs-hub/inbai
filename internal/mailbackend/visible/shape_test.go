@@ -386,6 +386,15 @@ func TestHTMLSetsTheFlagInAMuchTrimmedBox(t *testing.T) {
 	}
 }
 
+// A shape on a word does not change how a line past the side of the page is read.
+func TestHTMLSetsTheFlagForALongLineBesideAShape(t *testing.T) {
+	long := "<pre>" + strings.Repeat("order ", 400) + "</pre>end"
+	checkFlagged(t, []boxCase{
+		{"no shape", `<body style="overflow:hidden"><b>MARKER</b>` + long},
+		{"a shape", `<body style="overflow:hidden"><b style="clip-path:inset(0)">MARKER</b>` + long},
+	})
+}
+
 // The numbers past the edge are left out and the ones before it stay.
 func TestHTMLReadsNumbersInANarrowShape(t *testing.T) {
 	src := `<div style="width:300px;white-space:nowrap;clip-path:inset(0 200px 0 0)">w1 w2 w3 w10 w11 w12 w13 w14 w15 w16</div>`

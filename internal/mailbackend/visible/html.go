@@ -196,12 +196,13 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			all.inUse = append(all.inUse, &rule{cond: inline[i]}) // the views depend on it
 		}
 	}
+	ask.fits()
+	narrow := !ask.width // the narrowest window goes for all of them
 	for _, doc := range docs {
 		if ask.shapes && all.findLines(doc, &m) {
 			ask.width = true // where a line ends goes with the window
 		}
 	}
-	ask.fits()
 	m.steps -= all.work
 	for _, r := range all.inUse {
 		m.steps -= all.settle(r.decls)
@@ -227,7 +228,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		if !root.win.still() {
 			root.wideBy = rates{{1, 1}} // the page is as wide as the window
 		}
-		if root.slim = root.wide; !ask.width {
+		if root.slim = root.wide; narrow {
 			root.slim = min(root.wide, windowWidths[0])
 		}
 		root.box, root.spare = pageSpan(root.win, ask.width), infinite
