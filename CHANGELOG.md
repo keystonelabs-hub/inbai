@@ -8,6 +8,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ### Changed
 
+- The Compose stack in `deploy/compose` can now record the commit that `inbaid` is built from, in the image label `org.opencontainers.image.revision`. Build with `INBAI_COMMIT` set; without it the label is empty. See [Which commit inbaid is built from](deploy/compose/README.md#which-commit-inbaid-is-built-from).
 - IMAP mode: a message id now carries the mailbox's UIDVALIDITY, as `<uidvalidity>.<uid>`. When the mailbox is recreated on the mail server, for example by a restore, ids from before are not found: read, reply and delete answer `404`, and a list or search cursor from before answers `400`. When the mail server does not name a UIDVALIDITY, list, search, read, reply and delete now fail, and the server log says why. **Upgrade:** message ids you saved, ids in events from before the upgrade, and list and search cursors in the old form stop working. List the inbox again to get the new ids. See [IMAP mode](examples/imap/README.md).
 
 ### Fixed

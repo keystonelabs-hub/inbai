@@ -40,6 +40,8 @@ export STALWART_RECOVERY_MODE=1
 docker compose up -d
 ```
 
+To record the commit in the image, run `INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build` instead of `docker compose up -d`. See [Which commit inbaid is built from](#which-commit-inbaid-is-built-from).
+
 Expected: Docker builds the `inbaid` image, then reports `postgres`, `stalwart`, and `inbaid` as started. `docker compose logs inbaid` shows `waiting for /config/config.json`. That is correct: `inbaid` waits until step 3 has written the config.
 
 Recovery mode serves Stalwart's management API on port 8080 inside the container. This file publishes that port on `127.0.0.1` only. Do not publish it on a public address.
@@ -160,6 +162,22 @@ Earlier versions of this file published Stalwart's HTTPS on port 443 of every in
 - **No HTTPS for the API by default.** `inbaid` publishes only `127.0.0.1:8787`. Without the [public steps](#public-api-host-with-https) remote agents cannot reach it, `INBAI_PUBLIC_URL` stays unset, and sign-in by URL does not work. `inbai doctor` keeps its TLS line as a fix until a certificate that public clients trust is in place.
 - **No relay.** After Stalwart has left recovery mode, `inbai domain relay` points other domains at an authenticated SMTP server. See [Outbound mail](../../docs/guides/domain-setup.md#outbound-mail). `INBAI_OPERATOR_PASSWORD` is the operator password from step 3, which is `STALWART_RECOVERY_ADMIN_PASSWORD` unless you changed it.
 - **No second `inbaid` on the host.** Do not run `inbaid serve` next to the container. Port 5432 is not published, so a host process cannot reach this database. Tokens carry the listen address as their audience. The container listens on `0.0.0.0:8787` and a host process on `127.0.0.1:8787`, so one does not accept the other's tokens. A second replica that shares tokens and queues needs the same database and the same `--addr`.
+
+## Which commit inbaid is built from
+
+The build leaves out `.git`, so the image records the commit only when you pass it. After you update your clone, build and restart `inbaid` with the commit. Export the variables of the earlier steps first:
+
+```sh
+INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build
+```
+
+Read the commit of the running `inbaid` container:
+
+```sh
+docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$(docker compose ps -q inbaid)"
+```
+
+Without `INBAI_COMMIT` the build still works and the label is empty. A later rebuild without it empties the label. The value is what the person who builds says it is: uncommitted changes in the clone are built into the image, and the label does not show them.
 
 ## Upgrade Stalwart
 
