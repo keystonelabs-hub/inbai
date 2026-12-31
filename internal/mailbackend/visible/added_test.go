@@ -345,6 +345,8 @@ func TestHTMLLeavesOutTextAfterABoxAddedByAStyle(t *testing.T) {
 		{"set with an important height", before("display:block;height:60px !important") + card},
 		{"a block that an animation makes higher", `<style>@keyframes open{from{height:60px}}</style>` + before("display:block;animation:open 1s") + card},
 		{"an animation in another rule", `<style>@keyframes open{from{height:60px}}.card::before{animation:open 1s}</style>` + before("display:block") + card},
+		{"a sign of a list with nothing after it", `<style>.card::before{content:"";display:list-item}</style><div class="card" style="overflow:hidden;width:300px;height:20px;line-height:20px">MARKER</div>`},
+		{"letters in a line that goes down", `<style>.card::before{content:"New for May";display:block;writing-mode:vertical-rl}</style>` + card},
 		{"a line break", `<style>.card::before{content:"\a\a\a";white-space:pre}</style>` + card},
 		{"a line break in an element that keeps it", `<style>.card::before{content:"\a\a\a"}</style><div class="card" style="overflow:hidden;height:40px;white-space:pre">MARKER</div>`},
 		{"spaces that stay", `<style>.card::before{content:"            ";white-space:pre;font-size:30px}</style><div class="card" style="overflow:hidden;width:100px;white-space:nowrap">MARKER</div>`},
@@ -367,6 +369,24 @@ func TestHTMLLeavesOutTextAfterABoxAddedByAStyle(t *testing.T) {
 		{"a large sign before a part of a list", `<style>li::marker{font-size:200px}</style><ul style="overflow:hidden;width:300px;height:40px;list-style-position:inside"><li>MARKER</li></ul>`},
 		{"a long sign from a list style", `<ul style="overflow:hidden;width:300px;white-space:nowrap;list-style:inside 'Our news for the whole month of May: '"><li>MARKER</li></ul>`},
 	})
+}
+
+// A label with no space before it takes the last word with it to the next line.
+func TestHTMLWarnsWhenALabelTakesTheLastWordDown(t *testing.T) {
+	for _, row := range []struct {
+		name, content string
+		removed       bool
+	}{
+		{"a label that is too long for the line", `content:"New";padding-left:60px`, true},
+		{"a label that is short", `content:"*"`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			text, removed := HTML(`<style>.card::after{` + row.content + `}</style><div style="overflow:hidden;width:240px;height:22px;font:16px/20px Arial"><span class="card">one two three four MARKER</span></div>`)
+			if removed != row.removed {
+				t.Errorf("removed is %v for %q", removed, text)
+			}
+		})
+	}
 }
 
 // Many newsletters add an empty box to end the floats above it, or a sign, or a layer that is
@@ -413,6 +433,7 @@ func TestHTMLKeepsTextNextToASmallBoxAddedByAStyle(t *testing.T) {
 	}
 	cases = append(cases, []boxCase{
 		{"a block without content", `<style>.card::before{display:block;height:90px}</style>` + card},
+		{"a block with a most height", `<style>.card::before{content:"";display:block;height:90px;max-height:4px}</style>` + card},
 		{"a sign with a space around it", `<style>.card::before{content:"\2022";padding:9px 4px}</style>` + tight},
 		{"a high box in a box that cuts nothing off", `<style>.card::before{content:"";display:block;height:90px}</style><div class="card" style="height:40px">MARKER</div>`},
 		{"a red sign before a part of a list", `<style>li::marker{color:red}</style><ul style="overflow:hidden;width:300px;height:40px"><li>MARKER</li></ul>`},

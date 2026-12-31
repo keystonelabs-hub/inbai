@@ -1942,6 +1942,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.low = max(w.flow.low, w.flow.y)
 	}
 	if afterBox.present {
+		w.removed = w.removed || w.flow.takesDown(afterBox, c)
 		w.flow.applyAdded(afterBox, c)
 	}
 	if w.flow.on && formMinW > 0 && c.auto(pWidth) {

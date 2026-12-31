@@ -932,6 +932,9 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 			contentUnsure = true
 		}
 	}
+	if display == "list-item" { // its sign makes a line
+		hasText, inked = true, true
+	}
 	if v := p[pWhiteSpace]; isBlock && hasText && !inked && display != "list-item" && !contentUnsure && (c.sheet == nil || !c.sheet.spaces) &&
 		(v.v == "normal" || v.v == "nowrap" || !v.set && c.space == spaceNormal) { // spaces alone make no line
 		hasText, contentW = false, 0
@@ -951,6 +954,13 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 			contentW += max(0, first)
 		}
 	}
+	if v := p[pTurned]; v.set && !globalWords[v.v] && v.v != "horizontal-tb" && hasBox && hasText { // its line goes down
+		if v := p[pHeight]; !v.set || v.v == "" || v.v == "auto" || globalWords[v.v] {
+			minH = max(minH, contentW+padY)
+		} else if contentW > linePx {
+			contentUnsure = true
+		}
+	}
 	if minW > half && !isBlock {
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
@@ -964,7 +974,21 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 	}
 	// high is the height h, or the least one when that is more. A block that pulls up what is
 	// under it takes less than nothing.
+	most, capped := 0.0, false
+	if hasBox && !strings.Contains(display, "table") {
+		px, set, ok := addedLength(p[pMaxHeight], c, fontPx, 0)
+		unsure = unsure || !ok && !strings.Contains(p[pMaxHeight].v, "%")
+		if most, capped = px+padY, set && ok; capped && p[pBoxSizing].v == "border-box" {
+			most = max(px, padT+padB) + marT + marB
+		}
+	}
 	high := func(h float64) float64 {
+		if capped {
+			h = min(h, most)
+		}
+		if isInlineBlock && !floats && hasText && !lineZero { // the text beside it stands as low as its own
+			h = max(h, marT+padT+linePx)
+		}
 		switch {
 		case minH != 0:
 			h = max(h, minH)
@@ -1224,6 +1248,14 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
 	}
 	f.lineBy[2].hi += ab.extraH
+}
+
+// takesDown is true when the added part after the text can go to a line that is cut off, with
+// the word before it, as there is no space between them.
+func (f *flow) takesDown(ab addedBox, c *computed) bool {
+	return f.on && ab.present && !ab.block && ab.side == "" && c.kids == kidsFlow && !c.nowrap && f.line > 0 && !f.gap &&
+		f.x-f.from() > f.run+tinyPx && f.y+f.line >= f.cut.bottom-tinyPx &&
+		(ab.unsure || f.x+ab.w > f.from()+f.room(false))
 }
 
 // floatAdded places a box that floats. One with no height or no width takes no room.
