@@ -397,6 +397,21 @@ func TestHTMLSetsTheFlagForALongLineBesideAShape(t *testing.T) {
 	})
 }
 
+// A box as wide as what is in it is not smaller than its min-width, and a word at its right side
+// can be past the edge of the box around it.
+func TestHTMLLeavesOutTextInAShapeWithALeastWidth(t *testing.T) {
+	const word = `<span style="position:absolute;top:2px;right:8px">MARKER</span>Order</div></div>`
+	const outer, inner = `<div style="width:150px;overflow:hidden;font:16px/24px Arial">`, `<div style="position:relative;clip-path:inset(0);`
+	checkBoxes(t, false, []boxCase{
+		{"a float", outer + inner + `float:left;min-width:400px">` + word},
+		{"a table", outer + inner + `display:table;min-width:400px">` + word},
+		{"a part of the box around it", outer + inner + `float:left;min-width:200%">` + word},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"a least width that fits", outer + inner + `float:left;min-width:100px">` + word},
+	})
+}
+
 // A word past the side of the page is found beside a box that cuts at its right side.
 func TestHTMLSetsTheFlagForAWideBoxBesideAShape(t *testing.T) {
 	const wide = `<div style="width:3000px;text-align:right">MARKER</div>end`

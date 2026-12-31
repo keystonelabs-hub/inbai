@@ -1922,8 +1922,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			by = by.plus(unknownMore)
 		}
 		if h := c.found; c.trim != nil && h != nil && h.wide.px > 0 && (h.fits || partOf(tag, c.own[pDisplay]) == partTable && c.auto(pWidth)) {
-			if inner := h.wide.px - c.rims.left - c.rims.right; inner < room { // a box as wide as what is in it
-				room, by = max(0, inner), h.wide.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
+			is := h.wide
+			switch v, state := c.px(pMinWidth, c.room); state {
+			case lenKnown:
+				is = larger(tall{c.boxOf(tag, v, c.pad(pPadLeft)+c.pad(pPadRight)), c.rate(pMinWidth, false)}, is)
+			case lenOpaque:
+				is.px = infinite
+			}
+			if inner := is.px - c.rims.left - c.rims.right; inner < room { // a box as wide as what is in it
+				room, by = max(0, inner), is.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
 			}
 		}
 		here := origin{
