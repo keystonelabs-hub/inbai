@@ -47,6 +47,7 @@ func TestHTMLLeavesOutTextThatAnAnimationHidesForGood(t *testing.T) {
 		{"turned to its side", moving("to{rotate:y 90deg}", "animation:show 1s forwards")},
 		{"on the element around it", `<style>@keyframes show{to{color:#fff}}</style><div style="animation:show 1s forwards"><p>MARKER</p></div>`},
 		{"on a row of a table", `<style>@keyframes show{` + fadeOut + `}</style><table><tr style="animation:show 1s forwards"><td>MARKER</td></tr></table>`},
+		{"next to a reset", moving("to{opacity:0;all:initial}", "animation:show 1s forwards")},
 		{"in place of the style attribute", `<style>@keyframes show{` + fadeOut + `}.note{animation:show 1s forwards}</style><p class="note" style="opacity:1">MARKER</p>`},
 	}
 	for _, decl := range []string{"clip-path:inset(50%)", "font-size:0", "scale:0", "display:none", "opacity:0"} {

@@ -155,6 +155,7 @@ type decl struct {
 	quirk     bool  // valid only in a mail app that reads the message the way old pages are read
 	old       bool  // under a name only old browsers read, so the one beside it with the plain name wins
 	doubt     bool  // a browser may drop it, and then an earlier one holds
+	reset     bool  // it comes from "all"
 	log       uint8 // logical axis flags: see logBlock and friends
 }
 

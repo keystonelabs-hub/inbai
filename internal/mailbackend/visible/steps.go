@@ -123,6 +123,16 @@ func (sh *sheet) keep(name, body string) {
 		end := blockEnd(body, open)
 		s := step{last: endsRun(body[i:open])}
 		decls := sh.define(parseDecls(body[open+1:end], nil))
+		// Some browsers do not read "all" in a step, so it undoes nothing that the step says.
+		slices.SortStableFunc(decls, func(a, b decl) int {
+			switch {
+			case a.reset == b.reset:
+				return 0
+			case a.reset:
+				return -1
+			}
+			return 1
+		})
 		r := &rule{part: sh.part}
 		for _, d := range decls {
 			switch {

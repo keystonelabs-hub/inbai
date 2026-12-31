@@ -337,7 +337,13 @@ func lineValue(f []string, subst bool) (width, style string, doubt, ok bool) {
 
 // resetDecls adds what "all" resets. It resets every property this package tracks except
 // direction (and unicode-bidi, which is not tracked).
-func resetDecls(out []decl, val string) []decl {
+func resetDecls(out []decl, val string) (all []decl) {
+	before := len(out)
+	defer func() {
+		for i := range all[before:] {
+			all[before+i].reset = true
+		}
+	}()
 	val, important, ok := plainValue(val)
 	if !ok || !globalWords[val] && !isOpaque(val) {
 		return out
