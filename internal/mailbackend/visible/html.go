@@ -1113,6 +1113,7 @@ func (w *walker) skipped(n *html.Node, parent *computed, alts []computed, depth 
 	w.doubt = false
 	was := w.flow
 	c, _, _ := w.style(n, parent, alts)
+	w.styles[depth] = &c // what is in it asks for the box around it
 	if w.flow.page {
 		c.uncut()
 	}

@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -127,4 +128,36 @@ func TestHTMLKeepsTextBesideMathBelowZero(t *testing.T) {
 		{"padding above", `<div style="overflow:hidden;height:100px"><div style="padding-top:calc(10px - 160px)">MARKER</div></div>`},
 		{"padding of the clipping box", `<div style="overflow:hidden;height:20px;padding-top:calc(10px - 160px)">MARKER</div>`},
 	})
+}
+
+// What stands in an element that is not read is laid out too. The text around it is still read.
+func TestHTMLReadsThePageAroundAnElementThatIsNotRead(t *testing.T) {
+	inside := map[string]string{
+		"a table":           "<table><tr><td>a</td><td>b</td></tr></table>",
+		"a box in a line":   `a <b style="display:inline-block">b</b>`,
+		"a row":             `<div style="display:flex"><p>a</p><p>b</p></div>`,
+		"one in the other":  `<camera><table><tr><td>a</td></tr></table></camera>`,
+		"a table in a list": "<ul><li><table><tr><td>a</td></tr></table></li></ul>",
+	}
+	const page = "a page that cuts" // how much room the element takes up in it is not known
+	around := map[string]string{
+		"a box that cuts": `<div style="overflow:hidden;width:200px">hello %s</div><p>after</p>`,
+		page:              `<body style="overflow:hidden"><p>hello</p>%s<p>after</p>`,
+		"one line":        `<div style="overflow:hidden;width:200px;white-space:nowrap">hello %s</div><p>after</p>`,
+		"a cell":          `<table><tr><td style="overflow:hidden">hello %s</td></tr></table><p>after</p>`,
+	}
+	for _, tag := range []string{"geolocation", "usermedia", "camera", "microphone", "install", "fencedframe", "datalist", "dialog"} {
+		for in, what := range inside {
+			for name, src := range around {
+				for _, style := range []string{"", ` style="display:inline-block"`} {
+					t.Run(tag+"/"+name+"/"+in+style, func(t *testing.T) {
+						src := fmt.Sprintf(src, "<"+tag+style+">"+what+"</"+tag+">")
+						if text, removed := HTML(src); !strings.Contains(text, "after") && (name != page || !removed) {
+							t.Errorf("HTML(%q) = %q, want the text after it", src, text)
+						}
+					})
+				}
+			}
+		}
+	}
 }
