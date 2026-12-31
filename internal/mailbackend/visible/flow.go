@@ -78,6 +78,7 @@ type flow struct {
 	keeps    bool    // this is a table that is no wider than the room it has: see tableWide
 	hug      bool    // the boxes on it are as wide as what is in them
 	alone    bool    // the text is all there is in the box around it
+	closed   bool    // the text is the last on its line
 	one      bool    // the block itself does not wrap (white-space: nowrap or pre)
 	odd      bool    // some mail apps do not wrap the block, and others do
 	rtl      bool    // a box that is too wide for the line sticks out on the left
@@ -120,6 +121,9 @@ type flow struct {
 	moved   point     // how far what is read here is drawn from where it is laid out
 	kept    point     // the same, or without the moves that are not certain
 	flat    float64   // how far the line here can reach with all the words before it on it
+
+	rowBelow tablePart // the kind of the last row or cell before this in a table that a browser makes, or partNone
+	rowRoom  tall      // the room below that row: see flow.rowsEnd
 
 	root *html.Node // the outermost box that cuts something off
 
@@ -190,7 +194,12 @@ type flow struct {
 	split        bool     // a picture stands before the next word, and the line can end after it
 	run          float64  // how wide the words before the next one can be that no line ends after
 
-	more   float64 // how much further the line can reach than x, because of the letters on it
+	more float64 // how much further the line can reach than x, because of the letters on it
+	// folds is how much higher all that was read can get in a narrower box, where a line ends at
+	// every place it can end at, and snaps how much more that is when words are cut in two.
+	folds, snaps float64
+	turn         bool // the line can end before the next thing on it
+
 	lead   float64 // the space at the start of the inline elements around the next text
 	trail  float64 // the same at the end, which the last word needs room for
 	part   float64 // how wide the images on the line are whose width is a part of it
@@ -444,6 +453,7 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		f.flat, f.ran = flat, ran
 	}
 	first := f.line == 0 // nothing on the line yet, so it cannot wrap here
+	folds := !first && (f.turn || src == nil)
 	if src != nil && !exact {
 		most = max(most, w*wideLetters)
 	}
@@ -481,6 +491,7 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		}
 		flat, ran := f.flat, f.ran
 		f.newline()
+		folds = false
 		f.loose, f.more, f.flat, f.ran = true, more, flat, ran
 		// The lines in the other fonts are where they were, so nearer to this one.
 		if live {
@@ -503,6 +514,9 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 	f.insideMark = 0
 	f.grow(by, src)
 	f.line = max(f.line, h)
+	if f.turn = false; folds {
+		f.folds += f.line
+	}
 	x = f.x
 	f.x += w
 	f.far = max(f.far, f.x)
@@ -515,6 +529,20 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		x = min(x, max(f.from(), f.from()+f.space()-f.holds-w))
 	}
 	return x, f.y + f.line - h
+}
+
+// snap counts the lines that a word with the style c, whose lines are h high, takes when it is cut
+// in two at every letter.
+func (f *flow) snap(c *computed, word string, h float64) {
+	if c.nowrap {
+		return
+	}
+	switch more := h * float64(utf8.RuneCountInString(word)-1); {
+	case c.breakAny || c.wrapAny:
+		f.folds += more
+	case c.wrapLong:
+		f.snaps += more
+	}
 }
 
 // reachBox is for a box with computed.lineW. It is on this line or at the start of the next one,
@@ -1554,6 +1582,9 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	if cell || item {
 		// The room left over on the line can go to the boxes before this one.
 		if f.x > f.left && f.past(1.25) {
+			if cell && c.colX > 0 && c.colSure && !f.rtl {
+				return 0 // the widths of the columns say where it is
+			}
 			return room
 		}
 		if cell {
@@ -1648,6 +1679,9 @@ type inBox struct {
 	full, high tall    // how high that is, and how high the box is
 	spare      tall    // how much of the box is left
 	first      float64 // how far down in the box its first line ends
+	head       float64 // and where the letters of that line stand
+	end        float64 // where a table that is out of the flow is cut off at the bottom
+	endBy      edgeRate
 }
 
 // place is where the box of an element starts.
@@ -1666,6 +1700,10 @@ type place struct {
 	single   bool    // it is a cell of a table with one cell in each row: see walker.single
 	columns  bool    // it sets its text in columns
 	down     float64 // how far down in its row it is taken to be: see flow.alignExtra
+
+	captions tall // how high the captions of a table are, which its height does not count
+
+	sill *[2]float64 // the highest and the lowest place where the letters beside a table in a line can stand
 }
 
 // noBox is true for an element in a line whose own margins, paddings and borders are not drawn.
@@ -1725,6 +1763,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if c.outOfFlow() { // it is not on the line
 		p.before.strip = around
 	}
+	f.rowBelow = partNone
 	if inLine || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !c.lined && !(c.hard(pOverflowX) && c.slim < c.wide) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			if f.col.many > 0 && f.movesIn(c, tag) {
@@ -1743,6 +1782,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			if c.own[pPosition] == "relative" && (c.own[pTop] != "" || c.own[pBottom] != "") {
 				dy, dyBy := c.offsetIn(f.high, f.highBy, f.cut != noEdges)
 				f.relY, f.relYBy = f.relY+dy, f.relYBy.plus(dyBy)
+			}
+			if pos := c.own[pPosition]; pos != "" && pos != "static" {
+				f.origin.line = true
 			}
 		}
 		return p
@@ -1769,6 +1811,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 		next := *f
 		f.place(c, tag)
+		clips = clips || c.clipH < infinite // a part of the height of the box around it
 		switch was := &p.before; {
 		case !was.col.on:
 		case was.col.many > 0 && (c.auto(pTop) && c.auto(pBottom) || c.auto(pLeft) && c.auto(pRight)):
@@ -1892,6 +1935,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	if c.colX > 0 && layoutOf(tag, c.own[pDisplay]) == layoutCell && !p.before.rtl {
 		f.x = max(f.x, f.left+c.colX)
+		if f.slim < f.width {
+			f.slimCutX += c.colGap // the columns before it are narrower on a narrow screen, by more than this
+		}
 	}
 	f.x, f.xBy = f.x+c.pad(pMarginLeft), f.xBy.plus(c.rate(pMarginLeft, false))
 	if p.before.rtl && (c.opaque(pMarginRight) || c.far[pMarginRight] && (c.own[pFloat] != "left" || c.pad(pMarginRight) < 0)) {
@@ -1979,6 +2025,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 	}
 	p.inBy = f.yBy
+	ends := math.IsInf(f.cut.bottom, 1) && !f.foot.set
 	if clips {
 		was, by := f.cut, f.cutBy
 		// The box is cut at the inner edges of its borders.
@@ -2053,6 +2100,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if c.wideUnsure {
 			by = by.plus(unknownMore)
 		}
+		loose := f.loosely(c, tag, &p)
 		if h := c.found; c.trim != nil && h != nil && h.wide.px > 0 && (h.fits || partOf(tag, c.own[pDisplay]) == partTable && c.auto(pWidth)) {
 			is := h.wide
 			switch v, state := c.px(pMinWidth, c.room); state {
@@ -2062,19 +2110,19 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 				is.px = infinite
 			}
 			if inner := is.px - c.rims.left - c.rims.right; inner < room { // a box as wide as what is in it
-				room, by = max(0, inner), is.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight))
+				room, by, loose = max(0, inner), is.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight)), false
 			}
 		}
 		if c.isSnug {
 			px, less := c.snugIn(c.room)
 			if inner := px - c.pad(pMarginLeft) - c.pad(pMarginRight) - c.rims.left - c.rims.right; inner < room {
-				room, by = max(0, inner), rates{2: {-less, 0}}
+				room, by, loose = max(0, inner), rates{2: {-less, 0}}, false
 			}
 		}
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
-			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, false, false,
+			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false,
 		}
 		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
 		if h := c.found; h.known() {
@@ -2203,7 +2251,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		case c.flex():
 			f.rowKind = rowFlexRow
 		}
-		if f.rowKind == rowNone && f.rowTall > 0 {
+		if f.rowKind == rowNone && f.rowTall > 0 && layoutOf(tag, c.own[pDisplay]) != layoutCell {
 			if fac := justifyFactor(c.own[pAlignContent], false); fac > 0 {
 				if f.rowTall >= unknownPx {
 					f.yBy = f.yBy.plus(unknownMore)
@@ -2279,6 +2327,24 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		}
 	}
 	return p
+}
+
+// loosely is true when how wide the box c is, which starts at p, depends on what is in it or beside it.
+func (f *flow) loosely(c *computed, tag string, p *place) bool {
+	before := p.before.tight || p.before.guess
+	if c.outOfFlow() {
+		before = p.before.origin.loose || p.before.origin.line
+	}
+	if _, state := c.px(pWidth, 0); state == lenKnown {
+		return strings.Contains(c.own[pWidth], "%") && before
+	}
+	switch {
+	case !c.auto(pWidth), partOf(tag, c.own[pDisplay]) == partTable, p.side, p.stack && p.before.row:
+		return true
+	case c.outOfFlow() && (c.auto(pLeft) || c.auto(pRight)):
+		return true
+	}
+	return before
 }
 
 // nonCenterOrigin reports whether a standard or prefixed transform-origin is explicitly set
@@ -2426,6 +2492,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	case !p.boxed:
 		f.trail = p.before.trail
 		f.relY, f.relYBy, f.asks = p.before.relY, p.before.relYBy, p.before.asks
+		f.origin.line = p.before.origin.line
 		if f.on {
 			f.span(c, tag, &p.before.stood)
 			out, by := c.beside(tag, pMarginRight, pPadRight)
@@ -2437,6 +2504,11 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		under, narrowClip := f.endsAbove(c, tag, p), f.narrowClip
 		f.closes()
 		under = under || f.late
+		if p.before.on && partOf(tag, c.own[pDisplay]) == partTable {
+			f.finish(c, &p)
+			in = c.filled(tall{f.y - p.y + c.pad(pPadBottom), f.yBy.since(p.inBy).plus(c.rate(pPadBottom, false))}, p.captions)
+			in.end, in.endBy = f.cut.bottom, f.cutBy.bottom
+		}
 		*f = p.before
 		f.under, f.narrowClip = under, f.narrowClip || narrowClip
 		return in
@@ -2474,16 +2546,14 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	below, owed, pull := c.margin(pMarginBottom, tag), f.margin, f.pull
 	belowBy, owedBy, open := c.marginBy(pMarginBottom, tag), f.marginBy, f.open
 	full := tall{f.y - shift - p.y + c.pad(pPadBottom), highBy}
-	high := c.fit(full)
+	in = c.filled(full, p.captions)
+	high := in.high
 	if high.px != full.px && !p.side && !p.stack { // a margin does not go through the end of a box with a height
 		owed, pull, owedBy = 0, 0, rates{}
 	}
 	end := p.y + c.zoomedBy(high.px)
 	highBy = high.by
-	in = inBox{full: full, high: high, spare: tall{px: max(0, high.px-full.px)}, first: f.first - p.y}
-	if c.minH > 0 || c.heightBy != (rates{}) || c.maybe != nil {
-		in.spare.by = high.by.minus(full.by)
-	}
+	in.first, in.head = f.first-p.y, head-shift-p.y
 	if c.zoom > 0 {
 		highBy, owed, pull = highBy.times(c.zoom, c.zoom), c.zoomedBy(owed), c.zoomedBy(pull)
 	}
@@ -2533,7 +2603,22 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		narrowClip = true // its text can be lower than it is taken to be, and the row ends above that
 	}
 	cover := c.covers(f.cover-p.before.cover, high.px) * c.scale()
+	rowBelow, rowRoom := f.rowBelow, f.rowRoom
+	folds, snaps := f.folds, f.snaps
 	*f = p.before
+	if more := max(1, c.scale()); more > 1 {
+		folds, snaps = p.before.folds+more*(folds-p.before.folds), p.before.snaps+more*(snaps-p.before.snaps)
+	}
+	f.folds, f.snaps = folds, snaps
+	if p.side || c.floats() {
+		if f.line > 0 || f.later || c.floats() { // it can stand below what is beside it
+			f.folds += max(0, end+below-p.y+c.margin(pMarginTop, tag)) + max(0, f.gapY)
+		}
+		f.turn = p.side
+	}
+	if partOf(tag, c.own[pDisplay]) == partRows {
+		f.rowBelow, f.rowRoom = rowBelow, rowRoom
+	}
 	f.vague = f.vague || vague
 	f.broad = f.broad || broad || c.widthUnknown()
 	f.narrowClip = f.narrowClip || narrowClip
@@ -2639,7 +2724,19 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		by := endBy.plus(belowBy).since(f.yBy)
 		f.grow(by, nil)
 		if !item {
-			f.sits(c, tag, end+below-f.y, end+below-last, end+below-head, deep)
+			if c.zoom > 0 || c.scale() != 1 {
+				p.sill = nil
+			}
+			if s := p.sill; s != nil {
+				f.begin().hangs = true
+				low := end + below - s[1]
+				if math.IsInf(low, -1) {
+					low = 0
+				}
+				f.sits(c, tag, end+below-f.y, low, end+below-s[0], deep, true)
+			} else {
+				f.sits(c, tag, end+below-f.y, end+below-last, end+below-head, deep, false)
+			}
 			f.bare = max(f.bare, min(bare, max(0, -by[2].lo))) // text on the line around it is no higher up
 		}
 		extra := 0.0
@@ -2647,7 +2744,9 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 			// The letters around it stand as high as the ones in it that stick out above it.
 			extra = c.lineHeight()/4 - in.first
 		}
-		if va := c.own[pVAlign]; !item && boxH > 0 && va != "top" && va != "bottom" {
+		if p.sill != nil {
+			extra = 0
+		} else if va := c.own[pVAlign]; !item && boxH > 0 && va != "top" && va != "bottom" {
 			if wasLine > 0 {
 				// A baseline in [0, boxH] can make the line at most max(wasLine, boxH+ascent),
 				// never boxH above plus boxH below the baseline at once.
@@ -2686,6 +2785,18 @@ func (f *flow) finish(c *computed, p *place) {
 	if f.open && (c.minH > 0 || c.heightBy != rates{}) {
 		f.settle() // the margins above and below a box with a height stay apart
 	}
+}
+
+// filled is the box with something in it that is as high as full says, with its captions.
+func (c *computed) filled(full, captions tall) inBox {
+	high := c.fit(tall{full.px - captions.px, full.by.minus(captions.by)}).plus(captions)
+	in := inBox{full: full, high: high, spare: tall{px: max(0, high.px-full.px)}}
+	switch {
+	case c.maybe == nil && c.heightBy == (rates{}) && c.maxH >= infinite && full.px-c.win.dip(full.by) >= c.minH: // it is full
+	case c.minH > 0 || c.heightBy != (rates{}) || c.maybe != nil:
+		in.spare.by = high.by.minus(full.by)
+	}
+	return in
 }
 
 // fit is how high the box is with something in it that is as high as full says.
@@ -2806,6 +2917,16 @@ func (f *flow) follows(c *computed) bool {
 		f.cutBy != (edgeRates{}) || c.fontBy != (rates{}) || c.spacingBy != (rates{}) || c.wordSpaceBy != (rates{}) || c.lineBy() != (rates{}))
 }
 
+// pastPicture is true for a word that starts with r straight after a picture that is as wide
+// as its line. The line can end there, so the word is on the next one, however narrow it is. In a
+// cell some mail apps keep the two together. Where letters stand on the line as well, how much of
+// it is taken is not known.
+func (f *flow) pastPicture(c *computed, r rune) bool {
+	return f.split && !c.nowrap && !f.one && !f.inCell && f.line > 0 && f.xBy == f.leftBy &&
+		math.Abs(f.x-f.from()-f.room(true)) < tinyPx && f.flat <= f.x-f.from()+tinyPx &&
+		(unicode.IsLetter(r) || unicode.IsDigit(r))
+}
+
 // text lays out s and calls emit with each piece of it and whether it can be seen. emit is
 // nil for text that is left out.
 func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) {
@@ -2815,7 +2936,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	if !f.guess { // the widths of the letters say nothing in a line of another width
 		word.set = c.fonts()
 	}
-	h, high, by := c.line(word.set)
+	h, high, by := c.line(c.fonts())
 	high = max(high, f.liftedLine(c, h))
 	if c.scaled { // how large the letters are is not worked out
 		by, f.xBy = by.plus(unknownMore), f.xBy.plus(unknownMore)
@@ -2843,13 +2964,17 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 	if f.line > 0 {
 		slimGap = c.font / 4
 	}
-	noteSlim := func(x, y, width float64, piece string, wrapped bool) {
+	aim := f.align(s, c, at)
+	noteSlim := func(start int, x, y, width float64, piece string, wrapped bool) {
 		if emit == nil || !visibleText(piece) {
 			return
 		}
 		mid := max(at-width*(f.push-0.5), f.left+width/2)
 		if f.push == 0.5 { // the last word is half of the line to the right of the middle
 			mid = max(mid, at+(x-f.from())/2)
+		}
+		if aim.on {
+			mid = min(mid, aim.middle(start, width, c))
 		}
 		far := x + width/2
 		if f.push > 0 {
@@ -2923,10 +3048,17 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		odd = odd || !f.wordInStrips(start, c.font) || over
 		unsure := odd && !f.page || f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
-		pushed := f.push > 0 && (mid > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
+		far := mid
+		if f.push == 0.5 { // the last word is half of the line to the right of the middle
+			far = max(far, at+(x-f.from())/2)
+		}
+		if aim.on {
+			far = min(far, aim.middle(start, width, c))
+		}
+		pushed := f.push > 0 && (far > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
 		if end := x + width/2; f.slides > 0 {
 			if f.push > 0 {
-				end = max(end, mid)
+				end = max(end, far)
 			}
 			pushed = pushed || end+f.slides > f.cut.right+edgeRoom
 		}
@@ -2972,6 +3104,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			flatGap = min(flatGap, e.gapMost())
 		}
 	}
+	turns := !c.nowrap || !f.one // a line can end before the next word
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
 		// A space that no line ends at (&nbsp;) is not a break opportunity.
@@ -3141,6 +3274,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 				// A line can end inside the word, after a hyphen for one. Here it does so
 				// wherever it might, and in along nowhere, so the word is never lower than
 				// along says.
+				if f.pastPicture(c, r) {
+					f.newline()
+				}
 				for prev, k := rune(0), 0; i < end; k++ {
 					var part extent
 					j := i + pieceLen(s[i:end])
@@ -3152,6 +3288,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					lastRune, _ := utf8.DecodeLastRuneInString(s[i:j])
 					breakAfter := isBreakAfter(lastRune)
 					f.flat += most
+					f.turn, turns = f.turn || turns && f.gap, !c.nowrap
+					f.snap(c, s[i:j], h)
 					x, y := f.put(lo, lo, h, canWrap, by, c.lineSrc, true)
 					y = f.letters(c, h, y)
 					f.alignBox(h)
@@ -3178,13 +3316,16 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					if emit != nil {
 						see(i, s[i:j], x, y, lo, most, middle, f.pastShape(&word, most), xBy)
 						if shown {
-							noteSlim(x, y, lo, s[i:j], !first && canWrap && x == f.from())
+							noteSlim(i, x, y, lo, s[i:j], !first && canWrap && x == f.from())
 						}
 					}
 					i = j
 				}
 				continue
 			}
+		}
+		if f.pastPicture(c, r) {
+			f.newline()
 		}
 		start, width, ems, wide, letters, odd := i, 0.0, 0.0, 0.0, 0.0, c.scaled
 		if c.typeface.wide || (c.typeface.tall && !c.lineSaid) {
@@ -3266,6 +3407,8 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		canWrap := wraps && f.gap
 		nbsp = false
 		below := wraps && !first && f.split && f.x+width > f.from()+f.space() && f.from() < f.cut.left
+		f.turn, turns = f.turn || turns && f.gap, !c.nowrap
+		f.snap(c, s[start:i], h)
 		x, y := f.putRun(width, run, most, h, canWrap, by, c.lineSrc, false)
 		y = f.letters(c, h, y)
 		f.alignBox(h)
@@ -3303,7 +3446,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		if emit != nil {
 			see(start, s[start:i], x, y, width, flat, middle, odd, xBy)
 			if shown {
-				noteSlim(x, y, width, s[start:i], canWrap && !first && x == f.from())
+				noteSlim(start, x, y, width, s[start:i], canWrap && !first && x == f.from())
 			}
 		}
 	}

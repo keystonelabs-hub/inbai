@@ -152,10 +152,19 @@ func lineColour(w string) colourKind {
 // lineDecls adds what a declaration says about the width and the style of a border.
 func lineDecls(out []decl, name, val string) []decl {
 	if name == "border-collapse" {
-		if val, important, ok := plainValue(val); ok {
-			out = append(out, decl{p: pCollapse, v: val, important: important})
+		val, important, ok := plainValue(val)
+		switch {
+		case !ok:
+			return out
+		case isOpaque(val):
+			val = opaqueValue
+		case val != "collapse" && val != "separate" && !globalWords[val]:
+			return out
 		}
-		return out
+		return append(out, decl{p: pCollapse, v: val, important: important})
+	}
+	if name == "border-spacing" {
+		return spreadDecl(out, val)
 	}
 	line, ok := lineNames[name]
 	if !ok {

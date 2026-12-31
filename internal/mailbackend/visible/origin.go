@@ -22,6 +22,9 @@ type origin struct {
 	gridPad       bool    // a grid with padding-top that positions what is in it: evaluate static top at both padding and content edge
 	outer         *origin // the one that counts in a browser that does not go by this box, or nil
 	hugs          bool    // see flow.hugs
+	ends          bool    // the lower edge of cut is the end of the box itself, and no other box ends near it
+	loose         bool    // how wide it is depends on what is in it, and w is only the most
+	line          bool    // a box on a line stands in it, which counts instead and is not known here
 	page, left    bool    // it is the page or the window, and nobody can scroll to what is before its left side
 }
 
@@ -63,6 +66,14 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateIn(pLeft, at.wBy, false))
 	} else if v, state := c.px(pRight, at.w); state == lenKnown {
 		w, set := c.px(pWidth, at.w)
+		var beside rates
+		if set == lenKnown { // the end is that of its margin, and the width that of what is in it
+			w = c.boxOf(tag, w, c.pad(pPadLeft)+c.pad(pPadRight)) + c.pad(pMarginLeft) + c.pad(pMarginRight)
+			beside = c.rate(pMarginLeft, false).plus(c.rate(pMarginRight, false))
+			if b := c.own[pBoxSizing]; b != "border-box" && (b != "" || tag != "table") {
+				beside = beside.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))
+			}
+		}
 		x := at.x + at.w - v - w
 		// Without a width all of its text is before the place it ends at.
 		if set == lenNone && c.own[pMaxWidth] == "" && x-c.pad(pMarginRight)+c.movedBack() <= f.cut.left {
@@ -81,7 +92,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
-			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).plus(rates{2: {0, less}})
+			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {0, less}})
 			f.slides += less
 		}
 	}

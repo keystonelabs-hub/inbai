@@ -44,6 +44,18 @@ func riseOf(tag, v string, parent *computed) rise {
 	return riseBaseline
 }
 
+// riseIn reads the align-content v of a cell, which goes before its vertical-align in the mail
+// apps that know it there. It is riseBaseline when it says nothing about that.
+func riseIn(v string) rise {
+	switch justifyFactor(v, false) {
+	case 0.5:
+		return riseMiddle
+	case 1:
+		return riseBottom
+	}
+	return riseBaseline
+}
+
 // rows are the rows of a table so far.
 type rows struct {
 	rows       []tableRow
@@ -56,7 +68,8 @@ type rows struct {
 	hasHead    bool
 	hasFoot    bool
 	hasSpan    bool
-	rowSpace   float64 // explicit positive vertical cellspacing, or 0
+	rowSpace   tall // the room between the rows
+	odd        bool // something in the first row is no cell, or no longer
 }
 
 type tableRow struct {
@@ -89,6 +102,8 @@ type tableCell struct {
 	rise      rise
 	from, to  int // its part of walker.marks
 	found     *found
+	unsure    bool // where it stands in its row is not known for sure
+	empty     bool // nothing in it takes room up or down
 }
 
 // mark is a piece of text on one line, in a cell.
@@ -157,7 +172,16 @@ func partOf(tag, display string) tablePart {
 // was in it.
 func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (leave func(in inBox)) {
 	kind := partOf(n.Data, c.own[pDisplay])
-	if kind == partNone || w.sizing || c.floats() || c.outOfFlow() || !w.reread.sizes && (!p.before.on || w.rows == nil && math.IsInf(p.before.cut.bottom, 1)) {
+	if t := w.rows; t != nil && w.flow.on && (kind == partNone || c.floats() || c.outOfFlow()) && c.boxed(n.Data) {
+		// A browser makes a row and a cell around it, or a cell in the row it is in.
+		t.odd = t.odd || len(t.rows) == 0 || t.open && len(t.rows) == 1
+		t.open = false
+	}
+	cut := p.before.cut.bottom
+	if c.outOfFlow() {
+		cut = w.flow.cut.bottom
+	}
+	if kind == partNone || w.sizing || kind != partTable && (c.floats() || c.outOfFlow()) || !w.reread.sizes && (!p.before.on || w.rows == nil && math.IsInf(cut, 1)) {
 		return func(inBox) {}
 	}
 	outer := w.rows
@@ -175,8 +199,11 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 	case partCell:
 		for i := range alts {
 			if alts[i].rise != c.rise {
-				cell.rise = max(cell.rise, alts[i].rise, riseMiddle)
+				cell.rise, cell.unsure = max(cell.rise, alts[i].rise, riseMiddle), true
 			}
+		}
+		if to := riseIn(c.own[pAlignContent]); to != riseBaseline && to != cell.rise {
+			cell.rise, cell.unsure = max(cell.rise, to), true
 		}
 		w.rows, w.flow.pieces = nil, true
 	case partCaption:
@@ -192,6 +219,9 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 			y0By:  p.yBy.since(t.tableY0By),
 		}), true
 	case partRows:
+		if outer == nil { // a browser makes a table around them
+			t.rowSpace = c.rowRoom()
+		}
 		t.group++
 		t.open = false
 		first, _, _ := strings.Cut(c.own[pDisplay], " ")
@@ -234,6 +264,7 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 				}
 			}
 			cell.inBox, cell.to, cell.found = in, len(w.marks), w.reread.boxes[n]
+			cell.empty = in.full.px <= c.pad(pPadTop)+c.pad(pPadBottom)+tinyPx
 			for i := len(t.cells) - 1; i >= 0 && t.cells[i].to > cell.from; i-- { // some of it was left out
 				t.cells[i].to = cell.from
 			}
@@ -275,12 +306,99 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 			if kind == partTable {
 				tbl = n
 			}
-			w.settle(t, extra, tbl, c, p)
+			if c.outOfFlow() { // it has ends of its own, and nothing around it is as high as it is
+				around := w.flow
+				w.flow.cut.bottom, w.flow.cutBy.bottom = in.end, in.endBy
+				w.settle(t, extra, tbl, c, p)
+				w.flow = around
+			} else {
+				w.settle(t, extra, tbl, c, p)
+			}
 		}
 		if outer == nil && !w.flow.marked() {
 			w.marks = w.marks[:0] // no cell is left that can move them
 		}
 	}
+}
+
+// captions is how high the captions of the table are.
+func (t *rows) captions() (high tall) {
+	for i := range t.rows {
+		if t.rows[i].isCaption {
+			high = high.plus(t.rows[i].high)
+		}
+	}
+	return high
+}
+
+// sill is the highest and the lowest place where the letters beside the table c can stand, when
+// it stands in a line. They stand where the first line does of the cells in the first row that
+// are placed by it. Without such a cell, mail apps take a place from there to the end of the row,
+// and when nothing is in the row some take the end of the table, which is then infinite here.
+// It is nil when that is not known.
+func (t *rows) sill(c *computed, m *matcher) *[2]float64 {
+	if t.odd || !m.pay(len(t.rows)+len(t.cells)) {
+		return nil
+	}
+	first, at := -1, t.rowSpace // the first row that is seen, and how far down it starts
+	visual, reordered := t.visualOrder()
+	for _, i := range visual {
+		if !t.rows[i].isCaption {
+			first = i
+			break
+		}
+		at = at.plus(t.rows[i].high)
+	}
+	if first < 0 {
+		return nil
+	}
+	row := &t.rows[first]
+	if !reordered {
+		at = tall{row.y0, row.y0By}
+	}
+	high, by, lined, led, empty := row.high, at.by, false, false, true
+	for i := range t.cells {
+		c := &t.cells[i]
+		if c.row != first {
+			continue
+		}
+		if c.unsure {
+			return nil
+		}
+		high = higher(high, c.high)
+		lined, led, empty = lined || c.rise == riseBaseline, led || !math.IsInf(c.head, -1), empty && c.empty
+	}
+	if by = by.plus(high.by); by[0] != (rate{}) || by[1] != (rate{}) || by.unknown() {
+		return nil
+	}
+	if !lined && (c.minH > 0 || c.heightBy != (rates{}) || c.maybe != nil) {
+		return nil // the row can be higher, and what is in it lower
+	}
+	up, down := infinite, high.px
+	switch {
+	case !led:
+		if up, lined = 0, false; empty {
+			down = infinite
+		}
+	case lined:
+		up, down = -infinite, 0
+	}
+	for i := range t.cells {
+		switch c := &t.cells[i]; {
+		case c.row != first:
+		case lined && c.rise != riseBaseline:
+		case lined && math.IsInf(c.head, -1): // its end is used
+			down = max(down, c.full.px)
+		case lined:
+			up, down = max(up, c.head), max(down, c.head)
+		case math.IsInf(c.head, -1), c.span > 1:
+			up = 0
+		default:
+			up = min(up, c.head)
+		}
+	}
+	top := t.tableY0 + at.px
+	return &[2]float64{top + max(0, up) + min(0, by[2].lo), top + max(0, up, down) + max(0, by[2].hi)}
 }
 
 // high works out how high the rows of t are, returning whether any spanning cell had an
@@ -443,9 +561,9 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 			times = part(r) / sum
 		}
 		more := tall{extra.px * times, extra.by.times(times, times)}
-		if !r.isCaption && t.rowSpace > 0 {
-			cur.y.px += t.rowSpace
-			exactTotal += t.rowSpace
+		if !r.isCaption && t.rowSpace != (tall{}) {
+			cur.y = cur.y.plus(t.rowSpace)
+			exactTotal, totalBy = exactTotal+t.rowSpace.px, totalBy.plus(t.rowSpace.by)
 			nonCaption++
 		}
 		starts[idx] = cur
@@ -460,9 +578,9 @@ func (w *walker) settle(t *rows, extra tall, table *html.Node, tblStyle *compute
 		}
 		cur = next
 	}
-	if nonCaption > 0 && t.rowSpace > 0 {
-		cur.y.px += t.rowSpace
-		exactTotal += t.rowSpace
+	if nonCaption > 0 {
+		cur.y = cur.y.plus(t.rowSpace)
+		exactTotal, totalBy = exactTotal+t.rowSpace.px, totalBy.plus(t.rowSpace.by)
 	}
 	starts[len(t.rows)] = cur
 

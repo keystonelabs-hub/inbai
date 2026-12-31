@@ -158,10 +158,12 @@ type tableCols struct {
 	tableW   float64   // inner content width available to columns
 	tableSet bool      // true when the table has an explicit width
 	fixed    bool      // table-layout: fixed
+	wider    bool      // a browser can make the table wider than tableW
 	n        int       // column count
-	spacing  float64   // horizontal cellspacing (0 when borders collapse)
-	rowSpace float64   // explicit positive vertical cellspacing, or 0
+	spacing  float64   // the room between columns (0 when borders collapse)
+	rowSpace tall      // the room between rows
 	rowCount int       // number of tr rows seen so far
+	odd      bool      // the last one is one that a browser makes: see walker.oddRow
 	widths   []float64 // solved outer column widths (content+padding+border), nil if unsolved
 	colAt    int       // next column index in the current row
 	taken    []int     // remaining rowspan per column
@@ -178,13 +180,10 @@ func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSe
 		tableSet: tableSet,
 		fixed:    c.own[pTableLayout] == "fixed",
 	}
-	t := w.table(n)
-	if !c.collapses && t != nil {
-		cols.spacing = t.spacing.or(2)
-		if t.spacing.set && !t.spacing.unknown && t.spacing.px > 0 {
-			cols.rowSpace = t.spacing.px
-		}
+	if !c.collapses {
+		cols.spacing = c.cellGap.across.px
 	}
+	cols.rowSpace = c.rowRoom()
 	// Count columns across colgroups and rows.
 	var firstRow, firstHeadRow *html.Node
 	var colNodes []*html.Node
@@ -381,7 +380,11 @@ func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bo
 // enterCell adjusts c.wide (or marks c.wideUnsure) for cell n using the enclosing tableCols.
 func (c *computed) enterCell(w *walker, n *html.Node) {
 	cols := w.cols
-	if cols == nil || c.floats() || c.outOfFlow() {
+	if cols == nil {
+		return
+	}
+	if c.floats() || c.outOfFlow() {
+		cols.wider = true // a browser keeps a place for it, so the cells after it stand elsewhere
 		return
 	}
 	if len(cols.taken) < cols.n {
@@ -410,9 +413,13 @@ func (c *computed) enterCell(w *walker, n *html.Node) {
 		return
 	}
 	if cols.widths != nil && at < len(cols.widths) {
+		if at > 0 { // there is room before the first column too
+			c.colX, c.colGap = cols.spacing, cols.spacing
+		}
 		for _, w := range cols.widths[:at] {
 			c.colX += w + cols.spacing
 		}
+		c.colSure = !cols.wider
 		end := min(at+cs, len(cols.widths))
 		colW := cols.spacing * float64(max(0, end-at-1))
 		for k := at; k < end; k++ {

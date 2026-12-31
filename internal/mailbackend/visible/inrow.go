@@ -620,7 +620,7 @@ func (m *itemMeasurer) read(n *html.Node, c *computed, depth int) bool {
 func (m *itemMeasurer) added(ab addedBox) bool {
 	switch {
 	case !ab.present:
-	case ab.unsure || ab.part:
+	case ab.unsure || ab.part || ab.said != "":
 		return false
 	case ab.block:
 		m.endLine()

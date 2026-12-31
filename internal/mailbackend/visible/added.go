@@ -471,6 +471,12 @@ type addedBox struct {
 	part    bool   // its width is a part of the width of the element
 	side    string // the side it floats at, or empty
 	placed  bool   // it names its place in the grid
+	fits    bool   // its text is on one line, when the element is no narrower than it is taken to be
+
+	// said is the text of a part that is only that, on the line of the element, when it is too
+	// wide for a guess at its width. It is laid out as any other text, with the style c.
+	said string
+	c    *computed
 }
 
 // breaks is true when the box can end the line that it is in.
@@ -556,7 +562,7 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 		st.content.fill(&w.m, n)
 	}
 	if stBefore.anyMatched {
-		before = measureAdded(&stBefore, c, c.wide)
+		before = w.measureAdded(&stBefore, c)
 		if stBefore.grows() {
 			before.present, before.unsure = true, true
 		}
@@ -567,7 +573,7 @@ func (w *walker) addedBoxes(n *html.Node, c *computed) (before, after addedBox) 
 		}
 	}
 	if stAfter.anyMatched {
-		after = measureAdded(&stAfter, c, c.wide)
+		after = w.measureAdded(&stAfter, c)
 		if stAfter.grows() {
 			after.present, after.unsure = true, true
 		}
@@ -616,6 +622,27 @@ func addedLength(v pval, c *computed, font, whole float64) (px float64, set, ok 
 		return 0, true, false
 	}
 	return max(0, l.v), true, true
+}
+
+// measureAdded is the room that an added part takes, and the style of one that is laid out as text.
+func (w *walker) measureAdded(st *addedState, c *computed) addedBox {
+	ab := measureAdded(st, c, c.wide)
+	if ab.said == "" {
+		return ab
+	}
+	if w.flow.on && w.m.pay(st.p.cost(c)+len(ab.said)/4) {
+		s, hidden := resolve(&html.Node{Type: html.ElementNode, Data: "span"}, &st.p, c, w.floated, w.pulled)
+		var e extent
+		if set := s.fonts(); set != 0 {
+			if _, known := s.widths(ab.said, 0, true, set, &e); known == len(ab.said) {
+				ab.w = min(ab.w, e.most())
+			}
+		}
+		if ab.c = &s; ab.w <= c.wide && !hidden && !s.boxed("span") && !s.fontUnknown && !s.outOfFlow() {
+			return ab
+		}
+	}
+	return addedBox{present: true, unsure: true}
 }
 
 // measureAdded is the room that an added part takes.
@@ -821,6 +848,7 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 	inked := false // more than spaces that go away
 	spaced := false
 	contentUnsure := false
+	said, plain := "", true // all that it says, when that is known
 	caps := c.sheet != nil && c.sheet.capitals
 	// apart is the room that the part names between its letters or words, or the one of the
 	// element.
@@ -842,6 +870,7 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 		if s == "" {
 			return
 		}
+		said += s
 		hasText = true
 		inked = inked || strings.Trim(s, " \t\r\n") != ""
 		spaced = spaced || strings.ContainsAny(s, " \t\r\n")
@@ -910,7 +939,7 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 		case partText:
 			measureText(part.text)
 		case partCounter:
-			hasText, inked = true, true
+			hasText, inked, plain = true, true, false
 			if fontZero {
 				continue
 			}
@@ -1079,7 +1108,8 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 				}
 			}
 			totalW := boxW + marL + marR
-			if totalW > half && !isBlock && !floats { // one with a line of its own moves nothing to the side
+			known := !contentUnsure && c.kids == kidsFlow && c.wideBy == (rates{}) && totalW <= containerRoom && marL >= 0 && marR >= 0
+			if totalW > half && !isBlock && !floats && !known { // one with a line of its own moves nothing to the side
 				return addedBox{present: true, block: isBlock, unsure: true}
 			}
 			shapeW := innerW
@@ -1106,7 +1136,7 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 				h = linePx + padY
 			}
 			extraH := 0.0
-			oneLine := floats && contentW*wideLetters <= innerW
+			oneLine := floats && contentW*wideLetters <= innerW || c.kids == kidsFlow && (!hasText || fontPx <= c.font && contentW <= innerW)
 			if explicitW > minAddedRoom && !hasExplicitH && !lineZero && !oneLine {
 				extraH = linePx
 			}
@@ -1129,7 +1159,14 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
 	totalW := max(contentW+padX, minW)
-	if totalW > half && (!isBlock || hasText) && !floats {
+	sure := c.kids == kidsFlow && fontPx <= c.font && c.wideBy == (rates{}) && min(marL, marR) >= 0
+	// A block that does not wrap has one line, however wide it is.
+	single := isBlock && nowrap && fontPx <= c.font && c.kids == kidsFlow && min(marL, marR) >= 0 && !strings.ContainsAny(said, "\n\r\f")
+	fits := single || sure && contentW+padX <= containerRoom
+	if totalW > half && (!isBlock || hasText && !fits) && !floats {
+		if !hasBox && plain && sure && st.p[pZoom].v == "" {
+			return addedBox{present: true, said: said, w: totalW}
+		}
 		return addedBox{present: true, block: isBlock, unsure: true}
 	}
 	if totalW == 0 && padY == 0 && minH == 0 && ownH == 0 && (!hasText || lineZero) && (!inLine || !isInlineBlock) {
@@ -1153,7 +1190,7 @@ func measurePart(st *addedState, c *computed, containerRoom float64) addedBox {
 			h = linePx + padY
 		}
 	}
-	return addedBox{present: true, block: isBlock, w: totalW, h: high(h), extraH: extraH, line: inLine, side: at}
+	return addedBox{present: true, block: isBlock, w: totalW, h: high(h), extraH: extraH, line: inLine, side: at, fits: fits}
 }
 
 // flexWraps is true for a flex row that can have more than one line.
@@ -1210,6 +1247,22 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 	if !ab.present || !f.on {
 		return
 	}
+	if ab.said != "" {
+		at := f.enter(ab.c, "span", false)
+		x, y := f.x, f.y
+		f.text(ab.said, ab.c, nil)
+		// The letters of plain text are taken to be narrow. Here they can be as wide as they get.
+		if more := ab.w - (f.x - x); f.y == y {
+			f.xBy[2].hi += max(0, more)
+		} else {
+			f.xBy[2].hi += max(0, f.x-f.left) * (wideLetters - 1)
+		}
+		f.leave(ab.c, "span", false, at)
+		return
+	}
+	if ab.fits && !f.guess {
+		ab.extraH = 0
+	}
 	if ab.unsure || ab.side == "right" && c.rtl && c.nowrap && ab.w > minAddedRoom || (ab.block || ab.side != "") && f.guess && ab.w > max(minAddedRoom, f.width/2) { // it can make the box around it wider
 		f.xBy = f.xBy.plus(unknownMore)
 		f.yBy = f.yBy.plus(unknownMore)
@@ -1251,6 +1304,7 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 		f.flat += ab.w
 		f.put(ab.w, ab.w, max(ab.h, h), !c.nowrap, rates{}, nil, false)
 		f.grow(by, c.lineSrc)
+		f.gap = true // a line can end after such a box
 	} else if ab.w > 0 || ab.h > 0 {
 		f.flat += ab.w
 		f.put(ab.w, ab.w, ab.h, !c.nowrap, rates{}, nil, false)
@@ -1263,7 +1317,7 @@ func (f *flow) applyAdded(ab addedBox, c *computed) {
 func (f *flow) takesDown(ab addedBox, c *computed) bool {
 	return f.on && ab.present && !ab.block && ab.side == "" && c.kids == kidsFlow && !c.nowrap && f.line > 0 && !f.gap &&
 		f.x-f.from() > f.run+tinyPx && f.y+f.line >= f.cut.bottom-tinyPx &&
-		(ab.unsure || f.x+ab.w > f.from()+f.room(false))
+		(ab.unsure || ab.said != "" || f.x+ab.w > f.from()+f.room(false))
 }
 
 // floatAdded places a box that floats. One with no height or no width takes no room.

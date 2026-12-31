@@ -253,6 +253,7 @@ type computed struct {
 	wordSpace    float64 // word spacing in px
 	breakAny     bool    // a line can end inside a word, so that a word asks for no room: see word-break
 	wrapAny      bool    // the same by overflow-wrap
+	wrapLong     bool    // the same for a word that is wider than the box, which it asks room for
 	tabSpaces    float64 // tab-size in number of spaces (when tabPx == 0)
 	tabPx        float64 // tab-size in px (when > 0)
 	tabUnsure    bool    // tab-size is var(), invalid, or uses an unresolvable unit
@@ -356,6 +357,7 @@ type computed struct {
 	kept           bool          // it or one around it is shown only because of that
 	rims           rims          // how wide its borders are: see border.go
 	lineDoubt      [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
+	cellGap        spread        // the room between the cells of a table: see spacing.go
 	collapses      bool          // the borders of the cells in this table are drawn as one
 	vertical       bool          // writing-mode has vertical lines
 	ends           [2][2]bool    // where a cell stands in such a table
@@ -368,6 +370,8 @@ type computed struct {
 	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
 	listNum        int           // item ordinal inside an <ol>/<ul>
 	colX           float64       // how far from the first column a cell starts, as far as that is known
+	colGap         float64       // the room before the first column in it
+	colSure        bool          // colX is so in every browser
 	leastW         float64       // how wide a table cell or a box in a row is at least: see leastWide and needs
 	leastIn        float64       // see cellLeast
 	wordsW         float64       // see itemWords
@@ -426,9 +430,9 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, 0, false, false, rates{}, "", false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.colGap, s.colSure, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, false, 0, 0, 0, 0, false, false, rates{}, "", false
 		s.listPos, s.listType, s.listNum = 0, "", 0
-		s.corner = corner{}
+		s.corner, s.cellGap = corner{}, spread{}
 		s.stand = stand{kind: s.stand.kind, shift: s.stand.shift}
 		s.facing, s.typeface, s.sheet, s.block, s.lineSaid = facing{}, typeface{}, nil, strut{}, false
 		s.vague, s.capped, s.rims, s.lineDoubt, s.lines, s.ends, s.tableHidden, s.collapses, s.roomSlim, s.spare = false, false, rims{}, [4]bool{}, [2][2]float64{}, [2][2]bool{}, [2][2]bool{}, false, 0, 0
@@ -697,6 +701,11 @@ func (w *walker) hints(n *html.Node, p *props) {
 				set(pVAlign, v)
 			}
 		}
+		if t := w.table(n); n.Data == "table" && t != nil && t.spacing.set && !t.spacing.unknown {
+			room := strconv.FormatFloat(t.spacing.px, 'f', -1, 64) + "px"
+			set(pSpreadX, room)
+			set(pSpreadY, room)
+		}
 		if v, ok := attrOf(n, "height"); ok {
 			if d, ok := dimension(v); ok {
 				set(pHeight, d)
@@ -708,8 +717,8 @@ func (w *walker) hints(n *html.Node, p *props) {
 			}
 		}
 		if n.Data == "td" || n.Data == "th" { // at the sides it is counted with the width of the table
-			if t := w.table(n); t != nil && t.padding.set && !t.padding.unknown {
-				pad := strconv.FormatFloat(t.padding.px, 'f', -1, 64) + "px"
+			if t := w.table(n); t != nil && (!t.padding.set || !t.padding.unknown) {
+				pad := strconv.FormatFloat(t.padding.or(1), 'f', -1, 64) + "px"
 				set(pPadTop, pad)
 				set(pPadBottom, pad)
 			}
@@ -760,7 +769,7 @@ func (w *walker) hints(n *html.Node, p *props) {
 // its parent. hide is true when n and everything in it is not shown.
 func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
-	c.colX = 0
+	c.colX, c.colGap = 0, 0
 	if c.forgets && n.Data == "table" {
 		p.startAgain()
 	}
@@ -887,6 +896,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 	}
 
+	c.spaceCells(n.Data, p)
 	switch v := c.inherited(pWordSpacing, p[pWordSpacing], leansWords); {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer":
 	case v.v == opaqueValue:
@@ -912,7 +922,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	switch v := p[pOverflowWrap]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
 	default:
-		c.wrapAny = v.v == "anywhere"
+		c.wrapAny, c.wrapLong = v.v == "anywhere", v.v == "break-word"
 	}
 
 	switch v := p[pTabSize]; {

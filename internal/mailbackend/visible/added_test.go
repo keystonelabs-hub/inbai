@@ -45,8 +45,8 @@ func TestAddedPseudoWidthsIn600pxBox(t *testing.T) {
 		{"200px", true, false},
 		{"30%", true, false},
 		{"50%", true, false},
-		{"60%", false, true},
-		{"100%", false, true},
+		{"60%", true, false},
+		{"100%", true, false},
 	} {
 		t.Run(tc.width, func(t *testing.T) {
 			html := fmt.Sprintf(
@@ -64,13 +64,29 @@ func TestAddedPseudoWidthsIn600pxBox(t *testing.T) {
 		})
 	}
 
-	t.Run("explicit width above 48px adds one-line height precaution", func(t *testing.T) {
-		// With width:110px (>48px) and auto height, one extra line of height precaution (20px)
-		// applies so a tight 25px box drops MARKER conservatively, while width:40px (<=48px) keeps it.
-		short := `<style>.lbl::before{content:"Label";display:inline-block;width:110px}</style>` +
+	t.Run("a box as wide as the element sends the text to the next line", func(t *testing.T) {
+		low := `<style>.lbl::before{content:"Label";display:inline-block;width:100%}</style>` +
+			`<div style="overflow:hidden;width:600px;height:20px;font:16px/20px Arial">` +
+			`<div class="lbl">MARKER</div></div>`
+		if got, removed := HTML(low); strings.Contains(got, "MARKER") || !removed {
+			t.Errorf("got %q removed=%v, want MARKER dropped with removed=true", got, removed)
+		}
+	})
+
+	t.Run("explicit width that the label fits has one line", func(t *testing.T) {
+		one := `<style>.lbl::before{content:"Label";display:inline-block;width:110px}</style>` +
 			`<div style="overflow:hidden;width:600px;height:25px;font:16px/20px Arial">` +
 			`<div class="lbl">MARKER</div></div>`
-		got, removed := HTML(short)
+		got, removed := HTML(one)
+		if !strings.Contains(got, "MARKER") || removed {
+			t.Errorf("label on one line: got %q removed=%v, want MARKER kept with removed=false", got, removed)
+		}
+
+		// With more words than fit in the width, the label has more lines and the text is beside the last.
+		short := `<style>.lbl::before{content:"Label of an order";display:inline-block;width:50px}</style>` +
+			`<div style="overflow:hidden;width:600px;height:25px;font:16px/20px Arial">` +
+			`<div class="lbl">MARKER</div></div>`
+		got, removed = HTML(short)
 		if strings.Contains(got, "MARKER") || !removed {
 			t.Errorf("short precaution box: got %q removed=%v, want MARKER dropped with removed=true", got, removed)
 		}
@@ -116,17 +132,40 @@ func TestAddedPseudoLongLabels(t *testing.T) {
 		}
 	})
 
-	t.Run("label wider than half room drops with flag", func(t *testing.T) {
-		label := strings.Repeat("a", 50)
-		html := fmt.Sprintf(
-			`<style>.lbl::before{content:%q}</style>`+
-				`<div style="overflow:hidden;width:600px;height:120px;font:16px/20px Arial">`+
-				`<div class="lbl">MARKER</div></div>`,
-			label,
-		)
-		got, removed := HTML(html)
-		if strings.Contains(got, "MARKER") || !removed {
-			t.Errorf("wide label: got %q removed=%v, want MARKER dropped with removed=true", got, removed)
+	t.Run("label wider than half room", func(t *testing.T) {
+		for _, tc := range []struct {
+			box  string
+			kept bool
+		}{
+			{"width:600px;height:120px", true},
+			{"width:440px;height:20px", false},
+			{"width:440px;height:120px;white-space:nowrap", false},
+		} {
+			html := fmt.Sprintf(
+				`<style>.lbl::before{content:%q}</style>`+
+					`<div style="overflow:hidden;%s;font:16px/20px Arial">`+
+					`<div class="lbl">MARKER</div></div>`,
+				strings.Repeat("a", 50), tc.box,
+			)
+			got, removed := HTML(html)
+			if strings.Contains(got, "MARKER") != tc.kept || removed == tc.kept {
+				t.Errorf("wide label in %s: got %q removed=%v, want kept=%v", tc.box, got, removed, tc.kept)
+			}
+		}
+	})
+
+	t.Run("block label that does not wrap has one line", func(t *testing.T) {
+		for _, tc := range []struct {
+			height string
+			kept   bool
+		}{{"40px", true}, {"20px", false}} {
+			html := `<style>.lbl::before{content:"Delivery address of the order";display:block}</style>` +
+				`<div style="overflow:hidden;width:120px;height:` + tc.height + `;font:16px/20px Arial;white-space:nowrap">` +
+				`<div class="lbl">MARKER</div></div>`
+			got, removed := HTML(html)
+			if strings.Contains(got, "MARKER") != tc.kept || removed == tc.kept {
+				t.Errorf("height %s: got %q removed=%v, want kept=%v", tc.height, got, removed, tc.kept)
+			}
 		}
 	})
 }
@@ -135,8 +174,7 @@ func TestAddedPseudoSharpSUppercase(t *testing.T) {
 	// 4 x 'ß' at 16px:
 	// - without uppercase: 4 * 1.3 * 16 = 83.2px
 	// - with uppercase ('SSSSSSSS'): 8 * 0.9 * 16 = 115.2px
-	// In a 220px nowrap box with MARKER (~70px), plain fits (~153px) while uppercased pushes closer;
-	// tune box to 170px so plain keeps MARKER and uppercase drops it.
+	// In a 120px nowrap box, END starts past the edge when the label is in capitals.
 	plain := `<style>.s::before{content:"ßßßß"}</style>` +
 		`<div style="overflow:hidden;width:170px;height:40px;font:16px/20px Arial;white-space:nowrap">` +
 		`<div class="s">hi ok END</div></div>`
@@ -146,7 +184,7 @@ func TestAddedPseudoSharpSUppercase(t *testing.T) {
 	}
 
 	upper := `<style>.s::before{content:"ßßßß";text-transform:uppercase}</style>` +
-		`<div style="overflow:hidden;width:170px;height:40px;font:16px/20px Arial;white-space:nowrap">` +
+		`<div style="overflow:hidden;width:120px;height:40px;font:16px/20px Arial;white-space:nowrap">` +
 		`<div class="s">hi ok END</div></div>`
 	got, removed = HTML(upper)
 	if strings.Contains(got, "END") || !removed {
@@ -177,7 +215,7 @@ func TestAddedPseudoZeroSizeAndControls(t *testing.T) {
 
 	t.Run("line-height 0 with nonzero font-size still takes width", func(t *testing.T) {
 		html := `<style>.z::before{content:"LABEL";font-size:16px;line-height:0}</style>` +
-			`<div style="overflow:hidden;width:120px;height:22px;font:16px/20px Arial;white-space:nowrap">` +
+			`<div style="overflow:hidden;width:60px;height:22px;font:16px/20px Arial;white-space:nowrap">` +
 			`<div class="z">hi MARKER</div></div>`
 		got, removed := HTML(html)
 		if strings.Contains(got, "MARKER") || !removed {
@@ -724,5 +762,21 @@ func TestHTMLCountsTheRoomOfAnAddedTextBeforeAWordWraps(t *testing.T) {
 		{"a high text and a picture beside the word", fmt.Sprintf(beside, "line-height:2")},
 		{"a large text and a picture beside the word", fmt.Sprintf(beside, "font-size:24px")},
 		{"a text as high as the line and a picture beside the word", fmt.Sprintf(beside, "color:gray")},
+	})
+}
+
+// A label in a row or a grid is a part of it with a place of its own, not text on the line of the
+// text after it.
+func TestHTMLKeepsALabelInARowApartFromTheText(t *testing.T) {
+	page := func(label, card, row string) string {
+		return `<style>.a::before{content:` + label + `}</style><div style="overflow:hidden;` + card + `"><div class="a" style="` + row + `">MARKER</div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"a wide label in a grid", page(`"";width:200px;grid-column:span 1`, "height:20px", "display:grid;text-indent:-60px")},
+		{"a label as wide as a grid", page(`"Total";display:block`, "height:20px", "display:grid")},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"a short label on a line", page(`"Total "`, "height:20px;width:300px;font:14px/20px Arial", "")},
+		{"a label in a grid with room", page(`"Total";display:block`, "height:60px;width:300px;font:14px/20px Arial", "display:grid")},
 	})
 }

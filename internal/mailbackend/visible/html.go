@@ -937,7 +937,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			c.clipWBy = c.clipWBy.or(alt.clipWBy)
 		}
 		c.clipH, c.clipW, c.shut = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW), max(c.shut, alt.shut)
-		c.trim, c.strip = c.trim.or(alt.trim), c.strip.or(alt.strip)
+		c.trim, c.strip, c.cellGap = c.trim.or(alt.trim), c.strip.or(alt.strip), c.cellGap.or(alt.cellGap)
 		same := func(o *computed) bool {
 			if a := alt; runs.any() {
 				a.alpha, a.behind, a.alphaWebkit, a.behindWebkit = o.alpha, o.behind, o.alphaWebkit, o.behindWebkit
@@ -1034,7 +1034,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		w.m.spent = true
 	}
 	skip := n.Namespace == "" && skipTags[n.Data]
-	if w.m.spent || (skip && !w.flow.on) || !w.m.read(n) {
+	if w.m.spent || (skip && !w.flow.on) || !w.m.read(n) || w.reread.of != nil && !w.m.step() {
 		return
 	}
 	_, hidden := attrOf(n, "hidden")
@@ -1163,15 +1163,28 @@ func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
 	if w.sizing {
 		return
 	}
+	most, ok := w.reread.most[n]
+	if ok {
+		c.most = most
+		return
+	}
 	was, box, f := *w, *c, &w.flow
 	w.out, w.link, w.blank, w.sizing = writer{}, nil, true, true
 	f.x, f.line, f.taken, f.floats, f.loose = f.left, 0, beside{}, nil, false
 	from := f.left + c.pad(pMarginLeft)
 	f.far = from
 	box.own[pFloat], box.own[pClear] = "", ""
+	if w.cols != nil { // the rows and cells in it are counted when it is laid out for real
+		cols := *w.cols
+		cols.taken = slices.Clone(cols.taken)
+		w.cols = &cols
+	}
 	w.inside(n, &box, nil, false, open, depth)
 	if far := w.flow.far; !w.flow.loose && !w.m.spent {
 		c.most = max(1, (far-from)*wideLetters)
+	}
+	if w.reread.most != nil && !w.reread.stops() { // else what is in it was not read
+		w.reread.most[n] = c.most
 	}
 	was.m = w.m
 	*w = was
@@ -1368,10 +1381,11 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 		} else {
 			w.selectRowH, w.selectRows, w.selectIdx = 0, -1, 0
 		}
-		if w.reread.starts(n, c, item) && !w.blank && !w.sizing {
+		if w.reread.starts(n, c, item, &w.flow) && !w.blank && !w.sizing {
 			w.again(n, c, alts, item, false, depth)
 			return
 		}
+		w.hangIn(n, c, depth)
 		defer w.boxAgain(n, c, alts, item)()
 		from := len(w.marks)
 		at := w.flow.enter(c, n.Data, item)
@@ -1562,6 +1576,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && c.leaned && !w.blank && !w.sizing {
 		w.removed = true // a font of the message can have letters of any size
 	}
+	if w.flow.rowBelow != partNone && !item && !c.floats() && !c.outOfFlow() {
+		if part := partOf(n.Data, c.own[pDisplay]); part == partNone || part == partTable || part == partCaption {
+			w.flow.rowsEnd()
+		}
+	}
 	switch n.Data {
 	case "br":
 		w.out.br()
@@ -1668,10 +1687,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && (n.Data == "ruby" || n.Data == "rt" || n.Data == "rtc" || n.Data == "rb") {
 		w.flow.bottomUnsure = true
 	}
-	if w.reread.starts(n, c, item) && !w.blank && !w.sizing {
+	if w.reread.starts(n, c, item, &w.flow) && !w.blank && !w.sizing {
 		w.again(n, c, alts, item, open, depth)
 		return
 	}
+	w.hangIn(n, c, depth)
 	defer w.boxAgain(n, c, alts, item)()
 	if led := w.led; c.outOfFlow() {
 		w.led = false
@@ -1693,17 +1713,27 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		_, st := c.px(pWidth, c.room)
 		w.cols = w.solveColumns(n, c, c.wide, st == lenKnown)
 	}
+	if w.flow.on && w.cols != nil && (part == partRow || part == partRows || part == partCaption) && !item && !c.floats() && !c.outOfFlow() {
+		w.flow.clear("both") // a browser puts a cell around what floats between the rows
+	}
 	if w.flow.on && part == partRow && w.cols != nil {
 		w.cols.colAt = 0
 		for i := range w.cols.taken {
 			w.cols.taken[i] = max(0, w.cols.taken[i]-1)
 		}
-		if w.cols.rowSpace > 0 && !c.floats() && !c.outOfFlow() {
-			w.flow.settle()
-			w.flow.y += w.cols.rowSpace
-			w.flow.low = max(w.flow.low, w.flow.y)
+		if w.cols.rowSpace != (tall{}) && !c.floats() && !c.outOfFlow() {
+			w.flow.roomFor(w.cols.rowSpace)
 			w.cols.rowCount++
+			w.cols.odd = false
 		}
+	}
+	if w.flow.on && w.cols != nil && !w.cols.odd && w.oddRow(n, c, part, depth) {
+		w.flow.roomFor(w.cols.rowSpace)
+		w.cols.rowCount++
+		w.cols.odd = true
+	}
+	if w.flow.on && (part == partRow || part == partCell) && !item && !c.floats() && !c.outOfFlow() && w.ownTable(n, part, depth) {
+		w.flow.looseRow(w.roundTable(n, depth), part)
 	}
 	if w.flow.on && part == partCell {
 		c.enterCell(w, n)
@@ -1752,6 +1782,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			if vm, stm := c.px(pMaxWidth, c.room); stm == lenKnown && vw > vm && w.flow.cut.right < infinite {
 				// Browsers disagree about table{max-width}; evaluate against the wider width too.
 				c.wide = max(c.wide, vw-c.pad(pPadLeft)-c.pad(pPadRight))
+				if w.cols != nil {
+					w.cols.wider = true
+				}
 			}
 		}
 	}
@@ -1996,6 +2029,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 					continue
 				}
 			}
+			if w.flow.rowBelow != partNone && strings.Trim(ch.Data, " \t\r\n\f") != "" {
+				w.flow.rowsEnd()
+			}
 			w.text(ch, c, alts)
 		case html.ElementNode:
 			w.element(ch, c, alts, depth+1)
@@ -2009,11 +2045,12 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && (w.ordered && c.piles() || w.moved && c.kids != kidsFlow) && w.flow.overflows(c.win) {
 		w.cuts++ // and any of it can be what does not fit
 	}
-	if w.flow.on && part == partTable && w.cols != nil && w.cols.rowSpace > 0 && w.cols.rowCount > 0 && !c.floats() && !c.outOfFlow() {
+	if part != partRows {
+		w.flow.rowsEnd()
+	}
+	if w.flow.on && part == partTable && w.cols != nil && w.cols.rowSpace != (tall{}) && w.cols.rowCount > 0 && !c.floats() && !c.outOfFlow() {
 		w.flow.newline()
-		w.flow.settle()
-		w.flow.y += w.cols.rowSpace
-		w.flow.low = max(w.flow.low, w.flow.y)
+		w.flow.roomFor(w.cols.rowSpace)
 	}
 	if !at.boxed && afterBox.breaks() {
 		w.flow.shutStrips()
@@ -2029,6 +2066,12 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.far = max(w.flow.far, at.x+c.pad(pPadLeft)+formMinW)
 	}
 	w.size(n, c, item, at)
+	if w.flow.on && part == partTable && w.rows != nil {
+		at.captions = w.rows.captions()
+	}
+	if w.flow.on && part == partTable && w.rows != nil && !item && !w.sizing && !c.floats() && !c.outOfFlow() && layoutOf(n.Data, c.own[pDisplay]) == layoutBox {
+		at.sill = w.rows.sill(c, &w.m)
+	}
 	in := w.flow.leave(c, n.Data, item, at)
 	if item {
 		w.item, w.itemHigh, w.itemDown = n, in.high, at.down
@@ -2301,6 +2344,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 		show = without(off, show)
 	}
 	if w.flow.on {
+		w.flow.closed = w.flow.push > 0 && w.ends(n, c)
 		w.flow.alone = false
 		if p := n.Parent; p != nil && p.FirstChild == n && p.LastChild == n {
 			kind := layoutOf(p.Data, c.own[pDisplay])

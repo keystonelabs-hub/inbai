@@ -5,6 +5,7 @@ package visible
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -408,4 +409,278 @@ func TestHTMLKeepsTextOnLinesWithNoHeight(t *testing.T) {
 		{"placed on a box around the card, beside a block", `<div style="position:relative;height:80px"><div style="overflow:hidden"><div style="line-height:.01">New</div><div style="position:absolute;line-height:20px">MARKER</div></div></div>`},
 		{"placed on a box around the card", `<div style="position:relative;height:80px"><div style="overflow:hidden"><table cellpadding="0" cellspacing="0"><tr><td style="line-height:.01">New</td><td><div style="position:absolute;line-height:20px">MARKER</div></td></tr></table></div></div>`},
 	}))
+}
+
+// low is a text placed from the bottom of its card, with lines before the MARKER and after it.
+func low(style string, before, after int) string {
+	return `<div style="position:absolute;left:0;line-height:20px;` + style + `">` +
+		strings.Repeat("Soft shoes<br>", before) + "MARKER" + strings.Repeat("<br>Free returns", after) + `</div>`
+}
+
+func TestHTMLDropsTextPlacedPastTheBottomOfACardWithAHeight(t *testing.T) {
+	const card = "height:100px"
+	checkBoxes(t, false, atWidths([]boxCase{
+		{"just below the edge", fixedCard(card, "<p>New</p>"+low("bottom:-20px", 0, 0))},
+		{"the last of three lines", fixedCard(card, "<p>New</p>"+low("bottom:-20px", 2, 0))},
+		{"the last two of three lines", fixedCard(card, "<p>New</p>"+low("bottom:-40px", 1, 1))},
+		{"all three lines", fixedCard(card, "<p>New</p>"+low("bottom:-60px", 0, 2))},
+		{"a top of the whole height", fixedCard(card, "<p>New</p>"+low("top:101%", 0, 0))},
+		{"a top of nearly the whole height", fixedCard(card, "<p>New</p>"+low("top:80%", 1, 0))},
+		{"above the top edge", fixedCard(card, "<p>New</p>"+low("bottom:0", 0, 5))},
+		{"in a card in a row", fixedCard(card+";display:flex", "<p>New</p>"+low("bottom:-20px", 0, 0))},
+		{"in a cell", `<table><tr><td>New</td><td>` + fixedCard(card, "Shoes"+low("bottom:-20px", 0, 0)) + `</td></tr></table>`},
+		{"below the border", fixedCard(card+";box-sizing:border-box;border:10px solid #ccc", "<p>New</p>"+low("bottom:-20px", 0, 0))},
+		{"past half of the card", fixedCard(card, "<p>New</p>"+low("bottom:0;max-height:50%;overflow:hidden", 3, 0))},
+		{"past half of the card, from the top", fixedCard(card, "<p>New</p>"+low("top:0;max-height:50%;overflow:hidden", 3, 0))},
+		{"past a height of half of the card", fixedCard(card, "<p>New</p>"+low("bottom:0;height:50%;overflow:hidden", 3, 0))},
+		{"past half of a card that is as high as its text", fixedCard("line-height:50px", "New<br>Shoes"+low("bottom:0;max-height:50%;overflow:hidden", 3, 0))},
+		{"above a small card in the card", fixedCard(card, "<p>New</p>"+`<div style="position:absolute;bottom:0;overflow:hidden">Shoes`+low("bottom:0", 0, 3)+`</div>`)},
+	}))
+}
+
+func TestHTMLKeepsTextPlacedAtTheBottomOfACardWithAHeight(t *testing.T) {
+	const card = "height:100px"
+	lines := strings.Repeat("Soft shoes<br>", 12)
+	checkBoxes(t, true, atWidths([]boxCase{
+		{"at the edge", fixedCard(card, "<p>New</p>"+low("bottom:0", 0, 0))},
+		{"above lines past the edge", fixedCard(card, "<p>New</p>"+low("bottom:-40px", 0, 2))},
+		{"after more lines than fit", fixedCard(card, lines+low("bottom:0", 0, 0))},
+		{"before more lines than fit", fixedCard(card, low("bottom:0", 0, 0)+lines)},
+		{"the last of more lines than fit", fixedCard(card, "<p>New</p>"+low("bottom:0", 11, 0))},
+		{"a badge a little above the edge", fixedCard(card, "<p>New</p>"+low("bottom:10px;right:10px", 0, 0))},
+		{"a button", fixedCard("height:200px", `<h2>Shoes</h2><p>For the winter</p><div style="position:absolute;bottom:0;left:0"><a href="https://example.com" style="display:inline-block;padding:10px 20px">MARKER</a></div>`)},
+		{"a button after a long text", fixedCard("height:200px", lines+lines+`<div style="position:absolute;bottom:10px;left:0"><a href="https://example.com" style="display:inline-block;padding:10px 20px">MARKER</a></div>`)},
+		{"a caption over a picture", fixedCard("height:200px", `<img src="cid:shoes" width="100%">`+low("bottom:0;right:0", 0, 0))},
+		{"a caption below a picture with a height", fixedCard("height:200px", `<p>New</p><div style="position:absolute;bottom:0;left:0"><img src="cid:shoes" width="80" height="60"><br>MARKER</div>`)},
+		{"a top in percent", fixedCard(card, "<p>New</p>"+low("top:60%", 0, 0))},
+		{"a top in percent after more lines than fit", fixedCard(card, lines+low("top:50%", 0, 0))},
+		{"in a card in a row", fixedCard(card+";display:flex", "<p>New</p>"+low("bottom:40px", 0, 0))},
+		{"in a card in a row that is as high as its text", shutCard(`<div style="display:flex;position:relative"><p style="line-height:60px">New</p>` + low("bottom:30px", 0, 0) + `</div>`)},
+		{"in the space around the text", fixedCard("height:60px;padding:20px", lines+low("bottom:0", 0, 0))},
+		{"in a card that counts from a box around it", `<div style="position:relative;height:300px"><div style="overflow:hidden;height:100px">New` + low("bottom:0", 0, 0) + `</div></div>`},
+		{"in half of the card", fixedCard(card, "<p>New</p>"+low("bottom:0;max-height:50%;overflow:hidden", 1, 0))},
+		{"in half of the card, with space around it", fixedCard(card, "<p>New</p>"+low("bottom:0;max-height:50%;padding:10px 0;overflow:hidden", 1, 0))},
+		{"in a card as high as a part of the window", fixedCard("height:clamp(90px,20vw,200px)", "<p>New</p>"+low("bottom:0", 0, 0))},
+		{"in a card with a shape", fixedCard("aspect-ratio:3/1", "<p>New</p>"+low("bottom:0", 0, 0))},
+		{"in a box that only some mail apps place it in", `<div style="position:relative;height:100px;overflow:hidden"><div style="will-change:transform;height:60px">New` + low("bottom:0", 0, 0) + `</div></div>`},
+	}))
+}
+
+// A picture without a height moves the start of a box at the bottom, and not the text below it.
+func TestHTMLKeepsACaptionBelowAPictureWithoutAHeight(t *testing.T) {
+	const card = `<div style="position:relative;overflow:hidden;height:200px"><p>New</p>` +
+		`<div style="position:absolute;bottom:0;left:0"><img src="cid:shoes" width="80"><br>Soft shoes</div></div>`
+	if got, removed := HTML("<!DOCTYPE html>" + card); !strings.Contains(got, "Soft shoes") || removed {
+		t.Errorf("text %q, removed is %v", got, removed)
+	}
+}
+
+// Text that sticks out of a low box is read to the end of the box around it. When that one
+// scrolls, it is only readable if it is high enough, and a box after it whose height depends on
+// the device does not make room for certain.
+func TestHTMLDropsTextBelowALowBox(t *testing.T) {
+	const (
+		scroll = `<div style="font:14px/20px Arial;overflow:auto">`
+		cut    = `<div style="font:14px/20px Arial;overflow:hidden">`
+		low    = `<div style="height:20px">Tea<br>`
+		end    = `</div></div>`
+	)
+	checkBoxes(t, true, []boxCase{
+		{"the first line of a box that scrolls", scroll + `<div style="height:20px">MARKER<br>Tea` + end},
+		{"a box that is high enough to scroll", scroll + `<div style="height:60px">Tea<br>Cake<br>Milk<br>MARKER` + end},
+		{"room below in a box that scrolls", scroll + low + `Cake<br>MARKER</div><p style="margin:0;height:60px">Paid</p></div>`},
+		{"a field below", cut + low + `MARKER</div><textarea></textarea></div>`},
+		{"a picture below", cut + low + `MARKER</div><img src="cid:logo"></div>`},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"a box that scrolls", scroll + low + `MARKER` + end},
+		{"two lines in a box that scrolls", scroll + `<div style="height:40px">Tea<br>Cake<br>MARKER` + end},
+		{"a box that does not scroll", cut + low + `MARKER` + end},
+		{"a height of the device", cut + low + `MARKER</div><div style="height:env(safe-area-inset-top)"></div></div>`},
+		{"a height that is not set", cut + low + `MARKER</div><div style="height:var(--gap)"></div></div>`},
+	})
+}
+
+// inLow puts body in a box that is only as high as what is in it, in a card with a height.
+func inLow(card, body string) string {
+	return fixedCard(card, `<p style="margin:0;line-height:20px">Order 1042</p><div style="position:relative;line-height:20px">`+body+`</div>`)
+}
+
+func TestHTMLPlacesTextFromTheBottomOfABoxWithoutAHeight(t *testing.T) {
+	const card = "height:100px"
+	receipt := func(style string) string {
+		return `Two mugs<br>One bowl<div style="position:absolute;left:0;` + style + `">MARKER</div>`
+	}
+	checkBoxes(t, false, atWidths([]boxCase{
+		{"above the card", inLow(card, receipt("bottom:61px"))},
+		{"below the card", inLow(card, receipt("bottom:-60px"))},
+		{"just below the card", inLow(card, receipt("bottom:-61px"))},
+		{"above the card, in a box that a style moves", fixedCard(card, `<div style="transform:translateX(1px)">Two mugs`+low("bottom:21px", 0, 0)+`</div>`)},
+		{"below the card, in a box with a least height", fixedCard(card, `<div style="position:relative;min-height:40px">Two mugs`+low("bottom:-80px", 0, 0)+`</div>`)},
+		{"below the card, in a small card in it", fixedCard(card, `<div style="position:relative"><div style="overflow:hidden;line-height:20px">Two mugs<br>One bowl<div>`+low("bottom:-80px", 0, 0)+`</div></div></div>`)},
+		{"in a text above the card", inLow(card, `Two mugs`+low("bottom:0", 0, 2))},
+	}))
+	checkBoxes(t, true, atWidths([]boxCase{
+		{"at the bottom", inLow(card, receipt("bottom:0"))},
+		{"at the top", inLow(card, receipt("bottom:20px"))},
+		{"at the top of the card", inLow(card, receipt("bottom:40px"))},
+		{"below the text", inLow(card, receipt("bottom:-40px"))},
+		{"the last of some lines", inLow(card, `Two mugs`+low("bottom:0", 3, 0))},
+		{"a caption over a picture", fixedCard("height:200px", `<div style="position:relative"><img src="cid:mug" width="300" height="150" style="display:block">`+low("bottom:10px", 0, 0)+`</div>`)},
+		{"in a small card in it", fixedCard(card, `<div style="position:relative"><div style="overflow:hidden;line-height:20px">Two mugs<br>One bowl<div>`+low("bottom:0", 0, 0)+`</div></div></div>`)},
+	}))
+}
+
+func TestHTMLPlacesABoxFromTheRightByAllOfItsWidth(t *testing.T) {
+	box := func(style, in string) string {
+		return `<div style="overflow:hidden;width:300px;height:100px;font:14px/20px Arial"><div style="position:relative;height:80px">Order <div style="position:absolute;top:30px;` + style + `">` + in + `</div></div></div>`
+	}
+	const words = "Two large blue MARKER"
+	checkBoxes(t, false, []boxCase{
+		{"space around the text", box("right:170px;width:100px;padding:0 100px", "MARKER of blue mugs")},
+		{"a border", box("right:170px;width:100px;border:0 solid #ccc;border-width:0 100px", "MARKER of blue mugs")},
+		{"a margin on the right", box("right:150px;width:200px;margin-right:50px", "MARKER of two large blue mugs")},
+		{"a margin on the right below 0", box("right:-110px;width:140px;margin-right:-40px", words)},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"space around the text", box("right:-60px;width:160px;padding:0 50px", words)},
+		{"a border", box("right:-60px;width:160px;border-right:60px solid #ccc", words)},
+		{"a margin on the right", box("right:-60px;width:160px;margin-right:60px", words)},
+		{"space in the width", box("right:10px;width:240px;padding-right:40px;box-sizing:border-box", words)},
+	})
+}
+
+func TestHTMLStartsALineAfterAPictureAsWideAsItsLine(t *testing.T) {
+	page := func(style, in string) string {
+		return `<div style="overflow:hidden;width:600px;` + style + `"><img src="cid:shop" width="600" height="60">` + in + `</div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"no line break", page("white-space:nowrap", "MARKER is packed")},
+		{"a card as high as the picture", page("height:60px", "MARKER is packed")},
+		{"a card as high as the picture, in a known font", page("height:60px;font-family:Arial", "MARKER is packed")},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"a word", page("", "MARKER is packed")},
+		{"a word in a known font", page("font-family:Arial", "MARKER is packed")},
+		{"a word in bold letters", page("", "<b>MARKER</b> is packed")},
+		{"a word in a card with room for it", page("height:100px", "MARKER is packed")},
+		{"a space and a word", page("", " MARKER is packed")},
+	})
+}
+
+// A box that is as wide as what is in it, or that starts near a side, leaves little room for low
+// text in it. That text then has many short lines, and its first ones are far up.
+func TestHTMLPlacesLowTextInANarrowBox(t *testing.T) {
+	const few = "MARKER two mugs one bowl three plates four spoons five forks six cups"
+	card := func(box, before, style, in string) string {
+		return `<div style="font:14px/20px Arial;position:relative;overflow:hidden;width:300px;height:100px"><div style="height:60px"></div><div style="` + box + `">` + before + `<div style="position:absolute;` + style + `">` + in + `</div></div></div>`
+	}
+	const (
+		float  = "position:relative;float:left"
+		block  = "position:relative"
+		placed = "position:absolute"
+	)
+	checkBoxes(t, false, []boxCase{
+		{"in a float", card(float, "ab", "bottom:0", few)},
+		{"in a float, as wide as it", card(float, "ab", "bottom:0;width:100%", few)},
+		{"in a float, no wider than it", card("position:relative;float:right", "ab", "bottom:0;max-width:100%", few)},
+		{"in a float, with a least width", card(float, "ab", "bottom:0;min-width:60px", few)},
+		{"in a float without text", card(float+";height:20px", "", "bottom:0", few)},
+		{"in a placed box", card(placed, "ab", "bottom:0", few)},
+		{"in a table", card("position:relative;display:table", "ab", "bottom:0;left:0;right:0", few)},
+		{"in a cell", `<div style="font:14px/20px Arial;position:relative;overflow:hidden;width:300px;height:100px"><div style="height:60px"></div><table><tr><td style="position:relative">ab<div style="position:absolute;bottom:0;width:100%">` + few + `</div></td></tr></table></div>`},
+		{"in a text", `<div style="font:14px/20px Arial;position:relative;overflow:hidden;width:300px;height:100px"><div style="height:60px"></div><span style="position:relative">ab<span style="position:absolute;bottom:0;width:100%">` + few + `</span></span></div>`},
+		{"near the left side", card(block, "ab", "bottom:0;right:270px", few)},
+		{"near the left side in percent", card(block, "ab", "bottom:0;right:90%", few)},
+		{"a wide margin", card(block, "ab", "bottom:0;margin-right:270px", few)},
+		{"a wide padding", card(block, "ab", "bottom:0;padding-right:270px", few)},
+		{"a height in percent with more in it", `<div style="font:14px/20px Arial;position:relative;overflow:hidden;width:300px;height:100px"><div style="position:relative;height:50%"><div style="height:140px"></div><div style="position:absolute;bottom:50px">MARKER</div></div></div>`},
+	})
+	checkBoxes(t, true, []boxCase{
+		{"over the width of the card", card(block, "ab", "bottom:0", few)},
+		{"in a float with a width", card(float+";width:280px", "ab", "bottom:0", few)},
+		{"in a float, with a width", card(float, "ab", "bottom:0;width:280px", few)},
+		{"in a placed box with two sides", card(block+`"><div style="position:absolute;left:0;right:0`, "ab", "bottom:0", few) + `</div>`},
+		{"a word in a float", card(float, "Two mugs", "bottom:0", "MARKER")},
+		{"a word near the right side", card(block, "ab", "bottom:0;right:10px", "MARKER")},
+		{"a height in percent", `<div style="font:14px/20px Arial;position:relative;overflow:hidden;width:300px;height:100px"><div style="position:relative;height:50%"><div style="height:140px"></div><div style="position:absolute;bottom:0">MARKER</div></div></div>`},
+	})
+}
+
+// A link or a price at the end of a column is shown when it has room there on every line that it
+// can take, also when it is not known how wide the column is.
+func TestHTMLKeepsAFewLowWordsInAColumn(t *testing.T) {
+	const low = "position:absolute;bottom:0;left:0"
+	columns := func(outer, column, style, in string) string {
+		one := `<div style="position:relative;` + column + `">Some text here<a href=x style="` + style + `">` + in + `</a></div>`
+		return `<div style="font:16px/20px Arial;overflow:hidden"><div style="` + outer + `">` + one + one + `</div></div>`
+	}
+	const flex, part = "display:flex", "flex:1;padding-bottom:36px"
+	checkBoxes(t, true, atWidths([]boxCase{
+		{"a word", columns(flex, part, low, "MARKER")},
+		{"words on one line", columns(flex, part, low+";white-space:nowrap", "Read MARKER")},
+		{"a button", columns(flex, part, low+";padding:6px 12px", "MARKER")},
+		{"from side to side", columns(flex, part, low+";right:0;text-align:center", "MARKER")},
+		{"at the right side", columns(flex, part, "position:absolute;bottom:0;right:0", "MARKER")},
+		{"with a height", columns(flex, part, low+";height:30px;line-height:30px", "MARKER")},
+		{"two words with room for two lines", columns(flex, "flex:1;padding-bottom:60px", low, "Read MARKER")},
+		{"half of the width", columns(flex, "width:50%;padding-bottom:36px", low, "MARKER")},
+		{"a grid", columns("display:grid;grid-template-columns:1fr 1fr", "height:150px", low, "MARKER")},
+		{"on a picture", `<div style="overflow:hidden"><div style="float:left;position:relative"><img src=x width=200 height=120><span style="` + low + `">MARKER</span></div></div>`},
+		{"on a picture in a cell", `<div style="overflow:hidden"><table><tr><td style="position:relative"><img src=x width=200 height=120><span style="` + low + `">MARKER</span></td></tr></table></div>`},
+		{"in a high cell", `<table width="100%" style="overflow:hidden"><tr><td style="position:relative;height:300px">Hi<div style="position:absolute;bottom:20px;left:20px">MARKER</div></td></tr></table>`},
+	}))
+}
+
+// The same text is left out when its lines can reach past the start or the end of the card.
+func TestHTMLDropsLowWordsThatCanLeaveTheCard(t *testing.T) {
+	page := func(box, style, in string) string {
+		return `<div style="font:16px/20px Arial;overflow:hidden;width:300px;height:60px"><div style="position:relative;` + box + `">ab<div style="height:40px"></div><div style="position:absolute;bottom:0;` + style + `">` + in + `</div></div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"many words", page("float:left", "", "MARKER two mugs one bowl three plates")},
+		{"a word that is cut at every letter", page("float:left", "word-break:break-all", "MARKER plate")},
+		{"a long word that is cut", page("float:left", "width:100%;overflow-wrap:break-word", "MARKER plate")},
+		{"in a box that is cut too", `<div style="font:16px/20px Arial"><div style="position:absolute;overflow:hidden;bottom:0">Sale<div style="position:absolute;top:20px">MARKER two mugs one bowl three plates</div></div></div>`},
+		{"a float under a line", `<div style="font:16px/20px Arial;overflow:clip;width:300px"><b>Shop now here</b> <div style="float:left">MARKER the mugs and bowls</div></div>`},
+		{"words that wrap in a box as wide as its text", `<div style="font:16px/20px Arial"><div style="position:absolute;overflow:hidden">ok ok ok<b style="position:absolute;left:40px">two mugs one MARKER</b></div></div>`},
+		{"in a box as wide as its longest word", `<div style="font:16px/20px Arial;overflow:hidden;width:200px;height:60px"><div style="display:grid;grid-template-columns:min-content 1fr"><div style="position:relative">abcd efgh ijkl mnop qrst<div style="height:40px"></div><div style="position:absolute;bottom:0;white-space:nowrap">two MARKER</div></div></div></div>`},
+	})
+}
+
+// A box out of the flow is as wide as its text when no line in it can end for want of room, also
+// when the box that it counts from has less room. When a line can end there, it does.
+func TestHTMLReadsAPlacedWordInANarrowBox(t *testing.T) {
+	var rows []placeRow
+	for _, style := range []string{"width:50px", "float:left;width:50px", "float:left;min-width:50px"} {
+		in := func(place, text string) string {
+			return cutting("width:300px", `<div style="position:relative;`+style+`">two <b style="position:absolute;`+place+`">`+text+`</b></div>`)
+		}
+		for _, place := range []string{"left:60%", "left:30px;top:0", "left:60%;bottom:0"} {
+			rows = append(rows, placeRow{style + ", " + place, in(place, "one"), true})
+		}
+		rows = append(rows,
+			placeRow{style + ", many words", in("left:60%;top:0", "aa bb cc dd one"), false},
+			placeRow{style + ", words from the bottom", in("left:60%;bottom:0", "one aa bb cc dd"), false},
+			placeRow{style + ", a word that can end anywhere", in("left:60%;top:0", `<span style="overflow-wrap:anywhere">aaaaaaaa one</span>`), false},
+			placeRow{style + ", a width in percent", in("left:60%;top:0;width:40%", "aa bb cc one"), false})
+	}
+	low := func(place, text string) string {
+		return cutting("width:300px;height:22px", `<div style="position:relative;float:left;min-width:50px">two<div style="position:absolute;left:60%;bottom:0;`+place+`">`+text+`</div></div>`)
+	}
+	for _, sign := range []string{"\u2009", "\u2002", "\u2013", "\u2026", "\u00ad", "\u200b"} {
+		rows = append(rows, placeRow{"a line that can end after " + strconv.QuoteToASCII(sign), low("", strings.Join([]string{"one", "aaaa", "bbbb", "cccc"}, sign)), false})
+	}
+	held := func(place, text string) string {
+		return cutting("width:300px;height:60px", `<div style="position:relative;float:left;min-width:50px">two<br>two<div style="position:absolute;`+place+`"><img width="260" height="10" style="display:block">`+text+`</div></div>`)
+	}
+	part := func(edge string) string {
+		return `<div style="font:12px/16px Helvetica,sans-serif"><div style="overflow:hidden;width:200px;height:30px;position:relative"><div style="position:relative;float:left;min-width:50px;min-height:50px"><div style="position:absolute;left:0;bottom:-20px;` + edge + `">Wednesday1<br>one</div></div></div></div><p>end</p>`
+	}
+	rows = append(rows,
+		placeRow{"letters with a mark", low("", "one\u00e9"), true},
+		placeRow{"two sides held, from the top", held("left:0;right:0;top:0", "aa bb cc dd ee ff<br>one"), false},
+		placeRow{"two sides held, from the bottom", held("left:0;right:0;bottom:0", "one aa bb cc dd<br>ee ff"), false},
+		placeRow{"padding in percent", part("padding:20%"), false})
+	checkPlaces(t, rows)
 }

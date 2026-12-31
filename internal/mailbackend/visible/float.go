@@ -656,6 +656,7 @@ func (f *flow) floatImage(c *computed, w float64, wBy rates, h float64, hBy rate
 	seen := !f.unsure(c.win, x+w/2, y+h/2, 0, at.xBy.plus(wBy.times(0.5, 0.5)), at.yBy.plus(hBy.times(0.5, 0.5)), rates{}) &&
 		!f.cut.off(x, y, w, tall, 0)
 	fl.edBy = wBy
+	f.folds += max(0, fl.bottom-fl.top)
 	f.floated(c, fl, c.outer(), c.outer())
 	f.cover += c.cover(w, h, hBy)
 	if wBy.unknown() {

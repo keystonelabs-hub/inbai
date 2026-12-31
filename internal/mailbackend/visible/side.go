@@ -956,7 +956,7 @@ func (l *lineFit) box(f fit) {
 func (l *lineFit) added(b addedBox) {
 	switch {
 	case !b.present:
-	case b.unsure, b.part:
+	case b.unsure, b.part, b.said != "":
 		l.lost = true
 	case b.block:
 		l.end()
@@ -1455,7 +1455,7 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 	}
 	before, after := w.addedBoxes(n, c)
 	for _, b := range []addedBox{before, after} {
-		if b.unsure || b.part {
+		if b.unsure || b.part || b.said != "" {
 			return unfit
 		}
 		if b.present {
@@ -1625,10 +1625,11 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 		w.sizes.tracks[fitKey{n, c.wide, fitColumns, w.sizes.bare}] = list
 	}
 	between := 0.0
-	if hints := w.table(n); n.Data == "table" && !c.collapses {
-		if between = hints.spacing.or(2); hints.spacing.set && hints.spacing.unknown {
+	if n.Data == "table" && !c.collapses {
+		if hints := w.table(n); hints.spacing.set && hints.spacing.unknown || c.cellGap.across.by != (rates{}) {
 			return unfit
 		}
+		between = c.cellGap.across.px
 	}
 	var all, px fit
 	for i, col := range t.cols {

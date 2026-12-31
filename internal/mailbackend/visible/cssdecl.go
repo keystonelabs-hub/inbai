@@ -152,6 +152,8 @@ const (
 	pCaptionSide
 	pListStyleType
 	pListStylePosition
+	pSpreadX // border-spacing: see spacing.go
+	pSpreadY
 	nProps
 )
 

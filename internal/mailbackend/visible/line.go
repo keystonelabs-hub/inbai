@@ -163,6 +163,7 @@ type stood struct {
 	begun    bool
 	boxes    bool       // a picture or a box is on it
 	raised   bool       // something on it is raised or lowered, so it is as high as up and down together
+	hangs    bool       // a table on it can reach far below the letters
 	up, down float64    // with what the block itself asks for
 	low      float64    // how high the highest thing is that stands at the bottom of the line
 	rough    float64    // how far off up and down can be
@@ -336,7 +337,7 @@ func (f *flow) asksFor(c *computed, tag string) {
 		a = &f.asks[1]
 	}
 	h := c.lineHeight()
-	if set := c.fonts(); !c.lineSaid && !f.guess && set != 0 {
+	if set := c.fonts(); !c.lineSaid && set != 0 {
 		h = reachOf(set, c.font, c.typeface.weights).lo // the letters ask for more themselves
 	}
 	up := st.up + h/2 + st.half
@@ -475,7 +476,7 @@ func (f *flow) letters(c *computed, h, y float64) float64 {
 		f.owns(st.text, up-(h-low)/2, low)
 	}
 	switch {
-	case !s.raised:
+	case !s.raised && (!s.hangs || st.text != standLine):
 		return y
 	case st.text == standLine:
 		return f.y + s.base() - up
@@ -570,10 +571,7 @@ func (f *flow) lineStart(c *computed, p *place) {
 		p.before.stood, p.before.last, p.before.head = f.stood, f.last, f.head
 	}
 	p.before.late = f.late
-	h := c.lineHeight()
-	if !f.guess {
-		h, _, _ = c.line(c.fonts())
-	}
+	h, _, _ := c.line(c.fonts())
 	f.strut = [3]float64{h/2 + c.stand.half, h/2 - c.stand.half, c.stand.rough}
 	if f.aged { // only what is on a line counts
 		h, f.strut = 0, [3]float64{2: c.stand.rough}
@@ -585,7 +583,8 @@ func (f *flow) lineStart(c *computed, p *place) {
 
 // sits notes a box that stands in a line and is h high. Its last line has its letters base
 // above the lower end of the box, and deep is where the lowest text is that is shown in it.
-func (f *flow) sits(c *computed, tag string, h, base, head, deep float64) {
+// With told, the letters around it stand between base and head.
+func (f *flow) sits(c *computed, tag string, h, base, head, deep float64, told bool) {
 	var up float64
 	plain := c.kids == kidsFlow && c.scale() == 1
 	switch tag {
@@ -596,7 +595,10 @@ func (f *flow) sits(c *computed, tag string, h, base, head, deep float64) {
 		plain = false
 	}
 	flows := func(v string) bool { return v == "" || v == "visible" }
-	low, high, ok := c.lettersIn(tag, h, base, head)
+	low, high, ok := base, head, told
+	if !told {
+		low, high, ok = c.lettersIn(tag, h, base, head)
+	}
 	switch lines := !math.IsInf(base, 1) && base >= 0 && base <= h; {
 	case !plain && ok && lines && flows(c.own[pOverflowX]) && flows(c.own[pOverflowY]) && !c.containsPaint() && !c.containsSize():
 		up = f.between(c, h, low, high)

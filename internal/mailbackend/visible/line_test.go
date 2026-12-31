@@ -611,3 +611,14 @@ func TestHTMLPutsPlacedTextBesideTheWordsBeforeIt(t *testing.T) {
 	checkBoxes(t, false, out)
 	checkBoxes(t, true, in)
 }
+
+// How wide a table without a width is says nothing about how high its lines are.
+func TestHTMLCountsTheLinesOfATableWithoutAWidth(t *testing.T) {
+	table := `<table cellpadding="0" cellspacing="0"><caption>Orders</caption>` +
+		`<tr><td>desk</td></tr><tr><td>lamp</td></tr><tr><td>chair</td></tr><tr><td>shelf</td></tr>` +
+		`<tr><td>table</td></tr><tr><td>stool</td></tr></table>`
+	got, removed := HTML(`<div style="overflow:hidden;height:100px">` + table + `</div>`)
+	if want := "Orders\ndesk\nlamp\nchair\nshelf\ntable"; got != want || !removed {
+		t.Errorf("got %q removed=%v, want %q and removed", got, removed, want)
+	}
+}
