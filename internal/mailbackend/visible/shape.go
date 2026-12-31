@@ -647,6 +647,9 @@ func (t *trim) widths(h *found) []tall {
 	pads := c.pad(pPadLeft) + c.pad(pPadRight)
 	room := tall{c.wide + pads, c.wideBy.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))}
 	least := tall{px: max(c.least(), pads)}
+	if v, state := c.px(pMinWidth, c.room); state == lenKnown {
+		least = larger(least, tall{c.boxOf(t.tag, v, pads), c.rate(pMinWidth, false)})
+	}
 	first, _, _ := strings.Cut(c.own[pDisplay], " ")
 	whole := first == "table" || first == "inline-table" || first == "" && t.tag == "table"
 	if _, state := c.px(pWidth, c.room); whole && state == lenKnown { // a table is never less wide than it says

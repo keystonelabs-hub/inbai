@@ -412,6 +412,14 @@ func TestHTMLLeavesOutTextInAShapeWithALeastWidth(t *testing.T) {
 	})
 }
 
+// A small label at the right side of a button with a least width is in the shape of the button.
+func TestHTMLKeepsALabelOnAButtonWithALeastWidth(t *testing.T) {
+	const label = `<span style="position:absolute;top:0;right:0;font-size:11px">MARKER</span>Order now</a></div>`
+	checkBoxes(t, true, []boxCase{
+		{"a button", `<div style="font:16px/24px Arial"><a style="display:inline-block;min-width:200px;position:relative;clip-path:inset(0)">` + label},
+	})
+}
+
 // A word past the side of the page is found beside a box that cuts at its right side.
 func TestHTMLSetsTheFlagForAWideBoxBesideAShape(t *testing.T) {
 	const wide = `<div style="width:3000px;text-align:right">MARKER</div>end`
