@@ -519,6 +519,7 @@ func checkWhole(t *testing.T, cases []boxCase) {
 
 // Working out a shape is counted, so a message full of them stops at the limit of the work.
 func TestHTMLCountsTheWorkOfShapes(t *testing.T) {
+	large(t)
 	const style = `<style>i{display:inline-block;clip-path:polygon(0 0,99% 0,9vw 99%)}</style>`
 	if text, removed := HTML(style + strings.Repeat("<i>Shoes</i> ", 40_000)); !removed || text != "" {
 		t.Errorf("a message with 40,000 shapes gave %d bytes, removed %v", len(text), removed)
