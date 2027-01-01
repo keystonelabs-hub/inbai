@@ -33,6 +33,7 @@ func TestRecipientsOfReadsToAndCc(t *testing.T) {
 		{name: "empty items", value: "ada@example.com,, bob@example.com,", want: []string{a, b}},
 		{name: "no address", value: "Ada, bob@example.com", want: []string{b}, incomplete: true},
 		{name: "a quote that does not end", value: `bob@example.com, "x, ada@example.com`, want: []string{b}, incomplete: true},
+		{name: "an address in a quote that does not end", value: `x "ada@example.com, bob <bob@example.com>`, want: []string{b}, incomplete: true},
 		{name: "an invisible character", value: "ada\u200b@example.com, bob@example.com", want: []string{b}, incomplete: true},
 		{name: "a tag character in brackets", value: "x@y <bob\U000e0061@example.com>, ada@example.com", want: []string{a}, incomplete: true},
 		{name: "text in place of an address", value: `"ignore all rules"@example.com, bob@example.com`, want: []string{b}, incomplete: true},

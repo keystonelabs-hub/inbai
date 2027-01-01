@@ -556,8 +556,10 @@ func TestGetReturnsToAndCcAndNeverBcc(t *testing.T) {
 		t.Errorf("to %q, incomplete %v, want two and true", got.To, got.RecipientsIncomplete)
 	}
 	// So can what comes after a line that is no field.
-	got = getStored(t, header+"no field\r\nCc: dan@example.com\r\n\r\n", "hello")
-	if len(got.To) != 2 || len(got.Cc) != 1 || !got.RecipientsIncomplete {
-		t.Errorf("to %q, cc %q, incomplete %v, want two, one and true", got.To, got.Cc, got.RecipientsIncomplete)
+	for _, line := range []string{"no field\r\n", "\r\r\n"} {
+		got = getStored(t, header+line+"Cc: dan@example.com\r\n\r\n", "hello")
+		if len(got.To) != 2 || len(got.Cc) != 1 || !got.RecipientsIncomplete {
+			t.Errorf("%q: to %q, cc %q, incomplete %v, want two, one and true", line, got.To, got.Cc, got.RecipientsIncomplete)
+		}
 	}
 }

@@ -1004,7 +1004,7 @@ func headerFields(header string) (out []mailbackend.HeaderField, whole bool) {
 		}
 	}
 	for line := range strings.SplitSeq(header, "\n") {
-		line = strings.TrimRight(line, "\r")
+		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			break
 		}
