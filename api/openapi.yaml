@@ -2571,8 +2571,9 @@ components:
         recipientsIncomplete:
           type: boolean
           description: >-
-            Present and true only when the message names more recipients than to and cc show. Either list was full, or
-            something in the field could not be read as one plain address.
+            Present and true only when the message names, or may name, more recipients than to and cc show. Either list
+            was full, something in the field could not be read as one plain address, or in IMAP mode the header could not
+            be read to its end.
         senderAllowed:
           type: boolean
           description: Present only when the inbox has a sender allowlist. True when the message has one From field with exactly one address, and that address or its domain is on that list.

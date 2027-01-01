@@ -15,7 +15,7 @@ import (
 const (
 	// maxListed is the most addresses of To, and of Cc, that a message read returns.
 	maxListed = 100
-	// maxListBytes is how much of one To or Cc field is read.
+	// maxListBytes is how much of all To fields together, and of all Cc fields, is read.
 	maxListBytes = 64 << 10
 	// maxAddressBytes is the longest address in SMTP: 64 octets, the @ and 255 octets
 	// (RFC 5321, section 4.5.3.1).
@@ -33,11 +33,18 @@ func RecipientsOf(fields []HeaderField) (to, cc []string, incomplete bool) {
 }
 
 func listed(fields []HeaderField, name string) (out []string, incomplete bool) {
+	left := maxListBytes
 	for _, field := range fields {
 		if !strings.EqualFold(strings.TrimRight(field.Name, " \t"), name) {
 			continue
 		}
-		addresses, all := addressList(field.Value)
+		value := strings.TrimSpace(unfold.Replace(field.Value))
+		if len(value) > left {
+			value, incomplete = value[:max(0, strings.LastIndexByte(value[:left], ','))], true
+			left = 0
+		}
+		left = max(0, left-len(value))
+		addresses, all := addressList(value)
 		incomplete = incomplete || !all
 		for _, address := range addresses {
 			if !readable(address) {
@@ -61,25 +68,21 @@ var namesOnly = mail.AddressParser{WordDecoder: &mime.WordDecoder{
 // unfold puts a field that is written over more lines on one line.
 var unfold = strings.NewReplacer("\r", " ", "\n", " ")
 
-// addressList returns the addresses in the value of one field. all is false when a part of the
-// value was left out. Real mail has names that should be in quotes and are not, such as
+// addressList returns the addresses in the unfolded value of one field. all is false when a part
+// of the value was left out. Real mail has names that should be in quotes and are not, such as
 // "bob@example.com <bob@example.com>", so what does not parse as a whole is read item by item.
 func addressList(value string) (addresses []string, all bool) {
-	value = strings.TrimSpace(unfold.Replace(value))
-	all = true
-	if len(value) > maxListBytes {
-		value, all = value[:max(0, strings.LastIndexByte(value[:maxListBytes], ','))], false
-	}
 	if value == "" {
-		return nil, all
+		return nil, true
 	}
 	if list, err := namesOnly.ParseList(value); err == nil {
 		for _, one := range list {
 			addresses = append(addresses, one.Address)
 		}
-		return addresses, all
+		return addresses, true
 	}
-	for _, item := range listItems(value) {
+	items, all := listItems(value)
+	for _, item := range items {
 		if item = strings.TrimSpace(item); item == "" {
 			continue
 		}
@@ -92,15 +95,17 @@ func addressList(value string) (addresses []string, all bool) {
 			all = false
 			continue
 		}
+		// What is in other brackets can be an address too, and only the last one is returned.
+		all = all && !strings.Contains(item[:start], "<")
 		addresses = append(addresses, strings.TrimSpace(item[start+1:len(item)-1]))
 	}
 	return addresses, all
 }
 
 // listItems splits value at each comma, and at each semicolon as some mail apps write, that is
-// not in quotes, in angle brackets or in a comment.
-func listItems(value string) []string {
-	var items []string
+// not in quotes, in angle brackets or in a comment. closed is false when one of those does not
+// end, so that the last item can hold more than one address.
+func listItems(value string) (items []string, closed bool) {
 	start, depth := 0, 0
 	quoted, angle := false, false
 	for i := 0; i < len(value); i++ {
@@ -124,7 +129,7 @@ func listItems(value string) []string {
 			start = i + 1
 		}
 	}
-	return append(items, value[start:])
+	return append(items, value[start:]), !quoted && !angle && depth == 0
 }
 
 // readable reports whether address is one plain address that reads as what it is: one @, and

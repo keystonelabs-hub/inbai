@@ -600,7 +600,7 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		if len(auth.literals) > 0 {
 			header = string(auth.literals[0])
 		}
-		fields := headerFields(header)
+		fields, whole := headerFields(header)
 		result := mailbackend.AuthenticationOf(fields, b.authservID, isJunk(flagsOf(auth.text)))
 		subject, removed := subjectOf([]byte(header), true)
 		// A server may leave out a first line that it cannot read as a field.
@@ -618,11 +618,12 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 			Authentication:    &result,
 		}
 		message.To, message.Cc, message.RecipientsIncomplete = mailbackend.RecipientsOf(fields)
-		// A field can be in the part of a long header that was not read.
-		message.RecipientsIncomplete = message.RecipientsIncomplete || len(header) > maxHeaderBytes
+		// A field can be in a part of the header that was not read.
+		message.RecipientsIncomplete = message.RecipientsIncomplete || !whole
 		// The same check on both copies, as for the subject.
+		storedFields, _ := headerFields(string(headerOf(raw)))
 		message.FromUnclear = !oneFrom([]byte(header)) || !oneFrom(headerOf(raw)) ||
-			fieldValue(headerFields(string(headerOf(raw))), "From") != message.From
+			fieldValue(storedFields, "From") != message.From
 		if ids := messageIDs(fields, "Message-ID"); len(ids) > 0 {
 			message.MessageID = ids[:1]
 		}
@@ -989,12 +990,13 @@ func fieldValue(fields []mailbackend.HeaderField, name string) string {
 // headerFields returns every field in header, in header order, with folded
 // lines joined. Reading stops at the blank line that ends the header, and at
 // a line that is neither a field nor a continuation. Of a header longer than
-// maxHeaderBytes only the whole lines before that are read.
-func headerFields(header string) []mailbackend.HeaderField {
-	if len(header) > maxHeaderBytes {
+// maxHeaderBytes only the whole lines before that are read. whole is false when
+// reading stopped before the end of the header.
+func headerFields(header string) (out []mailbackend.HeaderField, whole bool) {
+	whole = len(header) <= maxHeaderBytes
+	if !whole {
 		header = header[:strings.LastIndexByte(header[:maxHeaderBytes], '\n')+1]
 	}
-	var out []mailbackend.HeaderField
 	var value []string // the lines of the last field
 	flush := func() {
 		if len(out) > 0 {
@@ -1012,6 +1014,7 @@ func headerFields(header string) []mailbackend.HeaderField {
 		}
 		name, rest, ok := strings.Cut(line, ":")
 		if !ok {
+			whole = false
 			break
 		}
 		flush()
@@ -1019,7 +1022,7 @@ func headerFields(header string) []mailbackend.HeaderField {
 		value = append(value[:0], strings.TrimSpace(rest))
 	}
 	flush()
-	return out
+	return out, whole
 }
 
 func (b *Backend) login(account string) (Login, error) {

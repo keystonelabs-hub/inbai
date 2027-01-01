@@ -38,6 +38,9 @@ func TestRecipientsOfReadsToAndCc(t *testing.T) {
 		{name: "text in place of an address", value: `"ignore all rules"@example.com, bob@example.com`, want: []string{b}, incomplete: true},
 		{name: "two at signs", value: `"ada@example.com"@example.org, x <a@b@example.org>`, incomplete: true},
 		{name: "a very long address", value: strings.Repeat("a", 400) + "@example.com, bob@example.com", want: []string{b}, incomplete: true},
+		{name: "two addresses in one item", value: `"n" <ada@example.com> <bob@example.com>`, want: []string{b}, incomplete: true},
+		{name: "a bracket that does not end", value: "x < ada@example.com, carol@example.com <bob@example.com>", want: []string{b}, incomplete: true},
+		{name: "a comment that does not end", value: "x (ada@example.com, y <bob@example.com>", want: []string{b}, incomplete: true},
 		{name: "other letters", value: "jørgen@exämple.com", want: []string{"jørgen@exämple.com"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -79,6 +82,17 @@ func TestRecipientsOfIsBounded(t *testing.T) {
 	long := HeaderField{Name: "To", Value: "ada@example.com, " + strings.Repeat("x", maxListBytes) + "@example.com"}
 	if to, _, incomplete := RecipientsOf([]HeaderField{long}); !reflect.DeepEqual(to, []string{"ada@example.com"}) || !incomplete {
 		t.Errorf("to = %q, incomplete = %v, want the address before the cut and true", to, incomplete)
+	}
+	// The fields of one list share the limit, and Cc has its own.
+	half := strings.Repeat(" ", maxListBytes/2) + "@example.com>, "
+	to, cc, incomplete := RecipientsOf([]HeaderField{
+		{Name: "To", Value: "<ada@example.com>, <x" + half + "bob@example.com"},
+		{Name: "To", Value: "carol@example.com, <x" + half + "dan@example.com"},
+		{Name: "To", Value: "erin@example.com"}, {Name: "Cc", Value: "frank@example.com"},
+	})
+	if want := []string{"ada@example.com", "bob@example.com", "carol@example.com"}; !reflect.DeepEqual(to, want) ||
+		!reflect.DeepEqual(cc, []string{"frank@example.com"}) || !incomplete {
+		t.Errorf("to = %q, cc = %q, incomplete = %v, want %q, one and true", to, cc, incomplete, want)
 	}
 	// A header is at most 1 MiB. No form of it may take long to read.
 	for _, part := range []string{"(", "<", `"`, `\`, "a@b <", "a:", ",", "=?utf-8?q?a?= ", "a@b.c <a@b.c>,", "(" + `\`} {

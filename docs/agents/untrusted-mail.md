@@ -121,7 +121,7 @@ A plain-text part in an unknown charset is read as UTF-8, and `hiddenTextRemoved
 
 - Names are left out, because a name can be another address or an instruction.
 - An entry that is not one plain address, or has a character that draws nothing in it, is left out. `recipientsIncomplete` is then true.
-- Each list stops at 100 addresses, and inbAI reads the first 64 KiB of a field. `recipientsIncomplete` is true when there was more.
+- Each list stops at 100 addresses, and inbAI reads the first 64 KiB of what the message has for it. `recipientsIncomplete` is true when there was more. In IMAP mode it is also true when the header could not be read to its end.
 
 An address in one of them is no permission to write to it. Before you reply to everyone, check that your operator or user wants each of those people to get your answer. A reply with `cc` needs `send` on the inbox as well as `reply`.
 
