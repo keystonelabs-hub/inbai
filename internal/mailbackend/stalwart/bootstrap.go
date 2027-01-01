@@ -111,6 +111,12 @@ var operatorPermissions = append(append([]string{}, servicePermissions...),
 	"sysMtaRouteDestroy",
 	"sysMtaOutboundStrategyGet",
 	"sysMtaOutboundStrategyUpdate",
+	// The connection to a relay has a TLS strategy of its own.
+	"sysMtaTlsStrategyGet",
+	"sysMtaTlsStrategyQuery",
+	"sysMtaTlsStrategyCreate",
+	"sysMtaTlsStrategyUpdate",
+	"sysMtaTlsStrategyDestroy",
 	// A changed route works only after a reload. Stalwart asks for both: the
 	// first lets the account start an action, the second names the only one.
 	"sysActionCreate",

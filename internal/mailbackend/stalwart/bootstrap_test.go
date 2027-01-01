@@ -180,7 +180,10 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 	if operatorPerms["sysMtaRouteCreate"] != true || operatorPerms["sysMtaOutboundStrategyUpdate"] != true {
 		t.Errorf("operator permissions %v", operatorPerms)
 	}
-	for _, name := range []string{"sysActionCreate", "actionReloadSettings"} {
+	for _, name := range []string{
+		"sysActionCreate", "actionReloadSettings",
+		"sysMtaTlsStrategyGet", "sysMtaTlsStrategyQuery", "sysMtaTlsStrategyCreate", "sysMtaTlsStrategyUpdate", "sysMtaTlsStrategyDestroy",
+	} {
 		if operatorPerms[name] != true {
 			t.Errorf("the operator role lacks %s", name)
 		}

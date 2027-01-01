@@ -444,20 +444,29 @@ inbai domain relay --host smtp.example.net --user mailer
 | Flag | What it does |
 | --- | --- |
 | `--port` | Defaults to 587. |
-| `--implicit-tls` | For a relay that uses TLS from the first byte. |
-| `--allow-invalid-certs` | Accepts a certificate that does not validate. Without it, the first try checks the certificate. |
-| `--json` | Prints the host, port, and user. It does not print the password. |
+| `--implicit-tls` | For a relay that uses TLS from the first byte, as on port 465. Without it, the relay must offer STARTTLS. |
+| `--allow-invalid-certs` | Accepts a certificate that does not validate. The connection is still encrypted. Without it, every try checks the certificate. |
+| `--allow-unencrypted` | For a relay without encryption on a private network. Sends mail and password unencrypted when the relay offers no STARTTLS. When it offers STARTTLS, the certificate is still checked. Not with `--implicit-tls` or `--off`. |
+| `--json` | Prints the host, port, and user, and whether encryption and a valid certificate are required. It does not print the password. |
 | `--off` | Sends other domains to their MX hosts again. |
+
+### Encryption
+
+The connection to the relay must be encrypted, and the certificate of the relay must be valid for the name in `--host`. What happens to mail when it is not is in [Outbound mail](domain-setup.md#outbound-mail).
+
+Each run sets the connection anew. So run the command without `--allow-unencrypted` or `--allow-invalid-certs` to require encryption or a valid certificate again.
+
+The command stores a TLS strategy named `inbai-relay` in Stalwart and sets the `tls` rule for outbound mail to use it for the relay. It checks both before it loads the change. When the rule was one you wrote, the command replaces it and prints the old one. `--off` puts Stalwart's own rule back and removes the strategy. A rule you wrote after you set the relay stays as it is.
 
 ### If Stalwart refuses the change
 
-The operator role holds the permissions to change the route and to reload Stalwart's settings. The service account does not receive them.
+The operator role holds the permissions to change the route and its TLS strategy, and to reload Stalwart's settings. The service account does not receive them.
 
 When the change is stored but the reload fails, the command says so and exits 1. Stalwart may then deliver as before until it restarts.
 
-Stalwart stores the relay and the rule that uses it one by one. When it refuses one of them, the command says that a part may be stored, and exits 1. Fix the cause and run the command again.
+When Stalwart does not take the TLS strategy, the command stores no relay and no password, and exits 1. Otherwise Stalwart stores the relay and the rules that use it one by one. When it refuses one of them, the command says that a part may be stored, and exits 1. Fix the cause and run the command again.
 
-If Stalwart refuses the change, run `inbai init` again: a rerun adds any permission a role is missing. Docker mode starts recovery mode itself. An external Stalwart must be in recovery mode first.
+If Stalwart refuses the change, run `inbai upgrade`, or `inbai init` again: a rerun of `init` adds any permission a role is missing. Docker mode starts recovery mode itself. An external Stalwart must be in recovery mode first.
 
 ## doctor
 

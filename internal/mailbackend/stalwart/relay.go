@@ -22,12 +22,20 @@ type Relay struct {
 	Password          string
 	ImplicitTLS       bool
 	AllowInvalidCerts bool
+	// AllowUnencrypted sends mail and password also when the relay does not
+	// offer STARTTLS.
+	AllowUnencrypted bool
 }
 
 // SetRelay sends mail for other domains through one authenticated SMTP relay.
-// Mail for a domain this server hosts stays local. An error never holds the
-// relay password.
-func SetRelay(ctx context.Context, client *Client, relay Relay) error {
+// Mail for a domain this server hosts stays local. The connection to the relay
+// must be encrypted unless relay allows otherwise. An error never holds the
+// relay password. notice gets what the operator should know about a change
+// that was made, also when a later step fails.
+//
+// The TLS strategy is stored and checked before the password, and a relay that
+// is already in use gets the TLS rule before anything else about it changes.
+func SetRelay(ctx context.Context, client *Client, relay Relay, notice ...func(string)) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
 	}
@@ -59,8 +67,47 @@ func SetRelay(ctx context.Context, client *Client, relay Relay) error {
 			"secret":   map[string]any{"@type": "Value", "secret": relay.Password},
 		},
 	}
-	if partly, err := applyRoute(ctx, client, route, relayRouteName); err != nil {
+	rules, err := outboundRules(ctx, client)
+	if err != nil {
+		return relayTLSError(withoutSecret(err, relay.Password))
+	}
+	strategy, err := relayTLS(ctx, client)
+	if err != nil {
+		return relayTLSError(withoutSecret(err, relay.Password))
+	}
+	inUse, ruleSet := rules.toRelay(), sameRule(rules.TLS, relayTLSRule)
+	startTLS := startTLSRequire
+	// A relay in use stays strict until its host is the new one.
+	loosenLast := relay.AllowUnencrypted && inUse && (!ruleSet || strategy.StartTLS != startTLSOptional)
+	if relay.AllowUnencrypted && !loosenLast {
+		startTLS = startTLSOptional
+	}
+	if err := storeRelayTLS(ctx, client, strategy.ID, startTLS); err != nil {
+		return relayTLSError(withoutSecret(err, relay.Password))
+	}
+	replaced := func() {
+		if own := rules.ownTLSRule(); own != "" {
+			notify(notice)("Stalwart had a tls rule for outbound mail that is not from inbAI. It was replaced. The old rule: " + own)
+		}
+	}
+	if inUse && !ruleSet {
+		if err := setOutboundRules(ctx, client, relayRules()); err != nil {
+			return relayTLSError(withoutSecret(err, relay.Password))
+		}
+		replaced()
+		if err := checkRelayRules(ctx, client); err != nil {
+			return withoutSecret(err, relay.Password)
+		}
+	}
+	partly, err := applyRoute(ctx, client, route, relayRules())
+	if err != nil {
 		return applyError(partly, withoutSecret(err, relay.Password))
+	}
+	if !inUse {
+		replaced()
+	}
+	if err := checkRelayRules(ctx, client); err != nil {
+		return withoutSecret(err, relay.Password)
 	}
 	stored, err := relayRoute(ctx, client)
 	if err != nil {
@@ -73,22 +120,55 @@ func SetRelay(ctx context.Context, client *Client, relay Relay) error {
 	if stored.Auth.Type != "Basic" || stored.Auth.Username != relay.User {
 		return errors.New("stalwart stored the relay without its login, and " + notReloaded)
 	}
+	if loosenLast {
+		id, err := relayTLS(ctx, client)
+		if err == nil {
+			err = storeRelayTLS(ctx, client, id.ID, startTLSOptional)
+		}
+		if err != nil {
+			return fmt.Errorf("stalwart stored the relay, but its connection must still be encrypted, and %s: %w", notReloaded, withoutSecret(err, relay.Password))
+		}
+	}
 	if err := reloadSettings(ctx, client); err != nil {
 		return reloadError("the relay and its login", withoutSecret(err, relay.Password))
 	}
 	return nil
 }
 
-// DirectDelivery sends mail for other domains to their MX hosts.
-func DirectDelivery(ctx context.Context, client *Client) error {
+// notify calls each notice.
+func notify(notice []func(string)) func(string) {
+	return func(text string) {
+		for _, tell := range notice {
+			tell(text)
+		}
+	}
+}
+
+// DirectDelivery sends mail for other domains to their MX hosts. It puts
+// Stalwart's own tls rule back, unless the operator changed the rule since.
+func DirectDelivery(ctx context.Context, client *Client, notice ...func(string)) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
 	}
-	if partly, err := applyRoute(ctx, client, nil, "mx"); err != nil {
+	rules, err := outboundRules(ctx, client)
+	if err != nil {
+		return err
+	}
+	direct := map[string]any{"route": routeExpression("mx")}
+	ruleSet := sameRule(rules.TLS, relayTLSRule)
+	if ruleSet {
+		direct["tls"] = defaultTLSRule
+	}
+	if partly, err := applyRoute(ctx, client, nil, direct); err != nil {
 		return applyError(partly, err)
 	}
+	// A strategy that stays is not in use, so the reload goes on without it.
+	removeErr := removeRelayTLS(ctx, client, ruleSet, notify(notice))
 	if err := reloadSettings(ctx, client); err != nil {
 		return reloadError("the change to MX delivery", err)
+	}
+	if removeErr != nil {
+		return fmt.Errorf("mail for other domains uses their MX records, but the TLS strategy %s was not removed. Run the command again: %w", relayTLSName, removeErr)
 	}
 	return nil
 }
@@ -140,10 +220,10 @@ func withoutSecret(err error, secret string) error {
 	return err
 }
 
-// applyRoute stores the route, or removes it when route is nil, and sends mail
-// for other domains to destination. Stalwart does these one by one: partly is
+// applyRoute stores the route, or removes it when route is nil, and sets the
+// rules of the outbound strategy. Stalwart does these one by one: partly is
 // true when it refused one of them and may have stored the other.
-func applyRoute(ctx context.Context, client *Client, route map[string]any, destination string) (partly bool, err error) {
+func applyRoute(ctx context.Context, client *Client, route, rules map[string]any) (partly bool, err error) {
 	old, err := relayRoute(ctx, client)
 	if err != nil {
 		return false, err
@@ -151,7 +231,7 @@ func applyRoute(ctx context.Context, client *Client, route map[string]any, desti
 	id := old.ID
 	calls := []jmapCall{{
 		Name: "x:MtaOutboundStrategy/set",
-		Args: map[string]any{"update": map[string]any{"singleton": map[string]any{"route": routeExpression(destination)}}},
+		Args: map[string]any{"update": map[string]any{"singleton": rules}},
 		ID:   "o",
 	}}
 	switch {
@@ -185,12 +265,10 @@ func applyRoute(ctx context.Context, client *Client, route map[string]any, desti
 	return len(calls) > 1 && destinationErr != nil, destinationErr
 }
 
-func routeExpression(destination string) map[string]any {
-	return map[string]any{
-		"match": map[string]any{
-			"0": map[string]any{"if": "is_local_domain(rcpt_domain)", "then": "'local'"},
-		},
-		"else": "'" + destination + "'",
+func routeExpression(destination string) expression {
+	return expression{
+		Match: map[string]condition{"0": {If: "is_local_domain(rcpt_domain)", Then: "'local'"}},
+		Else:  "'" + destination + "'",
 	}
 }
 

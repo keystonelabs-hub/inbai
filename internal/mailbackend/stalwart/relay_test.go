@@ -22,6 +22,8 @@ import (
 type fakeRoutes struct {
 	routes      map[string]map[string]any
 	destination string
+	tlsRule     any
+	strategies  map[string]map[string]any
 	reloads     int
 }
 
@@ -47,9 +49,45 @@ func (f *fakeRoutes) answer(name string, args map[string]any) (string, any) {
 	case "x:MtaRoute/set":
 		return name, f.set(args)
 	case "x:MtaOutboundStrategy/set":
-		route := args["update"].(map[string]any)["singleton"].(map[string]any)["route"].(map[string]any)
-		f.destination, _ = route["else"].(string)
+		rules := args["update"].(map[string]any)["singleton"].(map[string]any)
+		if route, ok := rules["route"].(map[string]any); ok {
+			f.destination, _ = route["else"].(string)
+		}
+		if rule, ok := rules["tls"]; ok {
+			f.tlsRule = rule
+		}
 		return name, map[string]any{"updated": map[string]any{"singleton": nil}}
+	case "x:MtaOutboundStrategy/get":
+		destination, tlsRule := f.destination, f.tlsRule
+		if destination == "" {
+			destination = "'mx'"
+		}
+		if tlsRule == nil {
+			tlsRule = stalwartTLSRule()
+		}
+		return name, map[string]any{"list": []any{map[string]any{
+			"route": map[string]any{
+				"match": map[string]any{"0": map[string]any{"if": "is_local_domain(rcpt_domain)", "then": "'local'"}},
+				"else":  destination,
+			},
+			"tls": tlsRule,
+		}}}
+	case "x:MtaTlsStrategy/query":
+		ids := []string{}
+		for id := range f.strategies {
+			ids = append(ids, id)
+		}
+		return name, map[string]any{"ids": ids}
+	case "x:MtaTlsStrategy/get":
+		list := []any{map[string]any{"id": "tls-0", "name": "invalid-tls", "startTls": "optional", "allowInvalidCerts": true, "dane": "disable", "mtaSts": "disable"}}
+		for id, strategy := range f.strategies {
+			shown := maps.Clone(strategy)
+			shown["id"] = id
+			list = append(list, shown)
+		}
+		return name, map[string]any{"list": list}
+	case "x:MtaTlsStrategy/set":
+		return name, f.setStrategy(args)
 	case "x:Action/set":
 		if action, _ := args["create"].(map[string]any)["a"].(map[string]any); action["@type"] != "ReloadSettings" {
 			return name, map[string]any{"notCreated": map[string]any{"a": map[string]any{"type": "invalidPatch"}}}
@@ -89,6 +127,38 @@ func (f *fakeRoutes) set(args map[string]any) map[string]any {
 	destroy, _ := args["destroy"].([]any)
 	for _, id := range destroy {
 		delete(f.routes, id.(string))
+	}
+	return map[string]any{"destroyed": destroy}
+}
+
+// stalwartTLSRule is the tls rule of a new Stalwart.
+func stalwartTLSRule() map[string]any {
+	return map[string]any{
+		"match": map[string]any{"0": map[string]any{"if": "retry_num > 0 && last_error == 'tls'", "then": "'invalid-tls'"}},
+		"else":  "'default'",
+	}
+}
+
+// setStrategy creates, changes and removes TLS strategies. The name cannot
+// change.
+func (f *fakeRoutes) setStrategy(args map[string]any) map[string]any {
+	create, _ := args["create"].(map[string]any)
+	for key, raw := range create {
+		f.strategies = map[string]map[string]any{"tls-1": raw.(map[string]any)}
+		return map[string]any{"created": map[string]any{key: map[string]any{"id": "tls-1"}}}
+	}
+	update, _ := args["update"].(map[string]any)
+	for id, raw := range update {
+		patch := raw.(map[string]any)
+		if _, ok := patch["name"]; ok || f.strategies[id] == nil {
+			return map[string]any{"notUpdated": map[string]any{id: map[string]any{"type": "invalidPatch", "description": "Cannot modify read-only property"}}}
+		}
+		maps.Copy(f.strategies[id], patch)
+		return map[string]any{"updated": map[string]any{id: nil}}
+	}
+	destroy, _ := args["destroy"].([]any)
+	for _, id := range destroy {
+		delete(f.strategies, id.(string))
 	}
 	return map[string]any{"destroyed": destroy}
 }
@@ -171,7 +241,7 @@ func TestSetRelayCreatesTheRouteAndKeepsLocalMail(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		names, args := allCalls(t, bytes.NewReader(raw))
 		switch names[0] {
-		case "x:MtaRoute/query", "x:Action/set":
+		case "x:MtaRoute/query", "x:Action/set", "x:MtaOutboundStrategy/get", "x:MtaTlsStrategy/query", "x:MtaTlsStrategy/set":
 			fake.write(t, w, raw, nil)
 		case "x:MtaRoute/set":
 			created := args[0]["create"].(map[string]any)["sm"].(map[string]any)
@@ -224,7 +294,7 @@ func TestSetRelayUpdatesAnExistingRoute(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		names, args := allCalls(t, bytes.NewReader(raw))
 		switch names[0] {
-		case "x:MtaRoute/query", "x:Action/set":
+		case "x:MtaRoute/query", "x:Action/set", "x:MtaOutboundStrategy/get", "x:MtaTlsStrategy/query", "x:MtaTlsStrategy/set":
 			fake.write(t, w, raw, nil)
 		case "x:MtaRoute/set":
 			if args[0]["update"].(map[string]any)["route-1"] == nil {
@@ -262,7 +332,7 @@ func TestDirectDeliveryRemovesTheRelay(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		names, args := allCalls(t, bytes.NewReader(raw))
 		switch names[0] {
-		case "x:MtaRoute/query", "x:Action/set":
+		case "x:MtaRoute/query", "x:Action/set", "x:MtaOutboundStrategy/get", "x:MtaTlsStrategy/query", "x:MtaTlsStrategy/set":
 			fake.write(t, w, raw, nil)
 		case "x:MtaRoute/set":
 			destroyed = args[0]["destroy"].([]any)[0] == "route-1"

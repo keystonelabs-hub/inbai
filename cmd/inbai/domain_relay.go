@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/keystonelabs-hub/inbai/internal/mailbackend/stalwart"
@@ -33,6 +34,7 @@ func domainRelay(args []string, stdout, stderr io.Writer, getenv func(string) st
 	off := fs.Bool("off", false, "deliver other domains by MX instead of a relay")
 	implicitTLS := fs.Bool("implicit-tls", false, "use TLS from the first byte, as on port 465")
 	allowInvalid := fs.Bool("allow-invalid-certs", false, "accept a relay certificate that does not validate")
+	allowUnencrypted := fs.Bool("allow-unencrypted", false, "send mail and password unencrypted when the relay offers no STARTTLS")
 	configPath := fs.String("config", "", "config file written by inbai init")
 	tlsInsecure := fs.Bool("tls-insecure", false, "skip TLS verification for a server that is not on localhost")
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -52,6 +54,14 @@ func domainRelay(args []string, stdout, stderr io.Writer, getenv func(string) st
 	}
 	if !*off && (*host == "" || *user == "") {
 		writef(stderr, "usage: inbai domain relay --host name --user name [--port n] [--config path] [--json]\n")
+		return 2
+	}
+	if *off && *allowUnencrypted {
+		writef(stderr, "domain relay --off does not take --allow-unencrypted\n")
+		return 2
+	}
+	if *implicitTLS && *allowUnencrypted {
+		writef(stderr, "domain relay takes --implicit-tls or --allow-unencrypted, not both: with --implicit-tls the connection is always encrypted\n")
 		return 2
 	}
 	if getenv == nil {
@@ -100,13 +110,28 @@ func domainRelay(args []string, stdout, stderr io.Writer, getenv func(string) st
 		Password: password,
 		HTTP:     stalwart.HTTPClient(cfg.StalwartURL, cfg.StalwartCertSha256, *tlsInsecure),
 	}
-	if *off {
-		if err := stalwart.DirectDelivery(ctx, client); err != nil {
-			writef(stderr, "domain relay: %s\n", err)
-			return 1
+	var notices []string
+	notice := func(text string) { notices = append(notices, text) }
+	fail := func(err error) int {
+		for _, text := range notices {
+			writef(stderr, "%s\n", text)
 		}
-		emit(stdout, *asJSON, "Outbound mail for other domains uses their MX records.\n", map[string]any{"mode": "direct"})
+		writef(stderr, "domain relay: %s\n", err)
+		return 1
+	}
+	done := func(text string, result map[string]any) int {
+		if len(notices) > 0 {
+			result["notices"] = notices
+			text += strings.Join(notices, "\n") + "\n"
+		}
+		emit(stdout, *asJSON, text, result)
 		return 0
+	}
+	if *off {
+		if err := stalwart.DirectDelivery(ctx, client, notice); err != nil {
+			return fail(err)
+		}
+		return done("Outbound mail for other domains uses their MX records.\n", map[string]any{"mode": "direct"})
 	}
 	if err := stalwart.SetRelay(ctx, client, stalwart.Relay{
 		Host:              *host,
@@ -115,15 +140,29 @@ func domainRelay(args []string, stdout, stderr io.Writer, getenv func(string) st
 		Password:          relayPassword,
 		ImplicitTLS:       *implicitTLS,
 		AllowInvalidCerts: *allowInvalid,
-	}); err != nil {
-		writef(stderr, "domain relay: %s\n", err)
-		return 1
+		AllowUnencrypted:  *allowUnencrypted,
+	}, notice); err != nil {
+		return fail(err)
 	}
-	emit(stdout, *asJSON, fmt.Sprintf("Outbound mail for other domains uses %s:%d as %s.\nLocal domains stay on this server.\n", *host, *port, *user), map[string]any{
-		"mode": "relay",
-		"host": *host,
-		"port": *port,
-		"user": *user,
+	return done(fmt.Sprintf("Outbound mail for other domains uses %s:%d as %s.\n%s\nLocal domains stay on this server.\n", *host, *port, *user, relayEncryption(*allowUnencrypted, *allowInvalid)), map[string]any{
+		"mode":              "relay",
+		"host":              *host,
+		"port":              *port,
+		"user":              *user,
+		"requireEncryption": !*allowUnencrypted,
+		"verifyCertificate": !*allowInvalid,
 	})
-	return 0
+}
+
+// relayEncryption says what the connection to the relay must have.
+func relayEncryption(allowUnencrypted, allowInvalid bool) string {
+	switch {
+	case allowUnencrypted && allowInvalid:
+		return "The connection to the relay is encrypted only when the relay offers it, and any certificate is accepted."
+	case allowUnencrypted:
+		return "The connection to the relay is encrypted only when the relay offers it. It must then have a valid certificate."
+	case allowInvalid:
+		return "The connection to the relay must be encrypted, and any certificate is accepted."
+	}
+	return "The connection to the relay must be encrypted, with a valid certificate."
 }
