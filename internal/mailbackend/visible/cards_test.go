@@ -370,3 +370,66 @@ func TestHTMLReadsAMovedPieceOfALineInACard(t *testing.T) {
 			`<span style="position:relative;left:250px">today</span> is 40 EUR MARKER</div></div></div>`},
 	})
 }
+
+// A style sheet can end in the middle of the text of a label. A browser reads that text to its
+// end.
+func TestHTMLReadsALabelWithAnOpenQuoteInACard(t *testing.T) {
+	card := func(rule string) string {
+		return `<div class="c">MARKER 1042 is paid</div><p>after</p><style>.c{width:200px;height:20px;overflow:hidden;font:16px/20px Arial}` + rule + `</style>`
+	}
+	const large = `.c::before{display:block;font-size:300px;content:`
+	checkFlag(t, true, []boxCase{
+		{"one large letter", card(large + `"N`)},
+		{"one large letter after a single quote", card(large + `'N`)},
+		{"one large letter after an empty text", card(large + `"" "N`)},
+		{"a large letter as a number", card(large + `"\4e`)},
+		{"a large letter and a backslash", card(large + `"N\`)},
+	})
+	checkWhole(t, []boxCase{
+		{"a short label", card(`.c::before{content:"No `)},
+		{"one small letter", card(`.c::before{content:"N`)},
+		{"a backslash only", card(large + `"\`)},
+	})
+	for _, c := range []struct{ value, want string }{{`"N`, "str:N"}, {`'No`, "str:No"}, {`"N\`, "str:N"}, {`"N\"`, `str:N"`}, {`"N"`, "str:N"}, {`"`, "none"}} {
+		if got, ok := parseListStyleType(c.value); !ok || got != c.want {
+			t.Errorf("parseListStyleType(%q) = %q, %v, want %q", c.value, got, ok, c.want)
+		}
+	}
+}
+
+// A table in the middle of a cell can have a margin at its sides. A least width of zero is no
+// least width.
+func TestHTMLReadsATableWithSideMarginsInACard(t *testing.T) {
+	card := func(style string) string {
+		return `<div style="font:16px/20px Arial;max-width:600px;margin:0 auto;overflow:hidden"><table width="100%"><tr><td align="center">` +
+			`<table cellpadding="0" cellspacing="0" style="` + style + `"><tr><td>Your order 1042 has been sent and will arrive on MARKER</td></tr></table></td></tr></table></div>`
+	}
+	checkWhole(t, []boxCase{
+		{"margins at both sides", card("margin:0 20px;min-width:0")},
+		{"a margin at the left", card("margin-left:20px;min-width:0")},
+		{"a least width with a unit", card("margin:0 20px;min-width:0px")},
+		{"no least width", card("margin:0 20px")},
+	})
+	checkFlag(t, true, []boxCase{
+		{"a least width that is a share", card("margin:0 20px;min-width:0%")},
+		{"a margin wider than the card", card("margin-left:400px;min-width:0;white-space:nowrap")},
+	})
+}
+
+// A style can let a browser end a line inside a long word. The text of a narrow box then takes
+// more lines.
+func TestHTMLReadsALongWordThatCanBeDividedInACard(t *testing.T) {
+	card := func(style, word string) string {
+		return `<div lang="en" style="font:16px/20px Arial;overflow:hidden;width:300px;height:60px"><div style="position:relative;float:left;min-width:50px">Shop<br>now` +
+			`<div style="position:absolute;left:0;bottom:0;` + style + `">MARKER<br>` + word + `</div></div></div><p>end</p>`
+	}
+	checkFlag(t, true, []boxCase{
+		{"a long word", card("hyphens:auto", "internationalisation")},
+		{"a shorter word", card("hyphens:auto", "international")},
+		{"with the older name", card("-webkit-hyphens:auto", "international")},
+	})
+	checkWhole(t, []boxCase{
+		{"a long word that stays whole", card("", "internationalisation")},
+		{"a word divided only where the text says", card("hyphens:manual", "international")},
+	})
+}

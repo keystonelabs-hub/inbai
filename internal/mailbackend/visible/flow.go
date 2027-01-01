@@ -1559,7 +1559,7 @@ func (c *computed) movesRight() float64 {
 func (f *flow) atRight(c *computed, tag string, fits bool) float64 {
 	ends := c.own[pFloat] == "right" || c.own[pFloat] == "" && c.own[pMarginLeft] == "auto" && c.own[pMarginRight] != "auto"
 	share := 1 - f.boxes
-	least := partOf(tag, c.own[pDisplay]) == partTable && !c.auto(pMinWidth) // a margin does not make it narrower than this
+	least := partOf(tag, c.own[pDisplay]) == partTable && !c.auto(pMinWidth) && !isZero(c.own[pMinWidth]) // a margin does not make it narrower than this
 	if least && c.pad(pMarginLeft) > 0 {
 		share = 1
 	}

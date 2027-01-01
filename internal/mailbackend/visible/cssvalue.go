@@ -141,6 +141,25 @@ func stringEnd(s string, i int) (end int, broken bool) {
 	return len(s), false
 }
 
+// stringText is what stands between the quotes of the string s, with its escapes still in it. The
+// style can end before the string does: it then goes on to the end, and a backslash that is the
+// last sign of it means nothing.
+func stringText(s string) string {
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			if i+1 == len(s) {
+				return s[1:i]
+			}
+			_, n := escaped(s[i+1:])
+			i += n
+		case s[0]:
+			return s[1:i]
+		}
+	}
+	return s[1:]
+}
+
 // commentMark stands where a comment was. It ends a word and is no space. A style has no
 // such byte of its own: a browser reads it as U+FFFD, and so does stripComments.
 const commentMark = "\x00"

@@ -603,7 +603,7 @@ func (w *walker) hangIn(n *html.Node, c *computed, depth int) {
 		}
 		w.spare(depth, func() {
 			// Where no line in it can end for want of room, it is as wide as its longest one.
-			if in := w.fitIn(n, c, depth); in.least >= in.most && in.most < infinite && !inPart && w.plainEnds(n) {
+			if in := w.fitIn(n, c, depth); in.least >= in.most && in.most < infinite && !inPart && (c.sheet == nil || !c.sheet.hyphened) && w.plainEnds(n) {
 				room = max(room, in.most*wideLetters+c.font)
 			}
 		})

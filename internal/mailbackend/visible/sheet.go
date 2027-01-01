@@ -71,6 +71,7 @@ type sheet struct {
 	capitals     bool             // a style turns small letters into large ones
 	spaces       bool             // a style can keep the spaces in a way that is not read
 	widens       bool             // a style can make text wider, or add something, in a way that is not worked out here
+	hyphened     bool             // a style lets a browser end a line inside a word
 	reflows      bool             // a style can change how wide the letters of a font are, or where a line of them breaks
 	counterStyle bool             // a @counter-style rule is declared in the message
 	hasAdded     bool             // a ::before or ::after rule was parsed
