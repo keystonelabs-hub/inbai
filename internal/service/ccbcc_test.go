@@ -94,7 +94,7 @@ func TestAReplyWithCcOrBccNeedsSendOnTheInbox(t *testing.T) {
 	}{
 		{"replies", "inbox-a", PermReply},
 		{"elsewhere", "inbox-a", PermReply}, {"elsewhere", "inbox-b", PermSend}, {"elsewhere", "inbox-b", PermReply},
-		{"sends", "inbox-a", PermReply}, {"sends", "inbox-a", PermSend},
+		{"sends", "inbox-a", PermReply}, {"sends", "inbox-a", PermSend}, {"sends", "inbox-a", PermRead},
 		{"only-sends", "inbox-a", PermSend},
 	} {
 		if err := svc.Grant(ctx, operator, anyAgent{}, g.agent, g.inbox, g.perm); err != nil {
@@ -580,6 +580,10 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 		reply := func(caller Caller, to, key string) ([]mailbackend.Refusal, error) {
 			return svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{To: to, Cc: []string{"cat@two.test"}, Body: "x"}, key)
 		}
+		// Without read, a reply that leaves out to goes to the sender alone.
+		alone := func(key string) ([]mailbackend.Refusal, error) {
+			return svc.Reply(ctx, replies, "inbox-a", "m", mailbackend.Outbound{Body: "x"}, key)
+		}
 
 		// A recipient that is refused while the others get the email. The list is stored whole, so
 		// each repeat follows what the caller may do then.
@@ -593,9 +597,7 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 				t.Errorf("%s: refused %+v err %v, want %+v", when, got, err, want)
 			}
 		}
-		expect("without read", replies, "", "k", hidden)
-		expect("repeat without read", replies, " ", "k", hidden)
-		expect("repeat that names the sender", replies, "ADA.secret@sender.test", "k", full)
+		expect("without read, to given", replies, "ADA.secret@sender.test", "k", full)
 		expect("with read", reads, "", "k", full)
 		expect("operator", operator, "", "k", full)
 		grant(t, svc, "replies", PermRead)
@@ -603,15 +605,22 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 		if err := svc.Revoke(operator, "replies", "inbox-a", PermRead); err != nil {
 			t.Fatal(err)
 		}
-		expect("repeat after read was taken away", replies, "", "k", hidden)
-		if mail.count() != 3 {
-			t.Errorf("delivered %d times, want once for each caller", mail.count())
+		if _, err := reply(replies, "", "k"); !errors.Is(err, ErrForbidden) {
+			t.Errorf("repeat after read was taken away: %v, want %v", err, ErrForbidden)
+		}
+		for _, when := range []string{"without read, no cc", "repeat without read, no cc"} {
+			if got, err := alone("one"); err != nil || !reflect.DeepEqual(got, hidden) {
+				t.Errorf("%s: refused %+v err %v, want %+v", when, got, err, hidden)
+			}
+		}
+		if mail.count() != 4 {
+			t.Errorf("delivered %d times, want once for each caller and key", mail.count())
 		}
 
 		// Errors name the sender the same way, and only to those who may know it.
 		check := func(name string, want error, hiddenText, secret string) {
 			t.Helper()
-			_, err := reply(replies, "", "")
+			_, err := alone("")
 			if !errors.Is(err, want) || !strings.Contains(shownText(err), hiddenText) || strings.Contains(shownText(err), secret) {
 				t.Errorf("%s without read: %q, want %v that holds %q", name, shownText(err), want, hiddenText)
 			}
@@ -631,7 +640,7 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 		} {
 			mail.sendErr = fmt.Errorf("the step: %w", refusal)
 			check(name, mail.sendErr, refusal.Type+": the", ada)
-			_, err := reply(replies, "", "")
+			_, err := alone("")
 			if err == nil || err.Error() != mail.sendErr.Error() {
 				t.Errorf("%s: the text for the log is %q, want %q", name, err, mail.sendErr)
 			}
@@ -651,13 +660,13 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 			address string
 			want    error
 		}{{"gone@two.test", ErrSuppressed}, {"Eve <eve@two.test>", ErrInvalid}} {
-			_, err := svc.Reply(ctx, replies, "inbox-a", "m", mailbackend.Outbound{Cc: []string{one.address}}, "")
+			_, err := svc.Reply(ctx, replies, "inbox-a", "m", mailbackend.Outbound{To: "bob@sender.test", Cc: []string{one.address}}, "")
 			if !errors.Is(err, one.want) || !strings.Contains(err.Error(), one.address) {
 				t.Errorf("cc %s: %v, want %v that names it", one.address, err, one.want)
 			}
 		}
 		from(`"ada.secret hidden"@sender.test`)
-		_, err := reply(replies, "", "")
+		_, err := alone("")
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "the address in to is the original sender") || strings.Contains(err.Error(), "secret") {
 			t.Errorf("not plain without read: %v", err)
 		}
@@ -676,13 +685,68 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 		}
 		const unnamed = "send limit reached: 1 send a minute to the domain of a recipient; try again in a minute"
 		check("limit", ErrQuota, unnamed, "secret.test")
-		_, err = reply(replies, "", "")
+		_, err = alone("")
 		if wait, ok := RetryAfter(err); !ok || wait != time.Minute {
 			t.Errorf("limit without read: retry after %v %v, want a minute", wait, ok)
 		}
-		from("Ada <ada@other.test>")
-		if _, err := reply(replies, "", ""); err == nil || err.Error() != unnamed {
-			t.Errorf("limit of the cc domain without read: %v, want %q", err, unnamed)
+	})
+}
+
+// Every recipient sees the address in to. An agent that may not read the inbox must write it
+// itself before it can add another recipient, such as a mailbox it can read.
+func TestAReplyToOthersNeedsReadToLeaveOutTo(t *testing.T) {
+	const ada = "ada.secret@sender.test"
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		ctx := context.Background()
+		mail := newGateMail()
+		svc := open(mail)
+		storeAgents(t, svc, "replies")
+		for _, perm := range []Permission{PermReply, PermSend} {
+			if err := svc.Grant(ctx, operator, anyAgent{}, "replies", "inbox-a", perm); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mail.messages = []mailbackend.Message{{ID: "m", Subject: "hello", From: ada}}
+		caller := Caller{Agent: "replies"}
+		// One of these holds the sender, so the answer must not depend on the addresses or on the
+		// message.
+		many := make([]string, MaxRecipients)
+		for i := range many {
+			many[i] = fmt.Sprintf("a%d@two.test", i)
+		}
+		var texts []string
+		for _, one := range []struct {
+			id  string
+			msg mailbackend.Outbound
+		}{
+			{"m", mailbackend.Outbound{Cc: []string{"own@two.test"}}},
+			{"m", mailbackend.Outbound{Bcc: []string{"own@two.test"}}},
+			{"m", mailbackend.Outbound{To: " \t", Cc: []string{"own@two.test"}}},
+			{"m", mailbackend.Outbound{Cc: many, Bcc: []string{ada}}},
+			{"m", mailbackend.Outbound{Cc: many, Bcc: []string{"eve@sender.test"}}},
+			{"m", mailbackend.Outbound{Cc: []string{"not plain"}}},
+			{"other", mailbackend.Outbound{Cc: []string{"own@two.test"}}},
+		} {
+			refused, err := svc.Reply(ctx, caller, "inbox-a", one.id, one.msg, "")
+			if !errors.Is(err, ErrForbidden) || refused != nil {
+				t.Errorf("%+v: refused %v err %v, want %v", one.msg, refused, err, ErrForbidden)
+			}
+			texts = append(texts, fmt.Sprint(err))
+		}
+		for _, text := range texts {
+			if text != texts[0] || !strings.Contains(text, "needs read on this inbox") {
+				t.Errorf("answers differ: %q", texts)
+				break
+			}
+		}
+		if mail.count() != 0 {
+			t.Fatalf("delivered %d times", mail.count())
+		}
+		if _, err := svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{To: ada, Cc: []string{"own@two.test"}}, ""); err != nil {
+			t.Errorf("with to: %v", err)
+		}
+		if _, err := svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil {
+			t.Errorf("to the sender alone: %v", err)
 		}
 	})
 }

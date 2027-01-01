@@ -210,6 +210,7 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 
 - `to` may be omitted or set to that address.
 - A different `to` also needs `send` on the inbox, or the call is `403`. So does any address in `cc` or `bcc`.
+- A reply with `cc` or `bcc` that omits `to` needs `read` as well, or the call is `403`, because every recipient sees the address in `to`. Without `read`, give `to` yourself.
 - A message with neither header is `400`.
 - An empty `subject` becomes the original subject, with `Re: ` added unless it already starts with `Re:` in any letter case.
 
@@ -226,6 +227,7 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 - An address that is in `to` or `cc` as well as in `bcc` is not hidden, because it stays in `to` or `cc`.
 - One address that is not valid is `400`, and one that is [suppressed](events.md#suppression) is `409`. Either stops the whole email: nothing is sent and nothing is counted. The `detail` names the address.
 - The copy in the inbox's Sent folder does not show `bcc`. inbAI does not keep a list of the addresses either, so keep your own record of them.
+- A bounce for a `bcc` address comes back to the inbox and names it, so everyone with `read` there can see it.
 - Recipients on the same outside domain may share one delivery. That domain's mail server can then see that the email goes to both addresses, also when one of them is in `bcc`. The recipients cannot.
 
 The mail server can take the email for some recipients and refuse others. The answer is then still `202`, with a `refused` list:
@@ -241,7 +243,7 @@ The mail server can take the email for some recipients and refuse others. The an
 - In [IMAP mode](../../examples/imap/README.md) the email goes to everyone or to no one: one refused recipient is `502`, and there is no `refused` list.
 - An address that is refused later, after the mail server took the email, is not on the list. It comes back as a [bounce](events.md#suppression).
 
-When you reply without `to` and do not have `read` on the inbox, the answer does not tell you the address. It says `the original sender` instead, in `refused` and in an error, and leaves out the mail server's reason. The send limit for one recipient domain is then named without the domain.
+When you reply without `to` and do not have `read` on the inbox, the answer does not tell you the address. An error says `the original sender` instead, and leaves out the mail server's reason. The send limit for one recipient domain is then named without the domain.
 
 ## Webhooks
 

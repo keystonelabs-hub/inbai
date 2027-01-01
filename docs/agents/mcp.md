@@ -132,7 +132,7 @@ With a client id and secret, the command renews the access token itself. An agen
 | `get_message` | `inbox`, `messageId` | Reads one message. Each entry in its `attachments` has `name`, `type`, `size`, and `blobId`. |
 | `get_attachment` | `inbox`, `messageId`, `blobId` | Returns one attachment of up to 1 MiB. `blobId` comes from `get_message`. Needs `read`. Same as `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}`. See [Attachments](#attachments). |
 | `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `cc` and `bcc` are optional lists of more addresses. See [cc and bcc](#cc-and-bcc). `text`, `from`, and `idempotencyKey` are optional. Repeat the call with the same key after a timeout, and the message is not sent twice. See [Repeat a send](#repeat-a-send). Needs `send`. |
-| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `cc`, `bcc`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`, and `send` too for `cc`, `bcc`, or a different `to`. |
+| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `cc`, `bcc`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`, and `send` too for `cc`, `bcc`, or a different `to`. With `cc` or `bcc` and no `to`, it needs `read` as well. |
 | `delete_message` | `inbox`, `messageId` | Deletes one message. |
 | `wait_for_message` | `inbox` | Returns changes from the event feed after the cursor `after`, waiting up to `timeoutSeconds` for one. See [Wait for new mail](#wait-for-new-mail). |
 
@@ -246,7 +246,7 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 
 ## cc and bcc
 
-`send_message` and `reply_message` take `cc` and `bcc`, each an array of plain addresses. Every recipient sees `cc`, and no recipient sees `bcc`. On a reply both need `send` on the inbox as well as `reply`.
+`send_message` and `reply_message` take `cc` and `bcc`, each an array of plain addresses. Every recipient sees `cc`, and no recipient sees `bcc`. On a reply both need `send` on the inbox as well as `reply`, and `read` too when you omit `to`.
 
 - One message goes to at most 50 addresses, and each of them counts as one send.
 - One address that is not valid or is suppressed stops the whole message.
