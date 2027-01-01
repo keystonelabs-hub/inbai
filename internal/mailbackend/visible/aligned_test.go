@@ -3,7 +3,10 @@
 
 package visible
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Text in the middle or at the right side of a box that is wider than the room around it is cut
 // off where its last words are, and the words before them are still seen.
@@ -46,4 +49,37 @@ func TestHTMLPlacesTheColumnsOfAWideTable(t *testing.T) {
 		{"the third of three", cut + `"><tr><td>Total</td><td>EUR</td><td>MARKER</td></tr></table></div>`},
 		{"at the right side", cut + `"><tr><td>Total</td><td align="right">MARKER</td></tr></table></div>`},
 	})
+}
+
+// A box in a line without a width is as wide as its longest line, so a price at the right side of
+// it is inside the edge.
+func TestHTMLReadsAnAlignedPriceInABoxInALine(t *testing.T) {
+	const (
+		picture = `<img src="a.png" width="150" height="40">`
+		name    = `<div>Lamp with a shade</div>`
+		long    = `<div>Lamp with a shade and a cord of two meters, in black</div>`
+		end     = `</div></div>`
+	)
+	open := func(style string) string {
+		return `<div style="overflow:hidden;width:400px;` + letters + style + `">` + picture + `<div style="display:inline-block;`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"at the right", open("") + `">` + name + `<div style="text-align:right">MARKER</div>` + end},
+		{"at the end", open("") + `">` + name + `<div style="text-align:end">MARKER</div>` + end},
+		{"in the middle", open("") + `">` + name + `<div style="text-align:center">MARKER</div>` + end},
+		{"in a box with padding", open("") + `padding:0 20px">` + name + `<div style="text-align:right">MARKER</div>` + end},
+		{"in a box at the right", open("text-align:right") + `">` + name + `<div>MARKER</div>` + end},
+		{"from left to right in a line from right to left", open("direction:rtl") + `direction:ltr">` + name + `<div style="text-align:right">MARKER</div>` + end},
+	})
+	if text, removed := HTML(open("direction:rtl") + `">` + name + `<div style="text-align:left">299 kr</div>` + end); removed || !strings.Contains(text, "299 kr") {
+		t.Errorf("from right to left: HTML = %q, %v; want all of it", text, removed)
+	}
+	checkBoxes(t, false, []boxCase{
+		{"on one line that is too long", open("white-space:nowrap") + `">` + long + `<div style="text-align:right">MARKER</div>` + end},
+		{"in a box that is too wide", open("white-space:nowrap") + `min-width:320px">` + name + `<div style="text-align:right">MARKER</div>` + end},
+		{"at the right, past the edge", open("text-align:right") + `"><div style="transform:translateX(70px)">MARKER</div>` + end},
+		{"from right to left, moved past the edge", open("direction:rtl") + `"><div style="position:relative;left:210px">MARKER</div>` + end},
+		{"below the edge", open("height:44px") + `">` + name + long + `<div style="text-align:right">MARKER</div>` + end},
+	})
+	checkCut(t, []boxCase{{"from right to left, too long", open("white-space:nowrap;direction:rtl") + `">` + long + `<div style="text-align:left">MARKER</div>` + end}})
 }

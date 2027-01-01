@@ -270,7 +270,7 @@ func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSe
 				if cell.Data != "td" && cell.Data != "th" {
 					continue
 				}
-				if px, ok := w.colWidth(cell, c, 0, true); ok && px > avail {
+				if px, ok, _ := w.colWidth(cell, c, 0, true); ok && px > avail {
 					c.wide += px - avail
 					avail = px
 				}
@@ -292,7 +292,7 @@ func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSe
 		if i >= cols.n {
 			break
 		}
-		if px, ok := w.colWidth(col, c, avail, false); ok {
+		if px, ok, _ := w.colWidth(col, c, avail, false); ok {
 			raw[i], has[i] = px, true
 		}
 	}
@@ -303,7 +303,7 @@ func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSe
 				continue
 			}
 			span := w.span(cell, "colspan")
-			if px, ok := w.colWidth(cell, c, avail, true); ok {
+			if px, ok, _ := w.colWidth(cell, c, avail, true); ok {
 				each := px / float64(span)
 				for k := range span {
 					if at+k < cols.n && !has[at+k] {
@@ -342,7 +342,7 @@ func (w *walker) solveColumns(n *html.Node, c *computed, tableW float64, tableSe
 
 // colWidth reads an explicit width (px or % of avail) on a col, colgroup, td, or th without
 // mutating walker layout state.
-func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bool) (px float64, ok bool) {
+func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bool) (px float64, ok, known bool) {
 	var p props
 	w.hints(el, &p)
 	f := w.match(el)
@@ -352,18 +352,21 @@ func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bo
 			continue
 		}
 		if rs.r.unsure || rs.loose || state == maybe || rs.r.part != w.part {
-			return 0, false
+			return 0, false, false
 		}
 		p.apply(rs.r.decls, rulePrio(rs.ruleSel), false)
 	}
 	p.apply(f.inline, prioInline, false)
 	wv := p[pWidth]
-	if !wv.set || wv.v == "" || wv.v == "auto" || globalWords[wv.v] || wv.v == opaqueValue || wv.v == opaqueMore {
-		return 0, false
+	if !wv.set || wv.v == "" || wv.v == "auto" || globalWords[wv.v] {
+		return 0, false, true
+	}
+	if wv.v == opaqueValue || wv.v == opaqueMore {
+		return 0, false, false
 	}
 	l, valid := evalLength(wv.v, lenCtx{tbl.font, avail, tbl.rem, tbl.win})
 	if !valid || l.v <= 0 {
-		return 0, false
+		return 0, false, valid
 	}
 	px = l.v
 	// The padding is part of a width that is a share of the table.
@@ -382,7 +385,7 @@ func (w *walker) colWidth(el *html.Node, tbl *computed, avail float64, isCell bo
 		}
 		px += pad
 	}
-	return px, true
+	return px, true, true
 }
 
 // enterCell adjusts c.wide (or marks c.wideUnsure) for cell n using the enclosing tableCols.

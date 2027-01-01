@@ -499,9 +499,47 @@ func offsetDecl(out []decl, name, val string) []decl {
 	return append(out, decl{p: pOffsetPath, v: val, important: important})
 }
 
+// maxValue is how many bytes of a size are worked out. The value of a style is read for many of
+// the elements below it, so the work has to be bounded. No message in use comes near it.
+const maxValue = 1000
+
 // appendDecl adds the declaration in chunk when it sets a read property to a valid value.
 // An invalid declaration is dropped, as in a browser, so it does not replace an earlier one.
+// A valid value that is too long to work out is one whose result is not known here, and the
+// message counts as not read in full.
 func appendDecl(out []decl, chunk string) []decl {
+	n := len(out)
+	out = readDecl(out, chunk)
+	if len(chunk) <= maxValue || !slices.ContainsFunc(out[n:], decl.tooLong) {
+		return out
+	}
+	name, val := cssName(cssTrim(spaced(chunk)))
+	_, important, _ := importance(val)
+	if val = unknownValue; important {
+		val += "!important"
+	}
+	return append(readDecl(out[:n], name+":"+val), decl{p: pWider, v: notRead})
+}
+
+// unknownValue is how a message itself writes a value that is not known here. notRead stands
+// for a value that was not worked out: see define.
+const (
+	unknownValue = "env(x)"
+	notRead      = "not read"
+)
+
+// tooLong is true for a size over maxValue. Names are only compared, and a background can hold a
+// whole picture.
+func (d decl) tooLong() bool {
+	switch d.p {
+	case pName, pMotion, pPace, pBgImage, pBgColour:
+		return false
+	}
+	return len(d.v) > maxValue
+}
+
+// readDecl is appendDecl for a value of any length.
+func readDecl(out []decl, chunk string) []decl {
 	name, val := cssName(cssTrim(spaced(chunk)))
 	if val = cssTrim(val); val == "" || val[0] != ':' {
 		return out

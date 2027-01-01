@@ -539,3 +539,27 @@ func TestHTMLRightFloatOverhang(t *testing.T) {
 		}
 	})
 }
+
+// A price whose spaces join it goes below a picture at the side when it has no room beside it.
+func TestHTMLPlacesAPriceBelowAPictureAtTheSide(t *testing.T) {
+	picture := func(side, width string) string {
+		return `<img src="a.png" width="` + width + `" height="40" align="` + side + `">`
+	}
+	box := func(height string) string { return letters + "width:200px;height:" + height }
+	const price = "12\u202F299\u202FMARKER"
+	checkBoxes(t, true, []boxCase{
+		{"picture on the left", card(box("auto"), picture("left", "180")+price)},
+		{"picture on the right", card(box("auto"), picture("right", "180")+price)},
+		{"figure spaces", card(box("auto"), picture("left", "180")+"12\u2007299\u2007MARKER")},
+		{"bold price", card(box("auto"), picture("left", "180")+"<b>"+price+"</b>")},
+		{"words before it", card(box("auto"), picture("left", "140")+"Lamp "+price)},
+		{"price at the end of the box", card(box("64px"), picture("left", "180")+price)},
+		{"price beside a small picture", card(box("24px"), picture("left", "40")+price)},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"box that ends at the picture", card(box("48px"), picture("left", "180")+price)},
+		{"box that ends at the picture, words before it", card(box("48px"), picture("left", "140")+"Lamp "+price)},
+		{"price wider than the box", card(box("auto"), picture("left", "180")+"12\u202F299\u202F000\u202F000\u202F000\u202F000\u202F000\u202F000\u202F000\u202F000\u202F000\u202FMARKER")},
+		{"line below the price", card(box("72px"), picture("left", "180")+"12\u202F299\u202Fkr<br>MARKER")},
+	})
+}

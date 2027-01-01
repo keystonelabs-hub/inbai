@@ -142,3 +142,106 @@ func TestHTMLReadsTheLineOfATableInARow(t *testing.T) {
 	}
 	checkBoxes(t, true, []boxCase{{"table that gets narrower", in("300px", "", "", "")}})
 }
+
+// A line can end after a picture, so a price that stays on one line goes to the next line when it
+// has no room beside the picture.
+func TestHTMLPlacesAPriceOnTheLineAfterAPicture(t *testing.T) {
+	const (
+		picture = `<img src="a.png" width="150" height="40">`
+		price   = `<b style="white-space:nowrap">12 299 MARKER</b>`
+	)
+	for name, in := range map[string]string{
+		"price":                     picture + price,
+		"space before the price":    picture + " " + price,
+		"picture in a link":         `<a href="#">` + picture + `</a>` + price,
+		"price in two parts":        picture + `<b style="white-space:nowrap">12 299</b><i style="white-space:nowrap"> MARKER</i>`,
+		"bold part in the price":    picture + `<span style="white-space:nowrap">Now <b>12 299 MARKER</b></span>`,
+		"small picture before it":   picture + `<span style="white-space:nowrap"><img src="b.png" width="10" height="10">12 299 MARKER</span>`,
+		"narrow spaces in it":       picture + "<nobr>12\u202F299\u202FMARKER</nobr>",
+		"price in a paragraph":      `<p style="margin:0;text-align:center">` + picture + price + `</p>`,
+		"another picture at a side": `<img src="b.png" width="30" height="20" align="left">` + picture + price,
+	} {
+		checkBoxes(t, true, []boxCase{{name, card(letters+"width:200px;height:72px", in)}})
+		checkBoxes(t, false, []boxCase{{name + " in a low box", card(letters+"width:200px;height:44px", in)}})
+	}
+	// The picture can go to the next line itself, and then the price is on the one below it.
+	wide := func(height string) string {
+		return card("font:14px/20px Verdana;width:180px;height:"+height, `Lamp <img src="a.png" width="160" height="20">`+price)
+	}
+	checkBoxes(t, true, []boxCase{{"picture on the second line", wide("72px")}})
+	checkBoxes(t, false, []boxCase{{"picture on the second line in a low box", wide("40px")}})
+	// Or both of them are there, and the price stands at the foot of the picture.
+	foot := func(height string) string {
+		return card("font:16px/24px Verdana;width:200px;height:"+height, `Blue cup and <img src="a.png" width="100" height="40"><b style="white-space:nowrap">$ MARKER</b>`)
+	}
+	checkBoxes(t, true, []boxCase{{"picture and price on the second line", foot("96px")}})
+	checkBoxes(t, false, []boxCase{{"picture and price on the second line in a low box", foot("48px")}})
+	two := func(height string) string {
+		return card("font:14px/20px Verdana;width:340px;height:"+height, `Lamp <img src="a.png" width="140" height="60"> <img src="a.png" width="200" height="40"><b style="white-space:nowrap">$ MARKER</b>`)
+	}
+	checkBoxes(t, true, []boxCase{{"price after two pictures", two("150px")}})
+	checkBoxes(t, false, []boxCase{{"price after two pictures in a low box", two("80px")}})
+	// With a low picture that is no lower than the line itself.
+	checkBoxes(t, true, []boxCase{{"picture and price at the end of the last line", card("font:16px/22px Arial;width:200px;height:44px",
+		`<img src="a.png" width="40" height="10"> <b style="font-weight:normal;white-space:nowrap">with you by Friday</b> <img src="a.png" width="40" height="10"> <b style="font-weight:normal;white-space:nowrap">299 kr MARKER</b>`)}})
+	one := func(in string) string { return card(letters+"width:200px;white-space:nowrap", in) }
+	checkBoxes(t, false, []boxCase{
+		{"picture and price on one line", one(picture + price)},
+		{"picture in a link that wraps", one(`<a href="#" style="white-space:normal">` + picture + `</a>` + price)},
+		{"picture in the same text", card(letters+"width:200px", `<span style="white-space:nowrap">`+picture+`12 299 MARKER</span>`)},
+		{"price wider than the box", card(letters+"width:200px", picture+`<b style="white-space:nowrap">12 299 with the freight and the tax and the glass MARKER</b>`)},
+	})
+}
+
+// A cell of a table can be wide enough for a picture and the price after it, so that the price is
+// not on the next line. That goes for each cell with the nowrap attribute, and in a message
+// without a doctype for one that has no width of its own.
+func TestHTMLPlacesAPriceAfterAPictureInACell(t *testing.T) {
+	const (
+		picture = `<img src="a.png" width="150" height="40">`
+		price   = `<b style="white-space:nowrap">12 299 MARKER</b>`
+		both    = picture + price
+		spaced  = picture + " " + price
+		beside  = `<img src="a.png" width="180" height="40" align="left">` + "12\u202F299\u202FMARKER"
+	)
+	cell := func(attrs, in string) string {
+		return `<table cellspacing="0" cellpadding="0"><tr><td` + attrs + `>` + in + `</td></tr></table>`
+	}
+	for _, c := range []struct {
+		name, in string
+		old, now bool // whether the price is seen in a message without a doctype, and in one with it
+	}{
+		{"cell", cell("", both), false, true},
+		{"link in a cell", cell("", `<a href="#">`+both+`</a>`), false, true},
+		{"cell with a width of 0", cell(` width="0"`, both), false, true},
+		{"cell with a width of 0 percent", cell(` width="0%"`, both), false, true},
+		{"cell with a width of 0, table with a width", strings.Replace(cell(` width="0"`, both), "<table", `<table width="200"`, 1), false, true},
+		{"cell in a row with a width, table with a width", strings.Replace(cell("", both), "><tr", ` width="200"><tr style="width:0"`, 1), false, true},
+		{"box like a table", tag("display:table", both), false, true},
+		{"box like a row", tag("display:table-row", both), false, true},
+		{"box like rows", tag("display:table-row-group", both), false, true},
+		{"cell with the attribute", cell(" nowrap", both), false, false},
+		{"cell with the attribute, space", cell(" nowrap", spaced), false, false},
+		{"cell with the attribute, box in it", cell(" nowrap", tag("", both)), false, false},
+		{"cell with the attribute, table with a width", strings.Replace(cell(" nowrap", both), "<table", `<table width="200"`, 1), false, false},
+		{"heading with the attribute", strings.ReplaceAll(cell(" nowrap", both), "td", "th"), false, false},
+		{"cell with the attribute, picture at the side", cell(" nowrap", beside), false, false},
+		{"cell with the attribute whose lines end", cell(` nowrap width="200" style="white-space:normal"`, both), true, true},
+		{"cell with the attribute, box whose lines end", cell(" nowrap", tag("white-space:normal", both)), true, true},
+		{"space in a cell", cell("", spaced), true, true},
+		{"cell with a width", cell(` width="200"`, both), true, true},
+		{"cell with a part of the width", cell(` width="100%"`, both), true, true},
+		{"cell at the side", cell(` style="float:left"`, both), true, true},
+		{"box in a cell", cell("", tag("", both)), true, true},
+		{"picture at the side in a cell", cell("", beside), true, true},
+		{"after a cell", cell("", "Lamp") + both, true, true},
+		{"after a cell with the attribute", cell(" nowrap", "Lamp") + both, true, true},
+	} {
+		for doctype, want := range map[string]bool{"": c.old, "<!DOCTYPE html>": c.now} {
+			text, removed := HTML(doctype + "<p>start</p>" + card(letters+"width:200px", c.in))
+			if strings.Contains(text, "MARKER") != want || !want && !removed || !strings.Contains(text, "start") {
+				t.Errorf("%s, %q: HTML = %q, %v; want MARKER shown: %v", c.name, doctype, text, removed, want)
+			}
+		}
+	}
+}
