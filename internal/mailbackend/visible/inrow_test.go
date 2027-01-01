@@ -222,6 +222,7 @@ func TestHTMLReadsManyRows(t *testing.T) {
 
 // The work for a row grows with the number of boxes in it and no faster.
 func TestHTMLReadsARowOfManyBoxes(t *testing.T) {
+	large(t)
 	const boxes = 200000
 	many := strings.Repeat("<p>a", boxes)
 	for _, style := range []string{"align-items:center", "flex-wrap:wrap;align-items:center"} {

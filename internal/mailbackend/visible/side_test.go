@@ -113,6 +113,7 @@ func TestHTMLLeavesOutTextAtTheEndOfALineThatIsCutOff(t *testing.T) {
 
 // How wide a box is depends on the boxes beside it and around it. Each is measured only once.
 func TestHTMLMeasuresManyBoxesThatCutFast(t *testing.T) {
+	large(t)
 	const cut = `<div style="overflow:hidden">some words<div style="padding-left:30%">more</div></div>`
 	fill := func(unit string) string { return strings.Repeat(unit, fullSize/len(unit)) }
 	nested := func(open, end string, depth int) string {

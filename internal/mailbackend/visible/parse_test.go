@@ -200,6 +200,7 @@ func TestPartsShareTheParserLimit(t *testing.T) {
 
 // Old and badly made mail that is as large as a message may be.
 func TestPartsReadsLargeOrdinaryMail(t *testing.T) {
+	large(t)
 	const line = "Thank you for the message, see you on Monday."
 	for name, page := range map[string]string{
 		"open font in each paragraph":  fillTo(1<<20, "", "<p><font color=red size=2 face=arial>hello <a href=x>you</a>, "+line),

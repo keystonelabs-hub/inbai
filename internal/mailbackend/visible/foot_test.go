@@ -192,6 +192,7 @@ func TestBudgetIsEnoughForManyCards(t *testing.T) {
 
 // A long newsletter with a badge on every card and rules for several screens is read whole.
 func TestHTMLReadsALongNewsletterWithBadges(t *testing.T) {
+	large(t)
 	const cards = 900
 	card := `<table width="600" align="center"><tr><td class="cell" style="padding:12px">` + shutCard(
 		`<img src="a.png" width="280" height="160">`+
