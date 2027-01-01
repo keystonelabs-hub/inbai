@@ -606,3 +606,59 @@ func TestBrowserDivergentAndInvalidValues(t *testing.T) {
 		}
 	}
 }
+
+// TestParseDeclsBoundsASize checks that a size is kept only up to maxValue, and that a longer one
+// counts as a value that is not known here.
+func TestParseDeclsBoundsASize(t *testing.T) {
+	sum := func(most int) string {
+		v := "calc(1px"
+		for len(v)+len(" + 1px)") <= most {
+			v += " + 1px"
+		}
+		return v + ")"
+	}
+	short, long := sum(maxValue), sum(2*maxValue)
+	for _, name := range []string{
+		"width", "height", "max-width", "margin-left", "padding", "gap", "left", "font-size", "line-height", "grid-template-columns", "grid-auto-rows",
+	} {
+		if got := parseDecls(name+":"+short, nil); slices.ContainsFunc(got, func(d decl) bool { return d.v == notRead }) || len(got) == 0 {
+			t.Errorf("%s of %d bytes: got %d declarations, want it to be read", name, len(short), len(got))
+		}
+		for _, end := range []string{"", " !important"} {
+			got := parseDecls(name+":"+long+end, nil)
+			if !slices.ContainsFunc(got, func(d decl) bool { return d.v == notRead }) {
+				t.Errorf("%s of %d bytes%s: not noted", name, len(long), end)
+			}
+			for _, d := range got {
+				if len(d.v) > maxValue || d.p < nProps && d.important != (end != "") {
+					t.Errorf("%s of %d bytes%s: got a value of %d bytes, important %v", name, len(long), end, len(d.v), d.important)
+				}
+			}
+		}
+	}
+	// What is not valid is dropped at any length, so the earlier one holds.
+	for _, name := range []string{"width", "height", "margin-left", "left", "font-size", "line-height"} {
+		if got, want := parseDecls(name+":5px;"+name+":"+long+" red", nil), parseDecls(name+":5px", nil); !slices.Equal(got, want) {
+			t.Errorf("%s with a long value that is not valid: got %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestHTMLWarnsOfASizeItDoesNotWorkOut(t *testing.T) {
+	long := "calc(300px" + strings.Repeat(" + 1px", maxValue/6) + ")"
+	for _, c := range []struct {
+		name, src string
+		removed   bool
+	}{
+		{"style attribute", `<p style="width:` + long + `">Your order has shipped</p>`, true},
+		{"style sheet", `<style>p{width:` + long + `}</style><p>Your order has shipped</p>`, true},
+		{"picture", `<p style="background-image:url(data:image/png;base64,` + strings.Repeat("A", 2*maxValue) + `)">Your order has shipped</p>`, false},
+		{"fonts of a usual length", `<p style="width:300px;font-family:` + strings.Repeat("Arial,", 20) + `sans-serif">Your order has shipped</p>`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, removed := HTML(c.src); removed != c.removed {
+				t.Errorf("removed = %v, want %v", removed, c.removed)
+			}
+		})
+	}
+}

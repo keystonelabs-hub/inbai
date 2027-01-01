@@ -92,6 +92,7 @@ func (sh *sheet) define(decls []decl) []decl {
 			sh.below[d.v] = true
 			sh.work += 1 + len(d.v)/8
 		case pWider:
+			sh.missed = sh.missed || d.v == notRead
 			sh.capitals = sh.capitals || strings.HasPrefix(d.v, capitals)
 			sh.spaces = sh.spaces || d.v == spaces
 			sh.widens = sh.widens || strings.HasPrefix(d.v, wider)
