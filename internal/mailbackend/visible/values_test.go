@@ -476,6 +476,21 @@ func TestDimension(t *testing.T) {
 	}
 }
 
+// TestDimensionBoundsANumber checks that a number with many digits keeps its value and not its length.
+func TestDimensionBoundsANumber(t *testing.T) {
+	zeros, nines := strings.Repeat("0", 2*maxValue), strings.Repeat("9", 2*maxValue)
+	for _, src := range []string{zeros, zeros + "100", zeros + "100.5", "100." + zeros + "5", "0." + zeros[:200] + "5", "33." + strings.Repeat("3", 2*maxValue), nines, nines + "." + nines} {
+		want, _ := readNumber(src)
+		for end, unit := range map[string]string{"": "px", "px": "px", "%": "%"} {
+			d, ok := dimension(src + end)
+			number, found := strings.CutSuffix(d, unit)
+			if got, valid := cssNumber(number); !ok || !found || !valid || got != want || len(d) > maxValue {
+				t.Errorf("dimension of %d digits%s: %d bytes, %v; want %v", len(src), end, len(d), got, want)
+			}
+		}
+	}
+}
+
 func TestNumbersInNthChild(t *testing.T) {
 	for _, row := range []struct {
 		src  string
