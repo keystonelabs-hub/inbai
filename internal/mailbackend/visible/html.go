@@ -219,9 +219,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	tables := map[*html.Node]*tableHints{}
 	letters := slices.ContainsFunc(valid, lettersRTL)
 	pages := make([]*page, len(docs))
-	placed := make([]bool, len(docs)) // the part has a box that is placed on the page
-	ends := make([]bool, len(docs))   // and one that counts from the right side of another box
-	edge := m                         // for the readings that look for the edge of the page: see offpage.go
+	placed := make([]bool, len(docs))  // the part has a box that is placed on the page
+	ends := make([]bool, len(docs))    // and one that counts from the right side of another box
+	offs := make([]offPage, len(docs)) // what is outside the page in one of the windows
+	edge := m                          // for the readings that look for the edge of the page: see offpage.go
 	styles := new([maxDepth + 1]*computed)
 	outside := &cutWords{words: map[cutWord]bool{}}
 	labels := map[*html.Node]*html.Node{}
@@ -270,12 +271,19 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					// What this takes is not taken from what is left for the reading without it.
 					was := edge.left() + again.left()
 					at := read(doc, &edge, offPage{}, true, false, false)
-					off = at.off
+					if offs[i] == nil {
+						offs[i] = offPage{}
+					}
+					// It is left out in all the windows, so that the text beside it is the same in each.
+					if edge.pay(len(at.off)/8) && offs[i].join(at.off) && v > 0 {
+						grown = true
+					}
+					off = offs[i]
 					removed = removed || at.cuts > 0
 					if w == nil {
-						w = read(doc, &m, at.off, false, single, false)
-					} else if len(at.off) > 0 {
-						w = read(doc, &again, at.off, false, single, false)
+						w = read(doc, &m, off, false, single, false)
+					} else if len(off) > 0 {
+						w = read(doc, &again, off, false, single, false)
 						late = late || again.spent || again.steps < 0
 					}
 					more += was - edge.left() - again.left()

@@ -401,6 +401,9 @@ type computed struct {
 	fitted         bool          // atLeast is worked out: see walker.originFit
 	atLeast        float64       // how wide it is at least inside its border, when it is as wide as what is in it
 	endsLine       bool          // it is out of the flow, and the last thing in a box on a line with a position
+	rowWide        float64       // it counts from the lower side of a box on a line and is one run of text: how wide that is at most
+	unbroken       bool          // it is only measured when its own text surely stays on one line
+	lineWord       float64       // it is out of the flow and the first thing in such a box: how wide the word after it is at least
 	keepsLine      bool          // a table that does not go to the next line, also when it does not fit on this one
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
 	maybe          *leeway       // what a rule that may or may not apply can change, or nil

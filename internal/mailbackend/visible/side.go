@@ -1032,7 +1032,7 @@ func (w *walker) placer(n *html.Node, c *computed, depth int) (wide float64, by 
 // counts from.
 func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	f := &w.flow
-	c.hugs, c.isSnug, c.fitted, c.atLeast, c.endsLine = fit{}, false, false, 0, false
+	c.hugs, c.isSnug, c.fitted, c.atLeast, c.endsLine, c.lineWord, c.unbroken, c.rowWide = fit{}, false, false, 0, false, 0, false, 0
 	if !f.on || c.own[pPosition] == "" || c.own[pPosition] == "static" {
 		return
 	}
@@ -1040,17 +1040,32 @@ func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	if f.page && (!f.whole || !fromRight) || !f.page && f.cut.right == infinite {
 		return
 	}
+	run := c.outOfFlow() && w.oneRun(n, c)
+	if run && f.origin.line && !c.auto(pBottom) && c.auto(pTop) {
+		var in fit
+		if w.spare(depth, func() { in = w.boxFit(n, c, depth) }) && in.most < infinite && !in.share {
+			c.rowWide = max(in.most, tinyPx)
+		}
+	}
 	if fromRight {
 		w.originFit(n, depth)
 	}
-	if item {
+	if item && !c.outOfFlow() { // a box out of the flow is no part of the row
+		return
+	}
+	fits := c.own[pWidth] == "fit-content" && c.outOfFlow()
+	if c.unbroken = item || fits; c.unbroken && !run {
 		return
 	}
 	c.endsLine = c.outOfFlow() && f.origin.line && depth > 0 && w.lastOnLine(n, w.styles[depth-1])
+	if fromRight && !c.endsLine && run && f.origin.line && depth > 0 && !f.rtl {
+		c.lineWord = w.wordAfter(n, w.styles[depth-1], depth)
+	}
 	if _, ok := c.size(pMinWidth); !ok && !c.auto(pMinWidth) {
 		return
 	}
-	if word := sizeWord(c.own[pWidth]); word != "" && (word != "max-content" || !c.outOfFlow() || !c.auto(pMaxWidth)) {
+	// Out of the flow, fit-content is the width that a box without one has.
+	if word := sizeWord(c.own[pWidth]); word != "" && !fits && (word != "max-content" || !c.outOfFlow() || !c.auto(pMaxWidth)) {
 		return
 	}
 	if c.outOfFlow() && !c.auto(pLeft) || !c.outOfFlow() && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) != layoutBox {
@@ -1142,6 +1157,126 @@ func (w *walker) lastOnLine(n *html.Node, in *computed) bool {
 	}
 	_, after := w.addedBoxes(n.Parent, in)
 	return !after.present
+}
+
+// oneRun is true for box n when what is in it is text alone, in which nothing sets the end of a line.
+func (w *walker) oneRun(n *html.Node, c *computed) bool {
+	text := func(n *html.Node, c *computed) bool {
+		if before, after := w.addedBoxes(n, c); before.present || after.present {
+			return false
+		}
+		return c.space == spaceNormal && c.indent == 0 && c.indentPart == "" && !c.indented
+	}
+	plain := func(s string) bool {
+		return !strings.ContainsFunc(s, func(r rune) bool {
+			return r < ' ' && r != '\t' && r != '\n' && r != '\r' && r != '\f' || r == 0x85 || r == 0x2028 || r == 0x2029
+		})
+	}
+	if !text(n, c) {
+		return false
+	}
+	left := 16
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if left--; left == 0 {
+			return false
+		}
+		switch ch.Type {
+		case html.CommentNode:
+		case html.TextNode:
+			if !plain(ch.Data) {
+				return false
+			}
+		case html.ElementNode:
+			switch ch.Data {
+			case "b", "strong", "i", "em", "u", "span", "font", "small":
+			default:
+				return false
+			}
+			in, ok := w.styled(ch, c)
+			if !ok || in.own[pDisplay] != "" || in.floats() || in.own[pPosition] != "" && in.own[pPosition] != "static" || !text(ch, &in) {
+				return false
+			}
+			for t := ch.FirstChild; t != nil; t = t.NextSibling {
+				if left--; left == 0 || t.Type != html.TextNode || !plain(t.Data) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// wordAfter is how wide what comes after box n is at least, when that is sure to be on the first
+// line of the parent of n: a box on a line with a position that n is the first thing in. That box
+// ends after it. It is the first word, or all of the text when the box starts its line and the text
+// fits on it in the widest letters, or a picture. It is 0 when nothing is sure.
+func (w *walker) wordAfter(n *html.Node, in *computed, depth int) float64 {
+	f := &w.flow
+	if pos := in.own[pPosition]; pos == "" || pos == "static" || in.boxed(n.Parent.Data) || in.noBox(n.Parent.Data) || in.rtl || f.rtl {
+		return 0
+	}
+	if sh := in.sheet; sh != nil && (sh.reflows || sh.hyphened) {
+		return 0
+	}
+	blank := func(s *html.Node) bool {
+		return s.Type == html.CommentNode || s.Type == html.TextNode && strings.Trim(s.Data, " \t\n\r\f") == ""
+	}
+	for s, left := n.PrevSibling, 8; s != nil; s, left = s.PrevSibling, left-1 {
+		if left == 0 || !blank(s) {
+			return 0
+		}
+	}
+	s := n.NextSibling
+	for left := 8; s != nil && s.Type == html.CommentNode; s, left = s.NextSibling, left-1 {
+		if left == 0 {
+			return 0
+		}
+	}
+	if before, _ := w.addedBoxes(n.Parent, in); s == nil || before.present {
+		return 0
+	}
+	// A margin below 0 starts the box before the place of its line.
+	back := min(0, in.pad(pMarginLeft))
+	// What is wider than the line has room for can go past its end.
+	room := min(f.width, f.slim) - max(0, f.x-f.from())
+	if s.Type == html.ElementNode && isPicture(s) {
+		pic, ok := w.styled(s, in)
+		if kind := layoutOf(s.Data, pic.own[pDisplay]); !ok || pic.floats() || kind != layoutInline && kind != layoutBox {
+			return 0
+		}
+		var px fit
+		if !w.spare(depth, func() { px = w.boxFit(s, &pic, depth) }) || px.most > room || px.share {
+			return 0
+		}
+		return max(0, min(px.least, px.low)+back)
+	}
+	if s.Type != html.TextNode || in.space != spaceNormal || in.breakAny || in.wrapAny || in.wrapLong || in.lineAny || in.fontUnknown || in.spacing < 0 {
+		return 0
+	}
+	text := strings.Trim(s.Data, " \t\n\r\f")
+	end := 0
+	for end < len(text) && (text[end]|0x20 >= 'a' && text[end]|0x20 <= 'z' || text[end] >= '0' && text[end] <= '9') {
+		end++
+	}
+	first := lineFit{w: w}
+	first.text(text[:end], in)
+	if first.lost || first.line > room {
+		return 0
+	}
+	px := in.lowest(text[:end])
+	plain := !strings.ContainsFunc(text, func(r rune) bool {
+		return r < ' ' && r != '\t' && r != '\n' && r != '\r' && r != '\f' || r >= 0x7F && r < 0xC0 || r >= 0x250
+	})
+	if plain && f.line == 0 && len(f.floats) == 0 && !f.tight && in.wordSpace >= 0 {
+		l := lineFit{w: w}
+		l.text(text, in)
+		if !l.lost && l.line <= room {
+			px = max(px, l.low)
+		}
+	}
+	return max(0, px+back)
 }
 
 // staysOn tells of box n, in a block or an element that keeps its text on one line, that no line

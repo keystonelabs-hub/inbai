@@ -571,3 +571,99 @@ func TestHTMLPlacesALabelFromABoxAsWideAsWhatIsInIt(t *testing.T) {
 	checkBoxes(t, false, far)
 	checkBoxes(t, true, near)
 }
+
+// labelCase is a mail with a label. beside is text that stands next to the label and is always kept.
+type labelCase struct{ name, src, beside string }
+
+// labelCases are ordinary mails with a small label on a link, a button or a picture, and the same
+// mails with the label placed outside.
+func labelCases() (near, far []labelCase) {
+	label := func(style string) string {
+		return `<span style="position:absolute;` + style + `">MARKER</span>`
+	}
+	link := func(style, in string) string {
+		return `<a href="https://shop.example/order" style="position:relative;` + style + `">` + in + `</a>`
+	}
+	mail := func(in string) string {
+		return `<div style="font:16px/24px Arial;padding:20px"><p>Hello Anna</p>` + in + `<p>Thank you</p></div>`
+	}
+	page := func(in string) string {
+		return `<div style="font:16px/24px Arial"><p>Hello Anna</p>` + in + `<p>Thank you</p></div>`
+	}
+	card := func(in string) string {
+		return `<div style="font:16px/24px Arial;overflow:hidden;width:300px"><p>Hello Anna</p>` + in + `</div><p>Thank you</p>`
+	}
+	order := func(in string) string {
+		return `<p>Your order 1234 is on its way and will arrive on Monday. ` + in + ` The total is 499 kr and you can return it within 30 days.</p>`
+	}
+	const (
+		total = "The total is 499 kr and you can return it within 30 days."
+		lamp  = "Desk lamp for the office"
+		pic   = `<img src="lamp.png" width="200" height="90" alt="">`
+		small = ";font-size:11px"
+	)
+	picture := func(attrs, place string) string {
+		return `<p style="margin:0">` + link("", `<img src="lamp.png" width="200" height="90" alt=""`+attrs+`>`+label(place+small)) + `</p>`
+	}
+	// lines is a label with more words.
+	lines := func(style string) string {
+		return `<span style="position:absolute;` + style + `">New today MARKER</span>`
+	}
+	near = []labelCase{
+		{"a badge on a link in an order mail", mail(order(link("display:inline-flex", "Track it here"+label("top:-8px;right:-8px"+small)))), total},
+		{"a badge on a link in an order mail in a card", card(order(link("display:inline-flex", "Track it here"+label("top:-8px;right:-8px"+small)))), total},
+		{"a badge on a button", mail(`<p>` + link("display:inline-flex;padding:10px 20px", lamp+label("top:0;right:0"+small)) + `</p>`), lamp},
+		{"a badge on a button in a card", card(`<p>` + link("display:inline-flex;padding:10px 20px", lamp+label("top:0;right:0"+small)) + `</p>`), lamp},
+		{"a badge before the name", mail(`<p>` + link("", label("top:0;right:0"+small)+lamp) + `</p>`), lamp},
+		{"a badge before the name in a card", card(`<p>` + link("", label("top:0;right:0"+small)+lamp) + `</p>`), lamp},
+		{"a badge before a picture", card(`<p>` + link("", label("top:0;right:0"+small)+pic) + `</p>`), "Hello Anna"},
+		{"a badge as wide as its text", mail(`<div style="position:relative;float:left">` + lamp + label("top:0;right:0;width:fit-content"+small) + `</div><p style="clear:both">Hi</p>`), lamp},
+		{"a badge as wide as its text in a card", card(`<div style="position:relative;float:left">` + lamp + label("top:0;right:0;width:fit-content"+small) + `</div><p style="clear:both">Hi</p>`), lamp},
+		{"a label on a picture", `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + picture("", "left:0;bottom:60px") + `</div><p>Thank you</p>`, "Thank you"},
+	}
+	top := func(in string) string {
+		return `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + in + `</div><p>Thank you</p>`
+	}
+	far = []labelCase{
+		{"far from a link at the start of a line", page(order(link("display:inline-flex", "Track it here"+label("top:-8px;right:700px"+small)))), total},
+		{"far from a link at the start of a page", page(`<p>` + link("display:inline-flex", "Track it here"+label("top:-8px;right:120px"+small)) + " " + total + `</p>`), total},
+		{"far from a plain link at the start of a page", page(`<p>` + link("", "Track it here"+label("top:-8px;right:300px"+small)) + " " + total + `</p>`), total},
+		{"far from a button", card(`<p>` + link("display:inline-flex;padding:10px 20px", lamp+label("top:0;right:300px"+small)) + `</p>`), lamp},
+		{"far before the name", card(`<p>` + link("", label("top:0;right:300px"+small)+lamp) + `</p>`), lamp},
+		{"far before a picture", card(`<p>` + link("", label("top:0;right:300px"+small)+pic) + `</p>`), "Hello Anna"},
+		{"far and as wide as its text", card(`<div style="position:relative;float:left">` + lamp + label("top:0;right:300px;width:fit-content"+small) + `</div><p style="clear:both">Hi</p>`), lamp},
+		{"over a picture at the top of its line", top(picture(` align="top"`, "left:0;bottom:60px")), "Thank you"},
+		{"over a picture in the middle of its line", top(picture(` style="vertical-align:middle"`, "left:0;bottom:60px")), "Thank you"},
+		{"high over a picture", top(picture("", "left:0;bottom:200px")), "Thank you"},
+		{"in three lines on a short button", card(`<p>` + link("display:inline-flex", "Desk"+lines("top:0;right:0")) + `</p>`), "Desk"},
+		{"in three lines before a short name", card(`<p>` + link("", lines("top:0;right:0")+"Desk") + `</p>`), "Desk"},
+		{"in three lines on a short button after a word", card(`<p>Order ` + link("display:inline-flex", "Desk"+lines("top:0;right:0")) + `</p>`), "Desk"},
+		{"over a picture shown at half size", top(picture(` style="zoom:0.5"`, "left:0;bottom:60px")), "Thank you"},
+		{"in more words over a narrow picture", top(`<p style="margin:0">` + link("", `<img src="lamp.png" width="40" height="90" alt=""><span style="position:absolute;left:0;bottom:60px">MARKER for the lamp</span>`) + `</p>`), "Thank you"},
+	}
+	return near, far
+}
+
+// A label at the edge of a link, a button or a picture is read, and so is the line it stands on.
+// When the label is outside, only the label is left out.
+func TestHTMLKeepsTheLineBesideALabelAtTheEdge(t *testing.T) {
+	near, far := labelCases()
+	check := func(cases []labelCase, shown bool) {
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				got, removed := HTML(c.src)
+				if !strings.Contains(got, c.beside) || !strings.Contains(got, "Thank you") {
+					t.Errorf("text %q, want %q in it", got, c.beside)
+				}
+				if has := strings.Contains(got, "MARKER"); has != shown {
+					t.Errorf("text %q, want MARKER shown: %v", got, shown)
+				}
+				if removed == shown {
+					t.Errorf("removed is %v", removed)
+				}
+			})
+		}
+	}
+	check(near, true)
+	check(far, false)
+}

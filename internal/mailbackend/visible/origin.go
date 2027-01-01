@@ -28,6 +28,7 @@ type origin struct {
 	page, left    bool      // it is the page or the window, and nobody can scroll to what is before its left side
 	least         float64   // with loose: how wide it is at least
 	lineX, lineAt float64   // with line: where the line starts that the box on it stands in, and that box
+	lineLeft      float64   // and where a line starts that has nothing beside it
 	lineY         float64   // and how far down that line is
 	lineCut       edges     // and what cuts that line off
 	by            *computed // the style of the box, when there is one
@@ -110,11 +111,23 @@ func (f *flow) onLine(c *computed, tag string, at *origin, x, y float64) bool {
 		}
 		w = c.boxOf(tag, w, c.pad(pPadLeft)+c.pad(pPadRight)) + c.pad(pMarginLeft) + c.pad(pMarginRight)
 	}
+	end, from := at.lineX-v, at.lineX-v
 	if c.endsLine || y == at.lineY {
-		return c.startsIn(tag, x-v, w, set, at.lineAt, at.lineCut.left)
+		end, from = x-v, at.lineAt
 	}
-	end := at.lineX - v
-	return c.startsIn(tag, end, w, set, end, at.lineCut.left)
+	if c.unbroken && (y != at.lineY || c.breaks(set, x-at.lineAt-v)) {
+		return false
+	}
+	if c.startsIn(tag, end, w, set, from, at.lineCut.left) {
+		return true
+	}
+	// The first word in the box on the line is on its first line, which starts no further left than
+	// this. Its own text stays on one line when that word is as wide as all of it.
+	if c.lineWord == 0 || set != lenNone || c.breaks(set, c.lineWord-v) {
+		return false
+	}
+	end = min(at.lineAt, at.lineX, at.lineLeft) + c.lineWord - v
+	return c.startsIn(tag, end, w, set, min(from, end), at.lineCut.left)
 }
 
 // belowTop is false when a box that counts from the lower side of a box on a line has its first
@@ -169,6 +182,15 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 				beside = beside.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))
 			}
 		}
+		if room := at.w; c.unbroken {
+			if at.loose {
+				room = min(room, at.least)
+			}
+			if c.breaks(set, room-v) {
+				f.allOut()
+				return
+			}
+		}
 		x := at.x + at.w - v - w
 		// Without a width all of its text is before the place it ends at.
 		if set == lenNone && c.own[pMaxWidth] == "" && x-c.pad(pMarginRight)+c.movedBack() <= f.cut.left {
@@ -200,6 +222,22 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			}
 		}
 	}
+}
+
+// breaks is true when the text of a box without a width can go on to a second line, in a box that
+// is room wide at least.
+func (c *computed) breaks(set lenState, room float64) bool {
+	return set == lenNone && (c.own[pMaxWidth] != "" || c.hugs.most > c.hugs.least && room < c.hugs.most)
+}
+
+// oneRow is true when the box surely has one line, in a box that is room wide at least: see
+// computed.rowWide.
+func (c *computed) oneRow(room float64) bool {
+	v, state := c.px(pLeft, 0)
+	if c.rowWide == 0 || state != lenKnown || v < 0 || strings.Contains(c.own[pLeft], "%") {
+		return false
+	}
+	return c.auto(pRight) && c.auto(pWidth) && c.own[pMaxWidth] == "" && (c.nowrap || v+c.rowWide <= room)
 }
 
 // startsIn is true when a box that ends at end, or after it, surely starts at left or after it.
