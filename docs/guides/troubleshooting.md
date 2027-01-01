@@ -72,11 +72,13 @@ The lines hold mail addresses and IP addresses, so the log holds personal data.
 
 `inbai domain relay` authenticates to Stalwart as `operator@<domain>`, not with the service API key. It uses `INBAI_OPERATOR_PASSWORD` when set, then the operator password Docker-mode `inbai init` stored in `config.json`, then `INBAI_RECOVERY_PASSWORD`. Common failures:
 
-- **Permission denied from Stalwart on `domain relay`:** the operator role on `operator@<domain>` lacks the MTA route permissions. Run `inbai init` again. A rerun adds any permission a role is missing. Then retry `inbai domain relay`. Docker mode handles recovery mode itself. An external Stalwart must be started in recovery mode first and left afterwards.
+- **Permission denied from Stalwart on `domain relay`:** the operator role on `operator@<domain>` lacks the permissions for the MTA route or its TLS strategy. Run `inbai upgrade`, or `inbai init` again. A rerun of `init` adds any permission a role is missing. Then retry `inbai domain relay`. Docker mode handles recovery mode itself. An external Stalwart must be started in recovery mode first and left afterwards.
 - **`domain relay needs INBAI_OPERATOR_PASSWORD` after Docker-mode init:** the config was written by an older `inbai`, which did not keep the operator password. Run `inbai init` again with the same domain. It sets a new operator password and stores it.
 - **401 from Stalwart on `domain relay`:** the password does not match `operator@<domain>`. Unset `INBAI_OPERATOR_PASSWORD` to use the stored one, or, after external-mode init, export the value init used as `INBAI_RECOVERY_PASSWORD`.
 - **Missing relay password:** `inbai domain relay` reads the upstream SMTP password only from `INBAI_RELAY_PASSWORD`. It is not accepted as a flag.
-- **Upstream relay rejects mail or TLS fails:** check `--port` (default `587`), `--implicit-tls` for port `465`, and `--allow-invalid-certs` only for a private relay whose certificate is not publicly trusted.
+- **Upstream relay rejects mail:** check `--port` (default `587`), `--implicit-tls` for port `465`, the user name, and the password.
+- **Mail bounces at once with `STARTTLS not advertised by host`:** the relay offers no encryption on that port. Use a port that does, or `--allow-unencrypted` only for a relay on a private network.
+- **Mail waits in the queue with a TLS error:** the certificate of the relay is not trusted, has expired, or is for another name than `--host`. Use the name in the certificate, or `--allow-invalid-certs` only for a private relay whose certificate is not publicly trusted. Stalwart sends the waiting mail at a later try.
 
 ## Init says port 25, 80, or 443 is in use
 

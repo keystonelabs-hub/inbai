@@ -184,7 +184,7 @@ Domain setup prints the records of the zone file Stalwart computes, including MX
 - TLS on port 443 of the public API host (or of the mail host when no public URL is set),
 - the Spamhaus ZEN and SpamCop blocklists.
 
-Direct delivery is the default. `inbai domain relay` sends other domains through an authenticated SMTP relay, and `--off` restores MX delivery. The service account cannot change that route.
+Direct delivery is the default. `inbai domain relay` sends other domains through an authenticated SMTP relay, and `--off` restores MX delivery. The connection to the relay must be encrypted, with a valid certificate, unless the operator allows otherwise. The service account cannot change that route.
 
 Sending has:
 

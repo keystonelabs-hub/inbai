@@ -384,6 +384,8 @@ Flags:
 ```text
   -allow-invalid-certs
     	accept a relay certificate that does not validate
+  -allow-unencrypted
+    	send mail and password unencrypted when the relay offers no STARTTLS
   -config string
     	config file written by inbai init
   -host string

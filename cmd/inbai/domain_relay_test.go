@@ -23,6 +23,8 @@ import (
 type fakeRoutes struct {
 	routes       map[string]map[string]any
 	destination  string
+	tlsRule      any
+	strategies   map[string]map[string]any
 	reloads      int
 	refuseReload map[string]any
 }
@@ -49,9 +51,45 @@ func (f *fakeRoutes) answer(name string, args map[string]any) (string, any) {
 	case "x:MtaRoute/set":
 		return name, f.set(args)
 	case "x:MtaOutboundStrategy/set":
-		route := args["update"].(map[string]any)["singleton"].(map[string]any)["route"].(map[string]any)
-		f.destination, _ = route["else"].(string)
+		rules := args["update"].(map[string]any)["singleton"].(map[string]any)
+		if route, ok := rules["route"].(map[string]any); ok {
+			f.destination, _ = route["else"].(string)
+		}
+		if rule, ok := rules["tls"]; ok {
+			f.tlsRule = rule
+		}
 		return name, map[string]any{"updated": map[string]any{"singleton": nil}}
+	case "x:MtaOutboundStrategy/get":
+		destination, tlsRule := f.destination, f.tlsRule
+		if destination == "" {
+			destination = "'mx'"
+		}
+		if tlsRule == nil {
+			tlsRule = stalwartTLSRule()
+		}
+		return name, map[string]any{"list": []any{map[string]any{
+			"route": map[string]any{
+				"match": map[string]any{"0": map[string]any{"if": "is_local_domain(rcpt_domain)", "then": "'local'"}},
+				"else":  destination,
+			},
+			"tls": tlsRule,
+		}}}
+	case "x:MtaTlsStrategy/query":
+		ids := []string{}
+		for id := range f.strategies {
+			ids = append(ids, id)
+		}
+		return name, map[string]any{"ids": ids}
+	case "x:MtaTlsStrategy/get":
+		list := []any{map[string]any{"id": "tls-0", "name": "invalid-tls", "startTls": "optional", "allowInvalidCerts": true, "dane": "disable", "mtaSts": "disable"}}
+		for id, strategy := range f.strategies {
+			shown := maps.Clone(strategy)
+			shown["id"] = id
+			list = append(list, shown)
+		}
+		return name, map[string]any{"list": list}
+	case "x:MtaTlsStrategy/set":
+		return name, f.setStrategy(args)
 	case "x:Action/set":
 		if f.refuseReload != nil {
 			return name, map[string]any{"notCreated": map[string]any{"a": f.refuseReload}}
@@ -94,6 +132,38 @@ func (f *fakeRoutes) set(args map[string]any) map[string]any {
 	destroy, _ := args["destroy"].([]any)
 	for _, id := range destroy {
 		delete(f.routes, id.(string))
+	}
+	return map[string]any{"destroyed": destroy}
+}
+
+// stalwartTLSRule is the tls rule of a new Stalwart.
+func stalwartTLSRule() map[string]any {
+	return map[string]any{
+		"match": map[string]any{"0": map[string]any{"if": "retry_num > 0 && last_error == 'tls'", "then": "'invalid-tls'"}},
+		"else":  "'default'",
+	}
+}
+
+// setStrategy creates, changes and removes TLS strategies. The name cannot
+// change.
+func (f *fakeRoutes) setStrategy(args map[string]any) map[string]any {
+	create, _ := args["create"].(map[string]any)
+	for key, raw := range create {
+		f.strategies = map[string]map[string]any{"tls-1": raw.(map[string]any)}
+		return map[string]any{"created": map[string]any{key: map[string]any{"id": "tls-1"}}}
+	}
+	update, _ := args["update"].(map[string]any)
+	for id, raw := range update {
+		patch := raw.(map[string]any)
+		if _, ok := patch["name"]; ok || f.strategies[id] == nil {
+			return map[string]any{"notUpdated": map[string]any{id: map[string]any{"type": "invalidPatch", "description": "Cannot modify read-only property"}}}
+		}
+		maps.Copy(f.strategies[id], patch)
+		return map[string]any{"updated": map[string]any{id: nil}}
+	}
+	destroy, _ := args["destroy"].([]any)
+	for _, id := range destroy {
+		delete(f.strategies, id.(string))
 	}
 	return map[string]any{"destroyed": destroy}
 }
@@ -297,5 +367,99 @@ func TestDomainRelayReportsAFailedReload(t *testing.T) {
 				t.Fatalf("exit %d, %d reloads, stdout %s", code, fake.reloads, stdout.String())
 			}
 		})
+	}
+}
+
+// relayRun runs domain relay against fake and returns its exit code and output.
+func relayRun(t *testing.T, fake *fakeRoutes, args ...string) (int, string, string) {
+	t.Helper()
+	srv := fakeHTTPSRoutes(t, func(string) int { return http.StatusOK }, nil, fake)
+	path := filepath.Join(t.TempDir(), "config.json")
+	writeStored(t, path, storedConfig{
+		File:             config.File{Domain: "example.com", StalwartURL: srv.URL},
+		OperatorPassword: "stored-secret",
+	})
+	env := func(key string) string {
+		if key == relayPasswordEnv {
+			return "relay-secret"
+		}
+		return ""
+	}
+	var stdout, stderr bytes.Buffer
+	code := run(append([]string{"domain", "relay", "--config", path}, args...), &stdout, &stderr, env)
+	return code, stdout.String(), stderr.String()
+}
+
+func TestDomainRelayEncryptionFlags(t *testing.T) {
+	relay := []string{"--host", "smtp.example.net", "--user", "mailer"}
+	for _, tc := range []struct {
+		name     string
+		flags    []string
+		startTLS string
+		invalid  bool
+		want     string
+	}{
+		{"default", nil, "require", false, "must be encrypted, with a valid certificate"},
+		{"implicit TLS", []string{"--implicit-tls", "--port", "465"}, "require", false, "must be encrypted, with a valid certificate"},
+		{"any certificate", []string{"--allow-invalid-certs"}, "require", true, "must be encrypted, and any certificate is accepted"},
+		{"unencrypted", []string{"--allow-unencrypted"}, "optional", false, "must then have a valid certificate"},
+		{"unencrypted, any certificate", []string{"--allow-unencrypted", "--allow-invalid-certs"}, "optional", true, "only when the relay offers it, and any certificate is accepted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRoutes{}
+			args := append(append([]string{}, relay...), tc.flags...)
+			code, stdout, stderr := relayRun(t, fake, args...)
+			if code != 0 || !strings.Contains(stdout, tc.want) {
+				t.Fatalf("exit %d stdout %s stderr %s", code, stdout, stderr)
+			}
+			strategy := fake.strategies["tls-1"]
+			if strategy["startTls"] != tc.startTLS || strategy["allowInvalidCerts"] != false || fake.routes["route-1"]["allowInvalidCerts"] != tc.invalid {
+				t.Errorf("strategy %v, route accepts any certificate %v", strategy, fake.routes["route-1"]["allowInvalidCerts"])
+			}
+			_, stdout, _ = relayRun(t, fake, append([]string{"--json"}, args...)...)
+			var printed map[string]any
+			if err := json.Unmarshal([]byte(stdout), &printed); err != nil {
+				t.Fatal(err)
+			}
+			if printed["requireEncryption"] != (tc.startTLS == "require") || printed["verifyCertificate"] != !tc.invalid {
+				t.Errorf("printed %s", stdout)
+			}
+		})
+	}
+}
+
+func TestDomainRelayRefusesFlagsThatContradict(t *testing.T) {
+	for _, args := range [][]string{
+		{"--host", "smtp.example.net", "--user", "mailer", "--implicit-tls", "--allow-unencrypted"},
+		{"--off", "--allow-unencrypted"},
+	} {
+		fake := &fakeRoutes{}
+		code, _, stderr := relayRun(t, fake, args...)
+		if code != 2 || !strings.Contains(stderr, "--allow-unencrypted") || len(fake.strategies) != 0 || fake.destination != "" {
+			t.Errorf("%v: exit %d stderr %s", args, code, stderr)
+		}
+	}
+}
+
+func TestDomainRelayNamesTheTLSRuleItReplaces(t *testing.T) {
+	rule := func() map[string]any {
+		return map[string]any{"match": map[string]any{}, "else": "'partner-tls'"}
+	}
+	relay := []string{"--host", "smtp.example.net", "--user", "mailer"}
+	_, stdout, _ := relayRun(t, &fakeRoutes{tlsRule: rule()}, relay...)
+	if !strings.Contains(stdout, "replaced") || !strings.Contains(stdout, "'partner-tls'") {
+		t.Errorf("stdout %s", stdout)
+	}
+	_, stdout, _ = relayRun(t, &fakeRoutes{tlsRule: rule()}, append([]string{"--json"}, relay...)...)
+	var printed struct {
+		Notices []string `json:"notices"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &printed); err != nil || len(printed.Notices) != 1 || !strings.Contains(printed.Notices[0], "'partner-tls'") {
+		t.Errorf("err %v stdout %s", err, stdout)
+	}
+	fake := &fakeRoutes{tlsRule: rule(), refuseReload: map[string]any{"type": "forbidden"}}
+	code, _, stderr := relayRun(t, fake, relay...)
+	if code != 1 || !strings.Contains(stderr, "'partner-tls'") {
+		t.Errorf("exit %d stderr %s", code, stderr)
 	}
 }
