@@ -356,6 +356,24 @@ func ccAndBcc(t *testing.T, svc stalwartCall, baseURL, token, alice string, gen 
 			t.Fatalf("the copy in account %s names the bcc address: %s", account, raw)
 		}
 	}
+	// A reader of alice's copy gets To and Cc as she wrote them.
+	var copies struct {
+		List []struct {
+			ID string `json:"id"`
+		} `json:"list"`
+	}
+	raw := svc.methods(t,
+		[]any{"Email/query", map[string]any{"accountId": alice, "filter": map[string]any{"subject": subject}}, "q"},
+		[]any{"Email/get", map[string]any{"accountId": alice, "#ids": map[string]any{"resultOf": "q", "name": "Email/query", "path": "/ids"},
+			"properties": []string{"id"}}, "g"})[1]
+	if err := json.Unmarshal(raw, &copies); err != nil || len(copies.List) == 0 {
+		t.Fatalf("the sent copy: %v: %s", err, raw)
+	}
+	var read map[string]any
+	doJSON(t, baseURL, token, http.MethodGet, "/v1/inboxes/"+url.PathEscape(alice)+"/messages/"+url.PathEscape(copies.List[0].ID), "", http.StatusOK, &read)
+	if fmt.Sprint(read["to"], read["cc"]) != "[gen00000@inbai.test] [gen00001@inbai.test nobody@inbai.test]" || read["recipientsIncomplete"] != nil {
+		t.Fatalf("to and cc on a read: %v", read)
+	}
 }
 
 // atOnceRounds is how many times a check sends its requests at the same moment.

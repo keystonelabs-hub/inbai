@@ -617,6 +617,9 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 			ReplyTo:           fieldValue(fields, "Reply-To"),
 			Authentication:    &result,
 		}
+		message.To, message.Cc, message.RecipientsIncomplete = mailbackend.RecipientsOf(fields)
+		// A field can be in the part of a long header that was not read.
+		message.RecipientsIncomplete = message.RecipientsIncomplete || len(header) > maxHeaderBytes
 		// The same check on both copies, as for the subject.
 		message.FromUnclear = !oneFrom([]byte(header)) || !oneFrom(headerOf(raw)) ||
 			fieldValue(headerFields(string(headerOf(raw))), "From") != message.From

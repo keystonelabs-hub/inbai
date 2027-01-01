@@ -210,6 +210,8 @@ A message read includes `authentication` with SPF, DKIM, and DMARC results, and 
 
 Mail submitted on our own server carries no verified results. The rule is in [untrusted mail](agents/untrusted-mail.md). A result that was not recorded is absent.
 
+The same read includes `to` and `cc`, the addresses in those fields. They are the sender's text, each list is capped, and a Bcc field is never returned.
+
 An inbox can carry a sender allowlist. When it does, the same read includes `senderAllowed`. The list does not reject mail.
 
 MCP results mark message bodies and attachments as external content.

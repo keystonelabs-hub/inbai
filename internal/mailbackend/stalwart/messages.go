@@ -97,6 +97,7 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 	subject, removed := visible.Clean(item.Subject)
 	text, truncated, gone := visibleBody(item.emailBody, maxBodyValueBytes, visible.Parts)
 	removed = removed || gone
+	fields := headerFields(item.Headers)
 	message := Message{
 		ID:            item.ID,
 		Subject:       subject,
@@ -109,8 +110,9 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 		ReceivedAt:    item.ReceivedAt,
 		From:          fromEmail(item.From),
 		ReplyTo:       fromEmail(item.ReplyTo),
-		FromUnclear:   !oneFrom(item.From, headerFields(item.Headers)),
+		FromUnclear:   !oneFrom(item.From, fields),
 	}
+	message.To, message.Cc, message.RecipientsIncomplete = mailbackend.RecipientsOf(fields)
 	for _, file := range item.Attachments {
 		name, gone := visible.Clean(file.Name)
 		removed = removed || gone

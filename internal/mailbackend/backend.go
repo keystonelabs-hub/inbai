@@ -136,14 +136,18 @@ type Message struct {
 	// the body the preview was made from, not attachment names. It is also set
 	// when an HTML body could not be read safely and was left out whole, and when
 	// the HTML names a style sheet that is not read.
-	HiddenTextRemoved bool         `json:"hiddenTextRemoved,omitempty"`
-	MessageID         []string     `json:"messageId,omitempty"`
-	InReplyTo         []string     `json:"inReplyTo,omitempty"`
-	References        []string     `json:"references,omitempty"`
-	ReceivedAt        time.Time    `json:"receivedAt,omitempty"`
-	From              string       `json:"from,omitempty"`
-	ReplyTo           string       `json:"replyTo,omitempty"`
-	Attachments       []Attachment `json:"attachments,omitempty"`
+	HiddenTextRemoved bool      `json:"hiddenTextRemoved,omitempty"`
+	MessageID         []string  `json:"messageId,omitempty"`
+	InReplyTo         []string  `json:"inReplyTo,omitempty"`
+	References        []string  `json:"references,omitempty"`
+	ReceivedAt        time.Time `json:"receivedAt,omitempty"`
+	From              string    `json:"from,omitempty"`
+	ReplyTo           string    `json:"replyTo,omitempty"`
+	// To, Cc and RecipientsIncomplete are what RecipientsOf gives. They are set on a read only.
+	To                   []string     `json:"to,omitempty"`
+	Cc                   []string     `json:"cc,omitempty"`
+	RecipientsIncomplete bool         `json:"recipientsIncomplete,omitempty"`
+	Attachments          []Attachment `json:"attachments,omitempty"`
 	// Authentication is set on a message read, even when nothing was recorded,
 	// so it marshals as {}. It is nil in list and search results, so the key is absent.
 	Authentication *Authentication `json:"authentication,omitempty"`
