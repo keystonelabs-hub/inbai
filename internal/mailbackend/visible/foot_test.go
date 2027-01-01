@@ -704,3 +704,126 @@ func TestHTMLReadsAPlacedWordInANarrowBox(t *testing.T) {
 		placeRow{"padding in percent", part("padding:20%"), false})
 	checkPlaces(t, rows)
 }
+
+// A row of a grid can have a least height, and the text after the grid then starts below it.
+func TestHTMLReadsTextAfterAGridWithHighRows(t *testing.T) {
+	after := func(rows string) string {
+		return fixedCard("width:400px;height:80px", `<div style="display:grid;`+rows+`"><div>Shop</div></div><div>MARKER</div>`)
+	}
+	checkBoxes(t, false, []boxCase{
+		{"least height", after("grid-template-rows:minmax(200px,auto)")},
+		{"least height and a share", after("grid-template-rows:minmax(200px,1fr)")},
+		{"most height", after("grid-template-rows:minmax(auto,200px)")},
+		{"in em", after("font-size:10px;grid-template-rows:minmax(20em,auto)")},
+		{"two rows", after("grid-template-rows:minmax(100px,auto) minmax(100px,auto)")},
+		{"repeated", after("grid-template-rows:repeat(2,minmax(100px,auto))")},
+		{"rows without a name", after("grid-auto-rows:minmax(200px,auto)")},
+	})
+	checkWhole(t, []boxCase{
+		{"low row", after("grid-template-rows:minmax(20px,auto)")},
+		{"row as high as its text", after("grid-template-rows:auto")},
+		{"share", after("grid-template-rows:1fr")},
+		{"rows that no browser reads", after("grid-auto-rows:repeat(2,minmax(200px,auto))")},
+		{"grid on a line", fixedCard("width:400px;height:80px", `<div style="display:inline-grid;grid-template-rows:minmax(20px,auto)"><div>Shop</div></div> MARKER`)},
+	})
+}
+
+// A part of a grid with a set height gets the height that the other parts leave.
+func TestHTMLReadsAListInAGridWithAHeight(t *testing.T) {
+	list := `<ul style="margin:0">` + strings.Repeat("<li>Blue jacket</li>", 9) + `<li>MARKER</li></ul>`
+	grid := func(style, part string) string {
+		return `<div style="font:14px/20px Arial;display:grid;` + style + `"><div>Your order</div><div style="` + part + `">` + list + `</div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"low grid", grid("height:100px", "overflow:hidden")},
+		{"in em", grid("height:7em", "overflow:hidden")},
+		{"shared rows", grid("height:100px;grid-template-rows:1fr 1fr", "overflow:hidden")},
+		{"grid on a line", grid("display:inline-grid;height:100px", "overflow:hidden")},
+	})
+	checkWhole(t, []boxCase{
+		{"high grid", grid("height:600px", "overflow:hidden")},
+		{"grid as high as its list", grid("min-height:100px", "overflow:hidden")},
+		{"list that is not cut off", grid("height:100px", "")},
+		{"part at the top", grid("height:100px", "overflow:hidden;align-self:start")},
+		{"row with a height", grid("height:100px;grid-template-rows:auto 400px", "overflow:hidden")},
+	})
+}
+
+// The rows of a grid count for its height only as far as there are parts for them.
+func TestHTMLCountsTheRowsOfAGridThatAreThere(t *testing.T) {
+	after := func(rows, parts string) string {
+		return `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div style="display:grid;` + rows + `">` + parts + `</div><p style="margin:0">MARKER</p></div>`
+	}
+	checkWhole(t, []boxCase{
+		{"second size without a row", after("grid-auto-rows:20px 300px", "<div>Shop</div>")},
+		{"second least height without a row", after("grid-auto-rows:minmax(20px,auto) minmax(300px,auto)", "<div>Shop</div>")},
+		{"rows that a later rule takes away", after("grid-template-rows:minmax(200px,auto);grid-template:auto / auto auto", "<div>Shop</div><div>Order</div>")},
+		{"rows that a later short rule takes away", after("grid-template-rows:300px;grid:none / auto auto", "<div>Shop</div><div>Order</div>")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"two sizes and two rows", after("grid-auto-rows:20px 300px", "<div>Shop</div><div>Order</div>")},
+		{"two sizes, a part and text", after("grid-auto-rows:20px 300px", "<div>Shop</div>Order")},
+		{"part in the second row", after("grid-auto-rows:20px 300px", `<div style="grid-row:2">Shop</div>`)},
+	})
+	above := func(grid, margin string) string {
+		return `<div style="overflow:hidden;width:400px;font:16px/20px Arial"><div style="display:grid;` + grid + `"></div><div style="margin-top:` + margin + `">MARKER</div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"no row", above("grid-auto-rows:200px", "-110px")},
+		{"no row with a most height", above("grid-auto-rows:minmax(0,200px)", "-110px")},
+		{"no row and two sizes", above("grid-auto-rows:20px 20%", "-20px")},
+		{"list with a size that is none", above("grid-template-rows:200px none", "-110px")},
+		{"height without a unit", above("grid-template-rows:200", "-110px")},
+		{"text that runs down", above("writing-mode:vertical-rl;grid-template-rows:minmax(200px,auto)", "-110px")},
+		{"grid with a set shape", above("aspect-ratio:99/1;grid-template-rows:minmax(0,200px)", "-110px")},
+		{"more rows than parts", `<div style="overflow:hidden;width:400px;height:40px;font:16px/20px Arial"><div style="display:grid;grid-template-columns:200px 1fr;grid-template-rows:auto auto 100px"><div>Shop</div><div>Order</div></div><div style="margin-top:-70px">MARKER</div></div>`},
+	})
+}
+
+// A card in a grid with a link at its lower end is read like the card beside it.
+func TestHTMLReadsCardsInAGridWithALinkAtTheEnd(t *testing.T) {
+	card := func(text, link string) string {
+		return `<div style="position:relative;padding-bottom:30px">` + text + `<a href="https://shop.example/" style="position:absolute;bottom:0;left:0">` + link + `</a></div>`
+	}
+	checkWhole(t, atWidths([]boxCase{
+		{"two cards", `<div style="font:15px/1.5 Arial;max-width:600px;margin:0 auto;overflow:hidden"><div style="padding:16px">Hello Anna</div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px">` +
+			card("New arrivals for the whole family", "View all products") +
+			card("Our team worked all year on this and we are happy to share it with you today. It comes in four colours and three sizes.", "MARKER") + `</div></div>`},
+	}))
+	checkBoxes(t, true, []boxCase{
+		{"two cards with buttons", `<div style="margin:0;font:15px/1.5 Georgia"><div style="max-width:600px;margin:0 auto;overflow:hidden"><div style="padding:16px">Hello there</div><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px"><div style="position:relative;padding-bottom:30px">New arrivals for the whole family<a href="https://shop.example/" style="position:absolute;white-space:nowrap;bottom:0;left:50%;transform:translateX(-50%)">See all the products</a></div><div style="position:relative;padding-bottom:30px">Our team worked all year on this and we are happy to share it with you today. It comes in four colours and three sizes and ships free.<a href="https://shop.example/" style="position:absolute;background:#06c;color:#fff;padding:8px 16px;white-space:nowrap;bottom:12px;right:12px">See all the new MARKER</a></div></div></div><p>Bye now</p></div>`},
+	})
+}
+
+// The rows of a grid with upright text are counted as before.
+func TestHTMLCountsTheRowsOfAGridWithUprightText(t *testing.T) {
+	if text, removed := HTML(`<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:20px 300px;writing-mode:vertical-rl"><div>Shop</div><div>Order</div></div><p style="margin:0">MARKER</p></div>`); !removed {
+		t.Errorf("text %q, removed is false", text)
+	}
+}
+
+// Rows that a grid does not have, or has in another way, add no height to it.
+func TestHTMLReadsTextAfterAGridWithOtherRows(t *testing.T) {
+	checkWhole(t, []boxCase{
+		{"a list of rows with a word that is no size", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-template-rows:200px none"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a list of rows with a word that is no size, no part", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-template-rows:200px none"></div><p style="margin:0">MARKER</p></div>`},
+		{"a shape and rows from nothing up", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:minmax(0,300px);aspect-ratio:3"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a shape and set rows from nothing up", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-template-rows:minmax(0,300px);aspect-ratio:3"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a shape and rows from one line up", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:minmax(20px,300px);aspect-ratio:3"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"rows set to none after the other rows", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:300px;grid:none / auto auto"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a grid in a line", `<div style="font:14px/18px Arial;overflow:hidden;width:600px;height:75px"><div style="display:inline-grid;grid-template-rows:minmax(200px,auto)"><div>Shop</div></div> Thank you. MARKER</div>`},
+		{"rows as a share of the window", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:30vh"></div><p style="margin:0">MARKER</p></div>`},
+		{"a part in a plain box with a height", `<div style="font:14px/20px Arial;height:100px"><div>Your order</div><div style="overflow:hidden"><ul style="margin:0"><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>MARKER</li></ul></div></div>`},
+		{"a part with a height in a grid", `<div style="font:14px/20px Arial;display:grid;height:100px"><div>Your order</div><div style="overflow:hidden;height:400px"><ul style="margin:0"><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>MARKER</li></ul></div></div>`},
+		{"a part with a height in a row", `<div style="font:14px/20px Arial;display:flex;height:100px"><div>Your order</div><div style="overflow:hidden;height:400px"><ul style="margin:0"><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>Blue jacket</li><li>MARKER</li></ul></div></div>`},
+		{"a part with a least height in a grid", `<div style="font:14px/20px Arial;display:grid;height:40px"><div style="overflow:hidden;min-height:200px"><p style="margin:0">Blue jacket</p><p style="margin:0">Scarf</p><p style="margin:0">Shipping</p><p style="margin:0">Total</p><p style="margin:0">MARKER</p></div></div>`},
+		{"a part with a least height in a row", `<div style="font:14px/20px Arial;display:flex;flex-direction:column;height:40px"><div style="overflow:hidden;min-height:200px"><p style="margin:0">Blue jacket</p><p style="margin:0">Scarf</p><p style="margin:0">Shipping</p><p style="margin:0">Total</p><p style="margin:0">MARKER</p></div></div>`},
+		{"a part that shows all of its text", `<div style="overflow:hidden;font:16px/24px Arial;width:100px;height:150px"><div style="display:flex;height:30px"><section>Blue jacket and a scarf MARKER</section></div></div>`},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"a second row made by the style sheet, before", `<style>.b::before{content:"x"}</style><div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="b" style="display:grid;grid-auto-rows:20px 300px"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a second row made by the style sheet, after", `<style>.b::after{content:"x"}</style><div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="b" style="display:grid;grid-auto-rows:20px 300px"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a shape and a high row", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:300px;aspect-ratio:3"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+		{"a shape and a row that is high at least", `<div style="font:14px/20px Arial;width:300px;height:160px;overflow:hidden"><div class="" style="display:grid;grid-auto-rows:minmax(300px,400px);aspect-ratio:3"><div>Shop</div></div><p style="margin:0">MARKER</p></div>`},
+	})
+}

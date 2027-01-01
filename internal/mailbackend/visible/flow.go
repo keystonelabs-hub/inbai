@@ -98,6 +98,7 @@ type flow struct {
 	oneLiner bool    // see computed.oneLiner
 	spreads  bool    // the same
 	ran      ran
+	further  float64 // how much further to the right the box can start: see inGrid
 	slides   float64 // how much further to the right all that is here can be: see pushRight
 	broad    bool    // a box in the box around the text has a width that is not known
 	guess    bool    // how wide the line is comes from a box that can be narrower than it is taken to be
@@ -690,7 +691,7 @@ func (c *computed) measure(tag string, item bool) {
 		*from = *c
 	}
 	c.room, c.roomBy, c.roomSlim, c.sizes, c.reaches, c.holds = c.wide, c.wideBy, c.slim, nil, extentX{}, 0
-	c.minH, c.maxH, c.clipH, c.clipW = 0, infinite, infinite, infinite
+	c.minH, c.minHBy, c.maxH, c.clipH, c.clipW = 0, 0, infinite, infinite, infinite
 	c.extra, c.extraLeft = 0, 0
 	c.heightBy, c.clipHBy, c.clipWBy, c.shut, c.trim = rates{}, rates{}, rates{}, shutNone, nil
 	c.frame(tag)
@@ -1986,8 +1987,17 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		p.isLegend = true
 		f.y = p.before.legendTop
 	}
-	if c.colX > 0 && layoutOf(tag, c.own[pDisplay]) == layoutCell && !p.before.rtl {
+	if c.colX > 0 && (layoutOf(tag, c.own[pDisplay]) == layoutCell || p.stack && p.before.row) && !p.before.rtl {
 		f.x = max(f.x, f.left+c.colX)
+		if p.stack && p.before.row {
+			if f.left+c.colEnd > f.cut.right+edgeRoom { // else all of it is before the edge
+				f.further += c.colMore
+			}
+			f.cut.left += c.colX // it can start further in: what is before that start is not shown for sure
+			if f.x >= f.cut.right {
+				f.x += edgeRoom // none of it is before the edge
+			}
+		}
 		if f.slim < f.width {
 			f.slimCutX += c.colGap // the columns before it are narrower on a narrow screen, by more than this
 		}
@@ -2273,12 +2283,20 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.hug = f.boxes > 0 && c.flex()
 	f.start, f.startBy, f.row, f.sign = f.y, f.yBy, c.manyColumns(), -infinite
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
-	f.bottomUnsure = (c.grid() && c.own[pGridRows] != "" && c.auto(pHeight)) ||
+	f.bottomUnsure = (c.grid() && c.rows() != "" && c.auto(pHeight)) ||
 		(c.own[pZoom] != "" && ratio(c.own[pZoom], 1) != 1)
-	if c.grid() && c.own[pGridRows] != "" && c.auto(pHeight) {
-		if rowH, ok := explicitGridRowsH(c.own[pGridRows], c); ok && rowH > 0 {
-			padY := c.pad(pPadTop) + c.pad(pPadBottom)
+	if c.grid() && c.rows() != "" && c.auto(pHeight) {
+		padY := c.pad(pPadTop) + c.pad(pPadBottom)
+		set := c.own[pGridRows]
+		if c.vertical {
+			set = c.rows() // its rows go the other way, and are not looked at more closely
+		}
+		if rowH, ok := explicitGridRowsH(set, c); ok && rowH > 0 {
 			c.minH = max(c.minH, rowH+padY)
+		}
+		// The other rows are at least so high when they are there.
+		if rowH := rowsHigh(c.rows(), c, c.rowsMost); rowH+padY > c.minH && !c.vertical {
+			c.minHBy, c.minH = rowH+padY-c.minH, rowH+padY
 		}
 	}
 	f.rowTall, f.rowTop, f.rowKind, f.rowItems, f.rowJustify, f.rowContent = 0, f.y, rowNone, "", "", ""
@@ -2880,6 +2898,9 @@ func (c *computed) fit(full tall) tall {
 		high.by[2].add(min(max(full.px+by.lo, m.minH.lo), m.maxH.lo) - high.px)
 		high.by[2].add(min(max(full.px+by.hi, m.minH.hi), m.maxH.hi) - high.px)
 	}
+	if c.minHBy > 0 {
+		high.by[2].add(min(max(full.px+full.by[2].lo, c.minH-c.minHBy), c.maxH) - high.px)
+	}
 	return high
 }
 
@@ -3136,7 +3157,11 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		if aim.on {
 			far = min(far, aim.middle(start, width, c))
 		}
+		if f.push == 0.5 {
+			far += f.further / 2
+		}
 		pushed := f.push > 0 && (far > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
+		pushed = pushed || f.push == 0 && f.further > 0 && x+width/2+f.further > f.cut.right+edgeRoom
 		if end := x + width/2; f.slides > 0 {
 			if f.push > 0 {
 				end = max(end, far)
@@ -3597,7 +3622,7 @@ func explicitGridRowsH(raw string, c *computed) (px float64, ok bool) {
 	var sum float64
 	for _, tok := range tokens {
 		l, valid := evalLength(tok, lenCtx{c.font, 0, c.rem, c.win})
-		if !valid || l.v < 0 || strings.Contains(tok, "%") {
+		if !valid || l.v < 0 || l.unitless && l.v != 0 || strings.Contains(tok, "%") {
 			return 0, false
 		}
 		sum += l.v

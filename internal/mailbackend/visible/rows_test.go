@@ -169,3 +169,43 @@ func itoa(n int) string {
 	}
 	return string(buf[i:])
 }
+
+// A long word takes the room of a row, and the part after it can be left with none.
+func TestHTMLReadsAPartOfARowWithoutRoom(t *testing.T) {
+	row := func(width, first, style string) string {
+		return `<div style="font:14px Arial;display:flex;width:` + width + `"><div>` + first + `</div><div style="overflow:hidden;` + style + `">Thank you for your order. MARKER</div></div>`
+	}
+	const number = "Ordernumber2026000417ABCD"
+	checkBoxes(t, false, []boxCase{
+		{"narrow row", row("120px", number, "")},
+		{"part that may shrink", row("120px", number, "min-width:0")},
+		{"part that shares the room", row("120px", number, "flex:1")},
+		{"right to left", `<div dir="rtl">` + row("120px", number, "") + `</div>`},
+		{"row on a line", `<div style="font:14px Arial;display:inline-flex;width:120px"><div>` + number + `</div><div style="overflow:hidden">Thank you. MARKER</div></div>`},
+	})
+	checkWhole(t, []boxCase{
+		{"wide row", row("600px", number, "")},
+		{"short word", row("240px", "Order", "")},
+		{"words that can go below each other", row("240px", "Order number 2026", "flex:1")},
+		{"first part that may shrink", `<div style="font:14px Arial;display:flex;width:240px"><div style="min-width:0">` + number + `</div><div style="overflow:hidden;flex:none">MARKER</div></div>`},
+	})
+}
+
+// A part of a row with a set height is as high as the row.
+func TestHTMLReadsAPartOfARowWithAHeight(t *testing.T) {
+	long := strings.Repeat("Your parcel is on its way to the shop. ", 12) + "MARKER"
+	row := func(style, part string) string {
+		return `<div style="font:14px/20px Arial;width:300px;display:flex;` + style + `"><div>Order</div><div style="overflow:hidden;` + part + `">` + long + `</div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"low row", row("height:60px", "")},
+		{"low column", row("height:60px;flex-direction:column", "")},
+	})
+	checkWhole(t, []boxCase{
+		{"high row", row("height:600px", "")},
+		{"row as high as its text", row("min-height:60px", "")},
+		{"part at the top", row("height:60px", "align-self:flex-start")},
+		{"part with a margin below 0", row("height:60px", "margin-bottom:-400px")},
+		{"column that keeps its height", row("height:60px;flex-direction:column", "flex-shrink:0")},
+	})
+}

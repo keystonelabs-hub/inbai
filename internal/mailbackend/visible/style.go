@@ -306,6 +306,8 @@ type computed struct {
 	align             string  // where lines go: text-align
 	lastLine          bool    // the last line can go to another place than the others: text-align-last
 	minH, maxH        float64 // the height of the box, in px
+	rowsMost          int     // how many sizes in grid-auto-rows count, 0 for all of them
+	minHBy            float64 // how much of minH is for rows of a grid that may not be there
 	clipH, clipW      float64 // the size of the box when it clips, or infinite
 	cutsTop, cutsLeft bool    // the box cuts off what moves above its top or left edge
 	shut              shut    // it cuts off what is below the end of what is in it: see foot.go
@@ -377,6 +379,8 @@ type computed struct {
 	listPos        uint8         // list-style-position: outside, inside, or unsure
 	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
 	listNum        int           // item ordinal inside an <ol>/<ul>
+	colMore        float64       // how much further to the right it can start: see inGrid
+	colEnd         float64       // how far from the start of the grid it ends at most then
 	colX           float64       // how far from the first column a cell starts, as far as that is known
 	colGap         float64       // the room before the first column in it
 	colSure        bool          // colX is so in every browser
@@ -438,7 +442,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.colGap, s.colSure, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, false, 0, 0, 0, 0, false, false, rates{}, "", false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.colMore, s.colEnd, s.colGap, s.colSure, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, 0, 0, 0, 0, false, false, rates{}, "", false
 		s.listPos, s.listType, s.listNum = 0, "", 0
 		s.corner, s.cellGap = corner{}, spread{}
 		s.stand = stand{kind: s.stand.kind, shift: s.stand.shift}
@@ -796,7 +800,7 @@ func (w *walker) hints(n *html.Node, p *props) {
 // its parent. hide is true when n and everything in it is not shown.
 func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c computed, hide bool) {
 	c = *parent
-	c.colX, c.colGap = 0, 0
+	c.colX, c.colGap, c.colMore, c.colEnd = 0, 0, 0, 0
 	if c.forgets && n.Data == "table" {
 		p.startAgain()
 	}

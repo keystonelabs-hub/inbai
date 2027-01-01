@@ -922,6 +922,9 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		if alt.own[pClear] != c.own[pClear] {
 			c.own[pClear] = opaqueValue
 		}
+		if alt.own[pGridAreas] != c.own[pGridAreas] {
+			c.own[pGridAreas] = opaqueValue
+		}
 		if stays != nil {
 			was := alt
 			stays = append(stays, &was)
@@ -1941,6 +1944,15 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			c.leastW = px - c.pad(pMarginLeft) - c.pad(pMarginRight)
 		}
 		c.wordsW = w.itemWords(n, c, depth)
+	} else if w.flow.on && depth > 0 && w.styles[depth-1].manyColumns() {
+		w.inGrid(n, c, depth)
+	}
+	if depth > 0 {
+		w.held(c, depth)
+	}
+	c.rowsMost = w.rowsThere(n, c)
+	if rows := c.rows(); len(rows) >= 32 && len(rows) <= longTracks {
+		w.m.pay(len(rows) / 32) // for reading them
 	}
 	marked := false
 	if c.stuck, c.unsureMost = false, false; w.flow.on && !item && (c.onOneLine || w.flow.one) && !c.outOfFlow() && !c.floats() &&

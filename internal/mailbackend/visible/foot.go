@@ -75,6 +75,7 @@ type reread struct {
 	higher   bool // something in it goes by the end of a box that is not known yet
 	// most is what measure found for the boxes in it, so that it is not found again each time.
 	most map[*html.Node]float64
+	low  *bool // a box that stands from the end of another was met before it was read again
 }
 
 // starts is true for a box that is read again with all that is in it when that is needed. How
@@ -166,6 +167,7 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	was.reread.spills = spills
 	if outer.of == nil {
 		was.reread.most = map[*html.Node]float64{}
+		was.reread.low = new(bool)
 	}
 	w.reread = was.reread
 	w.inside(n, c, alts, item, open, depth)
@@ -215,6 +217,9 @@ func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool)
 		if c.found = r.boxes[n]; c.found == nil || r.sizes {
 			c.found = notFound
 		}
+	}
+	if r.boxes == nil && c.hangs() {
+		*r.low = true
 	}
 	shut, loose, box := r.shut, r.loose, r.box
 	r.shut = shut || c.closes()

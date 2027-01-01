@@ -466,7 +466,7 @@ func (c *computed) highIn(p *computed, n *html.Node) {
 	case c.outOfFlow(), pictures[n.Data], c.opaque(pHeight):
 		return
 	case p.flex() && p.column():
-	case p.flex() && !p.flexWraps(), p.grid() && p.auto(pGridRows) && p.auto(pAlignContent) && onlyBox(n):
+	case p.flex() && !p.flexWraps(), p.grid() && p.rows() == "" && p.auto(pAlignContent) && onlyBox(n):
 		lies := c.flex() || c.grid() || c.own[pAlignContent] != "" // where it ends says where the text is
 		if lies && c.auto(pHeight) && c.auto(pAlignSelf) && (p.auto(pAlignItems) || p.own[pAlignItems] == "stretch") {
 			c.stretchIn(p)

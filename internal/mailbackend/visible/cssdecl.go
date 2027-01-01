@@ -76,6 +76,7 @@ const (
 	pAlignContent
 	pAlignSelf
 	pJustifySelf
+	pJustifyItems
 	pFlexWrap
 	pOrder
 	pPlace     // set by a place in a grid
@@ -99,7 +100,9 @@ const (
 	pGridFlow    // set when each box in a grid gets a column of its own
 	pGridAuto    // grid-auto-columns, the width of the columns that no list names
 	pGridTracks  // raw grid-template-columns tracks when simple enough to solve
-	pGridRows    // explicit grid-template-rows or grid-auto-rows when set
+	pGridRows    // grid-template-rows when set
+	pGridMore    // grid-auto-rows when set
+	pGridAreas   // grid-template-areas when set
 	pIntrinsic   // the height of a box that counts as empty
 	pOldBox      // set to oldBox or oldInline by the display value that line-clamp needs
 	pOrient
@@ -271,8 +274,8 @@ var longhands = map[string][]prop{
 	"padding-bottom": {pPadBottom}, "padding-left": {pPadLeft}, "box-sizing": {pBoxSizing}, "float": {pFloat}, "clear": {pClear},
 	"columns": {pColumns, pColumnWide}, "column-count": {pColumns}, "column-width": {pColumns, pColumnWide},
 	"-webkit-columns": {pColumns, pColumnWide}, "-webkit-column-count": {pColumns}, "-webkit-column-width": {pColumns, pColumnWide},
-	"grid": {pGridColumns}, "grid-template": {pGridColumns}, "grid-template-columns": {pGridColumns},
-	"grid-auto-flow": {pGridFlow}, "grid-auto-columns": {pGridAuto}, "grid-template-rows": {pGridRows}, "grid-auto-rows": {pGridRows},
+	"grid": {pGridColumns, pGridAreas}, "grid-template": {pGridColumns, pGridAreas}, "grid-template-columns": {pGridColumns},
+	"grid-auto-flow": {pGridFlow}, "grid-auto-columns": {pGridAuto}, "grid-template-rows": {pGridRows}, "grid-auto-rows": {pGridMore}, "grid-template-areas": {pGridAreas},
 	"column-height": {pColumnHeight}, "orphans": {pKeepLines}, "widows": {pKeepLines},
 	"break-before": {pBreakBefore}, "break-after": {pBreakAfter}, "break-inside": {pBreakInside},
 	"page-break-before": {pBreakBefore}, "page-break-after": {pBreakAfter}, "page-break-inside": {pBreakInside},
@@ -289,7 +292,7 @@ var longhands = map[string][]prop{
 	"list-style-position": {pListStylePosition},
 	"appearance":          {pAppearance},
 	"align-content":       {pAlignContent}, "align-self": {pAlignSelf}, "place-content": {pAlignContent, pJustify},
-	"place-items": {pAlignItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
+	"place-items": {pAlignItems, pJustifyItems}, "justify-items": {pJustifyItems}, "place-self": {pAlignSelf, pJustifySelf}, "justify-self": {pJustifySelf}, "order": {pOrder},
 	"gap": {pGapY, pGapX}, "grid-gap": {pGapY, pGapX}, "row-gap": {pGapY}, "grid-row-gap": {pGapY},
 	"column-gap": {pGapX}, "grid-column-gap": {pGapX},
 	"grid-area": {pPlace, pGridStart, pGridEnd, pGridRow},
@@ -339,6 +342,7 @@ var plainWords = map[string]map[string]bool{
 	"place-items":     words("legacy " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
 	"place-self":      words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
 	"justify-self":    words("auto " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
+	"justify-items":   words("legacy " + strings.Join(slices.Collect(maps.Keys(alignWords)), " ")),
 }
 
 var (
@@ -747,14 +751,23 @@ func readDecl(out []decl, chunk string) []decl {
 			}
 			add(pGridFlow, flow)
 		}
+	case "grid-template-areas":
+		switch val {
+		case "none", "initial", "unset", "revert", "revert-layer":
+			val = ""
+		}
+		add(pGridAreas, val)
 	case "grid-auto-columns":
 		add(pGridAuto, strings.Join(f[:min(len(f), 2)], " ")) // no more are read
 	case "grid-template-rows", "grid-auto-rows":
 		switch val {
 		case "auto", "none", "initial", "unset", "revert", "revert-layer":
-			add(pGridRows, "")
+			add(props[0], "")
 		default:
-			add(pGridRows, val)
+			if name == "grid-auto-rows" && strings.Contains(val, "repeat(") {
+				break // not a value of it
+			}
+			add(props[0], val)
 		}
 	case "columns", "column-count", "column-width", "-webkit-columns", "-webkit-column-count", "-webkit-column-width",
 		"grid", "grid-template", "grid-template-columns":
@@ -768,6 +781,17 @@ func readDecl(out []decl, chunk string) []decl {
 		// A value that is not read closely counts as several columns.
 		if name == "grid" || name == "grid-template" {
 			add(pGridTracks, "") // a list from before does not count
+			if strings.ContainsAny(val, "\"'") {
+				add(pGridAreas, val)
+			} else {
+				add(pGridAreas, "")
+			}
+			// Rows from before do not count either when it names none.
+			if rows, _, _ := strings.Cut(val, "/"); cssTrim(rows) == "auto" || cssTrim(rows) == "none" {
+				if add(pGridRows, ""); name == "grid" {
+					add(pGridMore, "")
+				}
+			}
 		}
 		switch p := props[0]; {
 		case val == "auto", val == "none", val == "initial", val == "unset", val == "auto auto" && p != pGridColumns:
@@ -821,7 +845,7 @@ func readDecl(out []decl, chunk string) []decl {
 		}
 	case "clear", "-webkit-box-orient", "box-sizing", "float", "backface-visibility", "flex-direction", "flex-flow", "contain", "text-wrap",
 		"direction", "text-align", "text-align-last", "vertical-align", "justify-content", "align-items", "flex-wrap",
-		"align-content", "align-self", "place-content", "place-items", "place-self", "justify-self":
+		"align-content", "align-self", "place-content", "place-items", "place-self", "justify-self", "justify-items":
 		for _, w := range f {
 			if !plainWords[name][w] {
 				return out
