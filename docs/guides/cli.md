@@ -445,7 +445,7 @@ inbai domain relay --host smtp.example.net --user mailer
 | --- | --- |
 | `--port` | Defaults to 587. |
 | `--implicit-tls` | For a relay that uses TLS from the first byte. |
-| `--allow-invalid-certs` | Accepts a certificate that does not validate. |
+| `--allow-invalid-certs` | Accepts a certificate that does not validate. Without it, the first try checks the certificate. |
 | `--json` | Prints the host, port, and user. It does not print the password. |
 | `--off` | Sends other domains to their MX hosts again. |
 
@@ -454,6 +454,8 @@ inbai domain relay --host smtp.example.net --user mailer
 The operator role holds the permissions to change the route and to reload Stalwart's settings. The service account does not receive them.
 
 When the change is stored but the reload fails, the command says so and exits 1. Stalwart may then deliver as before until it restarts.
+
+Stalwart stores the relay and the rule that uses it one by one. When it refuses one of them, the command says that a part may be stored, and exits 1. Fix the cause and run the command again.
 
 If Stalwart refuses the change, run `inbai init` again: a rerun adds any permission a role is missing. Docker mode starts recovery mode itself. An external Stalwart must be in recovery mode first.
 

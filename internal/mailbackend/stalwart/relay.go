@@ -59,19 +59,19 @@ func SetRelay(ctx context.Context, client *Client, relay Relay) error {
 			"secret":   map[string]any{"@type": "Value", "secret": relay.Password},
 		},
 	}
-	if err := applyRoute(ctx, client, route, relayRouteName); err != nil {
-		return withoutSecret(err, relay.Password)
+	if partly, err := applyRoute(ctx, client, route, relayRouteName); err != nil {
+		return applyError(partly, withoutSecret(err, relay.Password))
 	}
 	stored, err := relayRoute(ctx, client)
 	if err != nil {
-		return fmt.Errorf("stalwart took the relay, but reading it back failed, and the settings were not reloaded: %w", withoutSecret(err, relay.Password))
+		return fmt.Errorf("stalwart took the relay, but reading it back failed, and %s: %w", notReloaded, withoutSecret(err, relay.Password))
 	}
 	if !strings.EqualFold(stored.Host, relay.Host) || stored.Port != relay.Port {
-		return errors.New("stalwart did not store the host and port of the relay as they were given, and the settings were not reloaded")
+		return errors.New("stalwart did not store the host and port of the relay as they were given, and " + notReloaded)
 	}
 	// Stalwart shows the user name and masks the password.
 	if stored.Auth.Type != "Basic" || stored.Auth.Username != relay.User {
-		return errors.New("stalwart stored the relay without its login, and the settings were not reloaded")
+		return errors.New("stalwart stored the relay without its login, and " + notReloaded)
 	}
 	if err := reloadSettings(ctx, client); err != nil {
 		return reloadError("the relay and its login", withoutSecret(err, relay.Password))
@@ -84,8 +84,8 @@ func DirectDelivery(ctx context.Context, client *Client) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
 	}
-	if err := applyRoute(ctx, client, nil, "mx"); err != nil {
-		return err
+	if partly, err := applyRoute(ctx, client, nil, "mx"); err != nil {
+		return applyError(partly, err)
 	}
 	if err := reloadSettings(ctx, client); err != nil {
 		return reloadError("the change to MX delivery", err)
@@ -104,6 +104,17 @@ func reloadSettings(ctx context.Context, client *Client) error {
 	}
 	_, err = createdID(raw, "a")
 	return err
+}
+
+// notReloaded ends an error about a stored relay that is not in use yet.
+const notReloaded = "the settings were not reloaded, so what is stored takes effect when Stalwart restarts. Run the command again, or use --off"
+
+// applyError says when Stalwart may hold one part of a change without the other.
+func applyError(partly bool, err error) error {
+	if !partly {
+		return err
+	}
+	return fmt.Errorf("stalwart did not take the whole change. A part of it may be stored, and takes effect when Stalwart restarts. Fix the cause and run the command again: %w", err)
 }
 
 // reloadError says what is stored when the reload after it failed.
@@ -129,10 +140,13 @@ func withoutSecret(err error, secret string) error {
 	return err
 }
 
-func applyRoute(ctx context.Context, client *Client, route map[string]any, destination string) error {
+// applyRoute stores the route, or removes it when route is nil, and sends mail
+// for other domains to destination. Stalwart does these one by one: partly is
+// true when it refused one of them and may have stored the other.
+func applyRoute(ctx context.Context, client *Client, route map[string]any, destination string) (partly bool, err error) {
 	old, err := relayRoute(ctx, client)
 	if err != nil {
-		return err
+		return false, err
 	}
 	id := old.ID
 	calls := []jmapCall{{
@@ -152,24 +166,23 @@ func applyRoute(ctx context.Context, client *Client, route map[string]any, desti
 	}
 	found, err := client.invokeMany(ctx, calls)
 	if err != nil {
-		return err
+		var refused *methodError
+		return len(calls) > 1 && errors.As(err, &refused), err
 	}
-	if route != nil && id == "" {
-		if _, err := createdID(found["r"], "sm"); err != nil {
-			return err
-		}
+	var routeErr error
+	switch {
+	case route == nil && id != "":
+		routeErr = destroyedID(found["r"], id)
+	case route != nil && id == "":
+		_, routeErr = createdID(found["r"], "sm")
+	case route != nil:
+		routeErr = updatedID(found["r"], id)
 	}
-	if route == nil && id != "" {
-		if err := destroyedID(found["r"], id); err != nil {
-			return err
-		}
+	destinationErr := updatedID(found["o"], "singleton")
+	if routeErr != nil {
+		return destinationErr == nil, routeErr
 	}
-	if route != nil && id != "" {
-		if err := updatedID(found["r"], id); err != nil {
-			return err
-		}
-	}
-	return updatedID(found["o"], "singleton")
+	return len(calls) > 1 && destinationErr != nil, destinationErr
 }
 
 func routeExpression(destination string) map[string]any {

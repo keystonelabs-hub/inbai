@@ -358,6 +358,61 @@ func TestRelayReportsAFailedReload(t *testing.T) {
 	}
 }
 
+func TestRelaySaysWhenAPartIsStored(t *testing.T) {
+	relay := Relay{Host: "smtp.example.com", User: "mailer", Password: "relay-secret"}
+	set := func(c *Client) error { return SetRelay(context.Background(), c, relay) }
+	off := func(c *Client) error { return DirectDelivery(context.Background(), c) }
+	refused := map[string]any{"type": "forbidden", "description": "no"}
+	route, strategy := "x:MtaRoute/set", "x:MtaOutboundStrategy/set"
+	noRoute := map[string]any{
+		"notCreated":   map[string]any{"sm": refused},
+		"notUpdated":   map[string]any{"route-1": refused},
+		"notDestroyed": map[string]any{"route-1": refused},
+	}
+	noStrategy := map[string]any{"notUpdated": map[string]any{"singleton": refused}}
+	for _, tc := range []struct {
+		name    string
+		do      func(*Client) error
+		routes  map[string]map[string]any
+		answers map[string]map[string]any
+		partly  bool
+	}{
+		{"new relay, route refused", set, nil, map[string]map[string]any{route: noRoute}, true},
+		{"new relay, strategy refused", set, nil, map[string]map[string]any{strategy: noStrategy}, true},
+		{"changed relay, route refused", set, oldRoute(), map[string]map[string]any{route: noRoute}, true},
+		{"changed relay, strategy refused", set, oldRoute(), map[string]map[string]any{strategy: noStrategy}, true},
+		{"changed relay, method refused", set, oldRoute(), map[string]map[string]any{strategy: nil}, true},
+		{"changed relay, both refused", set, oldRoute(), map[string]map[string]any{route: noRoute, strategy: noStrategy}, false},
+		{"off, route refused", off, oldRoute(), map[string]map[string]any{route: noRoute}, true},
+		{"off, strategy refused", off, oldRoute(), map[string]map[string]any{strategy: noStrategy}, true},
+		{"off without a relay, refused", off, nil, map[string]map[string]any{strategy: noStrategy}, false},
+		{"off without a relay, method refused", off, nil, map[string]map[string]any{strategy: nil}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRoutes{routes: tc.routes}
+			err := tc.do(fake.serve(t, func(name string, _ map[string]any) (string, any) {
+				answer, ok := tc.answers[name]
+				switch {
+				case !ok:
+					return "", nil
+				case answer == nil:
+					return "error", refused
+				}
+				return name, answer
+			}))
+			if err == nil || !strings.Contains(err.Error(), "forbidden") {
+				t.Fatalf("err = %v, want the refusal", err)
+			}
+			if strings.Contains(err.Error(), "A part of it may be stored") != tc.partly {
+				t.Errorf("error %q, want a part stored: %v", err, tc.partly)
+			}
+			if fake.reloads != 0 {
+				t.Error("the settings were reloaded after a refusal")
+			}
+		})
+	}
+}
+
 func TestDirectDeliveryReloadsWithoutARelay(t *testing.T) {
 	fake := &fakeRoutes{}
 	if err := DirectDelivery(context.Background(), fake.serve(t, nil)); err != nil {
@@ -388,8 +443,8 @@ func TestSetRelayChecksWhatIsStored(t *testing.T) {
 				}
 				return "", nil
 			}), Relay{Host: "smtp.example.com", User: "mailer", Password: "relay-secret"})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("err = %v, want %q", err, tc.want)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "when Stalwart restarts") {
+				t.Fatalf("err = %v, want %q and what happens at the next restart", err, tc.want)
 			}
 			if fake.reloads != 0 {
 				t.Fatal("the settings were reloaded with a wrong route")
