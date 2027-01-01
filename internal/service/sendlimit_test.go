@@ -78,12 +78,12 @@ func TestRefusedSendNamesTheLimitAndWhenItResets(t *testing.T) {
 				svc.SetSendLimits(tc.inbox, tc.domain, tc.workspace, tc.rcptPerMin)
 				msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
 				for n := range tc.sends {
-					if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+					if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 						t.Fatalf("send %d: %v", n+1, err)
 					}
 				}
 				before := usedCounters(t, svc)
-				err := svc.Deliver(context.Background(), operator, msg, "")
+				_, err := svc.Deliver(context.Background(), operator, msg, "")
 				if !errors.Is(err, ErrQuota) || err.Error() != tc.want {
 					t.Fatalf("err %v, want %q", err, tc.want)
 				}
@@ -106,12 +106,12 @@ func TestZeroLimitIsNamedBeforeAFullCounter(t *testing.T) {
 		svc.now = func() time.Time { return now }
 		svc.SetSendLimits(1, 100, 100, 100)
 		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
-		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 			t.Fatal(err)
 		}
 		// The inbox counter is full, and the per-minute limit is now 0. Both stores name the 0.
 		svc.SetSendLimits(1, 100, 100, 0)
-		err := svc.Deliver(context.Background(), operator, msg, "")
+		_, err := svc.Deliver(context.Background(), operator, msg, "")
 		if !errors.Is(err, ErrQuota) || err.Error() != "sending is turned off on this server" {
 			t.Fatalf("err %v", err)
 		}
@@ -129,14 +129,14 @@ func TestFailedSendGivesEveryCounterBack(t *testing.T) {
 		svc.now = func() time.Time { return now }
 		svc.SetSendLimits(1, 1, 1, 1)
 		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
-		if err := svc.Deliver(context.Background(), operator, msg, ""); err == nil || errors.Is(err, ErrQuota) {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); err == nil || errors.Is(err, ErrQuota) {
 			t.Fatalf("err %v, want the backend error", err)
 		}
 		if got := usedCounters(t, svc); len(got) != 0 {
 			t.Fatalf("counters after a failed send %v", got)
 		}
 		mail.sendErr = nil
-		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -148,7 +148,9 @@ type hookMail struct {
 	deliver func(ctx context.Context) error
 }
 
-func (m *hookMail) Deliver(ctx context.Context, _ mailbackend.Outbound) error { return m.deliver(ctx) }
+func (m *hookMail) Deliver(ctx context.Context, _ mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, m.deliver(ctx)
+}
 
 func TestCancelledSendGivesEveryCounterBack(t *testing.T) {
 	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
@@ -165,14 +167,14 @@ func TestCancelledSendGivesEveryCounterBack(t *testing.T) {
 			cancel()
 			return ctx.Err()
 		}
-		if err := svc.Deliver(ctx, operator, msg, ""); !errors.Is(err, context.Canceled) {
+		if _, err := svc.Deliver(ctx, operator, msg, ""); !errors.Is(err, context.Canceled) {
 			t.Fatalf("err %v, want context.Canceled", err)
 		}
 		if got := usedCounters(t, svc); len(got) != 0 {
 			t.Errorf("counters after a cancelled send %v", got)
 		}
 		mail.deliver = func(context.Context) error { return nil }
-		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 			t.Fatalf("send after a cancelled send: %v", err)
 		}
 	})
@@ -185,10 +187,10 @@ func TestSendWithoutAClearAnswerStaysCounted(t *testing.T) {
 		}})
 		svc.SetSendLimits(1, 1, 1, 1)
 		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
-		if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, mailbackend.ErrUnsure) {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, mailbackend.ErrUnsure) {
 			t.Fatalf("err %v, want ErrUnsure", err)
 		}
-		if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, ErrQuota) {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, ErrQuota) {
 			t.Fatalf("second send: %v, want the send limit", err)
 		}
 	})
@@ -234,7 +236,7 @@ func TestSendTakenAfterTheCallerLeftStaysCounted(t *testing.T) {
 		for range 10 {
 			ctx, cancel := context.WithCancel(context.Background())
 			leave = cancel
-			if err := svc.Deliver(ctx, operator, msg, ""); errors.Is(err, ErrQuota) {
+			if _, err := svc.Deliver(ctx, operator, msg, ""); errors.Is(err, ErrQuota) {
 				refused++
 			} else if err != nil {
 				t.Errorf("a send the mail server took: %v", err)
@@ -265,7 +267,7 @@ func TestFailedSendGivesBackTheWindowItWasCountedIn(t *testing.T) {
 				svc.SetSendLimits(10, 10, 10, 10)
 				msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
 				// The new window has a use of its own, which the refund must not take.
-				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+				if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 					t.Fatal(err)
 				}
 				want := usedCounters(t, svc)
@@ -279,7 +281,7 @@ func TestFailedSendGivesBackTheWindowItWasCountedIn(t *testing.T) {
 					now = tc.after
 					return down
 				}
-				if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, down) {
+				if _, err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, down) {
 					t.Fatalf("err %v, want the backend error", err)
 				}
 				if got := usedCounters(t, svc); !reflect.DeepEqual(got, want) {
@@ -306,7 +308,7 @@ func TestFailedRefundIsLogged(t *testing.T) {
 			return down
 		}
 		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "private subject", Body: "private body"}
-		if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, down) {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, down) {
 			t.Fatalf("err %v, want the backend error", err)
 		}
 		got := warnings.String()
@@ -376,7 +378,7 @@ func TestMailToOwnDomainCountsOnlyForTheInbox(t *testing.T) {
 		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@example.com", Subject: "hi"}
 		for n := range 2 {
 			got := grown(t, svc, func() {
-				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+				if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 					t.Fatalf("send %d to the own domain: %v", n+1, err)
 				}
 			})
@@ -394,10 +396,10 @@ func TestMailToOwnDomainStopsAtTheInboxLimit(t *testing.T) {
 		svc.now = func() time.Time { return now }
 		svc.SetSendLimits(1, 100, 100, 100)
 		msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@example.com", Subject: "hi"}
-		if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 			t.Fatal(err)
 		}
-		err := svc.Deliver(context.Background(), operator, msg, "")
+		_, err := svc.Deliver(context.Background(), operator, msg, "")
 		if want := "send limit reached: 1 send a day for this inbox; resets at 00:00 UTC"; !errors.Is(err, ErrQuota) || err.Error() != want {
 			t.Fatalf("err %v, want %q", err, want)
 		}
@@ -423,7 +425,7 @@ func TestMailToOutsideDomainCountsInEveryLimit(t *testing.T) {
 			now = now.Add(time.Duration(i) * time.Minute)
 			msg := mailbackend.Outbound{AccountID: "inbox-a", From: "inbox-a@example.com", To: to, Subject: "hi"}
 			got := grown(t, svc, func() {
-				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+				if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 					t.Fatalf("send to %s: %v", to, err)
 				}
 			})
@@ -450,7 +452,7 @@ func TestListedDomainAndCaseCountAsOwn(t *testing.T) {
 		for _, to := range []string{"bob@second.test", "bob@SECOND.Test", "bob@Example.COM", "bob@example.com.", "bob@second.test"} {
 			msg := mailbackend.Outbound{AccountID: "inbox-a", To: to, Subject: "hi"}
 			got := grown(t, svc, func() {
-				if err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
+				if _, err := svc.Deliver(context.Background(), operator, msg, ""); err != nil {
 					t.Fatalf("send to %s: %v", to, err)
 				}
 			})
@@ -471,12 +473,12 @@ func TestFailedSendToOwnDomainGivesBackTheInboxCounter(t *testing.T) {
 		local := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@example.com", Subject: "hi"}
 		outside := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@two.test", Subject: "hi"}
 		// The outside send fills the sender domain, server, and recipient limits.
-		if err := svc.Deliver(context.Background(), operator, outside, ""); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, outside, ""); err != nil {
 			t.Fatal(err)
 		}
 		before := usedCounters(t, svc)
 		mail.sendErr = errors.New("down")
-		if err := svc.Deliver(context.Background(), operator, local, ""); err == nil || errors.Is(err, ErrQuota) {
+		if _, err := svc.Deliver(context.Background(), operator, local, ""); err == nil || errors.Is(err, ErrQuota) {
 			t.Fatalf("err %v, want the backend error", err)
 		}
 		if after := usedCounters(t, svc); !reflect.DeepEqual(after, before) {
@@ -484,15 +486,15 @@ func TestFailedSendToOwnDomainGivesBackTheInboxCounter(t *testing.T) {
 		}
 		mail.sendErr = nil
 		// The refund gave back no outside counter: they are still full.
-		if err := svc.Deliver(context.Background(), operator, outside, ""); !errors.Is(err, ErrQuota) {
+		if _, err := svc.Deliver(context.Background(), operator, outside, ""); !errors.Is(err, ErrQuota) {
 			t.Fatalf("outside send after the refund: %v, want a send limit", err)
 		}
 		for n := range 2 {
-			if err := svc.Deliver(context.Background(), operator, local, ""); err != nil {
+			if _, err := svc.Deliver(context.Background(), operator, local, ""); err != nil {
 				t.Fatalf("own domain send %d: %v", n+1, err)
 			}
 		}
-		if err := svc.Deliver(context.Background(), operator, local, ""); !errors.Is(err, ErrQuota) {
+		if _, err := svc.Deliver(context.Background(), operator, local, ""); !errors.Is(err, ErrQuota) {
 			t.Fatalf("fourth send: %v, want the inbox limit", err)
 		}
 	})
@@ -514,7 +516,7 @@ func TestDomainLookupErrorSkipsNoLimit(t *testing.T) {
 	svc.domainList = &failingDomains{}
 	svc.SetSendLimits(100, 100, 100, 100)
 	msg := mailbackend.Outbound{AccountID: "inbox-a", To: "bob@second.test", Subject: "hi"}
-	if err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, errDomainLookup) {
+	if _, err := svc.Deliver(context.Background(), operator, msg, ""); !errors.Is(err, errDomainLookup) {
 		t.Fatalf("err %v, want the lookup error", err)
 	}
 	if mail.sent != 0 {

@@ -5,14 +5,136 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/idna"
+
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
+
+// MaxRecipients is the most addresses one email goes to: to, cc, and bcc together, without repeats.
+const MaxRecipients = 50
+
+// maxListed is the most entries cc and bcc may have together, repeats included. An entry must be
+// read before it is known to be a repeat, so a list far over MaxRecipients is refused unread.
+const maxListed = 10 * MaxRecipients
+
+// plainRecipients returns msg with every recipient as plainAddress gives it. An address is kept
+// once, compared without letter case: one in to is dropped from cc and bcc, and one in cc is
+// dropped from bcc. The first address that is not plain, or more than MaxRecipients of them, is
+// ErrInvalid for the whole email.
+func plainRecipients(msg mailbackend.Outbound) (mailbackend.Outbound, error) {
+	if listed := len(msg.Cc) + len(msg.Bcc); listed > maxListed {
+		return msg, fmt.Errorf("%w: cc and bcc list %d addresses; one email may have at most %d recipients", ErrInvalid, listed, MaxRecipients)
+	}
+	seen := make(map[string]bool)
+	plain := func(field string, raw []string) ([]string, error) {
+		var out []string
+		for _, one := range raw {
+			address, err := plainAddress(one)
+			if err != nil {
+				return nil, &recipientError{err: err, to: field == "to", before: "; the address in " + field + " is ", name: quoted(one)}
+			}
+			if key := strings.ToLower(address); !seen[key] {
+				seen[key] = true
+				out = append(out, address)
+			}
+		}
+		return out, nil
+	}
+	to, err := plain("to", []string{msg.To})
+	if err != nil {
+		return msg, err
+	}
+	msg.To = to[0]
+	if msg.Cc, err = plain("cc", msg.Cc); err != nil {
+		return msg, err
+	}
+	if msg.Bcc, err = plain("bcc", msg.Bcc); err != nil {
+		return msg, err
+	}
+	if len(seen) > MaxRecipients {
+		return msg, fmt.Errorf("%w: the email has %d recipients in to, cc, and bcc; at most %d are allowed", ErrInvalid, len(seen), MaxRecipients)
+	}
+	return msg, nil
+}
+
+// recipientError is a refusal because of one recipient. Its text is that of err, before, name and
+// after. name is the address in quotes, or originalSender.
+type recipientError struct {
+	err                 error
+	to                  bool // the recipient is the one in to
+	before, name, after string
+}
+
+func (e *recipientError) Error() string { return e.err.Error() + e.before + e.name + e.after }
+func (e *recipientError) Unwrap() error { return e.err }
+
+// originalSender stands for the address a reply goes to, for a caller that may not read it.
+const originalSender = "the original sender"
+
+// withoutSender is the answer of a reply for a caller that left out to and may not read the
+// inbox. to is where the reply went or was to go. The caller must not learn that address, so
+// originalSender stands in its place. What the mail server or the suppression list says about it
+// is left out too, because that text can hold the address.
+func withoutSender(to string, refused []mailbackend.Refusal, err error) ([]mailbackend.Refusal, error) {
+	hide := func(list []mailbackend.Refusal) []mailbackend.Refusal {
+		list = slices.Clone(list)
+		for i, one := range list {
+			if strings.EqualFold(one.Address, to) {
+				list[i] = mailbackend.Refusal{Address: originalSender, Reason: "the mail server refused this recipient"}
+			}
+		}
+		return list
+	}
+	var bad *recipientError
+	if errors.As(err, &bad) && bad.to {
+		return nil, &recipientError{err: bad.err, to: true, before: bad.before, name: originalSender}
+	}
+	var refusal *mailbackend.RefusedError
+	if errors.As(err, &refusal) {
+		shown := *refusal
+		shown.Description = "the reason is not shown, because it can name " + originalSender
+		shown.Refused = hide(refusal.Refused)
+		return nil, hiddenReason{err, &shown}
+	}
+	// The limit a minute names the domain of a recipient. It is left out whichever recipient it was:
+	// a text that hides only the sender's domain would tell the caller which one it was.
+	var limit errSendLimit
+	if errors.As(err, &limit) && limit.per == "minute" {
+		limit.scope = "to the domain of a recipient"
+		return nil, limit
+	}
+	return hide(refused), err
+}
+
+// hiddenReason is an error of the mail server that shows the caller only what shown holds. Its
+// own text, which goes to the log, is unchanged.
+type hiddenReason struct {
+	error
+	shown *mailbackend.RefusedError
+}
+
+// Unwrap gives shown first, so errors.As finds it before the full one.
+func (e hiddenReason) Unwrap() []error { return []error{e.shown, e.error} }
+
+// maxQuoted is the most bytes of an address an error repeats. The longest address SMTP carries
+// has 254.
+const maxQuoted = 254
+
+// quoted returns address in quotes for an error, cut between two letters when it is very long.
+func quoted(address string) string {
+	if len(address) <= maxQuoted {
+		return fmt.Sprintf("%q", address)
+	}
+	return fmt.Sprintf("%q...", strings.ToValidUTF8(address[:maxQuoted], ""))
+}
 
 // plainAddress reads raw as one email address with nothing around it, such as bob@example.com.
 // Anything else is ErrInvalid: a name or angle brackets, white space, a control character, or a

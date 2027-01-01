@@ -65,7 +65,12 @@ SELECT EXISTS(SELECT 1 FROM access_grant WHERE agent = $1 AND inbox = $2 AND per
 type BucketLimit struct {
 	Key   string
 	Limit int
+	// Count is how many uses are counted or given back at once. 0 means 1.
+	Count int
 }
+
+// Uses is Count, or 1 when Count is not set.
+func (b BucketLimit) Uses() int { return max(b.Count, 1) }
 
 // Consume adds one to both counters when each is still under its limit.
 // A rejected consume leaves both counters unchanged.
@@ -77,13 +82,22 @@ func (p *Postgres) Consume(ctx context.Context, inboxKey, domainKey string, inbo
 	return err == nil && refused < 0, err
 }
 
-// ConsumeBuckets atomically adds one to every bucket when all are under their limits.
-// If any bucket is at or over its limit, none of the buckets change. It returns -1 when
+// ConsumeBuckets atomically adds its Uses to every bucket when all stay within their limits.
+// If any bucket would go over its limit, none of the buckets change. It returns -1 when
 // every bucket was counted, or else the index of the bucket that refused, so the caller
-// can say which limit was hit. A bucket with a limit of 0 or less refuses before any other.
+// can say which limit was hit. A bucket with a limit of 0 or less refuses before any other,
+// and then one whose Uses are more than its limit, which no wait can help.
+//
+// Each bucket locks its row, so a key may be listed once only, and callers that share buckets
+// must list them in the same order. Otherwise two of them can wait for each other.
 func (p *Postgres) ConsumeBuckets(ctx context.Context, buckets []BucketLimit) (int, error) {
 	for i, b := range buckets {
 		if b.Limit <= 0 {
+			return i, nil
+		}
+	}
+	for i, b := range buckets {
+		if b.Uses() > b.Limit {
 			return i, nil
 		}
 	}
@@ -93,7 +107,7 @@ func (p *Postgres) ConsumeBuckets(ctx context.Context, buckets []BucketLimit) (i
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for i, b := range buckets {
-		ok, err := bump(ctx, tx, b.Key, b.Limit)
+		ok, err := bump(ctx, tx, b)
 		if err != nil {
 			return -1, err
 		}
@@ -107,13 +121,16 @@ func (p *Postgres) ConsumeBuckets(ctx context.Context, buckets []BucketLimit) (i
 	return -1, nil
 }
 
-func bump(ctx context.Context, tx pgx.Tx, key string, limit int) (bool, error) {
+// bump adds the uses of b to its counter when that stays within the limit. The WHERE does not
+// cover a counter that has no row yet, so the caller checks first that the uses alone fit. The
+// room is worked out here, because used + uses could be too large for the column's type.
+func bump(ctx context.Context, tx pgx.Tx, b BucketLimit) (bool, error) {
 	var used int
 	err := tx.QueryRow(ctx, `
-INSERT INTO quota_counter (bucket, used) VALUES ($1, 1)
-ON CONFLICT (bucket) DO UPDATE SET used = quota_counter.used + 1
-WHERE quota_counter.used < $2
-RETURNING used`, key, limit).Scan(&used)
+INSERT INTO quota_counter (bucket, used) VALUES ($1, $2)
+ON CONFLICT (bucket) DO UPDATE SET used = quota_counter.used + EXCLUDED.used
+WHERE quota_counter.used <= $3
+RETURNING used`, b.Key, b.Uses(), b.Limit-b.Uses()).Scan(&used)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -122,17 +139,28 @@ RETURNING used`, key, limit).Scan(&used)
 
 // Refund removes one use from each counter. A missing counter stays missing.
 func (p *Postgres) Refund(ctx context.Context, inboxKey, domainKey string) error {
-	return p.RefundBuckets(ctx, []string{inboxKey, domainKey})
+	return p.RefundBuckets(ctx, []BucketLimit{{Key: inboxKey}, {Key: domainKey}})
 }
 
-// RefundBuckets removes one use from every listed counter.
-func (p *Postgres) RefundBuckets(ctx context.Context, keys []string) error {
-	if len(keys) == 0 {
+// RefundBuckets gives back what ConsumeBuckets counted for the same buckets. No counter goes
+// below 0. It locks the rows one by one in the order of the list, as ConsumeBuckets does, so the
+// two cannot wait for each other.
+func (p *Postgres) RefundBuckets(ctx context.Context, buckets []BucketLimit) error {
+	if len(buckets) == 0 {
 		return nil
 	}
-	_, err := p.pool.Exec(ctx, `
-UPDATE quota_counter SET used = GREATEST(used - 1, 0) WHERE bucket = ANY($1)`, keys)
-	return err
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, b := range buckets {
+		if _, err := tx.Exec(ctx, `
+UPDATE quota_counter SET used = GREATEST(used - $2, 0) WHERE bucket = $1`, b.Key, b.Uses()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 // SaveIdempotency stores the first result for a key. A repeat does not replace it.

@@ -182,14 +182,46 @@ func (s *Service) release(ctx context.Context, c claim) {
 	}
 }
 
+// refusalsPayload is the payload of a finished send or reply key: the refused recipients as JSON,
+// or empty when there are none. It was always empty before an email could have several recipients.
+func refusalsPayload(refused []mailbackend.Refusal) string {
+	if len(refused) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(refused)
+	if err != nil {
+		panic(err) // the values are strings, which always marshal
+	}
+	return string(raw)
+}
+
+// storedRefusals reads a payload of refusalsPayload. The message went out, so one that cannot
+// be read is logged and is not an error.
+func (s *Service) storedRefusals(ctx context.Context, inbox, payload string) []mailbackend.Refusal {
+	if payload == "" {
+		return nil
+	}
+	var refused []mailbackend.Refusal
+	if err := json.Unmarshal([]byte(payload), &refused); err != nil {
+		s.logger().WarnContext(ctx, "the stored answer of an Idempotency-Key could not be read; the repeat is answered without the refused recipients",
+			"inbox", inbox)
+		return nil
+	}
+	return refused
+}
+
 // sendRequest is the part of a send or reply an Idempotency-Key is bound to.
 // MessageID is empty for a send. Attachments are named by the SHA-256 of their bytes.
+// Cc and Bcc are left out of the hash when empty, so a key stored before they existed still
+// matches a repeat of its request.
 type sendRequest struct {
 	Op          string        `json:"op"`
 	Inbox       string        `json:"inbox"`
 	MessageID   string        `json:"messageId,omitempty"`
 	From        string        `json:"from"`
 	To          string        `json:"to"`
+	Cc          []string      `json:"cc,omitempty"`
+	Bcc         []string      `json:"bcc,omitempty"`
 	Subject     string        `json:"subject"`
 	Text        string        `json:"text"`
 	Attachments []fileRequest `json:"attachments"`
@@ -202,11 +234,11 @@ type fileRequest struct {
 }
 
 // sendHash is the request hash for a send (messageID empty) or a reply.
-// It hashes the message as it will be submitted, after from, to, and subject are resolved.
+// It hashes the message as it will be submitted, after from, the recipients, and subject are resolved.
 func sendHash(op, messageID string, msg mailbackend.Outbound) string {
 	req := sendRequest{
 		Op: op, Inbox: msg.AccountID, MessageID: messageID,
-		From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body,
+		From: msg.From, To: msg.To, Cc: msg.Cc, Bcc: msg.Bcc, Subject: msg.Subject, Text: msg.Body,
 		Attachments: make([]fileRequest, 0, len(msg.Attachments)),
 	}
 	for _, file := range msg.Attachments {

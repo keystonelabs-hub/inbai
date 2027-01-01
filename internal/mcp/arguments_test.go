@@ -112,14 +112,14 @@ type replyBox struct {
 	reply *mailbackend.Outbound
 }
 
-func (b replyBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound, _ string) error {
+func (b replyBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound, _ string) ([]mailbackend.Refusal, error) {
 	*b.reply = msg
-	return nil
+	return nil, nil
 }
 
 func TestANullArgumentCountsAsLeftOut(t *testing.T) {
 	var reply mailbackend.Outbound
-	params := `{"name":"reply_message","arguments":{"inbox":"inbox-a","messageId":"m","from":null,"to":null,"subject":null,"text":"hi"}}`
+	params := `{"name":"reply_message","arguments":{"inbox":"inbox-a","messageId":"m","from":null,"to":null,"cc":null,"bcc":null,"subject":null,"text":"hi"}}`
 	if _, err := callTool(context.Background(), replyBox{reply: &reply}, json.RawMessage(params)); err != nil || !reflect.DeepEqual(reply, mailbackend.Outbound{Body: "hi"}) {
 		t.Fatalf("reply %+v: %v", reply, err)
 	}

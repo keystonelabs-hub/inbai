@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -24,11 +26,13 @@ type InboxInput struct {
 	QuotaBytes int64
 }
 
-// Delivery is one message submitted as an existing account.
+// Delivery is one message submitted as an existing account. See mailbackend.Outbound.
 type Delivery struct {
 	AccountID   string
 	From        string
 	To          string
+	Cc          []string
+	Bcc         []string
 	Subject     string
 	Body        string
 	InReplyTo   []string
@@ -174,20 +178,21 @@ var submitTimeout = time.Minute
 
 // Deliver submits a message as the account. Stalwart delivers it. A caller that
 // goes away before the submission stops it, and one that goes away later does not.
-func Deliver(ctx context.Context, client *Client, msg Delivery) error {
+// The recipients it returns were refused while the message was queued for others.
+func Deliver(ctx context.Context, client *Client, msg Delivery) ([]mailbackend.Refusal, error) {
 	if client == nil {
-		return fmt.Errorf("missing stalwart client")
+		return nil, fmt.Errorf("missing stalwart client")
 	}
 	if msg.AccountID == "" || msg.From == "" || msg.To == "" {
-		return fmt.Errorf("delivery needs an account, a sender, and a recipient")
+		return nil, fmt.Errorf("delivery needs an account, a sender, and a recipient")
 	}
 	identityID, err := identityFor(ctx, client, msg.AccountID, msg.From)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	roles, err := mailboxesByRole(ctx, client, msg.AccountID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	targetBox := roles["sent"]
 	if targetBox == "" {
@@ -197,16 +202,21 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 		targetBox = roles["inbox"]
 	}
 	if targetBox == "" {
-		return fmt.Errorf("account %s has no mailbox", msg.AccountID)
+		return nil, fmt.Errorf("account %s has no mailbox", msg.AccountID)
 	}
+	// Bcc goes into the envelope only. A bcc property here would be written into the message
+	// that every recipient gets, or into the stored copy.
 	outbound := map[string]any{
 		"mailboxIds": map[string]bool{targetBox: true},
 		"from":       []any{map[string]any{"email": msg.From}},
-		"to":         []any{map[string]any{"email": msg.To}},
+		"to":         emailAddresses([]string{msg.To}),
 		"subject":    msg.Subject,
 		"keywords":   map[string]bool{"$seen": true},
 		"textBody":   []any{map[string]any{"partId": "p", "type": "text/plain"}},
 		"bodyValues": map[string]any{"p": map[string]any{"value": msg.Body}},
+	}
+	if len(msg.Cc) > 0 {
+		outbound["cc"] = emailAddresses(msg.Cc)
 	}
 	if len(msg.InReplyTo) > 0 {
 		outbound["inReplyTo"] = msg.InReplyTo
@@ -219,7 +229,7 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 		for _, file := range msg.Attachments {
 			blobID, err := client.upload(ctx, msg.AccountID, file.Type, file.Data)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			kind := file.Type
 			if kind == "" {
@@ -234,8 +244,9 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 		}
 		outbound["attachments"] = files
 	}
+	recipients := slices.Concat([]string{msg.To}, msg.Cc, msg.Bcc)
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	// From here the mail server may take the message, so the answer is waited for even when
 	// the caller has gone away.
@@ -254,31 +265,44 @@ func Deliver(ctx context.Context, client *Client, msg Delivery) error {
 					"identityId": identityID,
 					"envelope": map[string]any{
 						"mailFrom": map[string]any{"email": msg.From},
-						"rcptTo":   []any{map[string]any{"email": msg.To}},
+						"rcptTo":   emailAddresses(recipients),
 					},
 				},
 			},
 		}},
 	})
 	if err != nil {
-		return markUnsure(err)
+		return nil, markUnsure(forLog(err, len(recipients)))
 	}
 	emailID, err := createdOnly(found["e"], "m")
 	if err != nil {
-		return markUnsure(fmt.Errorf("stalwart did not store the message: %w", err))
+		return nil, markUnsure(fmt.Errorf("stalwart did not store the message: %w", forLog(err, len(recipients))))
 	}
 	submissionID, err := createdOnly(found["s"], "s")
 	if err != nil {
-		return removeCopy(ctx, client, msg.AccountID, emailID, markUnsure(fmt.Errorf("stalwart did not submit the message: %w", err)))
+		return nil, removeCopy(ctx, client, msg.AccountID, emailID, markUnsure(fmt.Errorf("stalwart did not submit the message: %w", forLog(err, len(recipients)))))
 	}
 	// Stalwart answers created even when it refused every recipient and
 	// queued nothing. A queued send, also one with a later sendAt, is
 	// pending, so final right after create means the mail will not go out.
 	if submissionUndoStatus(found["s"], "s") == "final" {
-		refused := &mailbackend.RefusedError{Type: "notQueued", Description: notQueuedReason(ctx, client, msg.AccountID, submissionID)}
-		return removeCopy(ctx, client, msg.AccountID, emailID, fmt.Errorf("stalwart did not queue the message: %w", refused))
+		// Without a readable answer the refusal has no reason, which the caller is told.
+		statuses, _ := recipientStatuses(ctx, client, msg.AccountID, submissionID, recipients)
+		return nil, removeCopy(ctx, client, msg.AccountID, emailID, fmt.Errorf("stalwart did not queue the message: %w", notQueued(statuses, len(recipients))))
 	}
-	return nil
+	if len(recipients) == 1 {
+		return nil, nil
+	}
+	return refusedRecipients(ctx, client, msg.AccountID, submissionID, recipients), nil
+}
+
+// emailAddresses returns the addresses as JMAP writes them, in an email and in an envelope.
+func emailAddresses(addresses []string) []any {
+	out := make([]any, 0, len(addresses))
+	for _, address := range addresses {
+		out = append(out, map[string]any{"email": address})
+	}
+	return out
 }
 
 // markUnsure returns the error of a submission, wrapped in
@@ -322,36 +346,124 @@ func submissionUndoStatus(raw json.RawMessage, key string) string {
 	return body.Created[key].UndoStatus
 }
 
-// notQueuedReason returns the SMTP reply Stalwart recorded for the refused
-// recipient. Deliver sends to one recipient, so any entry is that one.
-func notQueuedReason(ctx context.Context, client *Client, accountID, submissionID string) string {
-	const fallback = "the mail server refused every recipient"
+// recipientStatus is what Stalwart recorded for one recipient of a submission.
+type recipientStatus struct{ address, delivered, reply string }
+
+// recipientStatuses reads what Stalwart recorded for the recipients of a submission. It keeps
+// their order, and leaves out one that Stalwart recorded nothing for.
+func recipientStatuses(ctx context.Context, client *Client, accountID, submissionID string, recipients []string) ([]recipientStatus, error) {
 	raw, err := client.invoke(ctx, "g", "EmailSubmission/get", map[string]any{
 		"accountId":  accountID,
 		"ids":        []string{submissionID},
 		"properties": []string{"deliveryStatus"},
 	})
 	if err != nil {
-		return fallback
+		return nil, err
+	}
+	type status struct {
+		SMTPReply string `json:"smtpReply"`
+		Delivered string `json:"delivered"`
 	}
 	var got struct {
 		List []struct {
-			DeliveryStatus map[string]struct {
-				SMTPReply string `json:"smtpReply"`
-			} `json:"deliveryStatus"`
+			DeliveryStatus map[string]status `json:"deliveryStatus"`
 		} `json:"list"`
 	}
-	if err := json.Unmarshal(raw, &got); err != nil {
-		return fallback
+	if json.Unmarshal(raw, &got) != nil {
+		// The error of the decoder can hold a key of the answer, which is an address.
+		return nil, errors.New("the answer could not be read")
 	}
+	recorded := make(map[string]status)
 	for _, sub := range got.List {
-		for _, status := range sub.DeliveryStatus {
-			if reply := strings.TrimSpace(status.SMTPReply); reply != "" {
-				return reply
-			}
+		for address, one := range sub.DeliveryStatus {
+			recorded[strings.ToLower(address)] = one
 		}
 	}
-	return fallback
+	var statuses []recipientStatus
+	for _, address := range recipients {
+		if one, ok := recorded[strings.ToLower(address)]; ok {
+			statuses = append(statuses, recipientStatus{address, one.Delivered, strings.TrimSpace(one.SMTPReply)})
+		}
+	}
+	if len(recipients) == 1 && len(statuses) == 0 {
+		// Any entry is the one recipient, also when Stalwart writes its address another way.
+		for _, one := range recorded {
+			return []recipientStatus{{recipients[0], one.Delivered, strings.TrimSpace(one.SMTPReply)}}, nil
+		}
+	}
+	return statuses, nil
+}
+
+// statusTimeout is how long a send that went out waits to hear which recipients were refused.
+// Tests make it shorter.
+var statusTimeout = 10 * time.Second
+
+// refusedRecipients returns the recipients Stalwart refused although it queued the message for
+// others. Stalwart sends no bounce and no event for them. Only the status of each recipient
+// counts: undoStatus is not reliable once the message is queued. The message went out, so a
+// status that cannot be read is logged, without addresses, and is never an error: the caller
+// would send again.
+func refusedRecipients(ctx context.Context, client *Client, accountID, submissionID string, recipients []string) []mailbackend.Refusal {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	statuses, err := recipientStatuses(ctx, client, accountID, submissionID, recipients)
+	known := 0
+	var refused []mailbackend.Refusal
+	for _, one := range statuses {
+		if one.delivered != "" {
+			known++
+		}
+		if one.delivered == "no" {
+			refused = append(refused, mailbackend.Refusal{Address: one.address, Reason: mailbackend.ReplyText(one.reply)})
+		}
+	}
+	if err == nil && known < len(recipients) {
+		err = errors.New("the answer does not cover every recipient")
+	}
+	var problem *methodError
+	if errors.As(err, &problem) {
+		// Without the description, which Stalwart writes and which could hold an address.
+		err = &methodError{CallID: problem.CallID, Type: problem.Type}
+	}
+	if err != nil {
+		slog.Default().WarnContext(ctx, "message sent, but the mail server did not say clearly whether it refused any of the recipients, so the sender is not told of one it may have refused",
+			"inbox", accountID, "recipients", len(recipients), "known", known, "error", err.Error())
+	}
+	return refused
+}
+
+// notQueued says why a message was not queued for any of its recipients. For one recipient it
+// holds the SMTP reply. For more, it names each address with its reply.
+func notQueued(statuses []recipientStatus, recipients int) *mailbackend.RefusedError {
+	refused := &mailbackend.RefusedError{Type: "notQueued", Description: "the mail server refused every recipient"}
+	statuses = slices.DeleteFunc(statuses, func(one recipientStatus) bool { return one.reply == "" })
+	if recipients == 1 {
+		if len(statuses) > 0 {
+			refused.Description = statuses[0].reply
+		}
+		return refused
+	}
+	refused.Recipients = recipients
+	for _, one := range statuses {
+		refused.Refused = append(refused.Refused, mailbackend.Refusal{Address: one.address, Reason: mailbackend.ReplyText(one.reply)})
+	}
+	return refused
+}
+
+// forLog returns the error of a submission without the text Stalwart wrote in it, when the
+// message had more than one recipient. That text can hold the address of a Bcc recipient, and
+// the error goes to the log. The caller still gets the text of a refusal, from its Reason.
+func forLog(err error, recipients int) error {
+	var refused *mailbackend.RefusedError
+	var problem *methodError
+	switch {
+	case recipients == 1:
+	case errors.As(err, &refused):
+		return &mailbackend.RefusedError{Type: refused.Type, Description: refused.Description, Recipients: recipients}
+	case errors.As(err, &problem):
+		return fmt.Errorf("%w, for an email to %d recipients", &methodError{CallID: problem.CallID, Type: problem.Type}, recipients)
+	}
+	return err
 }
 
 // SenderAddresses returns the email of each JMAP Identity on the account, in the order Stalwart lists them.

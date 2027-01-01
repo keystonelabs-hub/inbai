@@ -19,11 +19,11 @@ import (
 // unsureMail takes every message and never answers clearly.
 type unsureMail struct{ *fakeMail }
 
-func (m unsureMail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
-	if err := m.fakeMail.Deliver(ctx, msg); err != nil {
-		return err
+func (m unsureMail) Deliver(ctx context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	if _, err := m.fakeMail.Deliver(ctx, msg); err != nil {
+		return nil, err
 	}
-	return fmt.Errorf("%w: %w", mailbackend.ErrUnsure, errors.New("read mail.internal: connection reset"))
+	return nil, fmt.Errorf("%w: %w", mailbackend.ErrUnsure, errors.New("read mail.internal: connection reset"))
 }
 
 func TestSendWithoutAClearAnswerSaysTheMessageMayHaveGoneOut(t *testing.T) {

@@ -112,7 +112,7 @@ func getStored(t *testing.T, header, body string) mailbackend.Message {
 func replyTo(t *testing.T, header string) string {
 	t.Helper()
 	backend, sent := replyBackend(t, header, "body\r\n")
-	err := service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", "4.8", mailbackend.Outbound{Body: "text"}, "")
+	_, err := service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", "4.8", mailbackend.Outbound{Body: "text"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestReplyToAListedMessage(t *testing.T) {
 	if err != nil || len(messages) != 1 || messages[0].ID != "4.8" {
 		t.Fatalf("messages %+v, err %v", messages, err)
 	}
-	err = service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", messages[0].ID, mailbackend.Outbound{Body: "text"}, "")
+	_, err = service.New(backend).Reply(context.Background(), service.Caller{Operator: true}, "ada", messages[0].ID, mailbackend.Outbound{Body: "text"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestDeliverTakesOneAddress(t *testing.T) {
 		"bob@example.com (work)":           false,
 	} {
 		backend, sent := replyBackend(t, "", "")
-		err := backend.Deliver(context.Background(), mailbackend.Outbound{AccountID: "ada", To: to, Body: "text"})
+		_, err := backend.Deliver(context.Background(), mailbackend.Outbound{AccountID: "ada", To: to, Body: "text"})
 		if want != (err == nil) || !want && !errors.Is(err, mailbackend.ErrInvalid) {
 			t.Errorf("%q: err %v", to, err)
 		}

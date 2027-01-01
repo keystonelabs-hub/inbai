@@ -117,7 +117,7 @@ func (tc stallCase) run(t *testing.T, ctx context.Context, stalled func()) error
 	start := time.Now()
 	var err error
 	if tc.smtp {
-		err = backend.Deliver(ctx, outbound())
+		_, err = backend.Deliver(ctx, outbound())
 	} else {
 		_, err = backend.Get(ctx, "ada", "4.9")
 	}
@@ -279,7 +279,7 @@ func TestIdleLimitDoesNotCutASlowUpload(t *testing.T) {
 	msg := outbound()
 	msg.Body = strings.Repeat("x", 25*4096)
 	start := time.Now()
-	if err := backend.Deliver(context.Background(), msg); err != nil {
+	if _, err := backend.Deliver(context.Background(), msg); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(start); took < idleLimit {
@@ -295,7 +295,7 @@ func TestIdleLimitEndsAnUploadTheServerDoesNotRead(t *testing.T) {
 	msg := outbound()
 	msg.Body = strings.Repeat("x", 25*4096)
 	start := time.Now()
-	err := backend.Deliver(context.Background(), msg)
+	_, err := backend.Deliver(context.Background(), msg)
 	if err == nil || !strings.Contains(err.Error(), "mail.example.com:25 took no data for 0.1s") {
 		t.Fatalf("err %v", err)
 	}
@@ -346,7 +346,7 @@ func TestCancelAfterTheFinalReplyIsASuccessfulSend(t *testing.T) {
 			cancel()
 		}
 	})
-	if err := backend.Deliver(ctx, outbound()); err != nil {
+	if _, err := backend.Deliver(ctx, outbound()); err != nil {
 		t.Fatal(err)
 	}
 	if ctx.Err() == nil {
@@ -396,7 +396,7 @@ func TestCancelDoesNotEndTheWaitForTheFinalReply(t *testing.T) {
 				var ctx context.Context
 				ctx, cancel = context.WithCancel(context.Background())
 				defer cancel()
-				if err := backend.Deliver(ctx, outbound()); !tc.check(err) {
+				if _, err := backend.Deliver(ctx, outbound()); !tc.check(err) {
 					t.Fatalf("err %v", err)
 				}
 				if ctx.Err() == nil {
@@ -413,7 +413,7 @@ func TestFinalReplyLimitEndsTheWaitForASilentServer(t *testing.T) {
 	defer close(done)
 	eachSecurity(t, "", func() { <-done }, func(t *testing.T, backend *Backend) {
 		start := time.Now()
-		err := backend.Deliver(context.Background(), outbound())
+		_, err := backend.Deliver(context.Background(), outbound())
 		if err == nil || !strings.Contains(err.Error(), "gave no full reply for 0.1s") {
 			t.Fatalf("err %v", err)
 		}
@@ -438,7 +438,7 @@ func TestFinalReplyLimitIsForTheWholeReply(t *testing.T) {
 			var seen record
 			backend := &Backend{smtp: fakeSMTPTLS(t, cfg, opts, &seen), smtpSecurity: mode, tlsBase: &tls.Config{RootCAs: roots}, accounts: ada}
 			start := time.Now()
-			err := backend.Deliver(context.Background(), outbound())
+			_, err := backend.Deliver(context.Background(), outbound())
 			if err == nil || !strings.Contains(err.Error(), "gave no full reply for 0.2s") {
 				t.Fatalf("err %v", err)
 			}
@@ -455,7 +455,7 @@ func TestFinalReplyLimitIsForTheWholeReply(t *testing.T) {
 func TestIdleLimitDoesNotCutTheWaitForTheFinalReply(t *testing.T) {
 	setIdleLimit(t, time.Second)
 	eachSecurity(t, "", func() { time.Sleep(1200 * time.Millisecond) }, func(t *testing.T, backend *Backend) {
-		if err := backend.Deliver(context.Background(), outbound()); err != nil {
+		if _, err := backend.Deliver(context.Background(), outbound()); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -496,7 +496,7 @@ func TestCancelBeforeTheFinalDotDoesNotSend(t *testing.T) {
 			}
 			msg := outbound()
 			msg.Body = strings.Repeat("x", tc.size)
-			if err := backend.Deliver(ctx, msg); !errors.Is(err, context.Canceled) {
+			if _, err := backend.Deliver(ctx, msg); !errors.Is(err, context.Canceled) {
 				t.Fatalf("err %v", err)
 			}
 			if body := <-got; bytes.Contains(body, []byte("\r\n.\r\n")) || (len(body) > 0) != long {
@@ -557,7 +557,7 @@ func TestNothingWatchesTheContextAfterTheCall(t *testing.T) {
 			defer cancel()
 			var err error
 			if tc.smtp {
-				err = tc.backend.Deliver(ctx, outbound())
+				_, err = tc.backend.Deliver(ctx, outbound())
 			} else {
 				_, err = tc.backend.MailState(ctx, "ada")
 			}

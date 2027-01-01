@@ -314,7 +314,48 @@ func TestOneInboxOnStalwart(t *testing.T) {
 	for i, inbox := range generated.Inboxes {
 		gen[i] = inbox.ID
 	}
+	ccAndBcc(t, stalwartCall{base: "https://127.0.0.1:8443", apiKey: serviceKey(t, cfg)}, baseURL, adaTok, alice.ID, gen)
 	callsAtTheSameMoment(t, root, cli, filepath.Join(bin, "inbai"), cfg, baseURL, operatorToken, gen)
+}
+
+// ccAndBcc sends one email from alice to gen00000, with gen00001 and an address that no inbox has
+// in cc and gen00002 in bcc. The three inboxes get it, the answer names the address Stalwart
+// refused, and neither a received copy nor the sent one names gen00002.
+func ccAndBcc(t *testing.T, svc stalwartCall, baseURL, token, alice string, gen []string) {
+	t.Helper()
+	const subject = "to several inboxes"
+	var sent struct {
+		Status  string `json:"status"`
+		Refused []struct {
+			Address string `json:"address"`
+			Reason  string `json:"reason"`
+		} `json:"refused"`
+	}
+	doJSON(t, baseURL, token, http.MethodPost, "/v1/inboxes/"+url.PathEscape(alice)+"/messages",
+		`{"to":"gen00000@inbai.test","cc":["gen00001@inbai.test","nobody@inbai.test"],"bcc":["gen00002@inbai.test"],"subject":"`+subject+`","text":"hello all"}`,
+		http.StatusAccepted, &sent)
+	if sent.Status != "submitted" || len(sent.Refused) != 1 || sent.Refused[0].Address != "nobody@inbai.test" || !strings.Contains(sent.Refused[0].Reason, "550") {
+		t.Fatalf("send with cc and bcc: %+v", sent)
+	}
+	for _, account := range append([]string{alice}, gen[:3]...) {
+		var raw json.RawMessage
+		for deadline := time.Now().Add(45 * time.Second); ; time.Sleep(time.Second) {
+			raw = svc.methods(t,
+				[]any{"Email/query", map[string]any{"accountId": account, "filter": map[string]any{"subject": subject}}, "q"},
+				[]any{"Email/get", map[string]any{"accountId": account, "#ids": map[string]any{"resultOf": "q", "name": "Email/query", "path": "/ids"},
+					"properties": []string{"to", "cc", "bcc", "headers"}}, "g"})[1]
+			if strings.Contains(string(raw), "gen00001@inbai.test") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("account %s did not get the email: %s", account, raw)
+			}
+		}
+		// Stalwart may name the inbox a copy was delivered to, in that copy alone.
+		if account != gen[2] && strings.Contains(string(raw), "gen00002") {
+			t.Fatalf("the copy in account %s names the bcc address: %s", account, raw)
+		}
+	}
 }
 
 // atOnceRounds is how many times a check sends its requests at the same moment.
@@ -695,7 +736,7 @@ func deliverDirect(t *testing.T, cfgPath, accountID, address, subject, body stri
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := stalwart.Deliver(ctx, client, stalwart.Delivery{
+	if _, err := stalwart.Deliver(ctx, client, stalwart.Delivery{
 		AccountID: accountID,
 		From:      address,
 		To:        address,
@@ -827,7 +868,7 @@ func stalwartHTTP() *http.Client {
 func (c stalwartCall) methods(t *testing.T, calls ...[]any) []json.RawMessage {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
-		"using":       []string{"urn:ietf:params:jmap:core", "urn:stalwart:jmap"},
+		"using":       []string{"urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:stalwart:jmap"},
 		"methodCalls": calls,
 	})
 	code, raw, err := c.post(stalwartHTTP(), body)

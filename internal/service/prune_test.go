@@ -59,20 +59,20 @@ func TestQuotaHoldsAfterPruneWithinWindow(t *testing.T) {
 	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	svc.now = func() time.Time { return now }
 	for range 2 {
-		if err := svc.Deliver(ctx, operator, outbound("hi"), ""); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), ""); err != nil {
 			t.Fatal(err)
 		}
 		now = now.Add(2 * time.Minute)
 	}
 	svc.PruneMemory(now)
-	if err := svc.Deliver(ctx, operator, outbound("hi"), ""); !errors.Is(err, ErrQuota) {
+	if _, err := svc.Deliver(ctx, operator, outbound("hi"), ""); !errors.Is(err, ErrQuota) {
 		t.Fatalf("err = %v, want ErrQuota after a prune in the same day", err)
 	}
 	now = now.Add(24 * time.Hour)
 	if c, _ := svc.PruneMemory(now); c == 0 {
 		t.Fatal("old counters kept")
 	}
-	if err := svc.Deliver(ctx, operator, outbound("hi"), ""); err != nil {
+	if _, err := svc.Deliver(ctx, operator, outbound("hi"), ""); err != nil {
 		t.Fatalf("next day err = %v", err)
 	}
 }

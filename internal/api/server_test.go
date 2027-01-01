@@ -344,10 +344,10 @@ func (f *fakeMail) CreateInboxes(_ context.Context, specs []mailbackend.InboxSpe
 	return ids, nil
 }
 
-func (f *fakeMail) Deliver(_ context.Context, msg mailbackend.Outbound) error {
+func (f *fakeMail) Deliver(_ context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	f.sent++
 	f.last = msg
-	return nil
+	return nil, nil
 }
 
 func (f *fakeMail) List(_ context.Context, _ string, page mailbackend.Page) ([]mailbackend.Message, string, error) {

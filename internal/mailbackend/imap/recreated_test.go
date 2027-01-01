@@ -91,7 +91,7 @@ func TestAnIDFromBeforeTheMailboxWasRecreatedIsNotFound(t *testing.T) {
 	if message.ID != "" {
 		t.Errorf("read gave message %q", message.ID)
 	}
-	err = service.New(backend).Reply(ctx, service.Caller{Operator: true}, "alice", id, mailbackend.Outbound{Body: "text"}, "")
+	_, err = service.New(backend).Reply(ctx, service.Caller{Operator: true}, "alice", id, mailbackend.Outbound{Body: "text"}, "")
 	checkRecreated(t, "reply", id, err)
 	checkRecreated(t, "delete", id, backend.Delete(ctx, "alice", id))
 	if len(inbox.fetched) != 0 || stores.Load() != 0 || smtpDials.Load() != 0 || len(inbox.left()) != 3 {

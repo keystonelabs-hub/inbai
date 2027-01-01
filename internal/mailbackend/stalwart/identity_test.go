@@ -64,14 +64,14 @@ func TestDeliverSubmitsWithTheIdentityThatMatchesTheSender(t *testing.T) {
 	defer srv.Close()
 	client := &Client{BaseURL: srv.URL, APIKey: "key"}
 	for _, from := range []string{"sales@example.com", "alice@example.com"} {
-		if err := Deliver(context.Background(), client, Delivery{AccountID: "alice-id", From: from, To: "bob@example.com", Subject: "hi"}); err != nil {
+		if _, err := Deliver(context.Background(), client, Delivery{AccountID: "alice-id", From: from, To: "bob@example.com", Subject: "hi"}); err != nil {
 			t.Fatalf("deliver as %s: %v", from, err)
 		}
 	}
 	if strings.Join(submitted, ",") != "alias,own" {
 		t.Fatalf("identities %v, want alias,own", submitted)
 	}
-	err := Deliver(context.Background(), client, Delivery{AccountID: "alice-id", From: "mallory@example.com", To: "bob@example.com", Subject: "hi"})
+	_, err := Deliver(context.Background(), client, Delivery{AccountID: "alice-id", From: "mallory@example.com", To: "bob@example.com", Subject: "hi"})
 	if err == nil || !strings.Contains(err.Error(), "no identity for mallory@example.com") {
 		t.Fatalf("foreign sender err %v", err)
 	}

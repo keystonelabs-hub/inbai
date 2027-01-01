@@ -6,6 +6,12 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ## Unreleased
 
+### Added
+
+- Send and reply take `cc` and `bcc`, over REST and with the MCP tools `send_message` and `reply_message`. One email goes to at most 50 recipients, and each of them counts as one send toward the send limits. One address that is not valid or is suppressed stops the whole email. On a reply, `cc` and `bcc` need `send` on the inbox as well as `reply`. The copy in the Sent folder does not show `bcc`, so keep your own record of it. See [cc and bcc](docs/agents/rest.md#cc-and-bcc).
+- When Stalwart takes an email for some recipients and refuses others, the answer has a `refused` list with the address and the reason, and `inbai message send` and `inbai message reply` print it. The email went out to the others, so do not send it again to everyone. In IMAP mode an email goes to all of its recipients or to none.
+- `GET /v1/me` and the MCP tool `whoami` show `maxRecipients`, the most recipients one email may have.
+
 ### Changed
 
 - IMAP mode: a message id now carries the mailbox's UIDVALIDITY, as `<uidvalidity>.<uid>`. When the mailbox is recreated on the mail server, for example by a restore, ids from before are not found: read, reply and delete answer `404`, and a list or search cursor from before answers `400`. When the mail server does not name a UIDVALIDITY, list, search, read, reply and delete now fail, and the server log says why. **Upgrade:** message ids you saved, ids in events from before the upgrade, and list and search cursors in the old form stop working. List the inbox again to get the new ids. See [IMAP mode](examples/imap/README.md).

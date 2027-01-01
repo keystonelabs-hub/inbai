@@ -301,6 +301,8 @@ When neither is set, the public URL is `http://` followed by the listen address.
 
 A send is `502` with `mail server refused the request: notQueued:` when Stalwart did not queue the message. The rest of the text is Stalwart's reply. `inbaid` removes the stored copy, and the send does not count toward the inbox's quota.
 
+For an email to several recipients, the answer names each address that was refused, and the line in the `inbaid` log gives only the reply code and the number of recipients. When Stalwart refuses only some of them, the send is not an error: the email goes out to the others, and the answer lists the refused ones in [`refused`](../agents/rest.md#cc-and-bcc). In IMAP mode one refused recipient stops the whole email.
+
 | Stalwart's reply | Cause | Fix |
 | --- | --- | --- |
 | `452 4.4.5 Rate limit exceeded, try again later.` | Stalwart allows 100 messages per clock hour per sender domain and recipient address (25 on an install that has not run `inbai init` since the change). An install set up before this fix counts sends through inbAI too. | Run `inbai init` again with the same domain and flags. The limit then applies only to mail from the internet. |
@@ -324,9 +326,12 @@ A send is `429` when one of four limits is used up. The `detail` names the limit
 | Sends per sender domain per UTC day | `send limit reached: 5000 sends a day for this sender domain; resets at 00:00 UTC` |
 | Sends per workspace per UTC day | `send limit reached: 20000 sends a day for this server; resets at 00:00 UTC` |
 | Sends per recipient domain per UTC minute | `send limit reached: 60 sends a minute to example.com; try again in a minute` |
+| An email with more recipients than a limit allows | `the email has 12 recipients that count as sends, and the limit is 10 sends a day for this inbox; send it to fewer recipients` |
 | Any of the four set to `0` | `sending is turned off on this server` |
 
-The `Retry-After` header gives the whole seconds until the limit resets: to the next 00:00 UTC for a daily limit, or to the next UTC minute. A limit of `0` has no `Retry-After`. A refused send is not counted, and a send the mail server did not take is given back. A send without a clear answer from the mail server stays counted, because the message may be on its way.
+The `Retry-After` header gives the whole seconds until the limit resets: to the next 00:00 UTC for a daily limit, or to the next UTC minute. A limit of `0` has no `Retry-After`, and neither has an email with more recipients than the limit. A refused send is not counted, and a send the mail server did not take is given back. A send without a clear answer from the mail server stays counted, because the message may be on its way.
+
+Every recipient in `to`, `cc`, and `bcc` counts as one send. When an email does not fit in what is left of a limit, nothing of it is sent, and the `detail` ends with its number of recipients.
 
 Mail between inboxes on this server counts only toward the limit per inbox, so only that limit can refuse it. That is mail to the primary domain or to a domain on `inbai domain list`.
 

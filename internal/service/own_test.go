@@ -244,7 +244,7 @@ func TestInboxCreateMakesTheCreatorTheOwner(t *testing.T) {
 		if _, _, err := env.svc.List(ctx, ada, id, mailbackend.Page{}); err != nil {
 			t.Fatalf("owner read: %v", err)
 		}
-		if err := env.svc.Deliver(ctx, ada, mailbackend.Outbound{AccountID: id, To: "x@example.org", Subject: "hi"}, ""); err != nil {
+		if _, err := env.svc.Deliver(ctx, ada, mailbackend.Outbound{AccountID: id, To: "x@example.org", Subject: "hi"}, ""); err != nil {
 			t.Fatalf("owner send: %v", err)
 		}
 
@@ -255,7 +255,7 @@ func TestInboxCreateMakesTheCreatorTheOwner(t *testing.T) {
 		if got := env.held(t, ada)[quiet]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("quiet owner holds %v, want %v", got, want)
 		}
-		if err := env.svc.Deliver(ctx, ada, mailbackend.Outbound{AccountID: quiet, To: "x@example.org", Subject: "hi"}, ""); !errors.Is(err, ErrForbidden) {
+		if _, err := env.svc.Deliver(ctx, ada, mailbackend.Outbound{AccountID: quiet, To: "x@example.org", Subject: "hi"}, ""); !errors.Is(err, ErrForbidden) {
 			t.Fatalf("send without send err %v", err)
 		}
 		if got := env.held(t, ada)[id]; !reflect.DeepEqual(got, ownerGrants) {
@@ -456,8 +456,8 @@ func sharedActions(svc *Service, caller Caller, inbox string) map[Permission]err
 	_, _, read := svc.List(ctx, caller, inbox, mailbackend.Page{})
 	return map[Permission]error{
 		PermRead:   read,
-		PermSend:   svc.Deliver(ctx, caller, mailbackend.Outbound{AccountID: inbox, To: "x@example.org", Subject: "hi"}, ""),
-		PermReply:  svc.Reply(ctx, caller, inbox, "m", mailbackend.Outbound{Body: "thanks"}, ""),
+		PermSend:   errorOf(svc.Deliver(ctx, caller, mailbackend.Outbound{AccountID: inbox, To: "x@example.org", Subject: "hi"}, "")),
+		PermReply:  errorOf(svc.Reply(ctx, caller, inbox, "m", mailbackend.Outbound{Body: "thanks"}, "")),
 		PermDelete: svc.Delete(ctx, caller, inbox, "m"),
 	}
 }

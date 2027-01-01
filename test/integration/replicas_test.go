@@ -385,7 +385,9 @@ func (m *sharedMail) CreateInboxes(ctx context.Context, specs []mailbackend.Inbo
 	return ids, nil
 }
 
-func (m *sharedMail) Deliver(context.Context, mailbackend.Outbound) error { return nil }
+func (m *sharedMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, nil
+}
 
 func (m *sharedMail) SenderAddresses(_ context.Context, accountID string) ([]string, error) {
 	return []string{accountID + "@example.com"}, nil

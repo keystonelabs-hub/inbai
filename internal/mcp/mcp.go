@@ -106,11 +106,12 @@ type Box interface {
 	// Attachment returns the bytes of one attachment of a message, and its name, type, and size
 	// as the mail server reported them. A blobID that is not on that message is an error.
 	Attachment(ctx context.Context, inbox, messageID, blobID string) ([]byte, mailbackend.Attachment, error)
-	// Send takes the inbox, the message, and the idempotency key, which may be empty.
-	Send(context.Context, string, mailbackend.Outbound, string) error
+	// Send takes the inbox, the message, and the idempotency key, which may be empty. It returns
+	// the recipients the mail server refused when the message went out to the others.
+	Send(context.Context, string, mailbackend.Outbound, string) ([]mailbackend.Refusal, error)
 	// Reply takes the inbox, the id of the message it answers, the reply, and the idempotency key,
-	// which may be empty.
-	Reply(context.Context, string, string, mailbackend.Outbound, string) error
+	// which may be empty. It returns what Send returns.
+	Reply(context.Context, string, string, mailbackend.Outbound, string) ([]mailbackend.Refusal, error)
 	Delete(context.Context, string, string) error
 	// Wait returns events after the cursor, or waits for one until the timeout.
 	// A nil cursor waits for events recorded after the call starts.
@@ -302,10 +303,11 @@ func callTool(ctx context.Context, box Box, params json.RawMessage) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if err := box.Send(ctx, inbox, msg, key); err != nil {
+		refused, err := box.Send(ctx, inbox, msg, key)
+		if err != nil {
 			return nil, err
 		}
-		return textResult("submitted"), nil
+		return submitted(refused), nil
 	case "reply_message":
 		inbox, messageID, err := inboxAndMessage(call.Arguments)
 		if err != nil {
@@ -319,10 +321,11 @@ func callTool(ctx context.Context, box Box, params json.RawMessage) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if err := box.Reply(ctx, inbox, messageID, msg, key); err != nil {
+		refused, err := box.Reply(ctx, inbox, messageID, msg, key)
+		if err != nil {
 			return nil, err
 		}
-		return textResult("submitted"), nil
+		return submitted(refused), nil
 	case "delete_message":
 		inbox, messageID, err := inboxAndMessage(call.Arguments)
 		if err != nil {
@@ -540,17 +543,38 @@ func jsonResult(v any) map[string]any {
 	return textResult(string(raw))
 }
 
+// submitted is the result of a message that went out: the word alone, or JSON with the recipients
+// the mail server refused.
+func submitted(refused []mailbackend.Refusal) map[string]any {
+	if len(refused) == 0 {
+		return textResult("submitted")
+	}
+	return jsonResult(map[string]any{"status": "submitted", "refused": refused})
+}
+
 // sendersArg reads the required senders array. An empty array is valid: it removes the list.
 func sendersArg(args map[string]any) ([]string, error) {
-	raw, ok := args["senders"].([]any)
+	return listArg("senders", args["senders"])
+}
+
+// optListArg reads an optional array of strings. It is nil when the argument is left out or null.
+func optListArg(args map[string]any, name string) ([]string, error) {
+	if args[name] == nil {
+		return nil, nil
+	}
+	return listArg(name, args[name])
+}
+
+func listArg(name string, value any) ([]string, error) {
+	raw, ok := value.([]any)
 	if !ok {
-		return nil, fmt.Errorf("senders must be an array of strings")
+		return nil, fmt.Errorf("%s must be an array of strings", name)
 	}
 	out := make([]string, len(raw))
 	for i, item := range raw {
 		text, ok := item.(string)
 		if !ok {
-			return nil, fmt.Errorf("senders must be an array of strings")
+			return nil, fmt.Errorf("%s must be an array of strings", name)
 		}
 		out[i] = text
 	}
@@ -712,6 +736,14 @@ func outbound(args map[string]any, send bool) (mailbackend.Outbound, string, err
 	if send && to == "" {
 		return mailbackend.Outbound{}, "", fmt.Errorf("missing to")
 	}
+	cc, err := optListArg(args, "cc")
+	if err != nil {
+		return mailbackend.Outbound{}, "", err
+	}
+	bcc, err := optListArg(args, "bcc")
+	if err != nil {
+		return mailbackend.Outbound{}, "", err
+	}
 	subject, err := optStrArg(args, "subject")
 	if err != nil {
 		return mailbackend.Outbound{}, "", err
@@ -723,7 +755,7 @@ func outbound(args map[string]any, send bool) (mailbackend.Outbound, string, err
 	if err != nil {
 		return mailbackend.Outbound{}, "", err
 	}
-	return mailbackend.Outbound{From: from, To: to, Subject: subject, Body: text}, inbox, nil
+	return mailbackend.Outbound{From: from, To: to, Cc: cc, Bcc: bcc, Subject: subject, Body: text}, inbox, nil
 }
 
 // cursorArg reads an optional event id. It is nil when the argument is absent.
@@ -782,8 +814,19 @@ func toolDefs() []map[string]any {
 	agent := map[string]any{"type": "string", "description": "The other agent's id."}
 	permission := map[string]any{"type": "string", "enum": []string{"read", "send", "reply", "delete"}, "description": "read, send, reply, or delete."}
 	idemKey := map[string]any{"type": "string", "description": "Optional. A unique string for this message, at most 255 characters and without line breaks. Reuse it only to repeat the same call with the same content. An empty string is no key."}
+	addresses := func(description string) map[string]any {
+		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": description}
+	}
+	const (
+		cc  = "Optional. More addresses to send to, which every recipient sees."
+		bcc = "Optional. More addresses to send to, which no recipient sees. The sent copy in the inbox does not show them either, so keep your own record."
+		// counted and refused are the sentences both sending tools end with.
+		counted = " to, cc, and bcc may hold %d addresses together, and each counts as one send. One address that is wrong or suppressed stops the whole message."
+		refused = " When the result has a refused list, the message went out to the others, so do not send it again to everyone."
+	)
+	sending := fmt.Sprintf(counted, service.MaxRecipients) + refused
 	return []map[string]any{
-		readOnly(tool("whoami", "Show your agent id, whether you may create inboxes, the domains you may create them in (the primary domain is first when it is one of them), how many inboxes you may own and own now, the daily send limits, and the default storage quota in bytes (the word unlimited is no cap).", nil, map[string]any{})),
+		readOnly(tool("whoami", "Show your agent id, whether you may create inboxes, the domains you may create them in (the primary domain is first when it is one of them), how many inboxes you may own and own now, the daily send limits, the most recipients one message may have (0 when the server does not support cc and bcc), and the default storage quota in bytes (the word unlimited is no cap).", nil, map[string]any{})),
 		readOnly(tool("list_inboxes", "List the inboxes you hold a grant on, one page at a time. Each has an id, an address, and your permissions on it. The id is what the other tools take as inbox. When the result's next is not empty, pass it as cursor to get the following page.", nil, map[string]any{"cursor": cursor})),
 		additive(tool("create_inbox", "Create an inbox you then own. name is 3 to 40 of a-z, 0-9, '.', '-', '_'. The result has the new inbox's id and address. The address is in the server's primary domain unless you pass domain. Needs inbox:create and stops at your inbox limit (see whoami). Pass the same idempotencyKey when you retry, so a retry does not create a second inbox.", []string{"name"}, map[string]any{
 			"name":           map[string]any{"type": "string", "description": "The part of the address before the @."},
@@ -806,14 +849,17 @@ func toolDefs() []map[string]any {
 			"inbox": inbox, "messageId": map[string]any{"type": "string"},
 			"blobId": map[string]any{"type": "string", "description": "The attachment's blobId. get_message returns it in attachments."},
 		})),
-		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key.", []string{"inbox", "to", "subject"}, map[string]any{
+		tool("send_message", "Submit a plain-text message as the inbox. Needs send on the inbox. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key."+sending, []string{"inbox", "to", "subject"}, map[string]any{
 			"inbox": inbox, "from": from, "to": map[string]any{"type": "string", "description": "One plain address such as bob@example.com, without a name or angle brackets."},
+			"cc": addresses(cc), "bcc": addresses(bcc),
 			"subject": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
 			"idempotencyKey": idemKey,
 		}),
-		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key.", []string{"inbox", "messageId"}, map[string]any{
+		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key."+sending, []string{"inbox", "messageId"}, map[string]any{
 			"inbox": inbox, "messageId": map[string]any{"type": "string"}, "from": from,
 			"to":             map[string]any{"type": "string", "description": "Optional. Omit it to reply to the original sender. A different address needs send on the inbox as well as reply."},
+			"cc":             addresses(cc + " Needs send on the inbox as well as reply."),
+			"bcc":            addresses(bcc + " Needs send on the inbox as well as reply."),
 			"subject":        map[string]any{"type": "string", "description": "Optional. Omit it and the server uses the original subject, with Re: added unless it already starts with Re:."},
 			"text":           map[string]any{"type": "string"},
 			"idempotencyKey": idemKey,

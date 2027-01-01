@@ -233,12 +233,17 @@ func (b apiBox) Attachment(ctx context.Context, inbox, messageID, blobID string)
 	return data, message.Attachments[at], nil
 }
 
-func (b apiBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound, idempotencyKey string) error {
-	return b.client.send(ctx, inbox, apiSend{From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body}, idempotencyKey)
+func (b apiBox) Send(ctx context.Context, inbox string, msg mailbackend.Outbound, idempotencyKey string) ([]mailbackend.Refusal, error) {
+	return b.client.send(ctx, inbox, toSend(msg), idempotencyKey)
 }
 
-func (b apiBox) Reply(ctx context.Context, inbox, messageID string, msg mailbackend.Outbound, idempotencyKey string) error {
-	return b.client.reply(ctx, inbox, messageID, apiSend{From: msg.From, To: msg.To, Subject: msg.Subject, Text: msg.Body}, idempotencyKey)
+func (b apiBox) Reply(ctx context.Context, inbox, messageID string, msg mailbackend.Outbound, idempotencyKey string) ([]mailbackend.Refusal, error) {
+	return b.client.reply(ctx, inbox, messageID, toSend(msg), idempotencyKey)
+}
+
+// toSend is the request body for the fields a tool call can set.
+func toSend(msg mailbackend.Outbound) apiSend {
+	return apiSend{From: msg.From, To: msg.To, Cc: msg.Cc, Bcc: msg.Bcc, Subject: msg.Subject, Text: msg.Body}
 }
 
 func (b apiBox) Delete(ctx context.Context, inbox, messageID string) error {

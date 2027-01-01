@@ -396,7 +396,7 @@ func TestGrantOnAnInboxInAnOperatorOnlyDomainDoesNotAllowCreating(t *testing.T) 
 			t.Fatalf("read the granted inbox: %+v err %v", got, err)
 		}
 		msg := mailbackend.Outbound{AccountID: inbox.ID, To: "x@example.org", Subject: "s", Body: "b"}
-		if err := env.svc.Deliver(ctx, ada, msg, ""); err != nil || env.mail.last.From != "ops@second.example" {
+		if _, err := env.svc.Deliver(ctx, ada, msg, ""); err != nil || env.mail.last.From != "ops@second.example" {
 			t.Fatalf("send from the granted inbox: from %q err %v", env.mail.last.From, err)
 		}
 		before := env.backendCalls()
@@ -469,7 +469,7 @@ func TestOpenAndCloseApplyToTheNextRequest(t *testing.T) {
 			t.Fatalf("read after close: %+v err %v", got, err)
 		}
 		msg := mailbackend.Outbound{AccountID: inbox.ID, To: "x@example.org", Subject: "s", Body: "b"}
-		if err := env.svc.Deliver(ctx, ada, msg, ""); err != nil || env.mail.last.From != "hello@second.example" {
+		if _, err := env.svc.Deliver(ctx, ada, msg, ""); err != nil || env.mail.last.From != "hello@second.example" {
 			t.Fatalf("send after close: from %q err %v", env.mail.last.From, err)
 		}
 		// The operator still creates there, and the agent still creates in the primary domain.

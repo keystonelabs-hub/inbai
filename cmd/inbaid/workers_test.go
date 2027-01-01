@@ -35,7 +35,9 @@ func (s *stubWorkerMail) CreateInboxes(_ context.Context, specs []mailbackend.In
 	}
 	return ids, nil
 }
-func (s *stubWorkerMail) Deliver(context.Context, mailbackend.Outbound) error { return nil }
+func (s *stubWorkerMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, nil
+}
 func (s *stubWorkerMail) SenderAddresses(_ context.Context, account string) ([]string, error) {
 	return []string{account + "@one.test"}, nil
 }

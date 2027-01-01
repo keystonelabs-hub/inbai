@@ -70,13 +70,13 @@ func TestSendNeedsOnePlainRecipient(t *testing.T) {
 		for _, to := range []string{"", "bob b@example.org", "Bob <bob@example.org>", "bob@example.org, ann@example.org"} {
 			msg := outbound("hi")
 			msg.To = to
-			if err := svc.Deliver(context.Background(), operator, msg, "k"); !errors.Is(err, ErrInvalid) {
+			if _, err := svc.Deliver(context.Background(), operator, msg, "k"); !errors.Is(err, ErrInvalid) {
 				t.Errorf("send to %q: %v, want ErrInvalid", to, err)
 			}
 			if to == "" {
 				continue // a reply without to goes to the sender
 			}
-			if err := svc.Reply(context.Background(), operator, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, "k"); !errors.Is(err, ErrInvalid) {
+			if _, err := svc.Reply(context.Background(), operator, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, "k"); !errors.Is(err, ErrInvalid) {
 				t.Errorf("reply to %q: %v, want ErrInvalid", to, err)
 			}
 		}
@@ -84,7 +84,7 @@ func TestSendNeedsOnePlainRecipient(t *testing.T) {
 			t.Fatalf("counters %v, deliveries %d, want none", got, mail.count())
 		}
 		// Nothing was kept under the key either.
-		if err := svc.Deliver(context.Background(), operator, outbound("hi"), "k"); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, outbound("hi"), "k"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -99,7 +99,8 @@ func TestEverySpellingOfARecipientIsOneRecipient(t *testing.T) {
 		send := func(to, key string) error {
 			msg := outbound("hi")
 			msg.To = to
-			return svc.Deliver(context.Background(), operator, msg, key)
+			_, err := svc.Deliver(context.Background(), operator, msg, key)
+			return err
 		}
 		if _, _, err := svc.Observe(context.Background(), []Notice{{Type: "delivery.dsn-perm-fail", To: []string{"Gone@Bücher.example"}}}); err != nil {
 			t.Fatal(err)
@@ -108,7 +109,7 @@ func TestEverySpellingOfARecipientIsOneRecipient(t *testing.T) {
 			if err := send(to, ""); !errors.Is(err, ErrSuppressed) {
 				t.Errorf("send to %q: %v, want ErrSuppressed", to, err)
 			}
-			if err := svc.Reply(context.Background(), operator, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, ""); !errors.Is(err, ErrSuppressed) {
+			if _, err := svc.Reply(context.Background(), operator, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, ""); !errors.Is(err, ErrSuppressed) {
 				t.Errorf("reply to %q: %v, want ErrSuppressed", to, err)
 			}
 		}
@@ -151,7 +152,8 @@ func TestAddressLiteralAndOlderSuppressions(t *testing.T) {
 		send := func(to, key string) error {
 			msg := outbound("hi")
 			msg.To = to
-			return svc.Deliver(ctx, operator, msg, key)
+			_, err := svc.Deliver(ctx, operator, msg, key)
+			return err
 		}
 		for _, to := range []string{"old@BÜCHER.example", "old@xn--bcher-kva.example", "Old@[IPv6:2001:db8:0::2]", "Old+x@Example.org."} {
 			if err := send(to, ""); !errors.Is(err, ErrSuppressed) {
@@ -159,10 +161,10 @@ func TestAddressLiteralAndOlderSuppressions(t *testing.T) {
 			}
 		}
 		// A reply reads the header the same way, and then the limit of that domain is used up.
-		if err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "x"}, "k"); err != nil {
+		if _, err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "x"}, "k"); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{To: "ada@[IPv6:2001:db8:0::1]", Body: "x"}, "k"); err != nil {
+		if _, err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{To: "ada@[IPv6:2001:db8:0::1]", Body: "x"}, "k"); err != nil {
 			t.Errorf("repeat: %v", err)
 		}
 		if err := send("ann@[IPv6:2001:0db8::1]", ""); !errors.Is(err, ErrQuota) {
@@ -186,7 +188,7 @@ func TestReplyReadsTheAddressFromTheHeader(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc, mail := recipientService(t, func(m mailbackend.Backend) *Service { return New(m) }, tc.from)
 			svc.Allow("ada", "inbox-a", PermReply)
-			if err := svc.Reply(context.Background(), reader, "inbox-a", "m", mailbackend.Outbound{To: tc.to, Body: "x"}, ""); err != nil {
+			if _, err := svc.Reply(context.Background(), reader, "inbox-a", "m", mailbackend.Outbound{To: tc.to, Body: "x"}, ""); err != nil {
 				t.Fatal(err)
 			}
 			if got := mail.delivered[0].To; got != tc.want {
@@ -196,7 +198,7 @@ func TestReplyReadsTheAddressFromTheHeader(t *testing.T) {
 	}
 	// A header with a quoted name before the @ that no plain address can hold.
 	svc, mail := recipientService(t, func(m mailbackend.Backend) *Service { return New(m) }, `"ada b"@sender.test`)
-	if err := svc.Reply(context.Background(), operator, "inbox-a", "m", mailbackend.Outbound{Body: "x"}, ""); !errors.Is(err, ErrInvalid) || mail.count() != 0 {
+	if _, err := svc.Reply(context.Background(), operator, "inbox-a", "m", mailbackend.Outbound{Body: "x"}, ""); !errors.Is(err, ErrInvalid) || mail.count() != 0 {
 		t.Fatalf("err %v, deliveries %d, want ErrInvalid and none", err, mail.count())
 	}
 }
@@ -211,12 +213,12 @@ func TestTheRecipientCheckDoesNotReplaceTheGrant(t *testing.T) {
 	for _, to := range []string{"bob@example.com", "bob b@example.com", ""} {
 		msg := outbound("hi")
 		msg.To = to
-		if err := svc.Deliver(context.Background(), eve, msg, ""); !errors.Is(err, ErrForbidden) {
+		if _, err := svc.Deliver(context.Background(), eve, msg, ""); !errors.Is(err, ErrForbidden) {
 			t.Errorf("send to %q without send: %v, want ErrForbidden", to, err)
 		}
 	}
 	for _, to := range []string{"bob@example.com", "bob@sender.test", "bob b@example.com", "Bob <bob@example.com>"} {
-		if err := svc.Reply(context.Background(), eve, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, ""); !errors.Is(err, ErrForbidden) {
+		if _, err := svc.Reply(context.Background(), eve, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, ""); !errors.Is(err, ErrForbidden) {
 			t.Errorf("reply to %q without send: %v, want ErrForbidden", to, err)
 		}
 	}

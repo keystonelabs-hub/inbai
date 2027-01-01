@@ -475,7 +475,7 @@ func TestIMAPSendHeldBackAfterARefusedLoginCountsAsNotSent(t *testing.T) {
 	}
 	msg := mailbackend.Outbound{AccountID: "bob", From: "bob@example.com", To: "carl@example.net", Subject: "Hello", Body: "text"}
 	for i, key := range []string{"first", "first", "second", "second"} {
-		if err := svc.Deliver(ctx, operator, msg, key); !errors.Is(err, mailbackend.ErrLoginRefused) || errors.Is(err, mailbackend.ErrUnsure) {
+		if _, err := svc.Deliver(ctx, operator, msg, key); !errors.Is(err, mailbackend.ErrLoginRefused) || errors.Is(err, mailbackend.ErrUnsure) {
 			t.Fatalf("send %d err %v", i+1, err)
 		}
 	}
@@ -537,7 +537,7 @@ func TestIMAPSweepGoesOnWhenOnlySendsAreRefused(t *testing.T) {
 			t.Fatalf("cursor %q err %v, want %s", state, err, want)
 		}
 		msg := mailbackend.Outbound{AccountID: "ada", From: "ada@example.com", To: "carl@example.net", Subject: "Hello", Body: "text"}
-		if err := backend.Deliver(ctx, msg); !errors.Is(err, mailbackend.ErrLoginRefused) {
+		if _, err := backend.Deliver(ctx, msg); !errors.Is(err, mailbackend.ErrLoginRefused) {
 			t.Fatalf("send err %v", err)
 		}
 		uidNext.Add(1)

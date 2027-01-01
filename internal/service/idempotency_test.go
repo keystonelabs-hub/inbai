@@ -161,7 +161,7 @@ func newGateMail() *gateMail {
 	}
 }
 
-func (g *gateMail) Deliver(_ context.Context, msg mailbackend.Outbound) error {
+func (g *gateMail) Deliver(_ context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	g.mu.Lock()
 	gated := g.gated
 	g.mu.Unlock()
@@ -173,10 +173,10 @@ func (g *gateMail) Deliver(_ context.Context, msg mailbackend.Outbound) error {
 	defer g.mu.Unlock()
 	if g.failNext > 0 {
 		g.failNext--
-		return errors.New("backend unavailable")
+		return nil, errors.New("backend unavailable")
 	}
 	g.delivered = append(g.delivered, msg)
-	return nil
+	return nil, nil
 }
 
 func (g *gateMail) count() int {
@@ -247,7 +247,7 @@ func TestConcurrentSendsWithOneKeyDeliverOnce(t *testing.T) {
 		const n = 5
 		results := make(chan error, n)
 		for range n {
-			go func() { results <- svc.Deliver(context.Background(), operator, outbound("hi"), "retry-1") }()
+			go func() { results <- errorOf(svc.Deliver(context.Background(), operator, outbound("hi"), "retry-1")) }()
 		}
 		released := false
 		defer func() {
@@ -281,7 +281,7 @@ func TestConcurrentSendsWithOneKeyDeliverOnce(t *testing.T) {
 		mail.mu.Lock()
 		mail.gated = false
 		mail.mu.Unlock()
-		if err := svc.Deliver(context.Background(), operator, outbound("hi"), "retry-1"); err != nil {
+		if _, err := svc.Deliver(context.Background(), operator, outbound("hi"), "retry-1"); err != nil {
 			t.Fatalf("repeat after done err = %v", err)
 		}
 		if got := mail.count(); got != 1 {
@@ -295,7 +295,7 @@ func TestKeyReusedForADifferentRequest(t *testing.T) {
 		mail := newGateMail()
 		svc := open(mail)
 		ctx := context.Background()
-		if err := svc.Deliver(ctx, operator, outbound("first"), "k"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("first"), "k"); err != nil {
 			t.Fatal(err)
 		}
 		other := outbound("first")
@@ -304,7 +304,7 @@ func TestKeyReusedForADifferentRequest(t *testing.T) {
 			"subject":    outbound("second"),
 			"attachment": other,
 		} {
-			if err := svc.Deliver(ctx, operator, msg, "k"); !errors.Is(err, ErrKeyReused) {
+			if _, err := svc.Deliver(ctx, operator, msg, "k"); !errors.Is(err, ErrKeyReused) {
 				t.Fatalf("different %s err = %v, want ErrKeyReused", name, err)
 			}
 		}
@@ -329,13 +329,13 @@ func TestSendAndReplyKeysAreSeparate(t *testing.T) {
 		mail := newGateMail()
 		svc := open(mail)
 		ctx := context.Background()
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "same"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "same"); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "thanks"}, "same"); err != nil {
+		if _, err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "thanks"}, "same"); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "thanks"}, "same"); err != nil {
+		if _, err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "thanks"}, "same"); err != nil {
 			t.Fatal(err)
 		}
 		if got := mail.count(); got != 2 {
@@ -353,13 +353,13 @@ func TestFailedSendReleasesTheKey(t *testing.T) {
 		mail.failNext = 1
 		svc := open(mail)
 		ctx := context.Background()
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err == nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err == nil {
 			t.Fatal("the failed send returned nil")
 		}
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
 			t.Fatalf("retry after a failure err = %v", err)
 		}
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
 			t.Fatalf("repeat after the retry err = %v", err)
 		}
 		if got := mail.count(); got != 1 {
@@ -384,17 +384,17 @@ func TestStaleReservationIsTakenOver(t *testing.T) {
 			t.Fatal(err)
 		}
 		now = start.Add(idempotencyTakeover - time.Minute)
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); !errors.Is(err, ErrInProgress) {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); !errors.Is(err, ErrInProgress) {
 			t.Fatalf("fresh reservation err = %v, want ErrInProgress", err)
 		}
-		if err := svc.Deliver(ctx, operator, outbound("other"), "k"); !errors.Is(err, ErrKeyReused) {
+		if _, err := svc.Deliver(ctx, operator, outbound("other"), "k"); !errors.Is(err, ErrKeyReused) {
 			t.Fatalf("different request err = %v, want ErrKeyReused", err)
 		}
 		now = start.Add(idempotencyTakeover + time.Minute)
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
 			t.Fatalf("takeover err = %v", err)
 		}
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
 			t.Fatalf("repeat after takeover err = %v", err)
 		}
 		if got := mail.count(); got != 1 {
@@ -402,7 +402,7 @@ func TestStaleReservationIsTakenOver(t *testing.T) {
 		}
 		// The stopped process cannot drop a key another request took over.
 		svc.release(ctx, claim{kind: kindSend, key: key, at: start})
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil || mail.count() != 1 {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil || mail.count() != 1 {
 			t.Fatalf("after a stale release err = %v deliveries %d", err, mail.count())
 		}
 	})
@@ -420,13 +420,13 @@ func TestSlowSendKeepsItsKey(t *testing.T) {
 		now := start
 		svc.now = func() time.Time { return now }
 		first := make(chan error, 1)
-		go func() { first <- svc.Deliver(ctx, operator, outbound("hi"), "k") }()
+		go func() { first <- errorOf(svc.Deliver(ctx, operator, outbound("hi"), "k")) }()
 		<-mail.entered
 		mail.mu.Lock()
 		mail.gated = false // a repeat that takes the key over delivers at once
 		mail.mu.Unlock()
 		now = start.Add(12 * time.Minute)
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); !errors.Is(err, ErrInProgress) {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); !errors.Is(err, ErrInProgress) {
 			t.Errorf("repeat after 12 minutes err = %v, want ErrInProgress", err)
 		}
 		close(mail.release)

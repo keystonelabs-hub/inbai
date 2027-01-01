@@ -1693,7 +1693,7 @@ paths:
     post:
       operationId: sendMessage
       summary: Submit a plain-text message as the inbox.
-      description: The caller needs send on the inbox. from is optional. Without it the message is sent as the inbox's own address. Any other from must be an address the mail server lets this inbox send as, compared case-insensitively, or the call answers 403. That rule applies to the operator too. The per-domain daily quota counts the sender's domain.
+      description: The caller needs send on the inbox. from is optional. Without it the message is sent as the inbox's own address. Any other from must be an address the mail server lets this inbox send as, compared case-insensitively, or the call answers 403. That rule applies to the operator too. The per-domain daily quota counts the sender's domain. The email goes to every address in to, cc, and bcc, and each of them counts as one send. One address that is refused refuses the whole email.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -1708,23 +1708,20 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [status]
-                properties:
-                  status:
-                    type: string
-                    const: submitted
+                $ref: "#/components/schemas/Submitted"
         "400":
           $ref: "#/components/responses/Problem"
+          description: An address in to, cc, or bcc is not one plain address, and the detail names the field and the address. Or the email has more than 50 recipients. Nothing is sent and nothing is counted.
         "401":
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Problem"
+          description: The caller has no send on the inbox, or from is not an address this inbox may send as. Nothing is sent.
         "404":
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
-          description: The recipient is suppressed, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
+          description: A recipient in to, cc, or bcc is suppressed, and the detail names it, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
         "422":
           $ref: "#/components/responses/Problem"
         "429":
@@ -1842,7 +1839,7 @@ paths:
     post:
       operationId: replyMessage
       summary: Reply to one message. The server sets In-Reply-To and References.
-      description: The caller needs reply on the inbox. The reply goes to the original message's first Reply-To address, or to its From when it has no Reply-To. to may be omitted or set to that address. A message id the inbox does not have is 404. In IMAP mode, an id from before the mailbox was recreated on the mail server is 404 too. A different to also needs send on the inbox, or the call answers 403. A message with neither header answers 400. from follows the same rule as sendMessage.
+      description: The caller needs reply on the inbox. The reply goes to the original message's first Reply-To address, or to its From when it has no Reply-To. to may be omitted or set to that address. A message id the inbox does not have is 404. In IMAP mode, an id from before the mailbox was recreated on the mail server is 404 too. A different to, and any address in cc or bcc, also needs send on the inbox, or the call answers 403. Each address counts as one send, as for sendMessage. A message with neither header answers 400. from follows the same rule as sendMessage. When to is omitted and the caller has no read on the inbox, no answer names the address the reply goes to. A refused list and an error say `the original sender` in its place, and leave out what the mail server wrote about it. The send limit for one recipient domain is then named without the domain. What the caller wrote in to, cc, or bcc is named as it is.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -1854,17 +1851,23 @@ paths:
       responses:
         "202":
           description: Submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Submitted"
         "400":
           $ref: "#/components/responses/Problem"
+          description: An address in to, cc, or bcc is not one plain address, and the detail names the field and the address. Or the email has more than 50 recipients. Nothing is sent and nothing is counted. A message with no From and no Reply-To is 400 too. An address the caller did not write and may not read is called `the original sender`.
         "401":
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Problem"
+          description: The caller has no reply on the inbox, or a different to, cc, or bcc was given without send on it. That is checked for cc and bcc before any address is read. Or from is not an address this inbox may send as. Nothing is sent.
         "404":
           $ref: "#/components/responses/Problem"
         "409":
           $ref: "#/components/responses/Problem"
-          description: The recipient is suppressed, the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
+          description: A recipient in to, cc, or bcc is suppressed, and the detail names it, or calls it `the original sender` when the caller did not write the address and may not read it. Or the first request with this Idempotency-Key still runs, or that request has no clear result and its message may have gone out. Nothing is sent.
         "422":
           $ref: "#/components/responses/Problem"
         "429":
@@ -2137,6 +2140,8 @@ components:
         A send limit is used up. The detail names the limit, its value, and when it resets, such as
         send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC. A limit of 0 is
         sending is turned off on this server, with no Retry-After. The refused send is not counted.
+        Every recipient counts as one send, so an email to more recipients than a limit allows can
+        never be sent. The detail then says so, and there is no Retry-After.
         The same status, with Retry-After 60, answers an address with 10 failed credentials in a minute.
       headers:
         Retry-After:
@@ -2360,7 +2365,7 @@ components:
             type: string
     Me:
       type: object
-      required: [createInboxes, inboxLimit, inboxesOwned, inboxDailySends, domainDailySends, storageQuotaBytes, domains]
+      required: [createInboxes, inboxLimit, inboxesOwned, inboxDailySends, domainDailySends, maxRecipients, storageQuotaBytes, domains]
       properties:
         agent:
           type: string
@@ -2383,11 +2388,17 @@ components:
         inboxDailySends:
           type: integer
           description: >-
-            Messages one inbox may send per UTC day. 2147483647 means the operator set `unlimited`.
+            Messages one inbox may send per UTC day. Every recipient of a message counts as one. 2147483647 means the operator set `unlimited`.
         domainDailySends:
           type: integer
           description: >-
-            Messages one sender domain may send per UTC day. 2147483647 means the operator set `unlimited`.
+            Messages one sender domain may send per UTC day. Every recipient that is not on this server
+            counts as one. 2147483647 means the operator set `unlimited`.
+        maxRecipients:
+          type: integer
+          description: >-
+            The most addresses one email may go to, with to, cc, and bcc together. A server without this
+            field does not support cc and bcc.
         storageQuotaBytes:
           description: The default storage cap in bytes for a new inbox, or the string `unlimited` for no cap.
           oneOf:
@@ -2403,6 +2414,26 @@ components:
             none when it may not create inboxes.
           items:
             type: string
+    Submitted:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: submitted
+        refused:
+          type: array
+          description: Recipients the mail server refused at once, in the order to, cc, bcc. The email went out to the others, so do not send it again to everyone. There is no bounce and no event for a refused one. It still counts as a send. Left out when none was refused, and when the mail server did not say. When every recipient is refused, nothing is sent and the call answers 502. A repeat with the same Idempotency-Key gives the same list.
+          items:
+            type: object
+            required: [address, reason]
+            properties:
+              address:
+                type: string
+                description: The address, or `the original sender` for a reply that omitted to, from a caller without read on the inbox.
+              reason:
+                type: string
+                description: The mail server's reply, on one line and cut when it is long. A fixed text when address is `the original sender`, because the reply can hold the address.
     SendMessage:
       type: object
       required: [to, subject]
@@ -2416,6 +2447,23 @@ components:
             One plain address, such as bob@example.com. A name, angle brackets, white space inside
             the address, an invisible character before the @, or a second address is 400. An IP address as the domain needs
             square brackets.
+        cc:
+          type: array
+          description: >-
+            Optional. More addresses the email goes to, which every recipient sees. Each follows the same rule
+            as to. An address that is in to already is left out, and so is a repeat, compared without letter
+            case. to, cc, and bcc may hold 50 different addresses together. More is 400, and so is a cc and
+            bcc with more than 500 entries together, repeats included.
+          items:
+            type: string
+        bcc:
+          type: array
+          description: >-
+            Optional. More addresses the email goes to, which no recipient sees. The sent copy in the inbox does
+            not show them either. Each follows the same rules as cc. An address that is in to or cc already is
+            left out here, so the other recipients do see it.
+          items:
+            type: string
         subject:
           type: string
         text:
@@ -2433,6 +2481,16 @@ components:
         to:
           type: string
           description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox, and follows the same rule as to on SendMessage.
+        cc:
+          type: array
+          description: Optional. The same rules as cc on SendMessage. Any address here needs send on the inbox.
+          items:
+            type: string
+        bcc:
+          type: array
+          description: Optional. The same rules as bcc on SendMessage. Any address here needs send on the inbox.
+          items:
+            type: string
         subject:
           type: string
           description: 'Optional. When omitted, the original subject, with "Re: " added unless it already starts with "Re:".'

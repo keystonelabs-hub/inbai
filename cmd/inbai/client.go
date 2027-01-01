@@ -66,8 +66,12 @@ type apiMessage struct {
 }
 
 type apiSend struct {
-	From        string    `json:"from"`
-	To          string    `json:"to"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	// Cc and Bcc are left out when they are empty. A server from before them refuses a request
+	// that has them with 400, and takes any other.
+	Cc          []string  `json:"cc,omitempty"`
+	Bcc         []string  `json:"bcc,omitempty"`
 	Subject     string    `json:"subject,omitempty"`
 	Text        string    `json:"text,omitempty"`
 	Attachments []apiFile `json:"attachments,omitempty"`
@@ -355,23 +359,32 @@ func (c apiClient) getMessage(ctx context.Context, accountID, messageID string) 
 	return out, err
 }
 
-// send sends key as the Idempotency-Key when it is not empty. So does reply.
-func (c apiClient) send(ctx context.Context, accountID string, msg apiSend, key string) error {
-	header, err := keyHeader(key)
-	if err != nil {
-		return err
-	}
-	_, _, err = c.callRawHeader(ctx, header, http.MethodPost, "/v1/inboxes/"+pathSegment(accountID)+"/messages", msg)
-	return err
+func (c apiClient) send(ctx context.Context, accountID string, msg apiSend, key string) ([]mailbackend.Refusal, error) {
+	return c.submit(ctx, "/v1/inboxes/"+pathSegment(accountID)+"/messages", msg, key)
 }
 
-func (c apiClient) reply(ctx context.Context, accountID, messageID string, msg apiSend, key string) error {
+func (c apiClient) reply(ctx context.Context, accountID, messageID string, msg apiSend, key string) ([]mailbackend.Refusal, error) {
+	return c.submit(ctx, "/v1/inboxes/"+pathSegment(accountID)+"/messages/"+pathSegment(messageID)+"/reply", msg, key)
+}
+
+// submit posts msg with key as the Idempotency-Key when it is not empty. It returns the recipients
+// the mail server refused when the message went out to the others.
+func (c apiClient) submit(ctx context.Context, path string, msg apiSend, key string) ([]mailbackend.Refusal, error) {
 	header, err := keyHeader(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, _, err = c.callRawHeader(ctx, header, http.MethodPost, "/v1/inboxes/"+pathSegment(accountID)+"/messages/"+pathSegment(messageID)+"/reply", msg)
-	return err
+	_, raw, err := c.callRawHeader(ctx, header, http.MethodPost, path, msg)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Refused []mailbackend.Refusal `json:"refused"`
+	}
+	// The message is out. An error for an answer that cannot be read would make the caller send it
+	// again.
+	_ = json.Unmarshal(raw, &out)
+	return out.Refused, nil
 }
 
 func (c apiClient) listInboxes(ctx context.Context, cursor string, limit int) ([]apiInbox, string, error) {

@@ -245,7 +245,9 @@ func (f *fakeMail) CreateInbox(context.Context, mailbackend.InboxSpec) (string, 
 func (f *fakeMail) CreateInboxes(context.Context, []mailbackend.InboxSpec) ([]string, error) {
 	return nil, nil
 }
-func (f *fakeMail) Deliver(context.Context, mailbackend.Outbound) error { return nil }
+func (f *fakeMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, nil
+}
 func (f *fakeMail) SenderAddresses(_ context.Context, account string) ([]string, error) {
 	return []string{account + "@example.com"}, nil
 }
@@ -362,6 +364,7 @@ type recordBox struct {
 	Box
 	sent, replied       mailbackend.Outbound
 	sentKey, repliedKey string
+	refused             []mailbackend.Refusal
 }
 
 func (b *recordBox) List(context.Context, string, string, string) ([]mailbackend.Message, string, error) {
@@ -370,13 +373,13 @@ func (b *recordBox) List(context.Context, string, string, string) ([]mailbackend
 func (b *recordBox) Get(context.Context, string, string) (mailbackend.Message, error) {
 	return mailbackend.Message{}, nil
 }
-func (b *recordBox) Send(_ context.Context, _ string, msg mailbackend.Outbound, key string) error {
+func (b *recordBox) Send(_ context.Context, _ string, msg mailbackend.Outbound, key string) ([]mailbackend.Refusal, error) {
 	b.sent, b.sentKey = msg, key
-	return nil
+	return b.refused, nil
 }
-func (b *recordBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound, key string) error {
+func (b *recordBox) Reply(_ context.Context, _, _ string, msg mailbackend.Outbound, key string) ([]mailbackend.Refusal, error) {
 	b.replied, b.repliedKey = msg, key
-	return nil
+	return b.refused, nil
 }
 func (b *recordBox) Delete(context.Context, string, string) error { return nil }
 func (b *recordBox) Wait(context.Context, string, *int64, time.Duration) ([]Change, int64, error) {

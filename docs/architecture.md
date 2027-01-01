@@ -190,6 +190,7 @@ Sending has:
 
 - quotas per inbox, per domain, and per workspace,
 - a rate limit per recipient domain,
+- at most 50 recipients per email, in `to`, `cc`, and `bcc` together,
 - a suppression list fed by hard bounces,
 - a way to suspend an agent.
 
@@ -258,7 +259,7 @@ Audit rows are never deleted.
 
 `POST /v1/hooks/ingest` accepts a Stalwart `message-ingest` hint and matches the recipient address.
 
-A `delivery.dsn-perm-fail` event suppresses that recipient, and a later send is rejected before quota is consumed. Temporary delivery failures are not recorded.
+A `delivery.dsn-perm-fail` event suppresses that recipient, and a later send with that address among its recipients is rejected as a whole before quota is consumed. Temporary delivery failures are not recorded.
 
 ### What survives a stop
 
@@ -321,7 +322,7 @@ A failed request releases the key, and a key left by a server that stopped is ta
 
 ### Quotas
 
-These are product defaults and can be overridden. A send limit also takes `unlimited`. See [Change the send limits](guides/install.md#change-the-send-limits).
+These are product defaults and can be overridden. A send limit also takes `unlimited`. The send limits count recipients: an email to 3 addresses is 3 messages. Recipients on this server count only toward the limit per inbox. See [Change the send limits](guides/install.md#change-the-send-limits).
 
 | Limit | Default | Override |
 | --- | --- | --- |
@@ -329,6 +330,7 @@ These are product defaults and can be overridden. A send limit also takes `unlim
 | Send quota per sender domain | 5000 per day | `INBAI_QUOTA_DOMAIN_DAILY` |
 | Send quota per workspace | 20000 per day | `INBAI_QUOTA_WORKSPACE_DAILY` |
 | Rate limit per recipient domain | 60 messages per minute | `INBAI_RATE_RECIPIENT_PER_MINUTE` |
+| Recipients of one email | 50 | none |
 | Disk storage quota per new inbox on Stalwart | 100 MiB | `INBAI_STORAGE_QUOTA_BYTES` |
 | Open calls of one agent that wait for an event, per `inbaid` process | 10 | none |
 

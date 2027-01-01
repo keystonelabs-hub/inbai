@@ -25,9 +25,9 @@ func (m *sendMail) Get(context.Context, string, string) (mailbackend.Message, er
 	return mailbackend.Message{ID: "m", From: "bob@example.com", Subject: "hello"}, nil
 }
 
-func (m *sendMail) Deliver(context.Context, mailbackend.Outbound) error {
+func (m *sendMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	m.sent++
-	return nil
+	return nil, nil
 }
 
 func (m *sendMail) SenderAddresses(context.Context, string) ([]string, error) {
