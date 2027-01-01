@@ -10,6 +10,7 @@ import (
 
 // A long text without spaces in a float or a cell takes time in step with its length.
 func TestHTMLReadsALongWordInAFloatFast(t *testing.T) {
+	large(t)
 	const many = 160_000
 	for name, word := range map[string]string{
 		"letters":         strings.Repeat("a", many),

@@ -16,6 +16,19 @@ import (
 // the square of the input.
 var slow = 20 * time.Second
 
+// withRace is true when the race detector is on.
+var withRace bool
+
+// large is called first in a test that reads so much that it takes minutes with the race
+// detector. The package starts no goroutine, so the detector has nothing to find in it, and
+// every run without the detector still has the test.
+func large(t *testing.T) {
+	t.Helper()
+	if withRace {
+		t.Skip("too slow with the race detector; runs without it")
+	}
+}
+
 func timed(t *testing.T, src string) (text string, removed bool) {
 	t.Helper()
 	start := time.Now()
@@ -68,6 +81,7 @@ func lowBoxes(style string, n, deep int) string {
 }
 
 func TestHTMLHandlesHardInputFast(t *testing.T) {
+	large(t)
 	const mib = 1 << 20
 	fill := func(unit string) string { return strings.Repeat(unit, mib/len(unit)) }
 	for name, src := range map[string]string{
@@ -129,6 +143,7 @@ func TestHTMLHandlesHardInputFast(t *testing.T) {
 // One long text in a box with a height takes time in step with its length, with a font whose
 // letter widths are known and with one whose widths are not.
 func TestHTMLReadsALongTextInABoxFast(t *testing.T) {
+	large(t)
 	const mib = 1 << 20
 	fill := func(unit string) string { return strings.Repeat(unit, mib/len(unit)) }
 	texts := map[string]string{
@@ -307,6 +322,7 @@ func peak(f func()) (took time.Duration, mib uint64) {
 
 // A message of the largest size must not take much time or memory, whatever is in it.
 func TestPartsWorkIsLimited(t *testing.T) {
+	large(t)
 	const size = 1 << 20
 	fill := func(head, row, tail string) string {
 		return head + strings.Repeat(row, (size-len(head)-len(tail))/len(row)) + tail

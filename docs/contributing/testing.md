@@ -21,6 +21,7 @@ go test ./...
 - [test/integration](../../test/integration/README.md) holds `live_test.go` and `replicas_test.go`. They run `inbaid` against Stalwart in containers and against a shared PostgreSQL database.
   - Each skips unless `INBAI_INTEGRATION=1` or `INBAI_TEST_DATABASE` is set, so `go test ./...` passes without them.
   - CI's `postgres` job sets `INBAI_TEST_DATABASE` against a throwaway PostgreSQL service and runs `go test -race -p 1 ./...`. So the PostgreSQL tests and `replicas_test.go` run on every pull request.
+  - Go stops a package's tests after 10 minutes, and the race detector makes them several times slower. The largest tests in `internal/mailbackend/visible` skip with `-race` and run in CI's `test` jobs.
   - CI does not set `INBAI_INTEGRATION`, so `live_test.go` (which starts Stalwart in Docker) runs only by hand.
   - A maintainer runs `live_test.go` before each release tag: see [Before each tag](releasing.md#before-each-tag).
 - Tests that need PostgreSQL skip unless `INBAI_TEST_DATABASE` is set, for example to `postgres://inbai:inbai@127.0.0.1:5432/inbai?sslmode=disable`. They empty the inbAI tables in that database, so point it at a throwaway one. Run them with `go test -p 1 ./...`, so packages do not share the database at the same time.
