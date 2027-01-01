@@ -175,6 +175,8 @@ The build leaves out `.git`, so the image records the commit only when you pass 
    INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build
    ```
 
+   If you did step 8, add `--profile public` after `docker compose`. Without the profile, Caddy stays on its old version.
+
 To read the commit of the running `inbaid` container, export the three variables named first in step 2, then run:
 
 ```sh
@@ -194,6 +196,8 @@ This file pins `stalwartlabs/stalwart:v1.3.2`. That is the version inbAI is test
    docker compose pull --ignore-buildable
    docker compose up -d
    ```
+
+   If you did step 8, add `--profile public` after `docker compose` in both commands. Without the profile, Caddy stays on its old version.
 
 3. Check `inbai doctor`, and `curl http://127.0.0.1:8787/healthz` and `curl http://127.0.0.1:8787/readyz` on the host.
 
