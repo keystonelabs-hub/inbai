@@ -72,6 +72,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - HTML mail: in a box that cuts off its text, inbAI now counts the padding, the border and the margin of a box that `position` counts from the right. Text in it that lies past the left or right edge is left out, and `hiddenTextRemoved` is then set. Text that is inside the edges is kept.
 - HTML mail: in a box that cuts off its text, a word straight after a picture as wide as the box, with no space between them, is no longer left out. It is on the next line.
 - HTML mail: in a box that cuts off its text, a price that stays on one line and has no room beside a picture is now kept when it fits on the next line, or below a picture at the side. That goes for a price in an element with `white-space: nowrap` or `<nobr>`, and for one with narrow or figure spaces in it. When it does not fit there either, it is left out, and `hiddenTextRemoved` is then set.
+- HTML mail: in a box that cuts off its text, inbAI now counts a box in a line, such as an `inline-block` or an `inline-table` without a width, as no wider than what is in it or than what is left of the line. A price at the right side of a small table or box beside a picture is now kept when it is inside the edges. Text that is past an edge is left out, and `hiddenTextRemoved` is then set.
 
 ## v0.1.0-beta.9 (2026-12-27)
 

@@ -271,8 +271,12 @@ type computed struct {
 	scaled            bool    // a zoom makes it or an element around it larger or smaller than its lengths say
 	nowrap            bool    // lines end only at a line break
 	onOneLine         bool    // the same for an element around it in the same block, whether or not it does so for its own text
-	noWidth           bool    // it is a table cell without a width of its own
 	cellNowrap        bool    // it is in a table cell with the nowrap attribute, and no style between them says where lines end
+	noWidth           bool    // it is a table cell without a width of its own
+	stuck             bool    // no line ends between it and what is before it: see walker.staysOn
+	asColumn          bool    // a style makes it a column of a table
+	unsureMost        bool    // its greatest width is a part of a room that is not known: see walker.roomSure
+	begun             bool    // it starts with something that a style adds
 	drawn, drawnMoz   drawn   // where a transform draws it, and where it does with pTransformMoz
 	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
@@ -1464,6 +1468,7 @@ func (c *computed) blockify(tag string, parent *computed) {
 				display = "block"
 			case tag == "button", tag == "fieldset", tag == "legend": // these are always a box
 			default:
+				c.asColumn = true
 				display = "none" // a column of a table says how wide it is, and nothing in it is drawn
 			}
 		}
