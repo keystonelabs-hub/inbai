@@ -6,6 +6,7 @@ package imap
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -537,5 +538,28 @@ func sentParts(t *testing.T, raw string) []sentPart {
 		}
 		_, params, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
 		out = append(out, sentPart{kind: part.Header.Get("Content-Type"), name: params["filename"], data: string(data)})
+	}
+}
+
+func TestGetReturnsToAndCcAndNeverBcc(t *testing.T) {
+	header := "From: eve@example.com\r\nTo: \"Bo, B\" <bob@example.com>,\r\n ada@example.com\r\nCc: carol@example.com\r\nBcc: secret@example.com\r\nSubject: hi\r\n"
+	got := getStored(t, header+"\r\n", "hello")
+	if !slices.Equal(got.To, []string{"bob@example.com", "ada@example.com"}) || !slices.Equal(got.Cc, []string{"carol@example.com"}) || got.RecipientsIncomplete {
+		t.Errorf("to %q, cc %q, incomplete %v", got.To, got.Cc, got.RecipientsIncomplete)
+	}
+	if text, _ := json.Marshal(got); strings.Contains(string(text), "secret") {
+		t.Errorf("the bcc address is in the answer: %s", text)
+	}
+	// What comes after the part of a long header that is read can be a Cc field.
+	got = getStored(t, header+"X-A: "+strings.Repeat("a", maxHeaderBytes)+"\r\nCc: dan@example.com\r\n\r\n", "hello")
+	if len(got.To) != 2 || !got.RecipientsIncomplete {
+		t.Errorf("to %q, incomplete %v, want two and true", got.To, got.RecipientsIncomplete)
+	}
+	// So can what comes after a line that is no field.
+	for _, line := range []string{"no field\r\n", "\r\r\n"} {
+		got = getStored(t, header+line+"Cc: dan@example.com\r\n\r\n", "hello")
+		if len(got.To) != 2 || len(got.Cc) != 1 || !got.RecipientsIncomplete {
+			t.Errorf("%q: to %q, cc %q, incomplete %v, want two, one and true", line, got.To, got.Cc, got.RecipientsIncomplete)
+		}
 	}
 }

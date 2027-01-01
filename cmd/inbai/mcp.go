@@ -339,7 +339,8 @@ func toMessages(in []apiMessage) []mailbackend.Message {
 			ID: message.ID, Subject: message.Subject, Preview: message.Preview, Text: message.Text,
 			TextTruncated: message.TextTruncated, HiddenTextRemoved: message.HiddenTextRemoved,
 			MessageID: message.MessageID, InReplyTo: message.InReplyTo, References: message.References, ReceivedAt: message.ReceivedAt,
-			From: message.From, ReplyTo: message.ReplyTo, Authentication: message.Authentication, SenderAllowed: message.SenderAllowed,
+			From: message.From, ReplyTo: message.ReplyTo, To: message.To, Cc: message.Cc, RecipientsIncomplete: message.RecipientsIncomplete,
+			Authentication: message.Authentication, SenderAllowed: message.SenderAllowed,
 		}
 		for _, file := range message.Attachments {
 			out[i].Attachments = append(out[i].Attachments, mailbackend.Attachment{Name: file.Name, Type: file.Type, Size: file.Size, BlobID: file.BlobID})

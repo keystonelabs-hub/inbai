@@ -6,6 +6,7 @@ package stalwart
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1290,5 +1291,35 @@ func TestPreviewCacheIsSafeFromManyGoroutines(t *testing.T) {
 	wg.Wait()
 	if len(cache.kept) > previewCacheSize || len(cache.kept) != len(cache.order) {
 		t.Fatalf("%d kept, %d in order", len(cache.kept), len(cache.order))
+	}
+}
+
+func TestGetMessageReturnsToAndCcAndNeverBcc(t *testing.T) {
+	headers := []any{
+		map[string]any{"name": "To", "value": " \"Bo, B\" <bob@example.com>,\r\n ada@example.com"},
+		map[string]any{"name": "Cc", "value": " carol@example.com"},
+		map[string]any{"name": "Bcc", "value": " secret@example.com"},
+	}
+	client := readServer(t, map[string]any{"id": "msg", "subject": "s", "headers": headers}, nil)
+	got, err := GetMessage(context.Background(), client, "alice-id", "msg", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := toMessage(got)
+	if !reflect.DeepEqual(message.To, []string{"bob@example.com", "ada@example.com"}) || !reflect.DeepEqual(message.Cc, []string{"carol@example.com"}) || message.RecipientsIncomplete {
+		t.Errorf("to %q, cc %q, incomplete %v", message.To, message.Cc, message.RecipientsIncomplete)
+	}
+	if text, _ := json.Marshal(message); strings.Contains(string(text), "secret") {
+		t.Errorf("the bcc address is in the answer: %s", text)
+	}
+
+	headers[1] = map[string]any{"name": "Cc", "value": " carol"}
+	client = readServer(t, map[string]any{"id": "msg", "subject": "s", "headers": headers}, nil)
+	got, err = GetMessage(context.Background(), client, "alice-id", "msg", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message := toMessage(got); message.Cc != nil || !message.RecipientsIncomplete {
+		t.Errorf("cc %q, incomplete %v, want none and true", message.Cc, message.RecipientsIncomplete)
 	}
 }

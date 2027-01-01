@@ -278,6 +278,7 @@ func TestMCPStdioGetMessageMatchesTheHTTPShape(t *testing.T) {
 	denied := false
 	want := mailbackend.Message{
 		ID: "m1", Subject: "hi", Preview: "p", Text: "body", From: "ada@example.com", ReplyTo: "r@example.com",
+		To: []string{"ada@example.com", "bob@example.com"}, Cc: []string{"carol@example.com"}, RecipientsIncomplete: true,
 		ReceivedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 		MessageID:  []string{"<a@x>"}, InReplyTo: []string{"<b@x>"}, References: []string{"<b@x>"},
 		SenderAllowed:  &denied,
@@ -306,7 +307,7 @@ func TestMCPStdioGetMessageMatchesTheHTTPShape(t *testing.T) {
 	if !strings.Contains(string(gotEmpty), `authentication\":{}`) {
 		t.Errorf("read with no results lost its empty object: %s", gotEmpty)
 	}
-	for _, field := range []string{`senderAllowed\":false`, `spf\":\"pass`, `spam\":\"spam`} {
+	for _, field := range []string{`\"to\":[\"ada@example.com\",\"bob@example.com\"],\"cc\":[\"carol@example.com\"],\"recipientsIncomplete\":true`, `senderAllowed\":false`, `spf\":\"pass`, `spam\":\"spam`} {
 		if !strings.Contains(string(got), field) {
 			t.Errorf("missing %s in %s", field, got)
 		}

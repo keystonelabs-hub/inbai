@@ -2553,6 +2553,27 @@ components:
         replyTo:
           type: string
           description: Reply-To address when the mail server returned one. A reply goes to its first address.
+        to:
+          type: array
+          description: >-
+            The addresses in the To field, without names, in the order of the message. Present on a message read only,
+            and absent when there are none. The sender wrote them, so they do not show who got the message.
+            At most 100.
+          maxItems: 100
+          items:
+            type: string
+        cc:
+          type: array
+          description: The addresses in the Cc field, as in to. At most 100. A Bcc address is never returned.
+          maxItems: 100
+          items:
+            type: string
+        recipientsIncomplete:
+          type: boolean
+          description: >-
+            Present and true only when the message names, or may name, more recipients than to and cc show. Either list
+            was full, something in the field could not be read as one plain address, or in IMAP mode the header could not
+            be read to its end.
         senderAllowed:
           type: boolean
           description: Present only when the inbox has a sender allowlist. True when the message has one From field with exactly one address, and that address or its domain is on that list.

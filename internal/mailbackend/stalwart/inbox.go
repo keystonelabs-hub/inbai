@@ -43,21 +43,24 @@ type Delivery struct {
 // Message is one message in an inbox. See mailbackend.Message for what
 // Subject, Preview, Text and HiddenTextRemoved hold.
 type Message struct {
-	ID                string                      `json:"id"`
-	Subject           string                      `json:"subject"`
-	Preview           string                      `json:"preview"`
-	Text              string                      `json:"text,omitempty"`
-	TextTruncated     bool                        `json:"textTruncated,omitempty"`
-	HiddenTextRemoved bool                        `json:"hiddenTextRemoved,omitempty"`
-	MessageID         []string                    `json:"messageId,omitempty"`
-	InReplyTo         []string                    `json:"inReplyTo,omitempty"`
-	References        []string                    `json:"references,omitempty"`
-	ReceivedAt        time.Time                   `json:"receivedAt,omitempty"`
-	From              string                      `json:"from,omitempty"`
-	ReplyTo           string                      `json:"replyTo,omitempty"`
-	Attachments       []Attachment                `json:"attachments,omitempty"`
-	Authentication    *mailbackend.Authentication `json:"authentication,omitempty"`
-	FromUnclear       bool                        `json:"-"` // see mailbackend.Message
+	ID                   string                      `json:"id"`
+	Subject              string                      `json:"subject"`
+	Preview              string                      `json:"preview"`
+	Text                 string                      `json:"text,omitempty"`
+	TextTruncated        bool                        `json:"textTruncated,omitempty"`
+	HiddenTextRemoved    bool                        `json:"hiddenTextRemoved,omitempty"`
+	MessageID            []string                    `json:"messageId,omitempty"`
+	InReplyTo            []string                    `json:"inReplyTo,omitempty"`
+	References           []string                    `json:"references,omitempty"`
+	ReceivedAt           time.Time                   `json:"receivedAt,omitempty"`
+	From                 string                      `json:"from,omitempty"`
+	ReplyTo              string                      `json:"replyTo,omitempty"`
+	To                   []string                    `json:"to,omitempty"`
+	Cc                   []string                    `json:"cc,omitempty"`
+	RecipientsIncomplete bool                        `json:"recipientsIncomplete,omitempty"`
+	Attachments          []Attachment                `json:"attachments,omitempty"`
+	Authentication       *mailbackend.Authentication `json:"authentication,omitempty"`
+	FromUnclear          bool                        `json:"-"` // see mailbackend.Message
 }
 
 // Attachment is one file on a stored message.
