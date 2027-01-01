@@ -1889,6 +1889,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.looseRow(w.roundTable(n, depth), part)
 	}
 	if w.flow.on && part == partCell {
+		of, _ := attrOf(n, "width")
+		of, _ = dimension(of)
+		px, known := c.size(pWidth)
+		c.noWidth = (!known || px <= 0) && !strings.Contains(c.own[pWidth], "%") ||
+			of == c.own[pWidth] && strings.Trim(of, "0.%") == "" // browsers take no notice of it
 		c.enterCell(w, n)
 	}
 	outerNowrapCell := w.inNowrapCell
@@ -2022,6 +2027,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	if w.flow.on && part == partCell && !c.floats() && !c.outOfFlow() {
 		w.flow.inCell = true
+	}
+	if w.flow.on && at.boxed {
+		w.flow.pairs = w.flow.lines.old && c.joinsPictures(part)
 	}
 	if !at.before.on {
 		w.flow.root, w.flow.guess = n, w.flow.guess || c.lined && w.floated

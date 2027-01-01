@@ -59,6 +59,9 @@ type flow struct {
 	x, y     float64
 	line     float64 // the height of what is on the current line
 	tie      float64 // how far into the line the last part of it starts that no line can end in
+	breaks   bool    // the line can end at breakX, after a picture, before text that does not wrap as well
+	breakX   float64
+	tied     bool    // but it does not do so straight after the picture: see pairs
 	low      float64 // the lower end of the boxes that stand beside each other on the line
 	margin   float64 // a margin above the next text, which goes together with the one after it
 	pull     float64 // the same for a margin below 0, which is taken from it
@@ -134,6 +137,7 @@ type flow struct {
 	// window. Every length that moves x or y is added to xBy or yBy, so the difference
 	// between two values of one of them is the rate of what lies between the two places.
 	xBy, yBy, leftBy rates
+	breakBy          rates   // xBy at breakX
 	startHi          float64 // how many px farther to the right the first line can start than it is taken to
 	marginBy, lineBy rates
 	gapXBy, gapYBy   rates
@@ -222,6 +226,7 @@ type flow struct {
 	ends   bool
 	shut   bool // a box around the text is as high as what is in it and cuts off what is below
 	inCell bool // inside a table cell (for nested table percent-height caution)
+	pairs  bool // no line of the box ends right after a picture, as in a cell of an old page
 	cover  float64
 	reach  float64
 	relY   float64 // vertical offset from position:relative on an inline element
@@ -529,6 +534,32 @@ func (f *flow) putRun(w, run, most, h float64, wraps bool, by rates, src *byte, 
 		x = min(x, max(f.from(), f.from()+f.space()-f.holds-w))
 	}
 	return x, f.y + f.line - h
+}
+
+// carry starts a new line with what stands on this one from x on, where xBy was by: what comes
+// next, which is up to most wide on lines of lh, belongs to it and does not fit here.
+func (f *flow) carry(x float64, by rates, most, lh float64) {
+	more, flat, ran, live, y := f.more, f.flat, f.ran, f.live(), f.y
+	in, inBy := f.x-x, f.xBy.since(by)
+	if live { // in a font that puts the end of this line lower, it stands at the foot of it or below it
+		for i := range f.wide {
+			c := &f.wide[i]
+			if c.down == 0 {
+				continue
+			}
+			down := f.line
+			if room, _ := f.roomAt(c.down, f.line); c.end+max(0, f.x-f.wideX)+most <= room {
+				down = max(0, f.line-lh)
+			}
+			c.down += down
+		}
+	}
+	f.newline()
+	if live {
+		f.caught(f.y-y, 0)
+	}
+	f.loose, f.more, f.flat, f.ran = true, more, flat, ran
+	f.x, f.xBy = f.x+max(0, in), f.xBy.plus(inBy)
 }
 
 // snap counts the lines that a word with the style c, whose lines are h high, takes when it is cut
@@ -2181,7 +2212,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if kind := layoutOf(tag, c.own[pDisplay]); kind == layoutCell || kind == layoutBox {
 		f.first = -infinite
 	}
-	f.lead, f.trail, f.cells, f.moves, f.gap, f.split = 0, 0, false, moves || (p.open && f.moves), false, false
+	f.lead, f.trail, f.cells, f.moves, f.gap, f.split, f.breaks = 0, 0, false, moves || (p.open && f.moves), false, false, false
 	f.drawn, f.slim, f.flat, f.ran = false, max(0, wide-c.wide+c.slim), c.indent, ran{}
 	if f.ends = !p.holds && (f.ends || c.closes()); p.holds {
 		f.floats = nil
@@ -2215,6 +2246,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	f.hasSide = p.before.hasSide || c.pad(pPadLeft) > 0 || c.pad(pPadRight) > 0 || c.pad(pMarginLeft) > 0 || c.pad(pMarginRight) > 0
 	f.lateUnsure, f.pairWide, f.pairWords, f.boxH, f.bare = false, 0, 0, 0, 0
 	f.one, f.odd = c.nowrap, c.typeface.odd && !c.nowrap
+	c.onOneLine = false
 	f.hug = f.boxes > 0 && c.flex()
 	f.start, f.startBy, f.row, f.sign = f.y, f.yBy, c.manyColumns(), -infinite
 	f.stack, f.later, f.gapX, f.gapY, f.gapXBy, f.gapYBy = c.kids == kidsStack, false, 0, 0, rates{}, rates{}
@@ -2720,7 +2752,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		}
 	}
 	f.x, f.xBy = p.x+width, p.xBy.plus(wideBy)
-	f.tie = max(0, f.x-f.from()) // a line can end after a box
+	f.tie, f.breaks = max(0, f.x-f.from()), false // a line can end after a box
 	if f.xBy.since(f.leftBy).unknown() && !item && layoutOf(tag, c.own[pDisplay]) != layoutCell {
 		f.grow(unknownMore, nil) // what comes next can be on the line below
 	}
@@ -2925,6 +2957,20 @@ func (f *flow) follows(c *computed) bool {
 		f.cutBy != (edgeRates{}) || c.fontBy != (rates{}) || c.spacingBy != (rates{}) || c.wordSpaceBy != (rates{}) || c.lineBy() != (rates{}))
 }
 
+// joinsPictures is true for a part of a table whose cell some mail apps make wide enough on an old
+// page for a picture and the word after it, as it has no width of its own.
+func (c *computed) joinsPictures(part tablePart) bool {
+	switch {
+	case part == partTable:
+		return true
+	case c.floats() || c.outOfFlow():
+		return false
+	case part == partCell:
+		return c.noWidth
+	}
+	return part == partRows || part == partRow
+}
+
 // pastPicture is true for a word that starts with r straight after a picture that is as wide
 // as its line. The line can end there, so the word is on the next one, however narrow it is. In a
 // cell some mail apps keep the two together. Where letters stand on the line as well, how much of
@@ -3114,6 +3160,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		}
 	}
 	turns := !c.nowrap || !f.one // a line can end before the next word
+	stays := false               // the text that does not wrap fits beside the picture before it
 	for i := 0; i < len(s); {
 		r, n := utf8.DecodeRuneInString(s[i:])
 		// A space that no line ends at (&nbsp;) is not a break opportunity.
@@ -3155,6 +3202,12 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					if !breaks && !c.nowrap {
 						if i >= joinedTo {
 							joined, joinedTo = c.joined(s, i, f.x-f.from()-f.tie)
+							if joined > f.room(true) && joined <= f.across() && !f.one && !c.cellNowrap { // it fits below the floats
+								if f.tie > 0 {
+									f.carry(f.from()+f.tie, f.leftBy.plus(f.taken.leftBy), joined*wideLetters, lh)
+								}
+								f.fit(joined, joined*wideLetters, 0, lh, lh)
+							}
 						}
 						breaks = joined <= f.space() // the line can end before all that it joins
 					}
@@ -3185,6 +3238,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			if i+n == len(s) && f.line > 0 {
 				f.thinLines(c, high, 1) // what comes next can be on the line below
 			}
+			straight := f.breaks && f.x == f.breakX
 			if f.flat > 0 && (!f.gap || c.space == spacePre) {
 				f.flat += flatGap
 			}
@@ -3262,6 +3316,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			}
 			if r != 0xA0 {
 				f.gap = true
+				if !c.nowrap { // after a word the line ends here instead
+					f.breaks, f.tied, f.breakX, f.breakBy = straight, false, f.x, f.xBy
+				}
 			}
 			f.lead, nbsp = 0, r == 0xA0
 			i += n
@@ -3305,7 +3362,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 					if k == 0 {
 						f.along(&word, lo, h, high)
 					}
-					f.gap = breakAfter
+					f.gap, f.breaks = breakAfter, f.breaks && !breakAfter
 					f.wideX = f.x
 					middle := x + lo/2
 					if !first {
@@ -3388,6 +3445,12 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		if c.thin {
 			f.thinLines(c, high, f.linesOf(s, start, i))
 		}
+		if c.nowrap && f.breaks && !f.tied && !stays {
+			run := c.runWidth(s[start:], i-start, width)
+			if stays = f.x+run <= f.from()+f.room(true); !stays {
+				f.carry(f.breakX, f.breakBy, c.oneLine(s[start:], i-start, width+(wide-ems)*c.font), c.lineHeight())
+			}
+		}
 		first, xBy := f.line == 0, f.xBy
 		most := width + (wide-ems)*c.font
 		other.hi[otherFont] = max(most, width*wideLetters)
@@ -3451,7 +3514,7 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		default:
 			f.along(&other, width, h, high)
 		}
-		f.gap = breakAfter
+		f.gap, f.breaks = breakAfter, f.breaks && (c.nowrap || !breakAfter)
 		if emit != nil {
 			see(start, s[start:i], x, y, width, flat, middle, odd, xBy)
 			if shown {
@@ -3971,6 +4034,9 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	f.along(nil, w, h, h)
 	f.split = !c.typeface.odd
 	f.tie = max(0, f.x-f.from())
+	if !c.nowrap {
+		f.breaks, f.tied, f.breakX, f.breakBy = !at.boxed && !c.onOneLine && !f.one, f.pairs, f.x, f.xBy.plus(wBy)
+	}
 	if !at.boxed && min(c.pad(pMarginTop), c.pad(pMarginBottom)) < 0 {
 		f.lineBy[2].hi += max(0, c.lineHeight()-f.line) // the line can still be as high as one of text
 	}

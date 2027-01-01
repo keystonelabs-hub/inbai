@@ -231,7 +231,7 @@ const (
 
 // fresh starts a line.
 func (f *flow) fresh() {
-	f.stood = stood{first: infinite, sunk: -infinite}
+	f.breaks, f.stood = false, stood{first: infinite, sunk: -infinite}
 	if f.lines != nil {
 		f.lines.n++
 		f.stood.id = f.lines.n
