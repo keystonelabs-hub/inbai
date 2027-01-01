@@ -220,6 +220,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	letters := slices.ContainsFunc(valid, lettersRTL)
 	pages := make([]*page, len(docs))
 	placed := make([]bool, len(docs)) // the part has a box that is placed on the page
+	ends := make([]bool, len(docs))   // and one that counts from the right side of another box
 	edge := m                         // for the readings that look for the edge of the page: see offpage.go
 	styles := new([maxDepth + 1]*computed)
 	outside := &cutWords{words: map[cutWord]bool{}}
@@ -247,13 +248,14 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					w.age = age
 				}
 				w.flow.page, w.flow.aged, w.flow.lines, w.outside = page, aged, &lineLog{old: age == oldAge}, outside
+				w.flow.whole = page && ends[i]
 				w.out.keeps = age != newAge && !page && doc != altDocs[i]
 				for n := doc.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {
 						w.element(n, &root, nil, 0)
 					}
 				}
-				*m, placed[i] = w.m, placed[i] || w.placed
+				*m, placed[i], ends[i] = w.m, placed[i] || w.placed || w.byRight, ends[i] || w.byRight
 				return w
 			}
 			late := false // the reading without what is outside the page took too long
@@ -360,6 +362,7 @@ type walker struct {
 	rows      *rows                      // the table being read, when where its cells end matters
 	inRow     inRow                      // the box that gets the room that is left in the row being read
 	placed    bool                       // it has a box that is placed on the page
+	byRight   bool                       // it has a box that counts from the right side of another box
 	off       offPage                    // see offpage.go
 	columns   int                        // how many columns the table being read has, or 0 when that is not known
 	single    bool                       // that table has one cell in each row and nothing else
@@ -1083,9 +1086,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		c.slimIn(parent, n.Data)
 	}
 	w.inRow.give(n, c)
-	w.placed = w.placed || c.opens()
+	w.placed, w.byRight = w.placed || c.opens(), w.byRight || c.endsAt() && !c.corner.page
 	for i := range alts {
-		w.placed = w.placed || alts[i].opens()
+		w.placed, w.byRight = w.placed || alts[i].opens(), w.byRight || alts[i].endsAt() && !alts[i].corner.page
 	}
 	if !w.flow.page {
 		hide = hide || c.unread(n.Data, item, w.flow.on)

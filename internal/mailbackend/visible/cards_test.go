@@ -433,3 +433,141 @@ func TestHTMLReadsALongWordThatCanBeDividedInACard(t *testing.T) {
 		{"a word divided only where the text says", card("hyphens:manual", "international")},
 	})
 }
+
+// A label with a place counts from the box around it that has a position. A table, a cell, a link
+// on a line and a box beside the text are as wide as what is in them, so a label that counts from
+// the right side of one stands where that box ends, and a badge in its corner stays on it.
+func TestHTMLPlacesALabelFromABoxAsWideAsWhatIsInIt(t *testing.T) {
+	const (
+		pic  = `<img src="lamp.png" width="200" height="40" alt="" style="display:block">`
+		long = "MARKER for the lamp"
+	)
+	label := func(style, text string) string {
+		return `<span style="position:absolute;` + style + `">` + text + `</span>`
+	}
+	table := func(in string) string {
+		return `<table cellpadding="0" cellspacing="0" style="position:relative;"><tr><td>` + in + `</td></tr></table>`
+	}
+	cell := func(style, in string) string {
+		return `<table cellpadding="0" cellspacing="0"><tr><td>Lamp</td><td style="position:relative;` + style + `">` + in + `</td></tr></table>`
+	}
+	box := func(style, in string) string { return `<div style="position:relative;` + style + `">` + in + `</div>` }
+	line := func(in, after string) string {
+		return `<div>Desk lamp <a href="https://shop.example/lamp" style="position:relative">49 kr` + in + `</a>` + after + `</div>`
+	}
+	wordy := func(in string) string {
+		return `<div>Desk lamp for the office <a href="https://shop.example/lamp" style="position:relative">49 kr` + in + `</a></div>`
+	}
+	col := func(style, in string) string {
+		return `<div style="display:flex;flex-direction:column;` + style + `">` + box("", in) + `</div>`
+	}
+	grid := func(style, in string) string {
+		return `<div style="display:grid;` + style + `">` + box("", in) + `</div>`
+	}
+	card := func(in string) string {
+		return `<div style="font:16px/20px Arial;overflow:hidden;width:300px;height:60px">` + in + `</div><p>end</p>`
+	}
+	mail := func(in string) string {
+		return `<div style="font:16px/20px Arial;max-width:600px;margin:0 auto;overflow:hidden"><p>Thank you for your order 1042.</p>` + in + `</div><p>end</p>`
+	}
+	page := func(in string) string {
+		return `<div style="font:16px/20px Arial"><p>Thank you for your order 1042.</p>` + in + `</div><p>end</p>`
+	}
+	const share = "top:0;left:0;margin-left:calc(100% - 400px);width:150px"
+	var far, near []boxCase
+	for _, f := range []struct {
+		name  string
+		in    func(string) string
+		right string
+	}{{"card", card, "top:0;right:100px"}, {"mail", mail, "top:0;right:100px"}, {"page", page, "top:0;right:400px"}} {
+		wide := f.right + ";width:150px"
+		far = append(far, []boxCase{
+			{f.name + ", a table", f.in(table("Desk lamp" + label(wide, "MARKER")))},
+			{f.name + ", a cell", f.in(cell("", "49 kr"+label(wide, "MARKER")))},
+			{f.name + ", a box beside the text", f.in(box("float:left", "Desk lamp"+label(wide, "MARKER")))},
+			{f.name + ", a box on a line", f.in(box("display:inline-block", "Desk lamp"+label(wide, "MARKER")))},
+			{f.name + ", a link on a line", f.in(line(label(wide, "MARKER"), ""))},
+			{f.name + ", a link with text after it", f.in(line(label(wide, "MARKER"), " today"))},
+			{f.name + ", a box at the start of a column", f.in(col("align-items:flex-start", "Desk lamp"+label(wide, "MARKER")))},
+			{f.name + ", a box at the start of a grid", f.in(grid("justify-items:start", "Desk lamp"+label(wide, "MARKER")))},
+			{f.name + ", a row on a line", f.in(`<div style="display:inline-flex;position:relative"><div>Desk lamp</div>` + label(wide, "MARKER") + `</div>`)},
+			{f.name + ", a label with no width", f.in(table("Desk lamp" + label(f.right+";white-space:nowrap", long)))},
+			{f.name + ", a margin that is a share of a table", f.in(table("Desk lamp" + label(share, "MARKER")))},
+			{f.name + ", a margin that is a share of a link", f.in(line(label(share, "MARKER"), ""))},
+		}...)
+		if f.name != "mail" {
+			far = append(far, boxCase{f.name + ", a box with a place of its own", f.in(`<div style="height:20px">` + box("position:absolute", "Desk lamp"+label(wide, "MARKER")) + `</div>`)})
+		}
+		for _, b := range []struct{ name, right string }{{"a badge", "top:0;right:8px"}, {"a corner", "top:0;right:0"}} {
+			if f.name != "mail" || b.name != "a corner" {
+				near = append(near, boxCase{f.name + ", " + b.name + " on a picture in a cell", f.in(cell("", pic+label(b.right, "MARKER")))})
+			}
+			near = append(near, []boxCase{
+				{f.name + ", " + b.name + " on a picture in a table", f.in(table(pic + label(b.right, "MARKER")))},
+				{f.name + ", " + b.name + " on a picture on a line", f.in(box("display:inline-block", pic+label(b.right, "MARKER")))},
+				{f.name + ", " + b.name + " on a picture beside the text", f.in(box("float:left", pic+label(b.right, "MARKER")))},
+				{f.name + ", " + b.name + " on a picture with a place of its own", f.in(`<div style="height:40px">` + box("position:absolute", pic+label(b.right, "MARKER")) + `</div>`)},
+				{f.name + ", " + b.name + " on a link", f.in(line(label(b.right+";font-size:10px", "MARKER"), ""))},
+				{f.name + ", " + b.name + " on a picture in a column", f.in(col("align-items:flex-start", pic+label(b.right, "MARKER")))},
+				{f.name + ", " + b.name + " on a picture in a grid", f.in(grid("justify-items:start", pic+label(b.right, "MARKER")))},
+				{f.name + ", " + b.name + " in a cell with a width", f.in(cell("width:200px", "49 kr"+label(b.right, "MARKER")))},
+			}...)
+		}
+		near = append(near, []boxCase{
+			{f.name + ", a box as wide as its column", f.in(col("", "Desk lamp"+label("top:0;right:100px;width:150px", "MARKER")))},
+			{f.name + ", a box as wide as its grid", f.in(grid("", "Desk lamp"+label("top:0;right:100px;width:150px", "MARKER")))},
+			{f.name + ", a label under a link", f.in(line(label("left:0;bottom:0;font-size:10px", "MARKER"), ""))},
+			{f.name + ", a label from the left of a link", f.in(line(label("top:0;left:10px;width:150px", "MARKER"), ""))},
+			{f.name + ", a margin that is half of a table", f.in(table(pic + label("top:0;left:0;margin-left:50%", "MARKER")))},
+			{f.name + ", a label from the left of a table", f.in(table("Desk lamp" + label("top:0;left:100px;width:150px", "MARKER")))},
+		}...)
+		if f.name != "mail" {
+			const narrow = `<table cellpadding="0" cellspacing="0" style="width:300px"><tr><td style="position:relative">Desk lamp for the office`
+			far = append(far, []boxCase{
+				{f.name + ", a cell in a narrow table", f.in(narrow + label("top:0;right:0;width:130px", "MARKER") + `</td><td style="width:250px">Delivery in two days</td></tr></table>`)},
+				{f.name + ", a box in a row", f.in(`<div style="display:flex;width:300px">` + box("", "Desk lamp for the office"+label("top:0;right:0;width:130px", "MARKER")) +
+					`<div style="flex-shrink:0;width:250px">Delivery in two days</div></div>`)},
+				{f.name + ", a label on the second line of a link", f.in(`<div><a href="https://shop.example/lamp" style="position:relative">49 kr<br>now with free delivery to your home` +
+					label("top:0;right:0;width:160px", "MARKER") + `<br>today</a></div>`)},
+			}...)
+			near = append(near, []boxCase{
+				{f.name + ", a box of one line beside the text", f.in(box("float:left", "Desk lamp for the office"+label("top:20px;right:0;width:100px", "MARKER")))},
+				{f.name + ", a box of one line on a line", f.in(box("display:inline-block", "Desk lamp for the office"+label("top:20px;right:0;width:100px", "MARKER")))},
+				{f.name + ", a label before a new line in a link", f.in(wordy(label("top:0;right:0;width:100px", "MARKER") + "<br>now"))},
+				{f.name + ", a label before more text in a link", f.in(wordy(label("top:0;right:0;width:100px", "MARKER") + " today"))},
+			}...)
+		}
+	}
+	far = append(far, []boxCase{
+		{"a least width", card(table("Desk lamp" + label("top:0;right:10px;width:20px;min-width:150px", "MARKER")))},
+		{"as wide as its text", card(box("float:left", "Desk<br>lamp"+label("right:0;bottom:0;width:max-content", long)))},
+		{"above a link", card(line(label("left:0;bottom:100px", "MARKER"), ""))},
+		{"above a link in a mail", mail(line(label("left:0;bottom:300px", "MARKER"), ""))},
+		{"a high label that ends at a link", card(line(label("left:0;bottom:0;height:200px", "MARKER"), ""))},
+		{"moved up from a link", card(line(label("left:0;bottom:0;transform:translateY(-200px)", "MARKER"), ""))},
+		{"far to the right of a link", card(line(label("top:0;left:300px", "MARKER"), ""))},
+		{"far to the right of a link in a mail", mail(line(label("top:0;left:700px", "MARKER"), ""))},
+	}...)
+	near = append(near, []boxCase{
+		{"a label over a link lower down", mail("<p>More</p><p>More</p>" + line(label("left:0;bottom:20px;font-size:10px", "MARKER"), ""))},
+		{"a label over a link lower down on a page", page("<p>More</p><p>More</p>" + line(label("left:0;bottom:20px;font-size:10px", "MARKER"), ""))},
+		{"far from the right of a line of text on a page", page(box("", "Desk lamp"+label("top:0;right:300px;width:60px", "MARKER")))},
+		{"in a table in the middle of a page", page(`<div style="width:300px;margin:0 auto">` + table("Desk lamp"+label("top:0;right:20px;width:60px", "MARKER")) + `</div>`)},
+		{"as wide as a box with a width in ex", `<div style="font:16px/20px Arial;overflow:hidden;position:relative;width:12ex">` +
+			`<div style="position:absolute;top:20px;right:0">MARKER for sale</div>Desk lamp for the office</div><p>end</p>`},
+		{"a badge as wide as its text on a picture in a table", card(table(pic + label("top:0;right:8px;width:max-content", "MARKER")))},
+		{"a badge as wide as its text on a picture beside the text", card(box("float:left", pic+label("right:0;bottom:0;width:max-content", "MARKER")))},
+		{"a badge as wide as its text on a page", page(table(pic + label("top:0;right:8px;width:max-content", "MARKER")))},
+		{"moved back into a card", `<div style="font:16px/20px Arial;overflow:hidden;position:relative;width:300px;height:60px">Desk lamp` +
+			label("top:0;right:-60px;width:60px;transform:translateX(-60px)", "MARKER") + `</div><p>end</p>`},
+		{"moved back into a box on a page", page(box("width:300px;height:60px", "Desk lamp"+label("top:0;right:-60px;width:60px;transform:translateX(-60px)", "MARKER")))},
+		{"as wide as the box it counts from", card(`<div style="height:20px">` + box("position:absolute", "REKRAM"+label("top:0;right:0;padding-left:2px", "MARKER")) + `</div>`)},
+		{"as wide as the box it counts from on a page", page(`<div style="height:20px">` + box("position:absolute", "REKRAM"+label("top:0;right:0;padding-left:2px", "MARKER")) + `</div>`)},
+		{"after a price at the right and beside a picture", `<div style="font:16px/24px Arial;overflow:hidden;position:relative;width:400px;height:200px">` +
+			`<div>Desk lamp <span style="position:absolute;right:0">49 kr</span></div><div style="position:relative;line-height:60px">` +
+			`<img src="lamp.png" alt="" align="right" width="40" height="40"><img src="lamp.png" alt="" width="120" height="45">` +
+			`<span style="position:absolute;line-height:14px">MARKER</span></div><div>Delivery in two days</div></div><p>end</p>`},
+	}...)
+	checkBoxes(t, false, far)
+	checkBoxes(t, true, near)
+}

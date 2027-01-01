@@ -79,6 +79,8 @@ type flow struct {
 	apart    float64 // the room at the left side of those boxes, which x leaves out too
 	end      float64 // where the line ends; for a cell, where its table ends
 	page     bool    // only the edge of the page counts: see offpage.go
+	whole    bool    // with page: all of the message is laid out, and not only the boxes that are placed on the page
+	sided    bool    // with whole: x counts from the left side of the page
 	aged     bool    // the message is read the way old pages are read: see aged.go
 	push     float64 // where a short line goes: 0 is the start, 0.5 the middle and 1 the end
 	boxes    float64 // the same for a box that is not as wide as the line
@@ -1859,7 +1861,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		p.before.strip = around
 	}
 	f.rowBelow = partNone
-	if inLine || (!f.on && f.page && !c.opens()) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !c.lined && !(c.hard(pOverflowX) && c.slim < c.wide) && (!c.clipsAcross(tag) || c.rtl)) {
+	if inLine || (!f.on && f.page && !c.opens() && (!f.whole || tag != "body")) || (!f.on && !f.page && c.clipH == infinite && c.clipW == infinite && !c.cutsTop && !c.cutsLeft && c.found == nil && c.trim == nil && !c.lined && !(c.hard(pOverflowX) && c.slim < c.wide) && (!c.clipsAcross(tag) || c.rtl)) {
 		if f.on {
 			if f.col.many > 0 && f.movesIn(c, tag) {
 				f.nextColumn()
@@ -1892,14 +1894,17 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 			f.relX += c.drawnRight(f.rtl)
 			if pos := c.own[pPosition]; pos != "" && pos != "static" {
-				f.origin.line = true
+				f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = true, f.from()+f.relX, f.x-in+f.relX, f.y, f.cut
+				if f.page && f.sided && f.push == 0 && !f.rtl && c.onDesktop() {
+					f.origin.lineCut.left = max(f.origin.lineCut.left, 0)
+				}
 			}
 		}
 		return p
 	}
 	p.boxed = true
 	if !f.on {
-		*f = flow{on: true, page: f.page, aged: f.aged, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, wideCutX: infinite, deep: -infinite, first: -infinite, reach: -infinite, last: -infinite, lines: f.lines}
+		*f = flow{on: true, page: f.page, whole: f.whole, sided: f.whole && tag == "body", aged: f.aged, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, wideCutX: infinite, deep: -infinite, first: -infinite, reach: -infinite, last: -infinite, lines: f.lines}
 		f.origin.cut, f.still.cut = noEdges, noEdges
 		f.origin.page, f.origin.left, f.still.page, f.still.left = f.page && c.corner.page, c.corner.left, f.page && c.corner.window, true
 	}
@@ -1918,7 +1923,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.rest(&p.before, layoutOf(tag, c.own[pDisplay]), item)
 		}
 		next := *f
-		f.place(c, tag)
+		f.place(c, tag, p.before.x+p.before.relX, p.before.y, max(f.y, p.before.y+c.lineHeight())+p.before.relY)
 		clips = clips || c.clipH < infinite // a part of the height of the box around it
 		switch was := &p.before; {
 		case !was.col.on:
@@ -2099,6 +2104,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	p.x, p.y, p.xBy, p.yBy = f.x, f.y, f.xBy, f.yBy
 	if f.page && !c.outOfFlow() && (p.side && p.before.boxes > 0 || c.own[pMarginLeft] == "auto" || c.own[pFloat] == "right") {
 		f.cut.left, f.cutBy.left = -infinite, edgeRate{} // it is moved along by a room that is not known
+		f.sided = false
 	}
 	if p.before.on && !c.outOfFlow() {
 		by := f.shift(c, tag, item, p.side)
@@ -2275,7 +2281,8 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
-			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false,
+			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false, room, 0, 0, 0, noEdges, c,
+			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(),
 		}
 		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
 		if h := c.found; h.known() {
@@ -2658,7 +2665,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.trail = p.before.trail
 		f.relY, f.relYBy, f.asks = p.before.relY, p.before.relYBy, p.before.asks
 		f.relX = p.before.relX
-		f.origin.line = p.before.origin.line
+		f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = p.before.origin.line, p.before.origin.lineX, p.before.origin.lineAt, p.before.origin.lineY, p.before.origin.lineCut
 		if f.on {
 			f.span(c, tag, &p.before.stood)
 			out, by := c.beside(tag, pMarginRight, pPadRight)

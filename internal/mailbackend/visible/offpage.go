@@ -3,13 +3,20 @@
 
 package visible
 
-import "golang.org/x/net/html"
+import (
+	"strings"
+
+	"golang.org/x/net/html"
+)
 
 // This file finds the text that a position puts above the page, or before its left side. Nobody
 // can scroll to that. A message with a box that is placed on the page is read one more time for
 // it. In that reading no box cuts anything off, and only the edge of the page counts. What is
 // found is then left out of the text on top of all that is left out without it, so the page
 // never makes a message show more than it does without this.
+//
+// A message with a box that counts from the right side of another box is read in that way as a
+// whole: see flow.whole. There the left side of the page counts for such a box too.
 
 // corner says what the offsets of an element count from.
 type corner struct {
@@ -27,6 +34,12 @@ func (c *computed) opens() bool {
 		return c.corner.window && (!c.auto(pTop) || !c.auto(pLeft))
 	}
 	return false
+}
+
+// endsAt is true for a box with a place that depends on how wide the box is that it counts from:
+// one that is placed from the right side, or with a margin that is a share of the width.
+func (c *computed) endsAt() bool {
+	return c.own[pPosition] == "absolute" && (c.auto(pLeft) && !c.auto(pRight) || strings.Contains(c.own[pMarginLeft], "%"))
 }
 
 // uncut is the style without what it cuts off.

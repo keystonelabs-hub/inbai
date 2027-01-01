@@ -1028,15 +1028,29 @@ func (w *walker) placer(n *html.Node, c *computed, depth int) (wide float64, by 
 	return max(wide, c.pageWide()), byRoom
 }
 
-// snugly works out c.hugs.
+// snugly works out c.hugs for a box with a position, and how wide the box is at least that it
+// counts from.
 func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	f := &w.flow
-	c.hugs, c.isSnug = fit{}, false
-	if !f.on || f.page || f.cut.right == infinite || item || !c.auto(pWidth) ||
-		c.own[pPosition] == "" || c.own[pPosition] == "static" || partOf(n.Data, c.own[pDisplay]) == partCell {
+	c.hugs, c.isSnug, c.fitted, c.atLeast, c.endsLine = fit{}, false, false, 0, false
+	if !f.on || c.own[pPosition] == "" || c.own[pPosition] == "static" {
 		return
 	}
+	fromRight := c.endsAt()
+	if f.page && (!f.whole || !fromRight) || !f.page && f.cut.right == infinite {
+		return
+	}
+	if fromRight {
+		w.originFit(n, depth)
+	}
+	if item {
+		return
+	}
+	c.endsLine = c.outOfFlow() && f.origin.line && depth > 0 && w.lastOnLine(n, w.styles[depth-1])
 	if _, ok := c.size(pMinWidth); !ok && !c.auto(pMinWidth) {
+		return
+	}
+	if word := sizeWord(c.own[pWidth]); word != "" && (word != "max-content" || !c.outOfFlow() || !c.auto(pMaxWidth)) {
 		return
 	}
 	if c.outOfFlow() && !c.auto(pLeft) || !c.outOfFlow() && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) != layoutBox {
@@ -1046,6 +1060,88 @@ func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	if w.spare(depth, func() { in = w.boxFit(n, c, depth) }) && in.most < infinite && !in.share {
 		c.hugs, c.isSnug = in, true
 	}
+}
+
+// originFit works out origin.least for the box that n counts from, when that box is as wide as
+// what is in it. Where it is not sure which box n counts from, nothing changes.
+func (w *walker) originFit(n *html.Node, depth int) {
+	at := &w.flow.origin
+	by := at.by
+	if by == nil || at.outer != nil {
+		return
+	}
+	d, m := depth-1, n.Parent
+	for d >= 0 && m != nil && w.styles[d] != by {
+		d, m = d-1, m.Parent
+	}
+	if d < 0 || m == nil {
+		return
+	}
+	if !by.fitted {
+		by.fitted, by.atLeast = true, infinite
+		if at.loose || d > 0 && !by.outOfFlow() && by.auto(pWidth) && w.styles[d-1].kids != kidsFlow {
+			by.atLeast = w.originWide(m, by, d, at.w)
+		}
+	}
+	at.least = min(at.w, by.atLeast)
+}
+
+// originWide is how wide box n is at least inside its border when it is as wide as what is in it
+// and has room px at most. It is as wide as its text on one line when there is room for that. A
+// cell and a box in a flex row can get less room than that, and are as wide as their longest word.
+// For a box that shares a row in another way, and for what cannot be measured, it is infinite.
+func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) float64 {
+	shared := partOf(n.Data, c.own[pDisplay]) == partCell
+	if depth > 0 && !c.outOfFlow() {
+		if in := w.styles[depth-1]; in.kids != kidsFlow {
+			self := func(p, all prop) bool { // the box is not made as wide as its row or column
+				v := c.own[p]
+				if stretches(v) {
+					v = in.own[all]
+				}
+				return !stretches(v) && v != opaqueValue && c.auto(pWidth)
+			}
+			grow, known := c.factor(pGrow, 0)
+			switch {
+			case in.flex() && in.column():
+				if !self(pAlignSelf, pAlignItems) {
+					return infinite
+				}
+			case in.flex():
+				if !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis) {
+					return infinite
+				}
+				shared = true
+			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "" || !self(pJustifySelf, pJustifyItems):
+				return infinite
+			}
+		}
+	}
+	var in fit
+	if !w.spare(depth, func() { in = w.boxFit(n, c, depth) }) || in.most >= infinite || in.share {
+		return infinite
+	}
+	around := c.pad(pMarginLeft) + c.pad(pMarginRight) + c.rims.left + c.rims.right
+	if shared {
+		return max(0, in.least-around)
+	}
+	px := min(in.most, max(room+around, in.least))
+	return max(0, max(in.least, px-min(px, max(0, px-in.low, in.less-(in.most-px))))-around)
+}
+
+// lastOnLine is true when box n is the last thing in its parent, which is a box on a line with a
+// position, so that this box ends where n stands.
+func (w *walker) lastOnLine(n *html.Node, in *computed) bool {
+	if pos := in.own[pPosition]; pos == "" || pos == "static" || in.boxed(n.Parent.Data) || in.rtl {
+		return false
+	}
+	for s, left := n.NextSibling, 8; s != nil; s, left = s.NextSibling, left-1 {
+		if left == 0 || s.Type != html.CommentNode && (s.Type != html.TextNode || strings.TrimSpace(s.Data) != "") {
+			return false
+		}
+	}
+	_, after := w.addedBoxes(n.Parent, in)
+	return !after.present
 }
 
 // staysOn tells of box n, in a block or an element that keeps its text on one line, that no line
