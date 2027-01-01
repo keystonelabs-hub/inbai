@@ -451,7 +451,9 @@ inbai domain relay --host smtp.example.net --user mailer
 
 ### If Stalwart refuses the change
 
-The operator role holds the route permissions. The service account does not receive them.
+The operator role holds the permissions to change the route and to reload Stalwart's settings. The service account does not receive them.
+
+When the change is stored but the reload fails, the command says so and exits 1. Stalwart may then deliver as before until it restarts.
 
 If Stalwart refuses the change, run `inbai init` again: a rerun adds any permission a role is missing. Docker mode starts recovery mode itself. An external Stalwart must be in recovery mode first.
 

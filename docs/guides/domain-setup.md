@@ -179,6 +179,8 @@ inbai domain relay --host smtp.example.net --user mailer --port 587
 
 After Docker-mode `inbai init`, the operator password is stored in `config.json`, so you can leave out `INBAI_OPERATOR_PASSWORD`.
 
+Without `--implicit-tls`, Stalwart also sends the relay password when the relay offers no STARTTLS, and it then crosses the network unencrypted.
+
 `inbai domain relay --off` restores MX delivery. Use a relay when your provider blocks outbound port 25. The relay carries outbound mail only: inbound mail still arrives on port 25 of your server. The command and the passwords are described in [CLI](cli.md#domain-relay). Neither Compose stack runs a relay. Point this command at a relay your provider or you operate.
 
 ## Next steps

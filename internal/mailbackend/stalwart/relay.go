@@ -6,7 +6,9 @@ package stalwart
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -23,7 +25,8 @@ type Relay struct {
 }
 
 // SetRelay sends mail for other domains through one authenticated SMTP relay.
-// Mail for a domain this server hosts stays local.
+// Mail for a domain this server hosts stays local. An error never holds the
+// relay password.
 func SetRelay(ctx context.Context, client *Client, relay Relay) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
@@ -50,10 +53,30 @@ func SetRelay(ctx context.Context, client *Client, relay Relay) error {
 		"protocol":          "smtp",
 		"implicitTls":       relay.ImplicitTLS,
 		"allowInvalidCerts": relay.AllowInvalidCerts,
-		"authUsername":      relay.User,
-		"authSecret":        map[string]any{"@type": "Value", "secret": relay.Password},
+		"auth": map[string]any{
+			"@type":    "Basic",
+			"username": relay.User,
+			"secret":   map[string]any{"@type": "Value", "secret": relay.Password},
+		},
 	}
-	return applyRoute(ctx, client, route, relayRouteName)
+	if err := applyRoute(ctx, client, route, relayRouteName); err != nil {
+		return withoutSecret(err, relay.Password)
+	}
+	stored, err := relayRoute(ctx, client)
+	if err != nil {
+		return fmt.Errorf("stalwart took the relay, but reading it back failed, and the settings were not reloaded: %w", withoutSecret(err, relay.Password))
+	}
+	if !strings.EqualFold(stored.Host, relay.Host) || stored.Port != relay.Port {
+		return errors.New("stalwart did not store the host and port of the relay as they were given, and the settings were not reloaded")
+	}
+	// Stalwart shows the user name and masks the password.
+	if stored.Auth.Type != "Basic" || stored.Auth.Username != relay.User {
+		return errors.New("stalwart stored the relay without its login, and the settings were not reloaded")
+	}
+	if err := reloadSettings(ctx, client); err != nil {
+		return reloadError("the relay and its login", withoutSecret(err, relay.Password))
+	}
+	return nil
 }
 
 // DirectDelivery sends mail for other domains to their MX hosts.
@@ -61,22 +84,61 @@ func DirectDelivery(ctx context.Context, client *Client) error {
 	if client == nil {
 		return fmt.Errorf("missing stalwart client")
 	}
-	return applyRoute(ctx, client, nil, "mx")
+	if err := applyRoute(ctx, client, nil, "mx"); err != nil {
+		return err
+	}
+	if err := reloadSettings(ctx, client); err != nil {
+		return reloadError("the change to MX delivery", err)
+	}
+	return nil
 }
 
-func applyRoute(ctx context.Context, client *Client, route map[string]any, destination string) error {
-	id, err := relayRouteID(ctx, client)
+// reloadSettings makes the running Stalwart use the stored settings. Without
+// it a changed route waits for the next restart.
+func reloadSettings(ctx context.Context, client *Client) error {
+	raw, err := client.invoke(ctx, "z", "x:Action/set", map[string]any{
+		"create": map[string]any{"a": map[string]any{"@type": "ReloadSettings"}},
+	})
 	if err != nil {
 		return err
 	}
+	_, err = createdID(raw, "a")
+	return err
+}
+
+// reloadError says what is stored when the reload after it failed.
+func reloadError(stored string, err error) error {
+	hint := ""
+	if strings.Contains(err.Error(), "forbidden") {
+		hint = ". The operator role may lack the permission to reload: run inbai init again, then this command"
+	}
+	return fmt.Errorf("stalwart stored %s, but the reload of its settings failed, so it may deliver as before until it restarts: %w%s", stored, err, hint)
+}
+
+// withoutSecret returns err, or an error without its text when that holds
+// secret, as it is or with the escapes of a quoted string.
+func withoutSecret(err error, secret string) error {
+	secret = strings.TrimSpace(secret)
+	asJSON, _ := json.Marshal(secret)
+	for _, quoted := range []string{`"` + secret + `"`, string(asJSON), strconv.Quote(secret)} {
+		form := quoted[1 : len(quoted)-1]
+		if form != "" && strings.Contains(err.Error(), form) {
+			return errors.New("the answer is not shown because it holds the relay password")
+		}
+	}
+	return err
+}
+
+func applyRoute(ctx context.Context, client *Client, route map[string]any, destination string) error {
+	old, err := relayRoute(ctx, client)
+	if err != nil {
+		return err
+	}
+	id := old.ID
 	calls := []jmapCall{{
 		Name: "x:MtaOutboundStrategy/set",
 		Args: map[string]any{"update": map[string]any{"singleton": map[string]any{"route": routeExpression(destination)}}},
 		ID:   "o",
-	}, {
-		Name: "x:Action/ReloadSettings/set",
-		Args: map[string]any{"create": map[string]any{"a": map[string]any{}}},
-		ID:   "z",
 	}}
 	switch {
 	case route == nil && id != "":
@@ -84,6 +146,8 @@ func applyRoute(ctx context.Context, client *Client, route map[string]any, desti
 	case route != nil && id == "":
 		calls = append([]jmapCall{{Name: "x:MtaRoute/set", Args: map[string]any{"create": map[string]any{"sm": route}}, ID: "r"}}, calls...)
 	case route != nil:
+		// Stalwart refuses an update that holds the name, also an unchanged one.
+		delete(route, "name")
 		calls = append([]jmapCall{{Name: "x:MtaRoute/set", Args: map[string]any{"update": map[string]any{id: route}}, ID: "r"}}, calls...)
 	}
 	found, err := client.invokeMany(ctx, calls)
@@ -117,32 +181,42 @@ func routeExpression(destination string) map[string]any {
 	}
 }
 
-func relayRouteID(ctx context.Context, client *Client) (string, error) {
+// storedRoute is a route as Stalwart shows it. The masked password is left out.
+type storedRoute struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Host string `json:"host"`
+	Port int    `json:"port"`
+	Auth struct {
+		Type     string `json:"@type"`
+		Username string `json:"username"`
+	} `json:"auth"`
+}
+
+// relayRoute returns the stored relay, or an empty route when there is none.
+func relayRoute(ctx context.Context, client *Client) (storedRoute, error) {
 	found, err := client.invokeMany(ctx, []jmapCall{
 		{Name: "x:MtaRoute/query", Args: map[string]any{}, ID: "q"},
 		{Name: "x:MtaRoute/get", Args: map[string]any{
-			"properties": []string{"id", "name"},
+			"properties": []string{"id", "name", "host", "port", "auth"},
 			"#ids":       map[string]any{"resultOf": "q", "name": "x:MtaRoute/query", "path": "/ids"},
 		}, ID: "g"},
 	})
 	if err != nil {
-		return "", err
+		return storedRoute{}, err
 	}
 	var list struct {
-		List []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"list"`
+		List []storedRoute `json:"list"`
 	}
 	if err := json.Unmarshal(found["g"], &list); err != nil {
-		return "", err
+		return storedRoute{}, err
 	}
 	for _, route := range list.List {
 		if route.Name == relayRouteName {
-			return route.ID, nil
+			return route, nil
 		}
 	}
-	return "", nil
+	return storedRoute{}, nil
 }
 
 func destroyedID(raw json.RawMessage, id string) error {
