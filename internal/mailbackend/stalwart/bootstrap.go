@@ -111,6 +111,10 @@ var operatorPermissions = append(append([]string{}, servicePermissions...),
 	"sysMtaRouteDestroy",
 	"sysMtaOutboundStrategyGet",
 	"sysMtaOutboundStrategyUpdate",
+	// A changed route works only after a reload. Stalwart asks for both: the
+	// first lets the account start an action, the second names the only one.
+	"sysActionCreate",
+	"actionReloadSettings",
 )
 
 // Bootstrap creates the domain, the inbox and service roles, the operator, the

@@ -157,6 +157,12 @@ func fakeRecovery(t *testing.T, st *recoveryState) *httptest.Server {
 // Basic auth is domain relay signing in as the operator.
 func fakeHTTPS(t *testing.T, keyStatus func(key string) int, onBasic func(user, pass string)) *httptest.Server {
 	t.Helper()
+	return fakeHTTPSRoutes(t, keyStatus, onBasic, &fakeRoutes{})
+}
+
+// fakeHTTPSRoutes is fakeHTTPS with routes the test can look at.
+func fakeHTTPSRoutes(t *testing.T, keyStatus func(key string) int, onBasic func(user, pass string), routes *fakeRoutes) *httptest.Server {
+	t.Helper()
 	srv := newMailServer(t, installed(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			w.WriteHeader(http.StatusOK)
@@ -186,19 +192,9 @@ func fakeHTTPS(t *testing.T, keyStatus func(key string) int, onBasic func(user, 
 			var name, id string
 			_ = json.Unmarshal(call[0], &name)
 			_ = json.Unmarshal(call[2], &id)
-			var payload any = map[string]any{}
-			switch name {
-			case "x:MtaRoute/query":
-				payload = map[string]any{"ids": []any{}}
-			case "x:MtaRoute/get":
-				payload = map[string]any{"list": []any{}}
-			case "x:MtaRoute/set":
-				payload = map[string]any{"created": map[string]any{"sm": map[string]any{"id": "route-1"}}}
-			case "x:MtaOutboundStrategy/set":
-				payload = map[string]any{"updated": map[string]any{"singleton": nil}}
-			case "x:Action/ReloadSettings/set":
-				payload = map[string]any{"created": map[string]any{"a": nil}}
-			}
+			var args map[string]any
+			_ = json.Unmarshal(call[1], &args)
+			name, payload := routes.answer(name, args)
 			responses = append(responses, []any{name, payload, id})
 		}
 		w.Header().Set("Content-Type", "application/json")

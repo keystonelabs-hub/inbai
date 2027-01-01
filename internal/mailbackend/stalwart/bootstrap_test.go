@@ -180,6 +180,14 @@ func TestBootstrapCreatesDomainRolesAccountsAndKey(t *testing.T) {
 	if operatorPerms["sysMtaRouteCreate"] != true || operatorPerms["sysMtaOutboundStrategyUpdate"] != true {
 		t.Errorf("operator permissions %v", operatorPerms)
 	}
+	for _, name := range []string{"sysActionCreate", "actionReloadSettings"} {
+		if operatorPerms[name] != true {
+			t.Errorf("the operator role lacks %s", name)
+		}
+		if _, ok := servicePerms[name]; ok {
+			t.Errorf("the service role has %s", name)
+		}
+	}
 	inboxPerms := roleCreates[0]["enabledPermissions"].(map[string]any)
 	if _, ok := inboxPerms["impersonate"]; ok {
 		t.Error("inbox role can impersonate")
