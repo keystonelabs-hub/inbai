@@ -26,7 +26,7 @@ func (w *walker) taken(n, rowNode *html.Node, row *computed, room float64) float
 			if ch.Type != html.ElementNode {
 				continue
 			}
-			px, there := w.needing(ch, row, room, true)
+			px, there := w.needing(ch, row, room, needWord)
 			if !there {
 				continue
 			}
@@ -49,12 +49,20 @@ func (w *walker) keep(key fitKey, f fit) {
 // room.
 // there is false when it may take none.
 func (w *walker) needs(ch *html.Node, row *computed, room float64) (px float64, there bool) {
-	return w.needing(ch, row, room, false)
+	return w.needing(ch, row, room, needBox)
 }
 
-// needing is needs. With words, a box that is no narrower than its longest word takes the room
-// of that word too.
-func (w *walker) needing(ch *html.Node, row *computed, room float64, words bool) (px float64, there bool) {
+// need is what counts for needing.
+type need uint8
+
+const (
+	needBox  need = iota // the sizes of the box
+	needWord             // and its longest word, for a box that is no narrower than that
+	needLine             // and its longest line, for a box that is as wide as its text on one line
+)
+
+// needing is needs, with what kind says counts too.
+func (w *walker) needing(ch *html.Node, row *computed, room float64, kind need) (px float64, there bool) {
 	if _, open := attrOf(ch, "open"); !w.m.read(ch) || !w.m.pay(1) || w.gone[ch] || ch.Data == "dialog" && !open {
 		return 0, false
 	}
@@ -111,10 +119,10 @@ func (w *walker) needing(ch *html.Node, row *computed, room float64, words bool)
 	}
 	if v, ok := length(pMinWidth); ok {
 		px = max(px, c.boxOf(ch.Data, v, pads))
-	} else if shape, sure := c.shape(); words && (row.grid() || !row.column()) && c.auto(pMinWidth) && !c.scrollBox() && shape == 0 && sure &&
+	} else if shape, sure := c.shape(); kind != needBox && (row.grid() || !row.column()) && c.auto(pMinWidth) && !c.scrollBox() && shape == 0 && sure &&
 		c.stays() && c.kids == kidsFlow && wordTags[ch.Data] && ch.Namespace == "" {
 		// It is as wide as its longest word, or as its width when that is less.
-		long := w.longWord(ch, &c, 0) + pads
+		long := w.longWord(ch, &c, 0, kind == needLine) + pads
 		for _, p := range []prop{pWidth, pMaxWidth} {
 			if v, ok := length(p); ok {
 				long = min(long, c.boxOf(ch.Data, v, pads))
@@ -133,7 +141,8 @@ var wordTags = words("div p span a b i u s em strong font small big center h1 h2
 
 // longWord is how wide the longest word in n is for sure, in the narrowest letters. n has the
 // style c. Only letters and digits count as a word, and only text that is set as most text is.
-func (w *walker) longWord(n *html.Node, c *computed, depth int) (px float64) {
+// With line, a space does not end the word.
+func (w *walker) longWord(n *html.Node, c *computed, depth int, line bool) (px float64) {
 	if depth > maxDepth || c.fontUnknown || c.fontBy != (rates{}) || c.breakAny || c.wrapAny || c.spacing < 0 || c.indent < 0 {
 		return 0
 	}
@@ -148,7 +157,7 @@ func (w *walker) longWord(n *html.Node, c *computed, depth int) (px float64) {
 			if !w.m.pay(1 + len(ch.Data)/8) {
 				return 0
 			}
-			px = max(px, c.longRun(ch.Data))
+			px = max(px, c.longRun(ch.Data, line))
 		case html.ElementNode:
 			if !wordTags[ch.Data] || ch.Namespace != "" || !w.m.read(ch) || !w.m.pay(1) || w.gone[ch] {
 				continue
@@ -161,7 +170,7 @@ func (w *walker) longWord(n *html.Node, c *computed, depth int) (px float64) {
 			if !in.auto(pWidth) || !in.auto(pMaxWidth) && in.own[pMaxWidth] != "none" {
 				continue
 			}
-			px = max(px, w.longWord(ch, &in, depth+1))
+			px = max(px, w.longWord(ch, &in, depth+1, line))
 		}
 	}
 	if w.m.spent {
@@ -178,10 +187,13 @@ type track struct {
 	rest      bool    // it can take the room that is left, whatever high is
 	holds     bool    // it is at least held wide
 	words     bool    // it can grow to held
+	line      bool    // it is as wide as the longest line in it
 	share     bool    // it is wider where the grid is
 	held      float64 // how wide the boxes in it can make it: see holding
 	all       float64 // how wide the boxes in it are when no line in them is broken
 	firm      float64 // how wide it is at least in each window
+	soft      bool    // firm goes by the width of the grid or by what is in the column
+	word      float64 // how wide the longest word in it makes it at least, which firm counts too
 	end       float64 // how far from the start of the grid it ends at most
 	least     float64 // the least size it names, also when low does not count it
 }
@@ -202,7 +214,7 @@ func trackOf(raw string, c *computed, room float64) (t track, ok bool) {
 			t.holds, t.words = t.holds || least, true
 			return true
 		case "max-content":
-			t.rest = true
+			t.rest, t.line = true, least
 			return !least
 		}
 		share := strings.Contains(v, "%")
@@ -217,7 +229,7 @@ func trackOf(raw string, c *computed, room float64) (t track, ok bool) {
 		if least {
 			t.least = max(0, l.v)
 		}
-		if least && ok && !share && !asksWindow(v) && !c.fontUnknown && c.fontBy == (rates{}) {
+		if least && ok && (!share || c.sureWide(room)) && !asksWindow(v) && !c.fontUnknown && c.fontBy == (rates{}) {
 			t.firm = t.low
 		}
 		return ok && !c.remUnknown && (!l.unitless || l.v == 0)
@@ -237,18 +249,17 @@ func trackOf(raw string, c *computed, room float64) (t track, ok bool) {
 	return t, size(raw, true)
 }
 
-// tracksOf reads the columns of a grid with the style c, which has room.
-func tracksOf(c *computed, room float64) []track {
+// sureWide is true when a box with the style c is as wide as room in each window, so a share
+// of that is known.
+func (c *computed) sureWide(room float64) bool {
+	return room < infinite && room == c.wide && c.slim >= c.wide && !c.snug && !c.wideUnsure && c.wideBy == (rates{}) &&
+		c.maybe == nil
+}
+
+// tracksOf reads the columns of a grid with the style c, which has room. With lines it reads
+// one that is as wide as its longest line as well.
+func tracksOf(c *computed, room float64, lines bool) []track {
 	var out []track
-	add := func(list []string) bool {
-		for _, raw := range list {
-			t, ok := trackOf(raw, c, room)
-			if out = append(out, t); !ok || len(out) > maxColumns {
-				return false
-			}
-		}
-		return true
-	}
 	for _, raw := range cssWords(c.own[pGridTracks], "") {
 		list, times := []string{raw}, 1.0
 		if in, is := strings.CutPrefix(raw, "repeat("); is {
@@ -274,10 +285,19 @@ func tracksOf(c *computed, room float64) []track {
 				return nil
 			}
 		}
-		for range int(times) {
-			if !add(list) {
+		some := make([]track, 0, len(list)) // each is read once, also when there are many of it
+		for _, raw := range list {
+			t, ok := trackOf(raw, c, room)
+			if ok = ok || lines && t.line && raw == "max-content"; !ok {
 				return nil
 			}
+			some = append(some, t)
+		}
+		if len(out)+int(times)*len(some) > maxColumns {
+			return nil
+		}
+		for range int(times) {
+			out = append(out, some...)
 		}
 	}
 	return out
@@ -295,9 +315,14 @@ func (w *walker) holding(rowNode *html.Node, row *computed, depth int, room floa
 		!w.m.pay(1+len(row.own[pGridTracks])/8) {
 		return nil
 	}
-	list := tracksOf(row, room)
+	list := tracksOf(row, room, true)
 	if len(list) == 0 || !w.m.pay(len(list)) {
 		return nil
+	}
+	for _, t := range list {
+		if t.line && !w.turns(rowNode, row, len(list)).plain {
+			return nil
+		}
 	}
 	hold := func(from, to int, f fit) {
 		if w.m.pay(1 + (to-from)/8) {
@@ -308,7 +333,7 @@ func (w *walker) holding(rowNode *html.Node, row *computed, depth int, room floa
 	}
 	any, kind := false, fitItem
 	for _, t := range list {
-		if any = any || t.holds || t.words; t.words {
+		if any = any || t.holds || t.words || t.line; t.words {
 			kind = fitAll
 		}
 	}
@@ -328,9 +353,15 @@ func (w *walker) holding(rowNode *html.Node, row *computed, depth int, room floa
 			}
 		}
 		if known && to == from+1 && list[from].holds && (list[from].rest || list[from].words) && in.still() {
-			if px, there := w.needing(ch, row, room, true); there {
-				list[from].firm = max(list[from].firm, px)
+			if px, there := w.needing(ch, row, room, needWord); there {
+				list[from].firm, list[from].word = max(list[from].firm, px), max(list[from].word, px)
 				list[from].low = max(list[from].low, px) // so the others get no more than the rest
+			}
+		}
+		if known && to == from+1 && list[from].line && in.still() {
+			if px, there := w.needing(ch, row, room, needLine); there {
+				list[from].firm = max(list[from].firm, px)
+				list[from].low = max(list[from].low, px)
 			}
 		}
 		if !known {
@@ -403,6 +434,9 @@ func (w *walker) holding(rowNode *html.Node, row *computed, depth int, room floa
 		fits, least, far = fits+t.low, least+base, far+list[i].high
 		list[i].end = min(far, max(fits, least))
 	}
+	for i, t := range list {
+		list[i].soft = t.share || t.line
+	}
 	w.sizes.tracks[key] = list
 	return list
 }
@@ -413,6 +447,11 @@ func (w *walker) area(n *html.Node, c *computed, rowNode *html.Node, row *comput
 	list := w.holding(rowNode, row, depth, room)
 	if len(list) == 0 || !w.m.pay(1+len(list)/8) {
 		return 0, false
+	}
+	for _, t := range list {
+		if t.line {
+			return 0, false // how wide that one is is not known
+		}
 	}
 	from, to, known := w.lines(n, c, rowNode, row, len(list))
 	if !known {
@@ -438,8 +477,8 @@ func (w *walker) inGrid(n *html.Node, c *computed, depth int) {
 	if r := &w.reread; r.boxes != nil && r.low != nil && *r.low {
 		return // its place is not the same each time it is read
 	}
-	if n.Parent == nil || c.outOfFlow() || c.maybe != nil || row.maybe != nil || row.rtl || row.pushes() || !c.still() ||
-		!stretches(c.own[pJustifySelf]) || !stretches(row.own[pJustifyItems]) || strings.Contains(row.own[pGridTracks], "auto-fi") {
+	if n.Parent == nil || c.outOfFlow() || c.maybe != nil || row.maybe != nil || row.rtl || !c.still() ||
+		strings.Contains(row.own[pGridTracks], "auto-fi") {
 		return
 	}
 	gap := row.gap(pGapX)
@@ -447,7 +486,50 @@ func (w *walker) inGrid(n *html.Node, c *computed, depth int) {
 		gap = 0
 	}
 	named := !row.auto(pWidth) || !row.auto(pMinWidth) // the grid says how wide it is
+	if row.pushes() {
+		switch row.own[pJustify] {
+		case "end", "center", "right", "flex-end":
+			// Columns that are wider than the grid start before it, where a mail app may not show them.
+			all, before, own, exact := -gap, 0.0, 0.0, gap == row.gap(pGapX)
+			w.spare(depth, func() {
+				list := w.holding(n.Parent, row, depth-1, row.wide)
+				plain := len(list) > 0 && w.turns(n.Parent, row, len(list)).plain
+				from, to, known := w.lines(n, c, n.Parent, row, len(list))
+				exact = exact && plain && known && to > from
+				for i, t := range list {
+					if all += gap; plain || !t.soft {
+						all += t.firm
+					}
+					exact = exact && t.firm >= t.high && !t.soft && !t.line && !t.rest && !t.fr
+					if exact && i < from {
+						before += t.firm + gap
+					} else if exact && i < to {
+						own += t.firm
+					}
+					if exact && i > from && i < to {
+						own += gap
+					}
+				}
+			})
+			if all <= row.wide+edgeRoom {
+				return
+			}
+			over := all - row.wide
+			if row.own[pJustify] == "center" {
+				over /= 2
+			}
+			if exact && w.shownIn(n, c, depth, before-over, own, row.wide) {
+				return // this box is where it can be seen
+			}
+			w.removed = true
+		}
+		return
+	}
+	if !stretches(c.own[pJustifySelf]) || !stretches(row.own[pJustifyItems]) {
+		return
+	}
 	at, end, more, last, sure := 0.0, infinite, infinite, infinite, true
+	soft, softSure := 0.0, true // the same with the widths that go by the grid or by the text
 	w.spare(depth, func() {
 		list := w.holding(n.Parent, row, depth-1, row.wide)
 		from, to, known := w.lines(n, c, n.Parent, row, len(list))
@@ -457,14 +539,28 @@ func (w *walker) inGrid(n *html.Node, c *computed, depth int) {
 		wider := row.gap(pGapX) - gap // the room between two columns can be more than is sure
 		known = !row.opaque(pGapX) && !asksWindow(row.own[pGapX])
 		exact := known
+		// A width that goes by the grid or by the text counts only where each box has its own
+		// place in turn.
+		plain := w.turns(n.Parent, row, len(list)).plain
 		for _, t := range list[:from] {
-			at += t.firm + gap
+			at, soft = at+gap, soft+gap
+			if soft += t.firm; !t.soft {
+				at += t.firm
+			} else if !t.line {
+				at += t.word // a word is as wide in each window
+			}
 			exact = exact && !t.rest && !t.holds && !t.words // else it is as wide as what is in it
 		}
-		for _, t := range list[:to] {
-			sure = sure && t.firm >= t.high
+		if !plain {
+			soft = at
 		}
 		end = list[to-1].end
+		for _, t := range list[:to] {
+			softSure = softSure && t.firm >= t.high && !t.line
+			if sure = sure && softSure && !t.soft; t.line {
+				end = infinite
+			}
+		}
 		// How much further to the right it can start is known after columns with a size, and in
 		// a grid of sizes and parts of the room that is left.
 		if most, ok := startMost(list, from, gap+wider, row.wide); known && ok && named {
@@ -477,6 +573,12 @@ func (w *walker) inGrid(n *html.Node, c *computed, depth int) {
 		}
 		sure = sure && known
 	})
+	// Such a width counts only for a box that starts past the edge with it, which keeps the
+	// room it had. A box that is partly before the edge is read as without it.
+	if f := &w.flow; soft > at && f.cut.right < infinite && f.left+soft >= f.cut.right {
+		c.colX = soft
+		return
+	}
 	// It starts at least that far in, and ends no further in than its columns do. In columns that
 	// can be narrower, or with a size of its own that goes by them, it ends where it did. A box
 	// that can be wider than its columns keeps the room it had.
@@ -580,6 +682,180 @@ func startMost(list []track, from int, gap, room float64) (at float64, ok bool) 
 		at += most + max(0, left+lows-after-most)*before/free
 	}
 	return at, from > 0 && (parts > 0 || free > 0 || soft > 0) && room < infinite
+}
+
+// inRows puts the box n in a grid no higher up than the rows before its own are high for sure,
+// when its row is known. n has the style c and stands at depth.
+func (w *walker) inRows(n *html.Node, c *computed, depth int) {
+	row := w.styles[depth-1]
+	rows := row.own[pGridRows]
+	if r := &w.reread; r.boxes != nil && r.low != nil && *r.low {
+		return
+	}
+	if n.Parent == nil || rows == "" || len(rows) > longTracks || c.outOfFlow() || c.maybe != nil || row.maybe != nil || row.vertical ||
+		row.strange() || !row.auto(pHeight) || !row.auto(pMaxHeight) && row.own[pMaxHeight] != "none" || row.own[pShape] != "" ||
+		strings.Contains(row.own[pDisplay], "inline") || strings.Contains(row.own[pGridTracks], "auto-fi") || w.sheet.widens {
+		return
+	}
+	if row.outOfFlow() || depth > 1 && w.styles[depth-2].kids != kidsFlow {
+		return // the box around the grid can make it higher, and its rows with it
+	}
+	at, lines := 0, true
+	var sum *rowSum
+	w.spare(depth, func() {
+		if sum = w.rowSum(n.Parent, row, rows); sum == nil || sum.count == 0 || !w.m.pay(1) {
+			return
+		}
+		count := sum.count
+		if t := w.turns(n.Parent, row, count); !t.moved && !t.loose && t.plain {
+			at = t.rows[n]
+		}
+		if at == 0 || count == 1 {
+			return
+		}
+		// Beside other columns, how many lines its text takes is known when it is one.
+		lines = false
+		list := w.holding(n.Parent, row, depth-1, row.wide)
+		from, to, known := w.lines(n, c, n.Parent, row, len(list))
+		if !known || to != from+1 {
+			return
+		}
+		if t := list[from]; t.firm < t.high || t.soft || t.line || t.rest || t.fr || t.firm <= 0 {
+			return
+		}
+		f, ok := w.itemFit(n, c, row, depth-1, fitItem)
+		lines = ok && f.most*wrapRoom+1 <= list[from].firm
+	})
+	if at > 0 {
+		c.rowY = sum.high[min(at, len(sum.high)-1)]
+		c.rowSet, c.rowLeast = lines && at <= sum.set, at == 1 && sum.least
+	}
+}
+
+// rowSum is what the rows of a grid come to. It is the same for each box in the grid.
+type rowSum struct {
+	count int       // how many columns the grid has, or 0 when that is not known
+	high  []float64 // how high the first rows are at least: see rowSums
+	set   int       // see rowsSet
+	least bool
+}
+
+// rowSum reads the columns and the rows of the grid rowNode once. The grid has the style row and
+// names its rows in raw. It is nil when there are no steps left for that.
+func (w *walker) rowSum(rowNode *html.Node, row *computed, raw string) *rowSum {
+	if s, ok := w.sizes.rows[rowNode]; ok {
+		return s
+	}
+	w.sizes.rows[rowNode] = nil
+	tracks := row.own[pGridTracks]
+	if !w.m.pay(1 + (len(raw)+len(tracks))/8) {
+		return nil
+	}
+	s := &rowSum{count: 1}
+	if tracks != "" {
+		s.count = len(tracksOf(row, row.wide, true))
+	}
+	if s.count > 0 {
+		boxes := 0 // there are no more rows to look at than boxes
+		for ch := rowNode.FirstChild; ch != nil && boxes < maxColumns; ch = ch.NextSibling {
+			if ch.Type == html.ElementNode {
+				boxes++
+			}
+		}
+		s.high = rowSums(raw, row, boxes)
+		s.set, s.least = rowsSet(raw, row)
+	}
+	if !w.m.pay((s.count + len(s.high)) / 8) {
+		return nil
+	}
+	w.sizes.rows[rowNode] = s
+	return s
+}
+
+// rowsSet is how many of the first rows that a grid with the style c names in raw have one
+// height that is known, so the next row starts right after them. least is true when the first
+// row has that height or the height of what is in it, if that is more.
+func rowsSet(raw string, c *computed) (set int, least bool) {
+	if strings.ContainsAny(raw, "[%") || c.fontUnknown || c.remUnknown || c.fontBy != (rates{}) || c.gap(pGapY) != 0 ||
+		c.own[pGapY] != "" && c.own[pGapY] != "0" && c.own[pGapY] != "0px" && c.own[pGapY] != "normal" {
+		return 0, false
+	}
+	known := func(raw string) bool {
+		if strings.Contains(raw, "(") || asksWindow(raw) || isOpaque(raw) {
+			return false
+		}
+		l, ok := evalLength(raw, lenCtx{c.font, 0, c.rem, c.win})
+		return ok && !l.unitless && l.v > 0
+	}
+	all, open := 0.0, true // open while each row so far has such a height
+	for _, raw := range cssWords(raw, "") {
+		times, list := 1.0, []string{raw}
+		if in, is := strings.CutPrefix(raw, "repeat("); is {
+			count, rest, _ := strings.Cut(strings.TrimSuffix(in, ")"), ",")
+			n, ok := wholeNumber(cssTrim(count))
+			if !ok || n < 1 {
+				return 0, false
+			}
+			times, list = n, cssWords(rest, "")
+		}
+		if len(list) == 0 {
+			continue
+		}
+		if in, is := strings.CutPrefix(list[0], "minmax("); is && all == 0 {
+			low, high, _ := strings.Cut(strings.TrimSuffix(in, ")"), ",")
+			least = cssTrim(high) == "auto" && known(cssTrim(low))
+		}
+		if all += times * float64(len(list)); all > maxColumns {
+			return 0, false
+		}
+		first := 0
+		for open && first < len(list) && known(list[first]) {
+			first++
+		}
+		if open = open && first == len(list); open {
+			first *= int(times)
+		}
+		set += first
+	}
+	return set, least
+}
+
+// shownIn is true when what is in the box n of a grid is between the sides of the grid for
+// sure. Its columns start at and are wide, all of them are sizes that are known, and the grid
+// is room wide. n has the style c and stands at depth.
+func (w *walker) shownIn(n *html.Node, c *computed, depth int, at, wide, room float64) bool {
+	if at >= -edgeRoom && at+wide <= room+edgeRoom {
+		return true
+	}
+	if !stretches(c.own[pJustifySelf]) || !stretches(w.styles[depth-1].own[pJustifyItems]) || !c.auto(pWidth) || !c.auto(pMinWidth) ||
+		!c.auto(pMaxWidth) && c.own[pMaxWidth] != "none" || c.kids != kidsFlow || c.indentPart != "" || c.lastLine || c.indented ||
+		w.adds(n, c) {
+		return false
+	}
+	for _, p := range []prop{pMarginLeft, pMarginRight, pPadLeft, pPadRight} {
+		if c.own[p] != "" {
+			return false
+		}
+	}
+	one := true // it is one word
+	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+		if ch.Type != html.TextNode {
+			return false // only plain text is where the way it is set says
+		}
+		one = one && ch == n.FirstChild && !strings.ContainsAny(strings.Trim(ch.Data, cssSpaces), cssSpaces)
+	}
+	f, ok := unfit, false
+	if !w.spare(depth, func() { f, ok = w.itemFit(n, c, w.styles[depth-1], depth-1, fitItem) }) || !ok || w.m.spent || f.most >= infinite {
+		return false
+	}
+	switch c.push() {
+	case 0:
+		// One word counts as shown when its middle is.
+		return at >= -edgeRoom && (at+f.most <= room+edgeRoom || one && at+f.most/2 <= room)
+	case 1:
+		return at+wide <= room+edgeRoom && at+wide-f.most >= -edgeRoom
+	}
+	return false
 }
 
 // pushes is true for a grid that can put its columns before its start.
@@ -728,6 +1004,21 @@ func rowsHigh(raw string, c *computed, most int) (px float64) {
 		px, _ = explicitGridRowsH(raw, c)
 		return px
 	}
+	left := maxColumns
+	if most > 0 {
+		left = min(left, most)
+	}
+	high := rowSums(raw, c, left)
+	return high[len(high)-1]
+}
+
+// rowSums is how high no row, the first row, the first two rows and so on are at least, as for
+// rowsHigh, up to most rows.
+func rowSums(raw string, c *computed, most int) []float64 {
+	px, high := 0.0, []float64{0}
+	if strings.Contains(raw, "[") {
+		return high
+	}
 	bad := false
 	length := func(raw string) float64 {
 		if raw == "auto" || raw == "min-content" || raw == "max-content" || strings.HasSuffix(raw, "fr") ||
@@ -750,10 +1041,6 @@ func rowsHigh(raw string, c *computed, most int) (px float64) {
 		}
 		return length(raw)
 	}
-	left := maxColumns
-	if most > 0 {
-		left = min(left, most)
-	}
 	for _, raw := range cssWords(raw, "") {
 		times, list := 1.0, []string{raw}
 		if in, is := strings.CutPrefix(raw, "repeat("); is {
@@ -764,17 +1051,26 @@ func rowsHigh(raw string, c *computed, most int) (px float64) {
 			}
 			times, list = n, cssWords(rest, "")
 		}
-		for _, raw := range list {
-			if left--; left < 0 {
-				return px
+		sizes := make([]float64, len(list)) // each is read once, also when there are many of it
+		for i := range int(min(times, maxColumns)) {
+			for j, raw := range list {
+				if len(high) > most {
+					return high
+				}
+				if i == 0 {
+					sizes[j] = one(raw)
+				}
+				if i == 0 || !bad {
+					px += sizes[j]
+				}
+				high = append(high, px)
 			}
-			px += times * one(raw)
 		}
 	}
 	if bad {
-		return 0 // a list with a size that is none is not read
+		high[len(high)-1] = 0 // a list with a size that is none is not read
 	}
-	return px
+	return high
 }
 
 // held makes a box that cuts no higher than the set height of the row or grid it is in, when
@@ -785,8 +1081,14 @@ func (w *walker) held(c *computed, depth int) {
 		c.own[pShape] != "" || c.own[pZoom] != "" || box.own[pZoom] != "" || c.ordered() {
 		return
 	}
-	if v, ok := c.size(pMinHeight); !c.auto(pMinHeight) && (!ok || v != 0) {
-		return
+	least := 0.0 // it is no lower than its least height
+	if v, ok := c.size(pMinHeight); !c.auto(pMinHeight) {
+		if raw := c.own[pMinHeight]; !ok || strings.Contains(raw, "%") || asksWindow(raw) || c.fontUnknown || c.fontBy != (rates{}) {
+			return
+		}
+		if v > 0 {
+			least = v + c.pad(pPadTop) + c.pad(pPadBottom) + c.rims.top + c.rims.bottom
+		}
 	}
 	for _, p := range []prop{pMarginTop, pMarginBottom} { // a margin can put it past the box
 		if raw := c.own[p]; raw == "auto" || strings.ContainsAny(raw, "-(") {
@@ -820,7 +1122,7 @@ func (w *walker) held(c *computed, depth int) {
 			return
 		}
 	}
-	if high < c.clipH {
+	if high = max(high, least); high < c.clipH {
 		c.clipH, c.clipHBy = high, rates{}
 	}
 }
@@ -899,7 +1201,9 @@ func placeOf(c *computed, count int) (from, span int, auto, ok bool) {
 // turns is where the boxes in a grid are put.
 type turns struct {
 	places map[*html.Node]int // the first column of each
+	rows   map[*html.Node]int // the row of each, as far as that is known
 	loose  bool               // text or an added box stands between them
+	plain  bool               // each takes the next place, and none is put to a side of it
 	moved  bool               // one of them can have another place
 }
 
@@ -916,10 +1220,12 @@ func (w *walker) turns(rowNode *html.Node, row *computed, count int) *turns {
 	if t := w.sizes.order[rowNode]; t != nil {
 		return t
 	}
-	t := &turns{places: map[*html.Node]int{}}
+	t := &turns{places: map[*html.Node]int{}, rows: map[*html.Node]int{}}
 	w.sizes.order[rowNode] = t
+	line, lined := 0, row.own[pGridFlow] == "" // the row of the last box, while that is known
 	before, after := w.addedBoxes(rowNode, row)
 	t.loose = before.present || before.unsure || after.present || after.unsure
+	t.plain = stretches(row.own[pAlignItems]) && stretches(row.own[pJustifyItems]) && row.own[pAlignContent] == ""
 	next := 0 // the column after the last box
 	for ch := rowNode.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
 		switch ch.Type {
@@ -940,6 +1246,7 @@ func (w *walker) turns(rowNode *html.Node, row *computed, count int) *turns {
 			at, span, auto, ok := placeOf(&in, count)
 			if auto && (next+span > count) {
 				at = 0
+				line++
 			} else if auto {
 				at = next
 			}
@@ -948,6 +1255,10 @@ func (w *walker) turns(rowNode *html.Node, row *computed, count int) *turns {
 			order := in.own[pOrder]
 			t.moved = t.moved || !ok || len(own) > 0 || hide || in.own[pGridRow] != "" || order != "" && order != "0" ||
 				in.own[pDisplay] == "contents" || ch.Data == "dialog"
+			t.plain = t.plain && auto && span == 1 && stretches(in.own[pAlignSelf]) && stretches(in.own[pJustifySelf])
+			if lined = lined && auto && span == 1 && !t.moved && !t.loose; lined {
+				t.rows[ch] = line
+			}
 		}
 	}
 	t.moved = t.moved || w.m.spent
@@ -955,8 +1266,8 @@ func (w *walker) turns(rowNode *html.Node, row *computed, count int) *turns {
 }
 
 // longRun is how wide the longest run of letters and digits in s is for sure, with the style c.
-// With nowrap a space does not end the run.
-func (c *computed) longRun(s string) (px float64) {
+// With nowrap or line a space does not end the run.
+func (c *computed) longRun(s string, line bool) (px float64) {
 	set := c.inTable()
 	run, from := 0.0, 0
 	end := func(to int) {
@@ -972,7 +1283,7 @@ func (c *computed) longRun(s string) (px float64) {
 		switch {
 		case r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
 			run += c.typeface.least(runeWidth(r))*c.font + c.spacing
-		case r == ' ' && c.nowrap && run > 0 && i+1 < len(s) && s[i+1] != ' ':
+		case r == ' ' && (c.nowrap || line) && run > 0 && i+1 < len(s) && s[i+1] != ' ':
 			run += c.font / 4
 		default:
 			end(i)

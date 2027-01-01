@@ -111,3 +111,22 @@ func TestBudgetCountsBoxesAsWideAsTheirText(t *testing.T) {
 		t.Errorf("%d pieces of memory for %d steps", made, work)
 	}
 }
+
+// The rows and the columns of a grid are read once, and not again for each box in it.
+func TestBudgetCountsTheRowsOfAGridOnce(t *testing.T) {
+	const boxes = 1000
+	work := func(rows, columns string) int {
+		_, _, work := parts([]string{`<div style="overflow:hidden;width:600px;height:400px"><div style="display:grid;grid-template-rows:` + rows +
+			`;grid-template-columns:` + columns + `">` + strings.Repeat("<div>Cup</div>", boxes) + `</div></div>`})
+		return work
+	}
+	short := work("20px 20px", "100px 100px")
+	for name, more := range map[string]int{
+		"rows":    work(strings.Repeat("20px ", 190), "100px 100px"),
+		"columns": work("20px 20px", "100px 100px "+strings.Repeat("0px ", 190)),
+	} {
+		if more-short > 10*boxes {
+			t.Errorf("long list of %s: %d steps, and %d with a short one", name, more, short)
+		}
+	}
+}

@@ -72,7 +72,7 @@ func (w *walker) lengthens(n *html.Node, c *computed, item bool, depth int) {
 	default:
 		in := w.styles[max(0, depth-1)]
 		if limit = depth > 0 && c.keepsWidth(in, item); !limit && !item && depth > 0 && in != nil && in.grid() && !in.manyColumns() && !c.outOfFlow() {
-			if t := tracksOf(in, 0); len(t) > 0 && !t[0].holds && !t[0].words {
+			if t := tracksOf(in, 0, false); len(t) > 0 && !t[0].holds && !t[0].words {
 				return // its width does not go by what is in it
 			}
 			if at := depth - 1; w.spare(at, func() { least = w.fitIn(n.Parent, in, at).least }) && least < infinite {

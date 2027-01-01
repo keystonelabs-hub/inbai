@@ -454,6 +454,9 @@ func (f *flow) rest(before *flow, kind layout, item bool) {
 func (f *flow) stand(c *computed, tag string, at *origin) {
 	e, h, own := at.foot, at.low-at.y, c.found
 	adrift := own.known() && c.hangs() && at.shifty(c)
+	word := sizeWord(c.own[pWidth])
+	thin := own.known() && !c.nowrap && c.hangs() && !adrift && own.folds > 0 &&
+		(c.auto(pWidth) && own.wide.px > c.wide+c.pad(pPadLeft)+c.pad(pPadRight)+tinyPx || word == "fit-content" || word == "min-content")
 	more := 0.0
 	if adrift && !at.line {
 		if more = own.folds; !c.auto(pLeft) && !c.auto(pRight) || !c.auto(pWidth) || !c.auto(pMaxWidth) {
@@ -531,6 +534,12 @@ func (f *flow) stand(c *computed, tag string, at *origin) {
 	}
 	if own.known() {
 		f.cut.top -= max(0, f.cover-at.cover)
+	}
+	if thin && !at.line { // its text is on more lines than it is taken to be
+		up := own.folds
+		if low := atBottom && !atTop; low && f.y-up < f.cut.top || !low && f.y+own.high.px+up > f.cut.bottom {
+			f.narrowClip = true
+		}
 	}
 	f.stopAt(c.win, e)
 	f.foot, f.ends = foot{}, false

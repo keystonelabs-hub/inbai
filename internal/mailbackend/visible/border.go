@@ -309,8 +309,8 @@ func lineValue(f []string, subst bool) (width, style string, doubt, ok bool) {
 			style = w
 		case v != "" && !bare && width == "":
 			width, unsure = v, unsure || v == opaqueValue
-		case isOpaque(w) && mathFuncs[fn] && width == "":
-			width = opaqueValue
+		case isOpaque(w) && (mathFuncs[fn] || !strings.Contains(w, "(")) && width == "":
+			width = opaqueValue // also a length in a unit that is not worked out here
 		case isOpaque(w) && !mathFuncs[fn]:
 		default:
 			kind := lineColour(w)

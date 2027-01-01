@@ -1919,6 +1919,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		c.noWidth = (!known || px <= 0) && !strings.Contains(c.own[pWidth], "%") ||
 			of == c.own[pWidth] && strings.Trim(of, "0.%") == "" // browsers take no notice of it
 		c.enterCell(w, n)
+		if w.flow.cut.bottom < infinite {
+			w.cellShare(n, c, depth)
+		}
 	}
 	outerNowrapCell := w.inNowrapCell
 	if part == partCell {
@@ -1946,6 +1949,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		c.wordsW = w.itemWords(n, c, depth)
 	} else if w.flow.on && depth > 0 && w.styles[depth-1].manyColumns() {
 		w.inGrid(n, c, depth)
+	}
+	if w.flow.on && depth > 0 && w.styles[depth-1].grid() {
+		w.inRows(n, c, depth)
 	}
 	if depth > 0 {
 		w.held(c, depth)

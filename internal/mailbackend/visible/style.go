@@ -254,6 +254,7 @@ type computed struct {
 	breakAny     bool    // a line can end inside a word, so that a word asks for no room: see word-break
 	wrapAny      bool    // the same by overflow-wrap
 	wrapLong     bool    // the same for a word that is wider than the box, which it asks room for
+	lineAny      bool    // a line can end after every letter, and a word still asks for its room: see line-break
 	tabSpaces    float64 // tab-size in number of spaces (when tabPx == 0)
 	tabPx        float64 // tab-size in px (when > 0)
 	tabUnsure    bool    // tab-size is var(), invalid, or uses an unresolvable unit
@@ -277,6 +278,7 @@ type computed struct {
 	asColumn          bool    // a style makes it a column of a table
 	unsureMost        bool    // its greatest width is a part of a room that is not known: see walker.roomSure
 	begun             bool    // it starts with something that a style adds
+	cellLine          bool    // its cell asks for one line, and a mail app can follow that when the cell has a width too
 	drawn, drawnMoz   drawn   // where a transform draws it, and where it does with pTransformMoz
 	drawnAlt          drawn   // alternative drawn position from prefixed transform-origin
 	hasOriginAlt      bool    // true when drawnAlt differs from drawn
@@ -355,6 +357,9 @@ type computed struct {
 	indentBy       rates         // how that changes as the window grows
 	indentPart     string        // the indent when a part of the room is in it, which each box works out for itself
 	asWide         bool          // how wide a box that cuts off its text is goes by what is in it: see flow.hugs
+	rowY           float64       // its row in a grid starts at least this far below the first: see inRows
+	rowSet         bool          // and at most that far
+	rowLeast       bool          // or as far as what is in the first row is high
 	indented       bool          // the first line starts at another place, here or in a box around it
 	shows          sight         // what the boxes that clip it show of it
 	posShows       sight         // the same for the box that places what is in it and out of the flow
@@ -442,7 +447,7 @@ func (c *computed) sameText(o *computed) bool {
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
 		s.wideBy, s.roomBy, s.drawn, s.drawnMoz, s.drawnAlt, s.hasOriginAlt, s.shut = rates{}, rates{}, drawn{}, drawn{}, drawn{}, false, shutNone
-		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.colMore, s.colEnd, s.colGap, s.colSure, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, 0, 0, 0, 0, false, false, rates{}, "", false
+		s.box, s.around, s.pos, s.out, s.up, s.indent, s.maybe, s.lineOff, s.rise, s.captionDown, s.wideUnsure, s.colX, s.colMore, s.colEnd, s.colGap, s.colSure, s.leastW, s.leastIn, s.wordsW, s.lineW, s.keepsLine, s.indented, s.indentBy, s.indentPart, s.asWide, s.rowY, s.rowSet, s.rowLeast = span{}, nil, span{}, nil, 0, 0, nil, rate{}, 0, false, false, 0, 0, 0, 0, false, 0, 0, 0, 0, false, false, rates{}, "", false, 0, false, false
 		s.listPos, s.listType, s.listNum = 0, "", 0
 		s.corner, s.cellGap = corner{}, spread{}
 		s.stand = stand{kind: s.stand.kind, shift: s.stand.shift}
@@ -960,6 +965,11 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	default:
 		c.wrapAny, c.wrapLong = v.v == "anywhere", v.v == "break-word"
 	}
+	switch v := p[pLineBreak]; {
+	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
+	default:
+		c.lineAny = v.v == "anywhere"
+	}
 
 	switch v := p[pTabSize]; {
 	case !v.set, v.v == "inherit", v.v == "unset", v.v == "revert", v.v == "revert-layer", v.v == "revert-rule":
@@ -1089,10 +1099,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 
 	if v := p[pWhiteSpace]; v.set && !globalWords[v.v] {
-		c.nowrap = v.v == "nowrap" || v.v == "pre"
+		c.nowrap, c.cellLine = v.v == "nowrap" || v.v == "pre", false
 		c.ways = otherWays(was, v.v)
 	} else if v.set && v.v == "initial" {
-		c.nowrap, c.ways = false, 0
+		c.nowrap, c.ways, c.cellLine = false, 0, false
 	} else if !v.set && preTags[n.Data] && n.Data != "textarea" {
 		c.nowrap, c.ways = true, 0
 	}
@@ -1111,6 +1121,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	if _, ok := attrOf(n, "nowrap"); ok && (n.Data == "td" || n.Data == "th") {
 		c.typeface.odd = true // on one line in some mail apps, and in others only when the cell has no width
 		c.cellNowrap = true
+		c.cellLine = !p[pWhiteSpace].set && !p[pTextWrap].set
 	}
 	for _, v := range []pval{p[pWhiteSpace], p[pTextWrap]} {
 		switch v.v {

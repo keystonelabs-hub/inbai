@@ -146,6 +146,7 @@ const (
 	pTabSize
 	pWordBreak
 	pOverflowWrap
+	pLineBreak
 	pFontFamily
 	pFontWeight
 	pFontStyle
@@ -267,7 +268,7 @@ var longhands = map[string][]prop{
 	"visibility": {pVisibility}, "font-size": {pFontSize}, "font": {pFontSize, pLineHeight, pFontFamily, pFontWeight, pFontStyle},
 	"font-family": {pFontFamily}, "font-weight": {pFontWeight}, "font-style": {pFontStyle}, "text-transform": {pTextTransform},
 	"line-height": {pLineHeight}, "letter-spacing": {pLetterSpacing}, "word-spacing": {pWordSpacing}, "tab-size": {pTabSize},
-	"word-break": {pWordBreak}, "overflow-wrap": {pOverflowWrap}, "word-wrap": {pOverflowWrap},
+	"word-break": {pWordBreak}, "overflow-wrap": {pOverflowWrap}, "word-wrap": {pOverflowWrap}, "line-break": {pLineBreak},
 	"-webkit-text-security": {pSecurity}, "text-security": {pSecurity},
 	"min-height": {pMinHeight}, "margin-bottom": {pMarginBottom},
 	"padding": {pPadTop, pPadRight, pPadBottom, pPadLeft}, "padding-inline": {pPadLeft, pPadRight}, "padding-block": {pPadTop, pPadBottom}, "padding-top": {pPadTop}, "padding-right": {pPadRight},
@@ -1157,6 +1158,11 @@ func readDecl(out []decl, chunk string) []decl {
 		switch val {
 		case "normal", "break-word", "anywhere", "initial", "inherit", "unset", "revert", "revert-layer":
 			add(pOverflowWrap, val)
+		}
+	case "line-break":
+		switch val {
+		case "auto", "loose", "normal", "strict", "anywhere", "initial", "inherit", "unset", "revert", "revert-layer":
+			add(pLineBreak, val)
 		}
 	case "tab-size":
 		switch {
