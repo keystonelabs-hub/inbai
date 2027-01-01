@@ -85,26 +85,34 @@ func SetRelay(ctx context.Context, client *Client, relay Relay, notice ...func(s
 	if err := storeRelayTLS(ctx, client, strategy.ID, startTLS); err != nil {
 		return relayTLSError(withoutSecret(err, relay.Password))
 	}
-	replaced := func() {
+	replaced := func(how string) {
 		if own := rules.ownTLSRule(); own != "" {
-			notify(notice)("Stalwart had a tls rule for outbound mail that is not from inbAI. It was replaced. The old rule: " + own)
+			notify(notice)("Stalwart had a tls rule for outbound mail that is not from inbAI. It " + how + " replaced. The old rule: " + own)
 		}
 	}
 	if inUse && !ruleSet {
 		if err := setOutboundRules(ctx, client, relayRules()); err != nil {
+			replaced("may have been")
 			return relayTLSError(withoutSecret(err, relay.Password))
 		}
-		replaced()
+		replaced("was")
 		if err := checkRelayRules(ctx, client); err != nil {
 			return withoutSecret(err, relay.Password)
 		}
 	}
 	partly, err := applyRoute(ctx, client, route, relayRules())
 	if err != nil {
-		return applyError(partly, withoutSecret(err, relay.Password))
+		if !inUse {
+			replaced("may have been")
+		}
+		err = withoutSecret(err, relay.Password)
+		if !partly {
+			return fmt.Errorf("stalwart did not confirm the relay. Its TLS settings are stored, but %s: %w", notReloaded, err)
+		}
+		return applyError(partly, err)
 	}
 	if !inUse {
-		replaced()
+		replaced("was")
 	}
 	if err := checkRelayRules(ctx, client); err != nil {
 		return withoutSecret(err, relay.Password)
@@ -115,6 +123,9 @@ func SetRelay(ctx context.Context, client *Client, relay Relay, notice ...func(s
 	}
 	if !strings.EqualFold(stored.Host, relay.Host) || stored.Port != relay.Port {
 		return errors.New("stalwart did not store the host and port of the relay as they were given, and " + notReloaded)
+	}
+	if stored.ImplicitTLS != relay.ImplicitTLS || stored.AllowInvalidCerts != relay.AllowInvalidCerts {
+		return errors.New("stalwart did not store the TLS settings of the relay as they were given, and " + notReloaded)
 	}
 	// Stalwart shows the user name and masks the password.
 	if stored.Auth.Type != "Basic" || stored.Auth.Username != relay.User {
@@ -274,11 +285,13 @@ func routeExpression(destination string) expression {
 
 // storedRoute is a route as Stalwart shows it. The masked password is left out.
 type storedRoute struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-	Host string `json:"host"`
-	Port int    `json:"port"`
-	Auth struct {
+	ID                string `json:"id"`
+	Name              string `json:"name"`
+	Host              string `json:"host"`
+	Port              int    `json:"port"`
+	ImplicitTLS       bool   `json:"implicitTls"`
+	AllowInvalidCerts bool   `json:"allowInvalidCerts"`
+	Auth              struct {
 		Type     string `json:"@type"`
 		Username string `json:"username"`
 	} `json:"auth"`
@@ -289,7 +302,7 @@ func relayRoute(ctx context.Context, client *Client) (storedRoute, error) {
 	found, err := client.invokeMany(ctx, []jmapCall{
 		{Name: "x:MtaRoute/query", Args: map[string]any{}, ID: "q"},
 		{Name: "x:MtaRoute/get", Args: map[string]any{
-			"properties": []string{"id", "name", "host", "port", "auth"},
+			"properties": []string{"id", "name", "host", "port", "implicitTls", "allowInvalidCerts", "auth"},
 			"#ids":       map[string]any{"resultOf": "q", "name": "x:MtaRoute/query", "path": "/ids"},
 		}, ID: "g"},
 	})

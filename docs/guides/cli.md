@@ -447,7 +447,7 @@ inbai domain relay --host smtp.example.net --user mailer
 | `--implicit-tls` | For a relay that uses TLS from the first byte, as on port 465. Without it, the relay must offer STARTTLS. |
 | `--allow-invalid-certs` | Accepts a certificate that does not validate. The connection is still encrypted. Without it, every try checks the certificate. |
 | `--allow-unencrypted` | For a relay without encryption on a private network. Sends mail and password unencrypted when the relay offers no STARTTLS. When it offers STARTTLS, the certificate is still checked. Not with `--implicit-tls` or `--off`. |
-| `--json` | Prints the host, port, and user, and whether encryption and a valid certificate are required. It does not print the password. |
+| `--json` | Prints the host, port, and user, and whether encryption and a valid certificate are required. `notices` lists what you must know about the change, such as a rule in Stalwart that was replaced. It does not print the password. |
 | `--off` | Sends other domains to their MX hosts again. |
 
 ### Encryption

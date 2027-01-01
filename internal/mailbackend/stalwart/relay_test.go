@@ -504,6 +504,8 @@ func TestSetRelayChecksWhatIsStored(t *testing.T) {
 		{"another host", func(route map[string]any) { route["host"] = "other.example.com" }, "host and port"},
 		{"another port", func(route map[string]any) { route["port"] = 25 }, "host and port"},
 		{"no route", func(route map[string]any) { route["name"] = "other" }, "host and port"},
+		{"implicit TLS", func(route map[string]any) { route["implicitTls"] = true }, "the TLS settings of the relay"},
+		{"any certificate", func(route map[string]any) { route["allowInvalidCerts"] = true }, "the TLS settings of the relay"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeRoutes{}

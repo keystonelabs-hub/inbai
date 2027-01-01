@@ -116,7 +116,7 @@ func setOutboundRules(ctx context.Context, client *Client, rules map[string]any)
 }
 
 // checkRelayRules reads the two rules back. When Stalwart holds other ones, it
-// takes the relay out of use.
+// takes the relay out of use, and its tls rule too.
 func checkRelayRules(ctx context.Context, client *Client) error {
 	rules, err := outboundRules(ctx, client)
 	if err != nil {
@@ -125,7 +125,11 @@ func checkRelayRules(ctx context.Context, client *Client) error {
 	if sameRule(rules.Route, routeExpression(relayRouteName)) && sameRule(rules.TLS, relayTLSRule) {
 		return nil
 	}
-	if err := setOutboundRules(ctx, client, map[string]any{"route": routeExpression("mx")}); err != nil {
+	direct := map[string]any{"route": routeExpression("mx")}
+	if sameRule(rules.TLS, relayTLSRule) {
+		direct["tls"] = defaultTLSRule
+	}
+	if err := setOutboundRules(ctx, client, direct); err != nil {
 		return fmt.Errorf("stalwart did not store the rules for the relay as they were given, and taking the relay out of use failed too: %w. Run inbai domain relay --off", err)
 	}
 	return errors.New("stalwart did not store the rules for the relay as they were given. Mail for other domains is set to use their MX records instead, and " + notReloaded)

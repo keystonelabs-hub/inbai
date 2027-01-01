@@ -6,6 +6,9 @@ package stalwart
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -208,6 +211,9 @@ func TestSetRelayStopsUsingARelayWithOtherRules(t *testing.T) {
 			if tc.inUse && fake.hasLogin() {
 				t.Error("the password was stored before the tls rule was right")
 			}
+			if tc.name == "another route" && !reflect.DeepEqual(fake.tlsRule, any(asStored(t, defaultTLSRule))) {
+				t.Errorf("mail without a relay has the tls rule %v", fake.tlsRule)
+			}
 			if fake.reloads != 0 {
 				t.Error("the settings were reloaded")
 			}
@@ -313,6 +319,75 @@ func TestSetRelaySaysWhenItReplacesAnotherTLSRule(t *testing.T) {
 			}
 			if fake.relayStartTLS() != "require" {
 				t.Errorf("tls rule %v", fake.tlsRule)
+			}
+		})
+	}
+}
+
+func TestSetRelayShowsTheOldTLSRuleWhenAStepFails(t *testing.T) {
+	refused := map[string]any{"type": "invalidPatch"}
+	for _, tc := range []struct {
+		name string
+		// inUse is for a relay that mail already takes.
+		inUse bool
+		// fail answers the call instead of the fake. lost keeps the change of
+		// the call and loses the answer.
+		fail    string
+		payload map[string]any
+		lost    bool
+		kept    bool
+		notice  string
+		want    string
+	}{
+		{"route refused", false, testRoute, map[string]any{"notCreated": map[string]any{"sm": refused}}, false, false, "may have been replaced", "A part of it may be stored"},
+		{"both refused", false, testRoute + testOutbound, map[string]any{"notCreated": map[string]any{"sm": refused}, "notUpdated": map[string]any{"singleton": refused}}, false, true, "may have been replaced", "Its TLS settings are stored"},
+		{"answer lost", false, testOutbound, nil, true, false, "may have been replaced", "Its TLS settings are stored"},
+		{"relay in use, rules refused", true, testOutbound, map[string]any{"notUpdated": map[string]any{"singleton": refused}}, false, true, "may have been replaced", "password were not stored"},
+		{"relay in use, answer lost", true, testOutbound, nil, true, false, "may have been replaced", "password were not stored"},
+		{"relay in use, route refused", true, testRoute, map[string]any{"notUpdated": map[string]any{"route-1": refused}}, false, false, "was replaced", "A part of it may be stored"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeRoutes{tlsRule: adminRule()}
+			if tc.inUse {
+				fake.routes, fake.destination = oldRoute(), "'inbai-relay'"
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				lost := false
+				answer := httptest.NewRecorder()
+				fake.write(t, answer, raw, func(name string, _ map[string]any) (string, any) {
+					if !strings.Contains(tc.fail, name) {
+						return "", nil
+					}
+					if lost = tc.lost; lost {
+						return "", nil
+					}
+					return name, tc.payload
+				})
+				if lost {
+					http.Error(w, "no answer", http.StatusInternalServerError)
+					return
+				}
+				_, _ = w.Write(answer.Body.Bytes())
+			}))
+			t.Cleanup(srv.Close)
+			var notices []string
+			err := SetRelay(context.Background(), &Client{BaseURL: srv.URL, User: "operator@example.com", Password: "pw"}, testRelay(),
+				func(text string) { notices = append(notices, text) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if len(notices) != 1 || !strings.Contains(notices[0], tc.notice) || !strings.Contains(notices[0], "partner.example") {
+				t.Errorf("notices %q, want one that says the old rule %s", notices, tc.notice)
+			}
+			if kept := reflect.DeepEqual(fake.tlsRule, any(adminRule())); kept != tc.kept {
+				t.Errorf("tls rule %v", fake.tlsRule)
+			}
+			if fake.reloads != 0 {
+				t.Error("the settings were reloaded")
 			}
 		})
 	}
