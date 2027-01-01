@@ -228,7 +228,7 @@ Any other `from` must be an address the mail server lets that inbox send as, com
 - Each address counts as one send toward the [send limits](#send-limits). An address that is listed twice, compared without letter case, gets one copy and counts once.
 - An address that is in `to` or `cc` as well as in `bcc` is not hidden, because it stays in `to` or `cc`.
 - One address that is not valid is `400`, and one that is [suppressed](events.md#suppression) is `409`. Either stops the whole email: nothing is sent and nothing is counted. The `detail` names the address.
-- The copy in the inbox's Sent folder does not show `bcc`. inbAI does not keep a list of the addresses either, so keep your own record of them.
+- The copy in the inbox's Sent folder does not show `bcc`. inbAI does not keep a list of the addresses either, so keep your own record of them. The exception is a refused address, also one in `bcc`: with an `Idempotency-Key` it is stored with the key until the key is removed.
 - A bounce for a `bcc` address comes back to the inbox and names it, so everyone with `read` there can see it.
 - Recipients on the same outside domain may share one delivery. That domain's mail server can then see that the email goes to both addresses, also when one of them is in `bcc`. The recipients cannot.
 
