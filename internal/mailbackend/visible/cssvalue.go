@@ -663,6 +663,9 @@ const (
 	mostPx    = 1e12 // a sum of many unknownPx still has the small ones in it
 )
 
+// follow is true for a length that changes with the window, or is not known.
+func (r rates) follow() bool { return r[0] != (rate{}) || r[1] != (rate{}) || r.unknown() }
+
 func (r rates) unknown() bool { return r[2].lo < -knownPx || r[2].hi > knownPx }
 
 // less is for a length that can be up to px shorter than it is taken to be.

@@ -380,3 +380,250 @@ func TestHTMLReadsWideTablesAtTheRight(t *testing.T) {
 		{"a cell at the right", cutting("width:180px", `<table><tr><td nowrap style="float:right"><img src="a.png" width="200" height="10">one</td></tr></table>`), false},
 	})
 }
+
+// A small table in a line is only as wide as what is in it, so the price at its right side is
+// inside the edge.
+func TestHTMLReadsThePriceInASmallTableInALine(t *testing.T) {
+	const (
+		picture = `<img src="a.png" width="150" height="40">`
+		price   = `<td align="right">MARKER</td></tr></table>`
+		table   = `<table cellspacing="0" cellpadding="0"><tr><td>Lamp</td>` + price
+		full    = `<table width="100%"><tr><td>Blue cup</td><td align="right">299 kr</td></tr></table>`
+	)
+	for _, display := range []string{"inline-block", "inline-flex", "inline-grid", "inline-table"} {
+		box := func(in string) string { return `<div style="display:` + display + `">` + in + `</div> ` }
+		checkBoxes(t, true, []boxCase{
+			{display + " beside a picture", card(letters+"width:400px", picture+box(table))},
+			{display + " beside a picture in a low box", card(letters+"width:400px;height:56px", picture+box(table))},
+			{display + " after words", card(letters+"width:400px", "In your order today "+box(table))},
+		})
+		checkBoxes(t, false, []boxCase{
+			{display + " with a wide table", card(letters+"width:400px;white-space:nowrap", picture+box(`<table width="330"><tr><td>Lamp</td>`+price))},
+			{display + " below the picture in a low box", card(letters+"width:400px;height:48px", picture+box(`<table width="300"><tr><td>Lamp</td>`+price))},
+		})
+		if display == "inline-grid" {
+			continue
+		}
+		for _, width := range []string{"400px", "600px"} {
+			checkAll(t, display+" in a row of tables in "+width, card("font:16px/24px Arial;width:"+width, strings.Repeat(box(full), 6)),
+				strings.TrimSpace(strings.Repeat("Blue cup\t299 kr\n", 6)))
+		}
+	}
+	checkBoxes(t, true, []boxCase{
+		{"a table that starts the next line", card(letters+"width:300px", `Your order <div style="display:inline-block"><table><tr><td>Blue cup and a spoon</td>`+price+`</div>`)},
+		{"words that start the next line", card("font:16px/24px Arial;width:360px", `<img src="a.png" width="200" height="20"> <div style="display:inline-table">Lamp with a shade and a MARKER</div>`)},
+		{"words that end where the line does", card("font:16px/24px Arial;width:400px;height:24px", `Your order <div style="display:inline-block">Lamp with a shade and a MARKER</div>`)},
+		{"words beside a picture at the side, from right to left", card(letters+"width:300px;direction:rtl", `<img src="a.png" width="60" height="40" align="left">Your order <div style="display:inline-block"><div style="text-align:center">Blue cup and a spoon, MARKER</div></div>`)},
+		{"words in a part of the box", card(letters+"width:400px;height:52px", `<img src="a.png" width="100" height="40"> <div style="display:inline-block"><div style="width:60%">Lamp and a MARKER</div></div>`)},
+	})
+}
+
+// A box in a line is as wide as what is in it, and something wide in it counts as well. So the
+// price at its right side can be past the edge.
+func TestHTMLCountsSomethingWideInABoxInALine(t *testing.T) {
+	const (
+		picture = `<img src="a.png" width="150" height="40">`
+		price   = `<div style="text-align:right">MARKER</div></div>`
+		total   = `<div><span style="float:right">MARKER</span></div></div>`
+	)
+	small := func(in string) string {
+		return card(letters+"width:400px;white-space:nowrap", picture+`<div style="display:inline-block;white-space:normal">`+in+price)
+	}
+	table := func(in string) string {
+		return card(letters+"width:400px", picture+`<div style="display:inline-table">`+in+total)
+	}
+	word := func(in string) string {
+		return card(letters+"width:250px", `Your order <div style="display:inline-block">`+in+price)
+	}
+	room := func(width string) string {
+		return card(letters+"width:320px", `<div style="text-align:center;width:`+width+`"><img src="a.png" width="300" height="40"><div style="display:inline-block">`+
+			`<div>Lamp with a shade and a cord, in blue or in red or in white</div>`+price+`</div>`)
+	}
+	checkBoxes(t, true, []boxCase{
+		{"a line", small(`<hr>Lamp with a shade`)},
+		{"a line after a word", word(`<hr>Lamp with a shade`)},
+		{"columns", small(`<div style="display:grid;grid-template-columns:120px"><i>Lamp</i></div>`)},
+		{"a width", table(`<div style="width:80px">Lamp</div>`)},
+		{"a least width", table(`<div style="min-width:80px">Lamp</div>`)},
+		{"padding", table(`<div style="padding-left:60px">Lamp</div>`)},
+		{"the padding of a word", table(`<div><b style="padding-left:60px">Lamp</b></div>`)},
+		{"large letters", table(`<div style="font-size:25px;line-height:20px">Lamp</div>`)},
+		{"a box in it", table(`<div style="display:inline-block;width:80px">Lamp</div>`)},
+		{"a box at the side", table(`<div style="float:left;width:60px">Lamp</div>`)},
+		{"a table in it", table(`<table><tr><td><div style="width:80px">Lamp</div></td></tr></table>`)},
+		{"words on the next line", room("320px")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"a wide line", small(`<hr width="300">`)},
+		{"a wide line after a word", word(`<hr width="300">`)},
+		{"wide columns", small(`<div style="display:grid;grid-auto-columns:300px"><i>Lamp</i></div>`)},
+		{"columns that follow the window", table(`<div style="display:grid;grid-template-columns:80vw"><i>Lamp</i></div>`)},
+		{"columns that are wider than the box", card(letters+"width:400px", `<img src="a.png" width="230" height="40"><div style="display:inline-table">`+
+			`<div style="display:grid;grid-template-columns:200%"><div style="text-align:right">MARKER</div><div>Lamp with a shade</div></div></div>`)},
+		{"a width that follows the window", table(`<div style="width:80vw">Lamp</div>`)},
+		{"a least width that follows the window", table(`<div style="min-width:80vmin">Lamp</div>`)},
+		{"padding that follows the window", table(`<div style="padding-left:60vw">Lamp</div>`)},
+		{"a word with padding that follows the window", table(`<div><b style="padding-left:60vw">Lamp</b></div>`)},
+		{"letters that follow the window", table(`<div style="font-size:25vw;line-height:20px">Lamp</div>`)},
+		{"columns that follow the box around them", table(`<div style="display:grid;grid-template-columns:80cqw"><i>Lamp</i></div>`)},
+		{"a box that follows the window", table(`<div style="display:inline-block;width:80vw">Lamp</div>`)},
+		{"a box at the side that follows the window", table(`<div style="float:left;width:60vw">Lamp</div>`)},
+		{"a column with a width set elsewhere", small(`<table style="--wide:400px"><col style="width:var(--wide)"><tr><td>Lamp</td></tr></table>`)},
+		{"a column with the width of its group", small(`<table><colgroup style="width:400px"><col></colgroup><tr><td>Lamp</td></tr></table>`)},
+		{"a box like a column", small(`<div style="display:table"><i style="display:table-column;width:400px"></i>Lamp</div>`)},
+		{"a table that follows the window", table(`<table><tr><td><div style="width:80vw">Lamp</div></td></tr></table>`)},
+		{"words on the next line in a wider box", room("360px")},
+		{"from right to left, past the start of the line", card(letters+"width:400px;direction:rtl", `<div style="display:inline-block"><div style="display:inline-block;width:280px">Your order</div>`+
+			`<div style="display:inline-block;margin-right:-60px"><div style="margin-left:120px">Lamp and a MARKER</div></div></div>`)},
+	})
+}
+
+// Two boxes in an element that keeps its text on one line are beside each other, and the price in
+// the second one is past the edge.
+func TestHTMLKeepsBoxesOnOneLine(t *testing.T) {
+	const (
+		cell  = `<table cellspacing="0" cellpadding="0" width="320"><tr>`
+		table = `<img src="a.png" width="150" height="40"><table style="display:inline-table;white-space:normal" width="220"><tr><td>Lamp</td><td align="right">MARKER</td></tr></table>`
+	)
+	box := func(width, price string) string {
+		return `<div style="display:inline-block;` + width + `"><div>Lamp</div><div style="text-align:right">` + price + `</div></div>`
+	}
+	one := func(in string) string { return `<span style="white-space:nowrap">` + in + `</span>` }
+	in := func(s string) string { return card(letters+"width:320px", s) }
+	for _, width := range []string{"min-width:90%", "width:90%", "width:280px"} {
+		first, last := box(width, "299 kr")+" ", box(width, "499 MARKER")
+		checkBoxes(t, true, []boxCase{
+			{width + ", on two lines", in(`<span>` + first + last + `</span>`)},
+			{width + ", in a cell", in(cell + `<td>` + first + last + `</td></tr></table>`)},
+		})
+		checkBoxes(t, false, []boxCase{
+			{width + ", in an element", in(one(first + last))},
+			{width + ", in a cell on one line", in(cell + `<td nowrap>` + first + last + `</td></tr></table>`)},
+		})
+	}
+	// A box is no wider than its greatest width and its padding.
+	most := func(width string) string {
+		return in(one(box("width:100%;max-width:"+width, "299 kr") + " " + box("width:100%;max-width:"+width, "499 MARKER")))
+	}
+	checkBoxes(t, true, []boxCase{{"a greatest width", most("140px")}, {"a greatest width in percent", most("45%")}})
+	const window = `<div style="display:inline-block;width:100%;max-width:60vw">`
+	checkBoxes(t, true, []boxCase{{"a greatest width that follows the window", in(one(window + `MARKER</div>` + window + `299 kr a cup</div>`))}})
+	checkBoxes(t, false, []boxCase{{"a large greatest width", most("280px")}, {"a greatest width and padding", most("150px;padding:0 40px")}})
+	checkBoxes(t, true, []boxCase{
+		{"a table on the next line", in(`<span>` + table + `</span>`)},
+		{"a box first in the element", in(`<div style="display:inline-block;width:200px">Your order</div>` + one(`<div style="display:inline-block;width:280px"><div style="text-align:right">MARKER</div></div>`))},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"a table beside a picture", in(one(table))},
+		{"a table with long words in a cell on one line", in(cell + `<td nowrap><img src="a.png" width="150" height="40">` +
+			`<table cellspacing="0" cellpadding="0" style="display:inline-table"><tr><td><nobr>Lamp with a shade, blue</nobr></td><td align="right">MARKER</td></tr></table></td></tr></table>`)},
+	})
+
+	// Only what is in the same box counts, and a line can still end at words that are not kept on one.
+	checkBoxes(t, true, []boxCase{
+		{"in a box of its own", in(one(`Your <div style="display:inline-block;white-space:normal"><img src="a.png" width="150" height="40"> ` + one(box("width:220px", "MARKER")) + `</div>`))},
+		{"after a space", in(one("\n" + box("width:280px", "299 kr") + `</span> <span style="white-space:nowrap">&nbsp;` + box("width:280px", "MARKER")))},
+		{"after other words", in(one(`Your <b style="white-space:normal">order is here and now ` + box("width:200px", "MARKER") + `</b>`))},
+		{"after another box", in(one(`Your <b style="white-space:normal">own cup ` + box("width:60%", "299 kr") + box("width:120px", "MARKER") + `</b>`))},
+		{"after a space in it", in(one(`Your order is here now<b style="white-space:normal"> ` + box("width:280px", "MARKER") + `</b>`))},
+		{"after a picture", in(one(`Your <b style="white-space:normal"><img src="a.png" width="200" height="40">` + box("width:180px", "MARKER") + `</b>`))},
+	})
+
+	// What takes no room is not before a box: the line can end before both.
+	for _, first := range []string{"<!-- cup -->", `<a name="cup"></a>`, `<i style="display:none">Lamp</i>`, `<i style="float:left"></i>`, `<b style="white-space:normal"> </b>`, `<b style="white-space:normal">&nbsp;</b>`} {
+		checkBoxes(t, true, []boxCase{{"after " + first, in("Your order number:1234567" + one(first+box("width:280px", "MARKER")))}})
+	}
+	for _, first := range []string{" ", "&nbsp;", "<b> </b>"} {
+		checkBoxes(t, false, []boxCase{{"a word and " + first, in("Your order number:1234567" + one(first+box("width:280px", "MARKER")))}})
+	}
+	checkBoxes(t, false, []boxCase{{"after a word", in("Your order " + one("today or tomorrow "+box("width:280px", "MARKER")))}})
+
+	// The words before a box go to the next line with it.
+	checkBoxes(t, true, []boxCase{
+		{"on the next line", in("Your order is here now " + one("today "+box("width:200px", "MARKER")))},
+		{"a word and a box on the next line", in("Your order is here now (" + one("today "+box("width:200px", "MARKER")))},
+		{"two boxes on the next line", in("Your order is here now " + one("today "+box("width:60px", "Cup")+box("width:200px", "MARKER")))},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"first on the line", in(one("Your order is here now, today or tomorrow " + box("width:200px", "MARKER")))},
+		{"a long word and a box", in("Your order number:1234567890123" + one("today or tomorrow "+box("width:200px", "MARKER")))},
+		{"two boxes that go to the next line", in("Your order is here now " + one(box("width:280px", "299 kr")+box("width:200px", "MARKER")))},
+		{"after an empty box", in("Your order " + one(`<i style="display:inline-block;width:130px;height:9px"></i>`+box("width:280px", "MARKER")))},
+		{"a long word after a line break", in(`<img src="a.png" width="150" height="40"><br>number:12345678901234567` + one(" at 2 "+box("width:200px", "MARKER")))},
+		{"after a line break", in("Your order is here now " + one("today<br>Lamp with a shade and a cord, in blue "+box("width:200px", "MARKER")))},
+		{"in a box after a word", in("Your order is here now " + one("today "+`<div style="display:inline-block;width:200px">Lamp with a shade, in blue `+box("width:200px", "MARKER")+`</div>`))},
+	})
+	old := func(before, in, width string) string {
+		return card(letters+"width:320px", cell+`<td>`+before+one(in+box(width, "MARKER"))+`</td></tr></table>`)
+	}
+	const picture = `<img src="a.png" width="150" height="40">`
+	for _, tt := range []struct {
+		before, in, width string
+		want              bool
+	}{
+		{picture, "Lamp ", "width:260px", false},
+		{"Your order is here now ", "Lamp ", "width:260px", true},
+		// A box of a known width stays beside a picture at the start of the line, and no other box does.
+		{picture, " ", "width:280px", false},
+		{picture, "<!-- cup -->", "width:280px", false},
+		{picture, " ", "width:90%", true},
+		{"Your " + picture, " ", "width:280px", true},
+		{picture + " ", " ", "width:280px", true},
+	} {
+		if text, _ := HTML(old(tt.before, tt.in, tt.width)); strings.Contains(text, "MARKER") != tt.want {
+			t.Errorf("after %s and %q in an old mail, HTML() = %q, want a price: %v", tt.before, tt.in, text, tt.want)
+		}
+	}
+
+	// A space at the end of an element on one line keeps the next one on that line.
+	checkBoxes(t, true, []boxCase{
+		{"a space after a picture", in(picture + one(` <table style="display:inline-table"><tr><td>Lamp with a shade</td><td align="right">MARKER</td></tr></table>`))},
+		{"an empty part before a box", in("Your order " + one(picture+`<b style="white-space:normal"><i style="padding-left:9px"></i>`+box("width:200px", "MARKER")+`</b>`))},
+		{"a word before an element", in(one("Your order number") + one(box("width:280px", "MARKER")))},
+		{"two elements on the next line", in("Your order number " + one("today ") + one("at 2 "+box("width:200px", "MARKER")))},
+		{"a space and words that are not kept", in("Your order number " + one(`today <b style="white-space:normal">&nbsp;`+box("width:280px", "MARKER")+`</b>`))},
+		{"words of two lines", in(`<i style="display:inline-block;width:250px;height:9px"></i><br>Your order ` + one("at 2 "+box("width:240px", "MARKER")))},
+	})
+	for _, space := range []string{" ", " <b> </b>"} {
+		checkBoxes(t, false, []boxCase{{"two elements on one line", in(one("Your order number"+space) + one(box("width:280px", "MARKER")))}})
+	}
+
+	// How wide a part of a box is that is as wide as what is in it, is not known.
+	share := func(around string) string {
+		return in(strings.Replace(around, "%", one(box("width:500px;max-width:30%", "299 kr")+box("", "Blue cup and spoon, MARKER")), 1))
+	}
+	checkBoxes(t, true, []boxCase{{"a part of a box", share(`<div style="float:left;width:320px"><p>%</p></div>`)}})
+	checkBoxes(t, false, []boxCase{
+		{"a part of a box at the side", share(`<div style="float:left">%</div>`)},
+		{"a part of a group of fields", share(`<fieldset style="border:0;margin:0;padding:0">%</fieldset>`)},
+		{"a part of a cell", share(`<table cellspacing="0" cellpadding="0"><tr><td>%</td></tr></table>`)},
+	})
+
+	// What a style adds is before the box as well.
+	added := func(name string) string {
+		return `<style>.` + name + `::before{content:"Now only today: "}</style>` + in(`<span class="now" style="white-space:nowrap"><div style="display:inline-block;white-space:normal">`+
+			`<div>Lamp with a shade and a cord of two meters, in</div><div style="text-align:right">MARKER</div></div></span>`)
+	}
+	checkBoxes(t, true, []boxCase{{"no words before it", added("old")}})
+	checkBoxes(t, false, []boxCase{{"words before it", added("now")}})
+
+	// In a low box the line can end before all of them, and the last one is then lower.
+	pair := func(width string) string {
+		return card(letters+"height:64px;width:"+width, `<img src="a.png" width="60" height="40">`+one(box("", "299 kr")+" "+box("", "499 MARKER")))
+	}
+	checkBoxes(t, true, []boxCase{{"two boxes beside a picture", pair("200px")}})
+	checkCut(t, []boxCase{{"two boxes below a picture", pair("180px")}})
+}
+
+// A box in a line stays as wide as the room when the line it is on counts.
+func TestHTMLKeepsABoxInALineWide(t *testing.T) {
+	low := func(height string) string {
+		return card("font:16px/24px Verdana;width:300px;text-align:right;"+height, `<img src="a.png" width="200" height="60"> <span style="white-space:nowrap"><div style="display:inline-block">`+
+			`<div style="display:flex;justify-content:space-between"><span>Lamp</span><span>MARKER</span></div></div></span>`)
+	}
+	part := func(margin string) string {
+		return card("font:14px/24px Arial;width:480px;height:24px", `Your order<div style="display:inline-block;text-align:right"><div style="margin-left:`+margin+`">Tea MARKER</div></div>`)
+	}
+	checkBoxes(t, true, []boxCase{{"below a picture", low("")}, {"after a word", part("50px")}})
+	checkBoxes(t, false, []boxCase{{"below a picture in a low box", low("height:48px")}, {"half of the box", part("50%")}})
+}

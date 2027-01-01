@@ -1889,6 +1889,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		w.flow.looseRow(w.roundTable(n, depth), part)
 	}
 	if w.flow.on && part == partCell {
+		of, _ := attrOf(n, "width")
+		of, _ = dimension(of)
+		px, known := c.size(pWidth)
+		c.noWidth = (!known || px <= 0) && !strings.Contains(c.own[pWidth], "%") ||
+			of == c.own[pWidth] && strings.Trim(of, "0.%") == "" // browsers take no notice of it
 		c.enterCell(w, n)
 	}
 	outerNowrapCell := w.inNowrapCell
@@ -1916,14 +1921,23 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		}
 		c.wordsW = w.itemWords(n, c, depth)
 	}
+	marked := false
+	if c.stuck, c.unsureMost = false, false; w.flow.on && !item && (c.onOneLine || w.flow.one) && !c.outOfFlow() && !c.floats() &&
+		(part == partTable || layoutOf(n.Data, c.own[pDisplay]) == layoutBox) {
+		c.stuck, marked = w.staysOn(n, c, depth)
+		c.unsureMost = strings.Contains(c.own[pMaxWidth], "%") && !w.roomSure(n, depth)
+	}
 	if part == partTable {
 		c.lineW = w.tableWide(n, c, depth)
-		c.keepsLine = item || w.flow.one || depth > 0 && w.styles[depth-1].nowrap
+		c.keepsLine = item || w.flow.one || c.stuck || depth > 0 && w.styles[depth-1].nowrap
 	} else {
 		c.lineW = w.lineWide(n, c, item, depth)
 	}
 	c.rightW, c.rightLess, c.rightShare = w.rightWide(n, c, item, depth)
 	w.snugly(n, c, item, depth)
+	if !marked {
+		w.shrinkInline(n, c, item, depth)
+	}
 	w.lengthens(n, c, item, depth)
 	if item && depth > 0 {
 		c.tooWide = w.over(n.Parent, w.styles[depth-1], n, depth-1)
@@ -2023,6 +2037,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && part == partCell && !c.floats() && !c.outOfFlow() {
 		w.flow.inCell = true
 	}
+	if w.flow.on && at.boxed {
+		w.flow.pairs = w.flow.lines.old && c.joinsPictures(part)
+	}
 	if !at.before.on {
 		w.flow.root, w.flow.guess = n, w.flow.guess || c.lined && w.floated
 		w.flow.hazy = w.flow.guess
@@ -2045,6 +2062,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if w.flow.on && (w.sheet.hasAdded || w.sheet.longMarks) {
 		beforeBox, afterBox = w.addedBoxes(n, c)
 	}
+	c.begun = beforeBox != (addedBox{})
 	added := w.added
 	if w.flow.on && (c.kids == kidsRow || partOf(n.Data, c.own[pDisplay]) == partRow) {
 		less, unsure := c.takes(beforeBox, afterBox)
