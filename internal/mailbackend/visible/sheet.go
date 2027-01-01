@@ -63,6 +63,7 @@ type sheet struct {
 	below  map[string]bool // the custom properties that can be below 0: see define
 	unread bool            // some can be set in a place that is not read
 	missed bool            // a style sheet could not be read: see miss
+	short  bool            // there was not enough work left for measure: see sizeSteps
 	first  int             // the condition of the first of those that was read
 	within int             // how many style sheets outside a style element are being read
 	work   int             // the work of noting them

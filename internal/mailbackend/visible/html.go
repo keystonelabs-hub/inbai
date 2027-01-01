@@ -126,10 +126,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		css += cssPerByte * len(src)
 		size += len(valid[i])
 	}
-	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps, sides: sideSteps}
+	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps, sides: sideSteps, sizes: sizeSteps}
 	more := 0 // the work of reading a part again for the edge of the page
 	defer func() {
-		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + sideSteps - m.sides + more
+		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + sideSteps - m.sides + sizeSteps - m.sizes + more
 	}()
 	docs, err := parseAll(left, valid)
 	if err != nil {
@@ -242,7 +242,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			read := func(doc *html.Node, m *matcher, off offPage, page, single, aged bool) *walker {
 				root := root
 				root.aged, root.forgets = aged, aged && age == oldAge
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels, once: &onceFits{kept: map[onceKey]*onceFit{}}}
 				if aged {
 					w.age = age
 				}
@@ -330,7 +330,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			v, again = -1, true // the views before this one still have the words that were found last
 		}
 	}
-	removed = removed || all.missed
+	removed = removed || all.missed || all.short
 	if len(views) > 1 || hasAlt {
 		for i, p := range pages {
 			if p == nil {
@@ -355,6 +355,7 @@ type walker struct {
 	doubt     bool                       // the room of the element being read, or of one in it, is not known for sure
 	link      *link                      // the link being read, or nil
 	gone      map[*html.Node]bool        // table cells in a collapsed column
+	goneIn    map[*html.Node]uint64      // which of them each element has in it, as a sum that is another one for other cells
 	tables    map[*html.Node]*tableHints // what each table asks for with attributes: see table
 	rows      *rows                      // the table being read, when where its cells end matters
 	inRow     inRow                      // the box that gets the room that is left in the row being read
@@ -383,6 +384,7 @@ type walker struct {
 	tilted    bool                       // moved, and not only by where the row or the box itself puts it up and down
 	kept      int                        // what is before it in out is needed again as it is: see again
 	sizes     *sizeNotes                 // what side works out more than once
+	once      *onceFits                  // the same for the whole reading
 	cuts      int                        // how many pieces of text such a box cut off
 	late      []cutWord                  // the words outside the shape of an element in a line
 	outside   *cutWords                  // the same for all windows
@@ -742,9 +744,10 @@ func (w *walker) match(n *html.Node) *matched {
 			cost /= againCost
 		}
 		w.m.steps -= cost
+		w.once.matched(f, cost)
 		return f
 	}
-	f := &matched{}
+	f, left := &matched{}, w.m.steps
 	w.sheet.each(n, func(list []ruleSel) {
 		w.m.steps -= len(list) / 8
 		for _, rs := range list {
@@ -768,6 +771,7 @@ func (w *walker) match(n *html.Node) *matched {
 	}
 	if w.seen != nil && !w.m.spent {
 		w.seen[n] = f
+		w.once.matched(f, left-w.m.steps)
 	}
 	return f
 }
@@ -1034,6 +1038,11 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		w.m.spent = true
 	}
 	skip := n.Namespace == "" && skipTags[n.Data]
+	if w.sizing {
+		if w.m.sizes -= sizeStep; w.m.sizes < 0 {
+			return
+		}
+	}
 	if w.m.spent || (skip && !w.flow.on) || !w.m.read(n) || w.reread.of != nil && !w.m.step() {
 		return
 	}
@@ -1156,6 +1165,13 @@ func (w *walker) room(n *html.Node, c *computed, item, open bool, depth int) {
 	*w = was
 }
 
+// sizeSteps is the work done in measure in a message, in steps, and sizeStep that for one element.
+// When there is no more left, how wide the boxes after that are is not known.
+const (
+	sizeSteps = maxSteps / 20
+	sizeStep  = 10
+)
+
 // measure finds out how wide a box is that is as wide as what is in it, when it has no float
 // beside it. What is in it is laid out one more time for that, but not once for each box
 // around it.
@@ -1166,6 +1182,10 @@ func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
 	most, ok := w.reread.most[n]
 	if ok {
 		c.most = most
+		return
+	}
+	if w.m.sizes <= 0 {
+		w.sheet.short = true
 		return
 	}
 	was, box, f := *w, *c, &w.flow
@@ -1180,12 +1200,13 @@ func (w *walker) measure(n *html.Node, c *computed, open bool, depth int) {
 		w.cols = &cols
 	}
 	w.inside(n, &box, nil, false, open, depth)
-	if far := w.flow.far; !w.flow.loose && !w.m.spent {
+	if far := w.flow.far; !w.flow.loose && !w.m.spent && w.m.sizes >= 0 {
 		c.most = max(1, (far-from)*wideLetters)
 	}
 	if w.reread.most != nil && !w.reread.stops() { // else what is in it was not read
 		w.reread.most[n] = c.most
 	}
+	w.sheet.short = w.sheet.short || w.m.sizes < 0
 	was.m = w.m
 	*w = was
 }

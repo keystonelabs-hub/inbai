@@ -146,3 +146,72 @@ func TestHTMLFlagsWidthsItDoesNotWorkOut(t *testing.T) {
 		t.Errorf("HTML = %d bytes, %v; want the flag", len(text), removed)
 	}
 }
+
+// So do many boxes that are as wide as what is in them. All of the text is kept.
+func TestHTMLFlagsBoxesAsWideAsTheirTextItDoesNotWorkOut(t *testing.T) {
+	one := strings.Repeat(`<div style="columns:2;overflow:hidden;float:left">New `, 45) + "shoes" + strings.Repeat("</div>", 45)
+	for n, flag := range map[int]bool{2: false, 20: true} {
+		text, removed := HTML(strings.Repeat(one, n))
+		if strings.Count(text, "shoes") != n || strings.Count(text, "New") != 45*n || removed != flag {
+			t.Errorf("%d times: HTML = %d bytes, %v; want all of the text, %v", n, len(text), removed, flag)
+		}
+	}
+}
+
+// The price stands beside a picture in a card. When the work for the widths of a message ends and
+// the price is read in a card that is too small for it, the message has the flag, also when that is
+// where a card is read again or in a later window.
+func TestHTMLFlagsAPriceBesideAPictureWhenTheWidthsEnd(t *testing.T) {
+	const most = sizeSteps / sizeStep // how many elements are looked at for the widths
+	icons := func(n int) string {
+		return `<div style="overflow:hidden"><img style="float:left" width="10" height="10"><div style="float:left">` + strings.Repeat("<i></i>", n) + `</div></div>`
+	}
+	card := func(width, more string) string {
+		return `<div class="card" style="width:` + width + `;height:200px;overflow:hidden;position:relative"><div style="width:600px"><div style="float:left">` +
+			`<img width="200" height="30"></div><div style="float:left"><b>29 euro</b><i></i></div></div>` + more + `</div>Goodbye`
+	}
+	again := func(n int, width string) string {
+		return `<!doctype html><div style="overflow:hidden">` + icons(n) + card(width, `<div style="position:absolute;bottom:0">New</div>`) + `</div>`
+	}
+	window := func(n int, width string) string {
+		return `<!doctype html><style>@media (max-width:400px){.card{width:` + width + `!important}}</style>` + icons(n) + card("900px", "")
+	}
+	for name, src := range map[string]string{"read again": again(most-1, "200px"), "a later window": window(most*6/10, "200px")} {
+		if text, removed := HTML(src); !removed || !strings.HasSuffix(text, "Goodbye") {
+			t.Errorf("%s: HTML = %q, %v; want the flag", name, text, removed)
+		}
+	}
+	checkAll(t, "read again, with room for the price", again(3, "900px"), "29 euro", "Goodbye")
+	checkAll(t, "a later window, with room for the price", window(3, "350px"), "29 euro", "Goodbye")
+}
+
+// A box that is looked at more than once has the same width as the first time, with what is known
+// about the tables in it by then.
+func TestHTMLReadsTablesInBoxesTheSameEachTime(t *testing.T) {
+	for name, row := range map[string]struct {
+		src, want string
+		removed   bool
+	}{
+		"a column that takes no room, in a float": {`<div style="overflow:hidden;float:left"><table cellspacing="0" cellpadding="0"><col><col style="visibility:collapse"><tr>` +
+			`<td style="overflow:hidden">Blue<div style="width:0;white-space:nowrap">shoes for 29 euro</div></td><td><div style="width:300px"></div></td></tr></table></div>`, "Blue\nshoes", true},
+		"a column that takes no room, in a table": {`<table style="table-layout:fixed;width:50%;overflow:hidden"><tr><td><table style="max-width:60%"><col><col style="visibility:collapse"><tr>` +
+			`<td style="overflow:hidden">Shoes</td><td style="width:max-content"><table><tr><td width="50%"></td></tr></table></td></tr></table></td></tr></table>`, "Shoes", false},
+		"the widths of the columns": {`<div style="overflow-x:hidden;width:80px;font-size:20px"><div style="position:absolute"></div><table><col style="visibility:collapse"><tr><td nowrap></td>` +
+			`<td nowrap>New blue shoes here</td></tr></table></div>`, "New blue", true},
+	} {
+		if text, removed := HTML("<!doctype html>" + row.src); text != row.want || removed != row.removed {
+			t.Errorf("%s: HTML = %q, %v; want %q, %v", name, text, removed, row.want, row.removed)
+		}
+	}
+}
+
+// Working out the widths of many products in tables in tables does not take more than a message gets.
+func TestHTMLReadsManyProductsInTablesInTables(t *testing.T) {
+	const products = 130
+	one := strings.Repeat(`<table width="100%"><tr><td style="overflow:hidden">New</td><td style="overflow:hidden">`, 5) +
+		strings.Repeat(`<div style="overflow:hidden">Blue shoes <b>29 euro</b></div>`, 3) + strings.Repeat("</td></tr></table>", 5)
+	text, removed := HTML("<!doctype html>" + strings.Repeat(one, products))
+	if n := strings.Count(text, "29 euro"); n != 3*products || removed {
+		t.Errorf("HTML = %d of %d products, %v; want all of them", n, 3*products, removed)
+	}
+}

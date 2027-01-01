@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -55,5 +56,58 @@ func TestBudgetIsEnoughForManyOffsets(t *testing.T) {
 	texts, removed, work := parts([]string{strings.Repeat(row("position:relative;left:4px"), 400)})
 	if removed || !slices.Equal(texts, plain) || work <= less || work > maxSteps/10 {
 		t.Errorf("removed %v, %d of %d letters, %d steps and %d without the offsets", removed, len(texts[0]), len(plain[0]), work, less)
+	}
+}
+
+// manyBoxes is a mail with deep boxes in each other, as some builders of newsletters make them,
+// with a short line in each and a product in the last one.
+func manyBoxes(open, end string, deep int) string {
+	const product = `<div style="overflow:hidden">Blue shoes<div style="padding-left:30%">29 euro</div></div>`
+	return strings.Repeat(open+"New ", deep) + product + strings.Repeat(end, deep)
+}
+
+// The widths of boxes in boxes are worked out once, not again for each box around them: a page of a
+// list with such messages takes little more memory than the steps that are counted for it. The
+// memory is counted and not the time, which depends on the computer.
+func TestBudgetCountsTheWidthsOfBoxesInBoxes(t *testing.T) {
+	var page [][2]string
+	for _, box := range [][3]string{
+		{"floats", `<div style="overflow:hidden;float:left">`, "</div>"},
+		{"rows", `<div style="display:flex"><div style="overflow:hidden">`, "</div></div>"},
+		{"tables", `<table align="left"><tr><td style="overflow:hidden">`, "</table>"},
+		{"lists", `<ul style="overflow:hidden;float:left"><li>`, "</ul>"},
+	} {
+		page = append(page, [2]string{box[0] + ", 45 deep", manyBoxes(box[1], box[2], 45)})
+		if box[0] != "tables" { // those are deeper than a message may be
+			page = append(page, [2]string{box[0] + ", 180 deep", manyBoxes(box[1], box[2], 180)})
+		}
+	}
+	b := NewBudget(5)
+	for i := range max(len(page), 25*fullSize>>20) { // fewer with the race detector
+		mail := page[i%len(page)]
+		left := b.left
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		texts, _, ok := b.Parts([]string{mail[1]})
+		runtime.ReadMemStats(&after)
+		if !ok || !strings.Contains(texts[0], "29 euro") {
+			t.Fatalf("message %d, %s: %q, read %v", i, mail[0], texts, ok)
+		}
+		if made, steps := after.Mallocs-before.Mallocs, left-b.left; made > uint64(2*steps) || steps > maxSteps/3 {
+			t.Errorf("message %d, %s: %d pieces of memory for %d steps", i, mail[0], made, steps)
+		}
+	}
+}
+
+// Laying out what is in a box one more time to see how wide the box is counts too. Nearly all the
+// work for text in columns is that.
+func TestBudgetCountsBoxesAsWideAsTheirText(t *testing.T) {
+	src := []string{manyBoxes(`<div style="columns:2;overflow:hidden;float:left">`, "</div>", 45)}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _, work := parts(src)
+	runtime.ReadMemStats(&after)
+	if made := after.Mallocs - before.Mallocs; made > uint64(8*work) {
+		t.Errorf("%d pieces of memory for %d steps", made, work)
 	}
 }
