@@ -5,6 +5,7 @@ package visible
 
 import (
 	"errors"
+	"hash/maphash"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,7 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 		return
 	}
 	collapsed = collapsed[:min(len(collapsed), maxColumns)]
+	sum := uint64(0)
 	for part := range n.ChildNodes() {
 		if part.Type != html.ElementNode || !w.m.pay(len(collapsed)/16) {
 			continue
@@ -83,7 +85,10 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 					if at < len(taken) {
 						if collapsed[at] {
 							if w.gone == nil {
-								w.gone = map[*html.Node]bool{}
+								w.gone, w.goneIn = map[*html.Node]bool{}, map[*html.Node]uint64{}
+							}
+							if !w.gone[cell] {
+								sum += maphash.Comparable(onceSeed, cell)
 							}
 							w.gone[cell] = true
 						}
@@ -96,6 +101,9 @@ func (w *walker) collapsedCells(n *html.Node, c *computed, alts []computed) {
 				taken[i] = max(0, taken[i]-1)
 			}
 		}
+	}
+	for ; n != nil && sum != 0; n = n.Parent {
+		w.goneIn[n] += sum
 	}
 }
 

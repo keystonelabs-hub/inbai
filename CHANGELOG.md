@@ -71,6 +71,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 - HTML mail: in a box that cuts off its text, inbAI now also places text that `position` counts from the bottom of a box in it without a height of its own. Text above the top or below the bottom is left out, and `hiddenTextRemoved` is then set. When it is not known how wide that box is, inbAI counts with the most lines that the text can have. A few words, such as a link at the end of a column, are kept when there is room for all of these lines. Longer text can be left out although a person sees it.
 - HTML mail: in a box that cuts off its text, inbAI now counts the padding, the border and the margin of a box that `position` counts from the right. Text in it that lies past the left or right edge is left out, and `hiddenTextRemoved` is then set. Text that is inside the edges is kept.
 - HTML mail: in a box that cuts off its text, a word straight after a picture as wide as the box, with no space between them, is no longer left out. It is on the next line.
+- HTML mail: inbAI now takes less time to work out how wide the boxes in a message are, because it keeps a width it worked out before. This work now has a lower limit of its own. When a message needs more, the widths count as not known and `hiddenTextRemoved` is set.
 
 ## v0.1.0-beta.9 (2026-12-27)
 

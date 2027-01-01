@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"hash/maphash"
 	"math"
 	"strconv"
 	"strings"
@@ -76,6 +77,7 @@ type sizeNotes struct {
 	order  map[*html.Node]*turns // see turns and cells
 	bare   bool                  // a picture that does not say how wide it is asks for no room
 	grows  map[*html.Node]growing
+	from   map[fitKey]onceNote // for the ones in fits that workOut noted
 }
 
 type fitKind uint8
@@ -89,6 +91,174 @@ const (
 	fitFirm                   // see firmIn
 	fitColumns                // see columnLeast
 )
+
+// onceKey is all that the width of what is in a box goes by: the box, its whole style, and what
+// of the reading the styles of the elements in it go by.
+type onceKey struct {
+	fitKey
+	depth               int
+	age                 pageAge
+	on, floated, pulled bool
+	sheet               [5]bool // what a style that is read later can still set: see sheet.define
+	below               int     // the same
+	gone                uint64  // see goneIn in walker
+	style               uint64
+}
+
+// onceFit is such a width, and what it took to work it out.
+type onceFit struct {
+	fit
+	key             onceKey
+	floated, pulled bool       // what it noted about the elements in the box
+	steps           int        // the steps, without those for in and for rules
+	rules, less     int        // the steps for rules that were matched before, and when the box is read again: see match
+	other           int        // the steps that are in none of these, while it is worked out
+	columns         []track    // what tableFit noted
+	in              []*onceFit // the widths that it goes by
+	since           int        // see onceFits
+	mixed           bool       // it goes by a width that was noted in another state
+	round           int        // when agrees read it last
+}
+
+// moves is true when the width says something about the elements after the box.
+func (o *onceFit) moves() bool { return o.floated != o.key.floated || o.pulled != o.key.pulled }
+
+// onceFits is the widths that were worked out in a reading. time goes up with each one that is
+// noted in sizeNotes, and round with each call of agrees.
+type onceFits struct {
+	kept        map[onceKey]*onceFit
+	now         *onceFit // the one being worked out, or nil
+	time, round int
+}
+
+// onceNote is the onceFit that a width in sizeNotes is from, and when it was noted.
+type onceNote struct {
+	of *onceFit
+	at int
+}
+
+// matched notes that the rules f were asked for, which took steps.
+func (all *onceFits) matched(f *matched, steps int) {
+	if o := all.now; o != nil {
+		cost := seenCost + len(f.rules) + len(f.inline)
+		o.rules, o.less, o.other = o.rules+cost, o.less+cost/againCost, o.other+steps
+	}
+}
+
+var onceSeed = maphash.MakeSeed()
+
+// onceKey is the key of the box key.n, which has the style c. Two styles that differ have another
+// hash. What the hash leaves out is set again for each element before it is read, or not read for a
+// width at all.
+func (w *walker) onceKey(key fitKey, c *computed, depth int) onceKey {
+	of := *c
+	of.around, of.out, of.trim, of.strip, of.maybe, of.lineSrc, of.found, of.sizes = nil, nil, nil, nil, nil, nil, nil, nil
+	of.leastW, of.leastIn, of.wordsW, of.lineW, of.rightW, of.rightLess, of.rightShare = 0, 0, 0, 0, 0, 0, false
+	of.most, of.holds, of.reaches, of.asWide, of.hugs, of.isSnug, of.unshared = 0, 0, extentX{}, false, fit{}, false, false
+	var h maphash.Hash
+	h.SetSeed(onceSeed)
+	maphash.WriteComparable(&h, of)
+	if c.maybe != nil {
+		maphash.WriteComparable(&h, *c.maybe)
+	}
+	sh := w.sheet
+	return onceKey{key, depth, w.age, w.flow.on, w.floated, w.pulled, [5]bool{sh.capitals, sh.spaces, sh.widens, sh.reflows, sh.unread},
+		len(sh.below), w.goneIn[key.n], h.Sum64()}
+}
+
+// workOut is the width key of a box with the style c, which read works out. One that was worked
+// out before takes the steps again that it would take without that, and notes the same, so that a
+// mail reaches the limit at the same place.
+func (w *walker) workOut(key fitKey, c *computed, depth int, read func() fit) fit {
+	all := w.once
+	around := all.now
+	if f, ok := w.sizes.fits[key]; ok {
+		if around != nil {
+			if was := w.sizes.from[key]; was.at > around.since {
+				// It is from what is being worked out.
+			} else if was.of == nil || was.of.moves() || was.of.key != w.onceKey(key, c, depth) {
+				around.mixed = true
+			} else {
+				around.in = append(around.in, was.of)
+			}
+		}
+		return f
+	}
+	once, left := w.onceKey(key, c, depth), w.m.steps
+	all.round++
+	o := all.kept[once]
+	if o != nil && w.agrees(o) {
+		w.notes(o)
+	} else {
+		o = &onceFit{key: once, since: all.time}
+		all.now = o
+		o.fit = read()
+		all.now = around
+		o.floated, o.pulled, o.steps = w.floated, w.pulled, left-w.m.steps-o.other
+	}
+	if w.m.spent || w.m.steps < 0 {
+		return unfit
+	}
+	if w.floated, w.pulled = o.floated, o.pulled; o.mixed {
+		w.keep(key, o.fit)
+	} else {
+		w.note(o)
+		all.kept[once] = o
+	}
+	if around != nil {
+		around.in, around.other, around.mixed = append(around.in, o), around.other+left-w.m.steps, around.mixed || o.mixed
+	}
+	return o.fit
+}
+
+// note notes o for the boxes that have the same one around them.
+func (w *walker) note(o *onceFit) {
+	w.once.time++
+	w.keep(o.key.fitKey, o.fit)
+	if w.sizes.from == nil {
+		w.sizes.from = map[fitKey]onceNote{}
+	}
+	if w.sizes.from[o.key.fitKey] = (onceNote{o, w.once.time}); o.columns != nil {
+		w.sizes.tracks[fitKey{o.key.n, o.key.room, fitColumns, o.key.bare}] = o.columns
+	}
+}
+
+// agrees is true when o would be worked out with the same widths as before: each one in it is not
+// noted now, or is noted in the same state.
+func (w *walker) agrees(o *onceFit) bool {
+	if o.round == w.once.round {
+		return true
+	}
+	o.round = w.once.round
+	for _, in := range o.in {
+		if _, ok := w.sizes.fits[in.key.fitKey]; !ok {
+			if !w.agrees(in) {
+				return false
+			}
+		} else if was := w.sizes.from[in.key.fitKey].of; was == nil || in.moves() || was != in && was.key != in.key {
+			return false
+		}
+	}
+	return true
+}
+
+// notes takes the steps for o, and for what is in it and not noted, and notes them.
+func (w *walker) notes(o *onceFit) bool {
+	for _, in := range o.in {
+		if _, ok := w.sizes.fits[in.key.fitKey]; !ok && !w.notes(in) {
+			return false
+		}
+	}
+	rules := o.rules
+	if w.reread.boxes != nil {
+		rules = o.less
+	}
+	if !w.m.pay(o.steps + rules) {
+		return false
+	}
+	w.note(o)
+	return true
+}
 
 // extentX is how wide a box can be: outer with its borders, and inner without its padding. A box
 // that is as wide as its lines can be less narrower: see fit.
@@ -161,7 +331,7 @@ func (w *walker) spare(depth int, read func()) bool {
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{map[fitKey]fit{}, map[fitKey][]track{}, map[*html.Node]*turns{}, false, nil}
+	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}}
 	if depth > 0 { // it holds for the other boxes in the same one too
 		if in := w.styles[depth-1]; in.sizes == nil {
 			in.sizes = w.sizes
@@ -850,25 +1020,17 @@ func (c *computed) snugIn(room float64) (px, less float64) {
 
 // fitIn is how wide what is in n is, without the padding of n.
 func (w *walker) fitIn(n *html.Node, c *computed, depth int) fit {
-	key := fitKey{n, c.wide, fitAll, w.sizes.bare}
-	if f, ok := w.sizes.fits[key]; ok {
-		return f
-	}
-	f := unfit
-	switch {
-	case depth >= maxDepth || c.strange() || c.own[pColumns] != "" || w.sheet.widens || !w.m.pay(1):
-	case partOf(n.Data, c.own[pDisplay]) == partTable:
-		f = w.tableFit(n, c, depth)
-	case c.kids != kidsFlow && c.own[pDisplay] != "contents":
-		f = w.itemsFit(n, c, depth, fitAll)
-	default:
-		f = w.linesFit(n, c, depth, w.age == oldAge)
-	}
-	if w.m.spent || w.m.steps < 0 {
-		return unfit
-	}
-	w.keep(key, f)
-	return f
+	return w.workOut(fitKey{n, c.wide, fitAll, w.sizes.bare}, c, depth, func() fit {
+		switch {
+		case depth >= maxDepth || c.strange() || c.own[pColumns] != "" || w.sheet.widens || !w.m.pay(1):
+			return unfit
+		case partOf(n.Data, c.own[pDisplay]) == partTable:
+			return w.tableFit(n, c, depth)
+		case c.kids != kidsFlow && c.own[pDisplay] != "contents":
+			return w.itemsFit(n, c, depth, fitAll)
+		}
+		return w.linesFit(n, c, depth, w.age == oldAge)
+	})
 }
 
 // tiedIn is fitIn for cell n when no line ends at a picture in it, as the text after a picture is
@@ -878,15 +1040,7 @@ func (w *walker) tiedIn(n *html.Node, c *computed, depth int) fit {
 	if w.age == oldAge || f == unfit || c.kids != kidsFlow {
 		return f
 	}
-	key := fitKey{n, c.wide, fitTied, w.sizes.bare}
-	if tied, ok := w.sizes.fits[key]; ok {
-		return tied
-	}
-	if f = w.linesFit(n, c, depth, true); w.m.spent || w.m.steps < 0 {
-		return unfit
-	}
-	w.keep(key, f)
-	return f
+	return w.workOut(fitKey{n, c.wide, fitTied, w.sizes.bare}, c, depth, func() fit { return w.linesFit(n, c, depth, true) })
 }
 
 // linesFit is fitIn for a box with lines and other boxes in it. With tied, no line ends at a
@@ -1623,6 +1777,9 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 			list[i].high = col.least
 		}
 		w.sizes.tracks[fitKey{n, c.wide, fitColumns, w.sizes.bare}] = list
+		if now := w.once.now; now != nil {
+			now.columns = list
+		}
 	}
 	between := 0.0
 	if n.Data == "table" && !c.collapses {
