@@ -459,3 +459,65 @@ func (c *computed) enterCell(w *walker, n *html.Node) {
 		c.wideUnsure = true
 	}
 }
+
+// cellShare makes c.slim no more than the room that the other columns leave cell n, in a table
+// that has a set width. The lines in the cell are then counted for a table that is that narrow.
+func (w *walker) cellShare(n *html.Node, c *computed, depth int) {
+	table, at := w.tableOf(n, depth)
+	if table == nil || at >= depth || w.styles[at] == nil || c.floats() || c.outOfFlow() {
+		return
+	}
+	in := w.styles[at]
+	if in.own[pTableLayout] == "fixed" {
+		return
+	}
+	if _, state := in.px(pWidth, 0); state != lenKnown || strings.Contains(in.own[pWidth], "%") {
+		if _, state := in.px(pMaxWidth, 0); state != lenKnown || strings.Contains(in.own[pMaxWidth], "%") || !in.auto(pWidth) {
+			return
+		}
+	}
+	room := infinite
+	if w.spare(at, func() { room = w.columnRoom(n, c, table, at) }) {
+		c.slim = min(c.slim, max(0, room))
+	}
+}
+
+// columnRoom is how wide cell n can be at most in a table with the style at w.styles[at], which is
+// as wide as its style says when its columns have room, and as wide as its columns when not.
+func (w *walker) columnRoom(n *html.Node, c *computed, table *html.Node, at int) float64 {
+	in := w.styles[at]
+	from, ok := w.cells(table).places[n]
+	if !ok || w.span(n, "colspan") != 1 {
+		return infinite
+	}
+	key := fitKey{table, in.wide, fitColumns, w.sizes.bare}
+	list, ok := w.sizes.tracks[key]
+	if !ok {
+		w.tableFit(table, in, at)
+		if list = w.sizes.tracks[key]; list == nil {
+			w.sizes.tracks[key] = []track{}
+		}
+	}
+	if from >= len(list) {
+		return infinite
+	}
+	left, own := in.slim, list[from]
+	if table.Data == "table" && !in.collapses && in.cellGap.across.by == (rates{}) {
+		left -= in.cellGap.across.px * float64(len(list)+1)
+	}
+	for i, t := range list {
+		if t.rest || t.high >= infinite {
+			return infinite
+		}
+		if i == from {
+			continue
+		}
+		least := t.held * (1 - narrowLetters)
+		if own.firm == 0 { // a column with a width gets it before this one gets more than it needs
+			least = max(least, t.firm)
+		}
+		left -= least
+	}
+	room, _ := w.cellRoom(n, c)
+	return max(own.held, left) - c.pad(pPadLeft) - c.pad(pPadRight) - room
+}

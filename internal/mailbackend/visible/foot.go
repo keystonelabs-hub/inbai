@@ -75,6 +75,7 @@ type reread struct {
 	higher   bool // something in it goes by the end of a box that is not known yet
 	// most is what measure found for the boxes in it, so that it is not found again each time.
 	most map[*html.Node]float64
+	low  *bool // a box that stands from the end of another was met before it was read again
 }
 
 // starts is true for a box that is read again with all that is in it when that is needed. How
@@ -166,6 +167,7 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	was.reread.spills = spills
 	if outer.of == nil {
 		was.reread.most = map[*html.Node]float64{}
+		was.reread.low = new(bool)
 	}
 	w.reread = was.reread
 	w.inside(n, c, alts, item, open, depth)
@@ -215,6 +217,9 @@ func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool)
 		if c.found = r.boxes[n]; c.found == nil || r.sizes {
 			c.found = notFound
 		}
+	}
+	if r.boxes == nil && c.hangs() {
+		*r.low = true
 	}
 	shut, loose, box := r.shut, r.loose, r.box
 	r.shut = shut || c.closes()
@@ -449,6 +454,9 @@ func (f *flow) rest(before *flow, kind layout, item bool) {
 func (f *flow) stand(c *computed, tag string, at *origin) {
 	e, h, own := at.foot, at.low-at.y, c.found
 	adrift := own.known() && c.hangs() && at.shifty(c)
+	word := sizeWord(c.own[pWidth])
+	thin := own.known() && !c.nowrap && c.hangs() && !adrift && own.folds > 0 &&
+		(c.auto(pWidth) && own.wide.px > c.wide+c.pad(pPadLeft)+c.pad(pPadRight)+tinyPx || word == "fit-content" || word == "min-content")
 	more := 0.0
 	if adrift && !at.line {
 		if more = own.folds; !c.auto(pLeft) && !c.auto(pRight) || !c.auto(pWidth) || !c.auto(pMaxWidth) {
@@ -527,6 +535,12 @@ func (f *flow) stand(c *computed, tag string, at *origin) {
 	if own.known() {
 		f.cut.top -= max(0, f.cover-at.cover)
 	}
+	if thin && !at.line { // its text is on more lines than it is taken to be
+		up := own.folds
+		if low := atBottom && !atTop; low && f.y-up < f.cut.top || !low && f.y+own.high.px+up > f.cut.bottom {
+			f.narrowClip = true
+		}
+	}
 	f.stopAt(c.win, e)
 	f.foot, f.ends = foot{}, false
 	edge := at.cut.bottom
@@ -589,7 +603,7 @@ func (w *walker) hangIn(n *html.Node, c *computed, depth int) {
 		}
 		w.spare(depth, func() {
 			// Where no line in it can end for want of room, it is as wide as its longest one.
-			if in := w.fitIn(n, c, depth); in.least >= in.most && in.most < infinite && !inPart && w.plainEnds(n) {
+			if in := w.fitIn(n, c, depth); in.least >= in.most && in.most < infinite && !inPart && (c.sheet == nil || !c.sheet.hyphened) && w.plainEnds(n) {
 				room = max(room, in.most*wideLetters+c.font)
 			}
 		})

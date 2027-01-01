@@ -73,10 +73,11 @@ type fitKey struct {
 
 // sizeNotes is what is remembered while the box around has the same style.
 type sizeNotes struct {
-	fits   map[fitKey]fit        // how wide what is in a box is: see fitIn
-	tracks map[fitKey][]track    // the columns of the grids and tables: see holding and columnsOf
-	order  map[*html.Node]*turns // see turns and cells
-	bare   bool                  // a picture that does not say how wide it is asks for no room
+	fits   map[fitKey]fit         // how wide what is in a box is: see fitIn
+	tracks map[fitKey][]track     // the columns of the grids and tables: see holding and columnsOf
+	order  map[*html.Node]*turns  // see turns and cells
+	rows   map[*html.Node]*rowSum // the rows of the grids: see inRows
+	bare   bool                   // a picture that does not say how wide it is asks for no room
 	grows  map[*html.Node]growing
 	from   map[fitKey]onceNote // for the ones in fits that workOut noted
 }
@@ -281,7 +282,10 @@ const (
 // side gives c, the style of n, a right side where it cuts off what is past it.
 func (w *walker) side(n *html.Node, c *computed, depth int) {
 	part := partOf(n.Data, c.own[pDisplay])
-	if w.flow.page || !c.hard(pOverflowX) || n.Data == "html" || n.Data == "body" || part == partRows || part == partRow ||
+	// A box that scrolls shows only its start when the row it is in leaves it next to no room.
+	scrolls := !c.hard(pOverflowX) && c.scrollBox() && depth > 0 && w.styles[depth-1].kids == kidsRow && c.auto(pWidth) &&
+		c.auto(pMinWidth) && c.maybe == nil
+	if w.flow.page || !c.hard(pOverflowX) && !scrolls || n.Data == "html" || n.Data == "body" || part == partRows || part == partRow ||
 		!c.boxed(n.Data) {
 		return
 	}
@@ -299,6 +303,9 @@ func (w *walker) side(n *html.Node, c *computed, depth int) {
 	}
 	wide, pads := at.outer, c.pad(pPadLeft)+c.pad(pPadRight)
 	if !(wide < c.clipW) {
+		return
+	}
+	if scrolls && (wide-pads >= scrollable || at.by != byRoom) {
 		return
 	}
 	by := rates{}
@@ -332,7 +339,7 @@ func (w *walker) spare(depth int, read func()) bool {
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}}
+	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, rows: map[*html.Node]*rowSum{}}
 	if depth > 0 { // it holds for the other boxes in the same one too
 		if in := w.styles[depth-1]; in.sizes == nil {
 			in.sizes = w.sizes
@@ -1154,6 +1161,19 @@ func (w *walker) roomSure(n *html.Node, depth int) bool {
 	return false
 }
 
+// drawnOff is true for a box that a style can draw at another place than its own.
+func (c *computed) drawnOff() bool {
+	if c.shifted() {
+		return true
+	}
+	for _, p := range []prop{pTransform, pTransformMoz, pTranslate, pScale, pRotate} {
+		if !noOpTransform(c.own[p]) {
+			return true
+		}
+	}
+	return false
+}
+
 // shrinkInline makes box n as wide as what can be in it, with some room for wider letters, or as
 // wide as what is left of the line when that is more. n is a box in a line without a width of its
 // own. Any other box stays as it is, and so does one whose content has no known width, and one that
@@ -1164,6 +1184,9 @@ func (w *walker) shrinkInline(n *html.Node, c *computed, item bool, depth int) {
 		!c.auto(pWidth) || c.opaque(pMinWidth) || c.opaque(pMaxWidth) ||
 		layoutOf(n.Data, c.own[pDisplay]) != layoutBox || isPicture(n) || isField(n.Data) ||
 		f.rtl && c.pad(pMarginRight) < 0 { // it starts past the line, so where its lines start counts
+		return
+	}
+	if c.drawnOff() { // where it ends then is not where its place ends
 		return
 	}
 	var in fit
@@ -1785,7 +1808,7 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 		if !w.m.pay(1 + len(c.own[pGridTracks])/8) {
 			return unfit
 		}
-		if px, others, parts, count = trackRoom(tracksOf(c, 0)); count == 0 || !w.m.pay(count) {
+		if px, others, parts, count = trackRoom(tracksOf(c, 0, false)); count == 0 || !w.m.pay(count) {
 			return unfit
 		}
 	} else if c.grid() && c.own[pGridColumns] == severalColumns || c.own[pOldBox] != "" || c.own[pFlexDirection] == opaqueValue {
@@ -1971,7 +1994,7 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 	if !fixed {
 		list := make([]track, len(t.cols))
 		for i, col := range t.cols {
-			list[i].high = col.least
+			list[i] = track{high: col.least, firm: t.px[i], held: t.words[i], rest: t.joined}
 		}
 		w.sizes.tracks[fitKey{n, c.wide, fitColumns, w.sizes.bare}] = list
 		if now := w.once.now; now != nil {
@@ -2008,15 +2031,17 @@ type columnFit struct {
 	w       *walker
 	cols    []fit
 	px      []float64 // the width that a style gives them
+	words   []float64 // how wide they are at least without that width
 	taken   []int     // for how many rows a cell from above is in them
 	caption float64
 	lost    bool
+	joined  bool // a cell is in more than one column
 }
 
 // grow makes sure that there are n columns.
 func (t *columnFit) grow(n int) {
 	for len(t.cols) < min(n, maxColumns) {
-		t.cols, t.px, t.taken = append(t.cols, fit{}), append(t.px, 0), append(t.taken, 0)
+		t.cols, t.px, t.words, t.taken = append(t.cols, fit{}), append(t.px, 0), append(t.words, 0), append(t.taken, 0)
 	}
 }
 
@@ -2083,6 +2108,7 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 			return
 		}
 		end := min(at+span, len(t.cols))
+		t.joined = t.joined || span > 1
 		f := t.w.boxFit(ch, &in, depth+1)
 		has, px := fit{}, 0.0
 		for i := at; i < end; i++ {
@@ -2101,12 +2127,17 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 		}
 		last.share, last.loss = last.share || f.share, max(last.loss, f.loss)
 		last.parted = last.parted || f.parted
+		words := f.least
 		if v, ok := in.size(pWidth); ok {
 			room, _ := t.w.cellRoom(ch, &in)
 			if v = in.boxOf(ch.Data, v, in.padsIn(0)+room); v > px {
 				t.px[end-1] += v - px
 			}
+			if in.own[pMinWidth] == "" { // a table with too little room makes the cell less wide than that
+				words = min(words, t.w.fitIn(ch, &in, depth+1).least+in.padsIn(0)+room)
+			}
 		}
+		t.words[end-1] = max(t.words[end-1], words)
 		at = end
 	}
 	for skip(); at < len(t.taken); skip() {

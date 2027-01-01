@@ -206,6 +206,7 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 		frozen   bool
 		minOuter float64
 		maxOuter float64
+		tight    float64 // for a table that is wider than its width says, that width
 	}
 	var items []item
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
@@ -282,6 +283,7 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 		m.endLine()
 		minW, maxW := m.minW, m.maxW
 		base, loose := maxW, shrink == 0
+		tight := 0.0
 		basisRaw := in.own[pBasis]
 		if basisRaw == "" || basisRaw == "auto" || basisRaw == "content" {
 			basisRaw = in.own[pWidth]
@@ -360,6 +362,9 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 				return inRow{}
 			}
 			minW = max(minW, least-marginX-padX)
+			if set := min(base, limitW); set < minW { // its columns can be as narrow as its width says
+				tight = max(1, set)
+			}
 			base, limitW = max(base, minW), max(limitW, minW)
 		}
 		items = append(items, item{
@@ -375,6 +380,7 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 			marginX:  marginX,
 			minOuter: minW + padX,
 			maxOuter: limitW + padX,
+			tight:    tight,
 		})
 	}
 	if len(items) < 2 {
@@ -463,9 +469,6 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 		total += items[i].size + items[i].marginX
 	}
 	full := total > avail+edgeRoom
-	if full && w.flow.cut.right == infinite {
-		return inRow{}
-	}
 	shares := make(map[*html.Node]flexShare, len(items))
 	// How wide the words of a loose box are is not known well enough to say where the boxes after
 	// it stand. These get no share, and the one after the first of them can start further along.
@@ -487,7 +490,11 @@ func (w *walker) shareFlexRow(n *html.Node, c *computed, depth int) inRow {
 			continue
 		}
 		inner := max(0, it.size-it.padX)
-		shares[it.n] = flexShare{wide: inner, slim: inner, isText: it.isText}
+		slim := inner
+		if it.tight > 0 {
+			slim = min(slim, it.tight)
+		}
+		shares[it.n] = flexShare{wide: inner, slim: slim, isText: it.isText}
 	}
 	r.shares = shares
 	return r

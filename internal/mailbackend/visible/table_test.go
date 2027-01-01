@@ -3,7 +3,10 @@
 
 package visible
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestHTMLTableColumnWidthAndFixedLayout(t *testing.T) {
 	const clip = `<div style="overflow:hidden;width:300px">`
@@ -86,5 +89,24 @@ func TestHTMLTableRowWithGridFlexAndBlockDisplay(t *testing.T) {
 		{"tr display:grid keeps stacked td in tall box", `<div style="overflow:hidden;height:80px;width:400px"><table cellpadding="0" cellspacing="0"><tr style="display:grid"><td height="20">first</td><td>MARKER</td></tr></table></div>`},
 		{"tr display:flex keeps fitting flex td", `<div style="overflow:hidden;width:400px"><table cellpadding="0" cellspacing="0"><tr style="display:flex;width:400px"><td style="flex:0 0 150px">first</td><td style="flex:0 0 150px">MARKER</td></tr></table></div>`},
 		{"tr display:block keeps ordinary responsive newsletter cells", `<div style="overflow:hidden;height:80px;width:400px"><table cellpadding="0" cellspacing="0"><tr style="display:block"><td style="display:block">first</td><td style="display:block">MARKER</td></tr></table></div>`},
+	})
+}
+
+func TestHTMLTableInAGridColumnAndAGridWithAHeight(t *testing.T) {
+	const lines = `<table cellpadding="0" cellspacing="0"><tr><td>Total</td><td>MARKER</td></tr></table>`
+	side := func(columns string) string {
+		return `<div style="overflow:hidden;width:300px"><div style="display:grid;grid-template-columns:` + columns + `"><div>Blue jacket</div><div>` + lines + `</div></div></div>`
+	}
+	rows := `<table cellpadding="0" cellspacing="0">` + strings.Repeat(`<tr><td height="30">Blue jacket</td></tr>`, 7) + `<tr><td height="30">MARKER</td></tr></table>`
+	high := func(height string) string {
+		return `<div style="display:grid;height:` + height + `"><div>Your order</div><div style="overflow:hidden">` + rows + `</div></div>`
+	}
+	checkBoxes(t, false, []boxCase{
+		{"table in a column past the card", side("300px 150px")},
+		{"table in a low grid", high("120px")},
+	})
+	checkWhole(t, []boxCase{
+		{"table in a column that fits", side("150px 150px")},
+		{"table in a high grid", high("600px")},
 	})
 }

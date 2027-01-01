@@ -922,6 +922,9 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		if alt.own[pClear] != c.own[pClear] {
 			c.own[pClear] = opaqueValue
 		}
+		if alt.own[pGridAreas] != c.own[pGridAreas] {
+			c.own[pGridAreas] = opaqueValue
+		}
 		if stays != nil {
 			was := alt
 			stays = append(stays, &was)
@@ -1916,6 +1919,9 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		c.noWidth = (!known || px <= 0) && !strings.Contains(c.own[pWidth], "%") ||
 			of == c.own[pWidth] && strings.Trim(of, "0.%") == "" // browsers take no notice of it
 		c.enterCell(w, n)
+		if w.flow.cut.bottom < infinite {
+			w.cellShare(n, c, depth)
+		}
 	}
 	outerNowrapCell := w.inNowrapCell
 	if part == partCell {
@@ -1941,6 +1947,18 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			c.leastW = px - c.pad(pMarginLeft) - c.pad(pMarginRight)
 		}
 		c.wordsW = w.itemWords(n, c, depth)
+	} else if w.flow.on && depth > 0 && w.styles[depth-1].manyColumns() {
+		w.inGrid(n, c, depth)
+	}
+	if w.flow.on && depth > 0 && w.styles[depth-1].grid() {
+		w.inRows(n, c, depth)
+	}
+	if depth > 0 {
+		w.held(c, depth)
+	}
+	c.rowsMost = w.rowsThere(n, c)
+	if rows := c.rows(); len(rows) >= 32 && len(rows) <= longTracks {
+		w.m.pay(len(rows) / 32) // for reading them
 	}
 	marked := false
 	if c.stuck, c.unsureMost = false, false; w.flow.on && !item && (c.onOneLine || w.flow.one) && !c.outOfFlow() && !c.floats() &&

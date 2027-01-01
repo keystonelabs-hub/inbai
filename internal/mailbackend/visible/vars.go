@@ -97,6 +97,7 @@ func (sh *sheet) define(decls []decl) []decl {
 			sh.spaces = sh.spaces || d.v == spaces
 			sh.widens = sh.widens || strings.HasPrefix(d.v, wider)
 			sh.reflows = sh.reflows || strings.HasSuffix(d.v, reflows)
+			sh.hyphened = sh.hyphened || strings.HasPrefix(d.v, hyphened)
 		default:
 			return false
 		}

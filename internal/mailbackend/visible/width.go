@@ -948,6 +948,7 @@ const (
 	wider    = "wider"
 	reflows  = "reflows"
 	spaces   = "spaces"
+	hyphened = "hyphened"
 )
 
 // widerDecl says that a declaration is of a property that is not read here and can make a word
@@ -1009,6 +1010,9 @@ func widerDecl(name, val string) string {
 			return wider + " " + reflows // it stands after the last word in the element
 		}
 	case "word-break", "line-break", "hyphens", "-webkit-hyphens", "-ms-hyphens":
+		if val == "auto" && name != "word-break" && name != "line-break" {
+			return hyphened + " " + reflows // a line can end inside a word
+		}
 		if val == "break-all" || val == "anywhere" || val == "auto" && name != "line-break" {
 			return reflows
 		}

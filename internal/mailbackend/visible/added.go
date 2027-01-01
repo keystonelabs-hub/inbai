@@ -356,7 +356,7 @@ func parseContentValue(raw string) (addedContent, bool) {
 			if skipString(tok, 0) != len(tok) {
 				return addedContent{}, false
 			}
-			text := unquote(tok[1:max(1, len(tok)-1)])
+			text := unquote(stringText(tok))
 			if text != "" {
 				ac.parts = append(ac.parts, contentPart{kind: partText, text: text})
 			}
