@@ -55,6 +55,27 @@ func TestDeployComposePassesPublicURL(t *testing.T) {
 	}
 }
 
+// .dockerignore leaves out .git, so the commit reaches the image only as a build
+// argument. An ARG of the build stage does not reach the last stage.
+func TestDeployComposeImageRecordsTheCommit(t *testing.T) {
+	dockerfile := readDeployCompose(t, "Dockerfile")
+	last := dockerfile[strings.LastIndex(dockerfile, "\nFROM ")+1:]
+	_, afterARG, ok := strings.Cut(last, "\nARG INBAI_COMMIT=\"\"\n")
+	if !ok {
+		t.Fatalf("the last stage does not declare ARG INBAI_COMMIT with an empty default:\n%s", last)
+	}
+	if !strings.Contains("\n"+afterARG, "\nLABEL org.opencontainers.image.revision=\"$INBAI_COMMIT\"\n") {
+		t.Errorf("the last stage does not label the image with INBAI_COMMIT after the ARG:\n%s", last)
+	}
+}
+
+func TestDeployComposePassesTheCommit(t *testing.T) {
+	svc := deployService(t, readDeployCompose(t, "compose.yaml"), "inbaid")
+	if !strings.Contains(svc, "\n      args:\n        INBAI_COMMIT: ${INBAI_COMMIT:-}\n") {
+		t.Errorf("the inbaid build does not receive INBAI_COMMIT with an empty default:\n%s", svc)
+	}
+}
+
 // The caddy service runs only with the public profile, proxies over the
 // Compose network, and takes its host name from the environment.
 func TestDeployComposeCaddyService(t *testing.T) {

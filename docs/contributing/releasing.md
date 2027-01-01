@@ -63,7 +63,7 @@ Only one release runs at a time. A second one waits until the first is done. Git
 The checks are in `packaging/release/check.sh`, and you can run them from a checkout. Then the workflow:
 
 1. Runs `go test ./...` and the reference and docs checks, in a job of its own that can only read the repository.
-2. Builds `inbai` and `inbaid` for macOS (`arm64` and `amd64`), Linux (`amd64` and `arm64`), and Windows (`amd64`) with `-ldflags "-X github.com/keystonelabs-hub/inbai/internal/version.Version=<version>"`.
+2. Builds `inbai` and `inbaid` for macOS (`arm64` and `amd64`), Linux (`amd64` and `arm64`), and Windows (`amd64`) with `CGO_ENABLED=0`, `-trimpath`, and `-ldflags "-s -w -X github.com/keystonelabs-hub/inbai/internal/version.Version=<version>"`.
 3. Publishes the archives, `checksums.txt`, and rendered `inbai.rb` formula on a GitHub Release. The release notes are the version's section of `CHANGELOG.md`.
 4. Marks versions containing `-` as prereleases.
 

@@ -21,3 +21,8 @@ EXPOSE 8787
 # whose uid the image cannot know, or root may read it. The entrypoint starts as
 # root, copies that file for the inbaid user, and runs inbaid as that user.
 ENTRYPOINT ["/entrypoint.sh"]
+# The commit inbaid is built from, as the person who builds gives it: .git is not
+# in the build context, so Go cannot record it. Last, so that a new value keeps
+# the cached layers above.
+ARG INBAI_COMMIT=""
+LABEL org.opencontainers.image.revision="$INBAI_COMMIT"

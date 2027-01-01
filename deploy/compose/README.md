@@ -40,6 +40,8 @@ export STALWART_RECOVERY_MODE=1
 docker compose up -d
 ```
 
+To record the commit in the image, run `INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build` instead of `docker compose up -d`. See [Which commit inbaid is built from](#which-commit-inbaid-is-built-from).
+
 Expected: Docker builds the `inbaid` image, then reports `postgres`, `stalwart`, and `inbaid` as started. `docker compose logs inbaid` shows `waiting for /config/config.json`. That is correct: `inbaid` waits until step 3 has written the config.
 
 Recovery mode serves Stalwart's management API on port 8080 inside the container. This file publishes that port on `127.0.0.1` only. Do not publish it on a public address.
@@ -161,6 +163,28 @@ Earlier versions of this file published Stalwart's HTTPS on port 443 of every in
 - **No relay.** After Stalwart has left recovery mode, `inbai domain relay` points other domains at an authenticated SMTP server. See [Outbound mail](../../docs/guides/domain-setup.md#outbound-mail). `INBAI_OPERATOR_PASSWORD` is the operator password from step 3, which is `STALWART_RECOVERY_ADMIN_PASSWORD` unless you changed it.
 - **No second `inbaid` on the host.** Do not run `inbaid serve` next to the container. Port 5432 is not published, so a host process cannot reach this database. Tokens carry the listen address as their audience. The container listens on `0.0.0.0:8787` and a host process on `127.0.0.1:8787`, so one does not accept the other's tokens. A second replica that shares tokens and queues needs the same database and the same `--addr`.
 
+## Which commit inbaid is built from
+
+The build leaves out `.git`, so the image records the commit only when you pass it. After you update your clone, build and restart with the commit:
+
+1. Look at the versions in the updated `compose.yaml`. If it names another Stalwart, PostgreSQL, or Caddy version, make the backup in [Upgrade Stalwart](#upgrade-stalwart) first, because the command in step 3 replaces them too.
+2. Export `PG_PASSWORD`, `STALWART_RECOVERY_ADMIN_PASSWORD`, and `INBAI_CONFIG_DIR` again with the values you saved, and every other variable you set, such as `API_HOST` and `INBAI_PUBLIC_URL`. Do not make new passwords. Leave `STALWART_RECOVERY_MODE` unset or `0`, or Stalwart starts in recovery mode.
+3. Build and restart:
+
+   ```sh
+   INBAI_COMMIT="$(git rev-parse HEAD)" docker compose up -d --build
+   ```
+
+   If you did step 8, add `--profile public` after `docker compose`. Without the profile, Caddy stays on its old version.
+
+To read the commit of the running `inbaid` container, export the three variables named first in step 2, then run:
+
+```sh
+docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$(docker compose ps -q inbaid)"
+```
+
+Without `INBAI_COMMIT` the build still works and the label is empty. A later rebuild without it empties the label. Set it on the command itself, as above: a value you export or keep in an `.env` file goes out of date with the next commit. The value is what the person who builds says it is: uncommitted changes in the clone are built into the image, and the label does not show them.
+
 ## Upgrade Stalwart
 
 This file pins `stalwartlabs/stalwart:v1.3.2`. That is the version inbAI is tested with. A newer inbAI names a newer tag in its own copy of this file. PostgreSQL and Caddy are pinned in the same way, and the steps below upgrade them too.
@@ -172,6 +196,8 @@ This file pins `stalwartlabs/stalwart:v1.3.2`. That is the version inbAI is test
    docker compose pull --ignore-buildable
    docker compose up -d
    ```
+
+   If you did step 8, add `--profile public` after `docker compose` in both commands. Without the profile, Caddy stays on its old version.
 
 3. Check `inbai doctor`, and `curl http://127.0.0.1:8787/healthz` and `curl http://127.0.0.1:8787/readyz` on the host.
 
