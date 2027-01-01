@@ -554,7 +554,11 @@ func hexString(c rgba) string {
 	return string(out)
 }
 
-// dimension reads an HTML width or height attribute as a CSS length.
+// maxDigits is how many digits of an HTML width or height are kept as they are written.
+const maxDigits = 40
+
+// dimension reads an HTML width or height attribute as a CSS length. It is read for many of the
+// elements below it, so a number with more than maxDigits is written again in fewer.
 func dimension(s string) (string, bool) {
 	s = strings.TrimLeft(s, " \t\n\f\r")
 	digits := func(i int) int {
@@ -573,10 +577,15 @@ func dimension(s string) (string, bool) {
 			number = end
 		}
 	}
-	if end < len(s) && s[end] == '%' {
-		return s[:number] + "%", true
+	size := s[:number]
+	if number > maxDigits {
+		v, _ := readNumber(size)
+		size = strconv.FormatFloat(v, 'f', -1, 64)
 	}
-	return s[:number] + "px", true
+	if end < len(s) && s[end] == '%' {
+		return size + "%", true
+	}
+	return size + "px", true
 }
 
 var fontSizes = [...]string{"10px", "13px", "16px", "18px", "24px", "32px", "48px"}

@@ -476,6 +476,21 @@ func TestDimension(t *testing.T) {
 	}
 }
 
+// TestDimensionBoundsANumber checks that a number with many digits keeps its value and not its length.
+func TestDimensionBoundsANumber(t *testing.T) {
+	zeros, nines := strings.Repeat("0", 2*maxValue), strings.Repeat("9", 2*maxValue)
+	for _, src := range []string{zeros, zeros + "100", zeros + "100.5", "100." + zeros + "5", "0." + zeros[:200] + "5", "33." + strings.Repeat("3", 2*maxValue), nines, nines + "." + nines} {
+		want, _ := readNumber(src)
+		for end, unit := range map[string]string{"": "px", "px": "px", "%": "%"} {
+			d, ok := dimension(src + end)
+			number, found := strings.CutSuffix(d, unit)
+			if got, valid := cssNumber(number); !ok || !found || !valid || got != want || len(d) > maxValue {
+				t.Errorf("dimension of %d digits%s: %d bytes, %v; want %v", len(src), end, len(d), got, want)
+			}
+		}
+	}
+}
+
 func TestNumbersInNthChild(t *testing.T) {
 	for _, row := range []struct {
 		src  string
@@ -604,5 +619,61 @@ func TestBrowserDivergentAndInvalidValues(t *testing.T) {
 		if text = strings.Join(strings.Fields(text), " "); text != row.want || removed != row.removed {
 			t.Errorf("%s: got (%q, removed=%v), want (%q, removed=%v)", row.name, text, removed, row.want, row.removed)
 		}
+	}
+}
+
+// TestParseDeclsBoundsASize checks that a size is kept only up to maxValue, and that a longer one
+// counts as a value that is not known here.
+func TestParseDeclsBoundsASize(t *testing.T) {
+	sum := func(most int) string {
+		v := "calc(1px"
+		for len(v)+len(" + 1px)") <= most {
+			v += " + 1px"
+		}
+		return v + ")"
+	}
+	short, long := sum(maxValue), sum(2*maxValue)
+	for _, name := range []string{
+		"width", "height", "max-width", "margin-left", "padding", "gap", "left", "font-size", "line-height", "grid-template-columns", "grid-auto-rows",
+	} {
+		if got := parseDecls(name+":"+short, nil); slices.ContainsFunc(got, func(d decl) bool { return d.v == notRead }) || len(got) == 0 {
+			t.Errorf("%s of %d bytes: got %d declarations, want it to be read", name, len(short), len(got))
+		}
+		for _, end := range []string{"", " !important"} {
+			got := parseDecls(name+":"+long+end, nil)
+			if !slices.ContainsFunc(got, func(d decl) bool { return d.v == notRead }) {
+				t.Errorf("%s of %d bytes%s: not noted", name, len(long), end)
+			}
+			for _, d := range got {
+				if len(d.v) > maxValue || d.p < nProps && d.important != (end != "") {
+					t.Errorf("%s of %d bytes%s: got a value of %d bytes, important %v", name, len(long), end, len(d.v), d.important)
+				}
+			}
+		}
+	}
+	// What is not valid is dropped at any length, so the earlier one holds.
+	for _, name := range []string{"width", "height", "margin-left", "left", "font-size", "line-height"} {
+		if got, want := parseDecls(name+":5px;"+name+":"+long+" red", nil), parseDecls(name+":5px", nil); !slices.Equal(got, want) {
+			t.Errorf("%s with a long value that is not valid: got %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestHTMLWarnsOfASizeItDoesNotWorkOut(t *testing.T) {
+	long := "calc(300px" + strings.Repeat(" + 1px", maxValue/6) + ")"
+	for _, c := range []struct {
+		name, src string
+		removed   bool
+	}{
+		{"style attribute", `<p style="width:` + long + `">Your order has shipped</p>`, true},
+		{"style sheet", `<style>p{width:` + long + `}</style><p>Your order has shipped</p>`, true},
+		{"picture", `<p style="background-image:url(data:image/png;base64,` + strings.Repeat("A", 2*maxValue) + `)">Your order has shipped</p>`, false},
+		{"fonts of a usual length", `<p style="width:300px;font-family:` + strings.Repeat("Arial,", 20) + `sans-serif">Your order has shipped</p>`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, removed := HTML(c.src); removed != c.removed {
+				t.Errorf("removed = %v, want %v", removed, c.removed)
+			}
+		})
 	}
 }
