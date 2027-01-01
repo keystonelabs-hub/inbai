@@ -25,15 +25,15 @@ type unsureMail struct {
 	unsure int
 }
 
-func (m *unsureMail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
-	if err := m.gateMail.Deliver(ctx, msg); err != nil {
-		return err
+func (m *unsureMail) Deliver(ctx context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	if _, err := m.gateMail.Deliver(ctx, msg); err != nil {
+		return nil, err
 	}
 	if m.unsure > 0 {
 		m.unsure--
-		return fmt.Errorf("%w: connection reset", mailbackend.ErrUnsure)
+		return nil, fmt.Errorf("%w: connection reset", mailbackend.ErrUnsure)
 	}
-	return nil
+	return nil, nil
 }
 
 func TestSendWithoutAClearAnswerKeepsItsKey(t *testing.T) {
@@ -41,10 +41,12 @@ func TestSendWithoutAClearAnswerKeepsItsKey(t *testing.T) {
 		"send": func(svc *Service, caller Caller, text, key string) error {
 			msg := outbound("hi")
 			msg.Body = text
-			return svc.Deliver(context.Background(), caller, msg, key)
+			_, err := svc.Deliver(context.Background(), caller, msg, key)
+			return err
 		},
 		"reply": func(svc *Service, caller Caller, text, key string) error {
-			return svc.Reply(context.Background(), caller, "inbox-a", "m", mailbackend.Outbound{Body: text}, key)
+			_, err := svc.Reply(context.Background(), caller, "inbox-a", "m", mailbackend.Outbound{Body: text}, key)
+			return err
 		},
 	}
 	for name, call := range calls {
@@ -108,7 +110,7 @@ func TestSlowSendIsNotRepeated(t *testing.T) {
 		start := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 		now := start
 		svc.now = func() time.Time { return now }
-		send := func() error { return svc.Deliver(context.Background(), operator, outbound("hi"), "k") }
+		send := func() error { return errorOf(svc.Deliver(context.Background(), operator, outbound("hi"), "k")) }
 		mail.hook = func() error {
 			mail.hook = nil // a repeat that reached the mail server would be sent at once
 			now = start.Add(idempotencyTakeover - time.Second)
@@ -148,11 +150,11 @@ func TestSendWithoutItsKeyIsNotSubmitted(t *testing.T) {
 			t.Fatal(err)
 		}
 		now = now.Add(idempotencyTakeover + time.Second)
-		if err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
+		if _, err := svc.Deliver(ctx, operator, outbound("hi"), "k"); err != nil {
 			t.Fatalf("request that took the key over err = %v", err)
 		}
 		used := usedCounters(t, svc)
-		if err := svc.submit(ctx, hold, msg); !errors.Is(err, ErrInProgress) {
+		if _, err := svc.submit(ctx, hold, msg); !errors.Is(err, ErrInProgress) {
 			t.Fatalf("request without its key err = %v, want ErrInProgress", err)
 		}
 		if got := usedCounters(t, svc); mail.count() != 1 || !reflect.DeepEqual(got, used) {
@@ -167,11 +169,11 @@ type slowMail struct {
 	hook func() error
 }
 
-func (m *slowMail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
-	if err := m.gateMail.Deliver(ctx, msg); err != nil || m.hook == nil {
-		return err
+func (m *slowMail) Deliver(ctx context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	if _, err := m.gateMail.Deliver(ctx, msg); err != nil || m.hook == nil {
+		return nil, err
 	}
-	return m.hook()
+	return nil, m.hook()
 }
 
 // hookList is a log that runs hook when the suppression list is read, before a message is submitted.
@@ -245,7 +247,7 @@ func TestSendWhenItsKeyCannotBeSaved(t *testing.T) {
 				} else {
 					mail.hook = func() error { alter(true); return tc.answer }
 				}
-				send := func() error { return svc.Deliver(context.Background(), operator, outbound("hi"), tc.key) }
+				send := func() error { return errorOf(svc.Deliver(context.Background(), operator, outbound("hi"), tc.key)) }
 				first := send()
 				if tc.first == nil && first != nil || tc.first == errAny && first == nil ||
 					tc.first != nil && tc.first != errAny && !errors.Is(first, tc.first) {

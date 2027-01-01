@@ -6,6 +6,12 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 ## Unreleased
 
+### Added
+
+- Send and reply take `cc` and `bcc`, over REST and with the MCP tools `send_message` and `reply_message`. One email goes to at most 50 recipients, and each of them counts as one send toward the send limits. One address that is not valid or is suppressed stops the whole email. On a reply, `cc` and `bcc` need `send` on the inbox as well as `reply`, and `read` too when `to` is omitted. The copy in the Sent folder does not show `bcc`, so keep your own record of it. See [cc and bcc](docs/agents/rest.md#cc-and-bcc).
+- When Stalwart takes an email for some recipients and refuses others, the answer has a `refused` list with the address and the reason, and `inbai message send` and `inbai message reply` print it. The email went out to the others, so do not send it again to everyone. In IMAP mode an email goes to all of its recipients or to none.
+- `GET /v1/me` and the MCP tool `whoami` show `maxRecipients`, the most recipients one email may have.
+
 ### Changed
 
 - The Compose stack in `deploy/compose` can now record the commit that `inbaid` is built from, in the image label `org.opencontainers.image.revision`. Build with `INBAI_COMMIT` set; without it the label is empty. See [Which commit inbaid is built from](deploy/compose/README.md#which-commit-inbaid-is-built-from).

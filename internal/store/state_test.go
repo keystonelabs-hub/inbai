@@ -226,6 +226,48 @@ func TestPostgresConsumeNamesTheBucketThatRefused(t *testing.T) {
 	}
 }
 
+func TestPostgresConsumeAndRefundCountEveryRecipient(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	check := func(step string, want map[string]int) {
+		t.Helper()
+		snap, err := db.Export(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]int{}
+		for _, row := range snap.Quotas {
+			got[row.Bucket] = row.Used
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: counters %v, want %v", step, got, want)
+		}
+	}
+	consume := func(step string, want int, buckets ...BucketLimit) {
+		t.Helper()
+		if refused, err := db.ConsumeBuckets(ctx, buckets); err != nil || refused != want {
+			t.Errorf("%s: refused %d err %v, want %d", step, refused, err, want)
+		}
+	}
+	// More than the limit is refused on a counter that has no row yet, and on one that does.
+	consume("over an empty bucket", 1, BucketLimit{Key: "a", Limit: 9, Count: 2}, BucketLimit{Key: "b", Limit: 3, Count: 4})
+	check("over an empty bucket", map[string]int{})
+	consume("first", -1, BucketLimit{Key: "a", Limit: 9, Count: 2}, BucketLimit{Key: "b", Limit: 3, Count: 2}, BucketLimit{Key: "c", Limit: 9})
+	check("first", map[string]int{"a": 2, "b": 2, "c": 1})
+	consume("one too many", 1, BucketLimit{Key: "a", Limit: 9, Count: 2}, BucketLimit{Key: "b", Limit: 3, Count: 2})
+	check("one too many", map[string]int{"a": 2, "b": 2, "c": 1})
+	consume("up to the limit", -1, BucketLimit{Key: "b", Limit: 3, Count: 1})
+	check("up to the limit", map[string]int{"a": 2, "b": 3, "c": 1})
+	// used plus the count is over the largest integer of the column.
+	consume("near the largest integer", -1, BucketLimit{Key: "big", Limit: math.MaxInt32, Count: math.MaxInt32 - 1})
+	consume("over the largest integer", 0, BucketLimit{Key: "big", Limit: math.MaxInt32, Count: 2})
+
+	if err := db.RefundBuckets(ctx, []BucketLimit{{Key: "a", Limit: 9, Count: 1}, {Key: "b", Limit: 3, Count: 5}, {Key: "c", Limit: 9}, {Key: "gone", Limit: 9, Count: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	check("refund", map[string]int{"a": 1, "b": 0, "c": 0, "big": math.MaxInt32 - 1})
+}
+
 func TestDeleteClientRemovesOnlyThatCredential(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()

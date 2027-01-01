@@ -100,14 +100,14 @@ func (m *mailbox) CreateInboxes(_ context.Context, specs []mailbackend.InboxSpec
 	return ids, nil
 }
 
-func (m *mailbox) Deliver(_ context.Context, msg mailbackend.Outbound) error {
+func (m *mailbox) Deliver(_ context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.state[msg.AccountID]++
 	m.boxes[msg.AccountID] = append(m.boxes[msg.AccountID], mailbackend.Message{
 		ID: "m-" + strconv.Itoa(len(m.boxes[msg.AccountID])+1), Subject: msg.Subject, Text: msg.Body,
 	})
-	return nil
+	return nil, nil
 }
 
 func (m *mailbox) List(_ context.Context, id string, page mailbackend.Page) ([]mailbackend.Message, string, error) {

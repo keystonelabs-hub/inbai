@@ -540,6 +540,8 @@ type Me struct {
 	// InboxDaily and DomainDaily are the daily send limits per inbox and per sender domain.
 	InboxDaily  int `json:"inboxDailySends"`
 	DomainDaily int `json:"domainDailySends"`
+	// MaxRecipients is the constant of that name. An app reads from it that the server knows cc and bcc.
+	MaxRecipients int `json:"maxRecipients"`
 	// StorageQuotaBytes is the server default storage cap for a new inbox, or Unlimited for no cap.
 	StorageQuotaBytes Limit `json:"storageQuotaBytes"`
 	// Domains are the domains the caller may create inboxes in, the primary domain first.
@@ -551,7 +553,7 @@ type Me struct {
 func (s *Service) WhoAmI(ctx context.Context, caller Caller) (Me, error) {
 	me := Me{
 		Agent: caller.Agent, Operator: caller.Operator,
-		InboxDaily: s.inboxDaily, DomainDaily: s.domainDaily, StorageQuotaBytes: s.defaultStorage(),
+		InboxDaily: s.inboxDaily, DomainDaily: s.domainDaily, MaxRecipients: MaxRecipients, StorageQuotaBytes: s.defaultStorage(),
 	}
 	if caller.Operator {
 		domains, err := s.usableDomains(ctx, caller, true)

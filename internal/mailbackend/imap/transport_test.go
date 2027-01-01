@@ -64,6 +64,8 @@ type fakeOptions struct {
 	hangUp   bool        // close the connection after the DATA body, with no reply
 
 	onAuth func(line string) string // gives the reply to AUTH in place of auth, "" hangs up
+	onRcpt func(line string) string // gives the reply to RCPT in place of rcpt, "" is 250
+	onData func(line string)        // called for each line after DATA
 }
 
 // fakeIMAPTLS is an IMAP server that answers CAPABILITY, STARTTLS, LOGIN,
@@ -188,7 +190,11 @@ func fakeSMTPTLS(t *testing.T, cfg *tls.Config, opts fakeOptions, seen *record) 
 			case "MAIL":
 				say(write, "%s", reply(opts.mail, "250 ok"))
 			case "RCPT":
-				say(write, "%s", reply(opts.rcpt, "250 ok"))
+				answer := opts.rcpt
+				if opts.onRcpt != nil {
+					answer = opts.onRcpt(strings.TrimSpace(line))
+				}
+				say(write, "%s", reply(answer, "250 ok"))
 			case "DATA":
 				say(write, "354 go\r\n")
 				_ = write.Flush()
@@ -199,6 +205,9 @@ func fakeSMTPTLS(t *testing.T, cfg *tls.Config, opts fakeOptions, seen *record) 
 					}
 					if part == ".\r\n" {
 						break
+					}
+					if opts.onData != nil {
+						opts.onData(part)
 					}
 				}
 				if opts.arrived != nil {
@@ -266,7 +275,7 @@ func TestSMTPStartTLSOnSubmissionPort(t *testing.T) {
 	var seen record
 	addr := fakeSMTPTLS(t, cfg, fakeOptions{starttls: true}, &seen)
 	backend := &Backend{smtp: addr, smtpSecurity: SecurityStartTLS, tlsBase: &tls.Config{RootCAs: roots}, accounts: ada}
-	if err := backend.Deliver(context.Background(), outbound()); err != nil {
+	if _, err := backend.Deliver(context.Background(), outbound()); err != nil {
 		t.Fatal(err)
 	}
 	got := seen.String()
@@ -280,7 +289,7 @@ func TestSMTPStartTLSNotOfferedFails(t *testing.T) {
 	var seen record
 	addr := fakeSMTPTLS(t, cfg, fakeOptions{}, &seen)
 	backend := &Backend{smtp: addr, smtpSecurity: SecurityStartTLS, tlsBase: &tls.Config{RootCAs: roots}, accounts: ada}
-	err := backend.Deliver(context.Background(), outbound())
+	_, err := backend.Deliver(context.Background(), outbound())
 	if err == nil || !strings.Contains(err.Error(), "does not offer STARTTLS") {
 		t.Fatalf("err %v", err)
 	}
@@ -298,7 +307,7 @@ func TestImplicitTLSVerifiesTheCertificate(t *testing.T) {
 	if _, err := trusted.MailState(context.Background(), "ada"); err != nil {
 		t.Fatal(err)
 	}
-	if err := trusted.Deliver(context.Background(), outbound()); err != nil {
+	if _, err := trusted.Deliver(context.Background(), outbound()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(imapSeen.String(), "tls LOGIN") || !strings.Contains(smtpSeen.String(), "tls AUTH") {
@@ -309,7 +318,7 @@ func TestImplicitTLSVerifiesTheCertificate(t *testing.T) {
 	if _, err := system.MailState(context.Background(), "ada"); !errors.As(err, &unknown) {
 		t.Fatalf("imap accepted an untrusted certificate: %v", err)
 	}
-	if err := system.Deliver(context.Background(), outbound()); !errors.As(err, &unknown) {
+	if _, err := system.Deliver(context.Background(), outbound()); !errors.As(err, &unknown) {
 		t.Fatalf("smtp accepted an untrusted certificate: %v", err)
 	}
 }
@@ -377,7 +386,7 @@ func TestDeliverSaysWhenTheMessageMayBeTaken(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var seen record
 			backend := &Backend{smtp: fakeSMTPTLS(t, nil, tc.opts, &seen), accounts: ada}
-			err := backend.Deliver(context.Background(), outbound())
+			_, err := backend.Deliver(context.Background(), outbound())
 			if err == nil || errors.Is(err, mailbackend.ErrUnsure) != tc.unsure {
 				t.Fatalf("deliver error %v, want ErrUnsure %v", err, tc.unsure)
 			}
@@ -398,7 +407,7 @@ func TestPlaintextOptInSendsToARemoteHost(t *testing.T) {
 	}
 	// net/smtp PlainAuth refuses an unencrypted connection to any host but
 	// localhost. The operator opted in, so the backend sends AUTH PLAIN.
-	if err := backend.Deliver(context.Background(), outbound()); err != nil {
+	if _, err := backend.Deliver(context.Background(), outbound()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(seen.String(), "plain AUTH") {
@@ -421,7 +430,7 @@ func TestSMTPRefusalIsARefusedError(t *testing.T) {
 		var seen record
 		addr := fakeSMTPTLS(t, nil, tc.opts, &seen)
 		backend := &Backend{smtp: addr, accounts: ada}
-		err := backend.Deliver(context.Background(), outbound())
+		_, err := backend.Deliver(context.Background(), outbound())
 		if err == nil {
 			t.Fatalf("%+v: delivered", tc.opts)
 		}

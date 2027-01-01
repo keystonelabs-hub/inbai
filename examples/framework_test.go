@@ -98,7 +98,9 @@ func (b *box) CreateInbox(context.Context, mailbackend.InboxSpec) (string, error
 func (b *box) CreateInboxes(context.Context, []mailbackend.InboxSpec) ([]string, error) {
 	return nil, nil
 }
-func (b *box) Deliver(context.Context, mailbackend.Outbound) error { return nil }
+func (b *box) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, nil
+}
 func (b *box) SenderAddresses(_ context.Context, account string) ([]string, error) {
 	return []string{account + "@example.com"}, nil
 }

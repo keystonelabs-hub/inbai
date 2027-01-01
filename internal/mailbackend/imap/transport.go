@@ -387,3 +387,26 @@ func refused(step string, err error) error {
 	}
 	return err
 }
+
+// refusedSend is refused for a step after the server was given recipients. With more than one,
+// the text the server wrote stays out of the error's own text, which goes to the log: it can
+// hold the address of a Bcc recipient. The caller still gets it, from Reason.
+func refusedSend(step string, err error, recipients int) error {
+	err = refused(step, err)
+	if recipients == 1 {
+		return err
+	}
+	var refusal *mailbackend.RefusedError
+	var reply *textproto.Error
+	var broken textproto.ProtocolError
+	switch {
+	case errors.As(err, &refusal):
+		refusal.Recipients = recipients
+		return fmt.Errorf("smtp %s: %w", step, refusal)
+	case errors.As(err, &reply):
+		return fmt.Errorf("smtp %s: unexpected reply %d, for an email to %d recipients", step, reply.Code, recipients)
+	case errors.As(err, &broken):
+		return fmt.Errorf("smtp %s: a reply that could not be read, for an email to %d recipients", step, recipients)
+	}
+	return err
+}

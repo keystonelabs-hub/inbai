@@ -34,7 +34,9 @@ type failingMail struct {
 	err error
 }
 
-func (f *failingMail) Deliver(context.Context, mailbackend.Outbound) error { return f.err }
+func (f *failingMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, f.err
+}
 
 func (f *failingMail) List(context.Context, string, mailbackend.Page) ([]mailbackend.Message, string, error) {
 	return nil, "", f.err

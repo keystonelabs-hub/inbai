@@ -489,7 +489,7 @@ func TestDeliverSubmitsSMTP(t *testing.T) {
 		}
 	})
 	backend := &Backend{smtp: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}}
-	err := backend.Deliver(context.Background(), mailbackend.Outbound{
+	_, err := backend.Deliver(context.Background(), mailbackend.Outbound{
 		AccountID: "ada", From: "ada@example.com", To: "bob@example.com", Subject: "Hello", Body: "text",
 		Attachments: []mailbackend.File{{Name: "note.txt", Type: "text/plain", Data: []byte("file")}},
 	})
@@ -622,7 +622,7 @@ func TestDeliverRefusesLineBreaksInAttachmentType(t *testing.T) {
 	})
 	backend := &Backend{smtp: addr, accounts: map[string]Login{"ada": {User: "ada@example.com", Password: "secret"}}}
 	for _, kind := range []string{"text/plain\r\nX-Evil: 1", "text/plain\nX-Evil: 1", "text/plain\rX", "text/plain\x00"} {
-		err := backend.Deliver(context.Background(), mailbackend.Outbound{
+		_, err := backend.Deliver(context.Background(), mailbackend.Outbound{
 			AccountID: "ada", From: "ada@example.com", To: "bob@example.com", Subject: "Hello", Body: "text",
 			Attachments: []mailbackend.File{{Name: "note.txt", Type: kind, Data: []byte("file")}},
 		})

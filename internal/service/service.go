@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/mail"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +47,7 @@ var ErrForbidden = errors.New("forbidden")
 // ErrQuota is returned when a send quota or recipient-domain rate limit is exceeded.
 var ErrQuota = errors.New("send quota exceeded")
 
-// ErrSuppressed is returned when the recipient is on the hard-bounce list.
+// ErrSuppressed is returned when a recipient is on the hard-bounce list.
 var ErrSuppressed = errors.New("recipient is suppressed")
 
 // ErrConflict is returned when an address is already taken, or when a delete
@@ -563,28 +565,33 @@ func (s *Service) createPlain(ctx context.Context, caller Caller, spec mailbacke
 
 // Deliver submits a message as the account. An operator may always send.
 // An agent needs a send grant for that account.
-// The recipient is one plain address. See plainAddress.
+// It goes to msg.To, msg.Cc, and msg.Bcc. Each is one plain address, and there are at most
+// MaxRecipients of them. See plainRecipients. One bad or suppressed address refuses the whole
+// message: nothing is sent and nothing is counted. Every recipient counts as one send.
 // The sender is the account's own address or another address the mail server lets it send as.
 // See sender. That rule applies to an operator too.
 // idemKey is the Idempotency-Key. A repeat of a completed key does not send again and does not consume quota.
 // See reserve for a repeat that is still running or names a different request.
-func (s *Service) Deliver(ctx context.Context, caller Caller, msg mailbackend.Outbound, idemKey string) error {
+//
+// Without an error the message went out. The recipients it returns are the ones the mail server
+// refused all the same, which still count as sends. They are for this caller only: they can name
+// a bcc address, so they go into no log, event, or audit row. A repeat of the key gets them again.
+func (s *Service) Deliver(ctx context.Context, caller Caller, msg mailbackend.Outbound, idemKey string) ([]mailbackend.Refusal, error) {
 	if err := s.permit(ctx, caller, msg.AccountID, PermSend); err != nil {
-		return err
+		return nil, err
 	}
-	to, err := plainAddress(msg.To)
+	msg, err := plainRecipients(msg)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	msg.To = to
 	from, err := s.sender(ctx, msg.AccountID, msg.From)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	msg.From = from
 	key, err := idempotencyKey(caller, msg.AccountID, idemKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return s.submitOnce(ctx, kindSend, key, sendHash("send", "", msg), msg)
 }
@@ -598,55 +605,62 @@ func (s *Service) Deliver(ctx context.Context, caller Caller, msg mailbackend.Ou
 // cannot be stored, it keeps sendingPayload. A repeat is then ErrMaybeSent: at once for the first,
 // and after idempotencyTakeover for the second, because until then the first request may still run.
 // A message that went out is a success, also when the key cannot be marked done.
-func (s *Service) submitOnce(ctx context.Context, kind, key, hash string, msg mailbackend.Outbound) error {
+// The finished key keeps the refused recipients, so a repeat gets the answer of the first.
+func (s *Service) submitOnce(ctx context.Context, kind, key, hash string, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	hold, noted, done, err := s.reserve(ctx, kind, key, hash)
 	if errors.Is(err, ErrInProgress) &&
 		(noted == unsurePayload || noted == sendingPayload && hold.at.Before(s.now().Add(-idempotencyTakeover))) {
-		return ErrMaybeSent
+		return nil, ErrMaybeSent
 	}
-	if err != nil || done {
-		return err
+	if err != nil {
+		return nil, err
 	}
-	if err := s.submit(ctx, hold, msg); err != nil {
+	if done {
+		return s.storedRefusals(ctx, msg.AccountID, noted), nil
+	}
+	refused, err := s.submit(ctx, hold, msg)
+	if err != nil {
 		if !errors.Is(err, mailbackend.ErrUnsure) {
 			s.release(ctx, hold)
-			return err
+			return nil, err
 		}
 		if _, noteErr := s.note(ctx, hold, unsurePayload); noteErr != nil {
 			s.logger().WarnContext(ctx, "could not record that a send got no clear answer; until the wait is over, a repeat with its Idempotency-Key is told that it still runs",
 				"inbox", msg.AccountID, "wait", idempotencyTakeover, "error", noteErr.Error())
 		}
-		return err
+		return nil, err
 	}
-	if err := s.complete(ctx, hold, ""); err != nil {
+	if err := s.complete(ctx, hold, refusalsPayload(refused)); err != nil {
 		s.logger().WarnContext(ctx, "message sent, but its Idempotency-Key could not be marked done; a repeat with that key is refused and sends nothing",
 			"inbox", msg.AccountID, "error", err.Error())
 	}
-	return nil
+	return refused, nil
 }
 
 // submit sends msg once the suppression list and the send limits allow it. hold is the claim of
 // its Idempotency-Key. Right before the message is handed to the mail server, the key gets
 // sendingPayload. When that cannot be stored, or another request took the key over, nothing is sent.
-func (s *Service) submit(ctx context.Context, hold claim, msg mailbackend.Outbound) error {
+func (s *Service) submit(ctx context.Context, hold claim, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	if s.feed != nil {
-		reason, suppressed, err := s.suppressed(ctx, msg.To)
-		if err != nil {
-			return err
-		}
-		if suppressed {
-			return fmt.Errorf("%w: %s", ErrSuppressed, reason)
+		for i, address := range msg.Recipients() {
+			reason, suppressed, err := s.suppressed(ctx, address)
+			if err != nil {
+				return nil, err
+			}
+			if suppressed {
+				return nil, &recipientError{err: ErrSuppressed, to: i == 0, before: ": ", name: quoted(address), after: ": " + reason}
+			}
 		}
 	}
-	local, err := s.ownDomain(ctx, msg.To)
+	outside, err := s.outsideDomains(ctx, msg.Recipients())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Listed once, so the refund gives back exactly the counters consume counted, even when
 	// the day or the minute changes while the message is submitted.
-	limits := s.sendBuckets(msg, local)
+	limits := s.sendBuckets(msg, outside)
 	if err := s.consume(ctx, limits); err != nil {
-		return err
+		return nil, err
 	}
 	ours, err := s.note(ctx, hold, sendingPayload)
 	if err == nil && !ours {
@@ -654,16 +668,17 @@ func (s *Service) submit(ctx context.Context, hold claim, msg mailbackend.Outbou
 	}
 	if err != nil {
 		s.refund(ctx, msg.AccountID, limits)
-		return err
+		return nil, err
 	}
-	if err := s.mail.Deliver(ctx, msg); err != nil {
+	refused, err := s.mail.Deliver(ctx, msg)
+	if err != nil {
 		// Without a clear answer the message may be on its way, so the send stays counted.
 		if !errors.Is(err, mailbackend.ErrUnsure) {
 			s.refund(ctx, msg.AccountID, limits)
 		}
-		return err
+		return nil, err
 	}
-	return nil
+	return refused, nil
 }
 
 // List returns messages in an inbox. An operator may always read.
@@ -920,29 +935,57 @@ func (s *Service) Attachment(ctx context.Context, caller Caller, accountID, mess
 
 // Reply submits a message that references an existing one.
 // An agent needs a reply grant. The send quota still applies.
-// The reply goes to the original sender. See replyRecipient. That too must be one plain address. The sender follows the same rule as Deliver.
+// The reply goes to the original sender. See replyRecipient. msg.Cc and msg.Bcc send it to others
+// too, so an agent also needs a send grant for the account when they hold anything. The
+// recipients and the sender follow the same rules as Deliver. When such a reply leaves out msg.To,
+// the agent needs a read grant as well, because every recipient sees msg.To.
+// It returns the refused recipients, as Deliver does. An agent that leaves out msg.To and holds no
+// read grant is not told who the original sender is. See withoutSender. The full answer is
+// stored with the key, so a repeat follows the grants the agent holds then.
 // idemKey is the Idempotency-Key, as for Deliver. Replies have their own keys: a key used for a send does not answer a reply.
-func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID string, msg mailbackend.Outbound, idemKey string) error {
+func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID string, msg mailbackend.Outbound, idemKey string) (refused []mailbackend.Refusal, err error) {
 	if err := s.permit(ctx, caller, accountID, PermReply); err != nil {
-		return err
+		return nil, err
+	}
+	// Before any address is read or looked up, so an agent without send gets the same answer
+	// for every address and learns nothing about it.
+	others := len(msg.Cc)+len(msg.Bcc) > 0
+	if others {
+		ok, err := s.allowed(ctx, caller, accountID, PermSend)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("%w: cc and bcc on a reply need send on this inbox", ErrForbidden)
+		}
+	}
+	if strings.TrimSpace(msg.To) == "" {
+		reads, lookup := s.allowed(ctx, caller, accountID, PermRead)
+		if lookup != nil {
+			return nil, lookup
+		}
+		if !reads && others {
+			return nil, fmt.Errorf("%w: a reply with cc or bcc and no to needs read on this inbox", ErrForbidden)
+		}
+		if !reads {
+			defer func() { refused, err = withoutSender(msg.To, refused, err) }()
+		}
 	}
 	original, err := s.mail.Get(ctx, accountID, messageID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	to, err := s.replyRecipient(ctx, caller, accountID, original, msg.To)
-	if err != nil {
-		return err
+	if msg.To, err = s.replyRecipient(ctx, caller, accountID, original, msg.To); err != nil {
+		return nil, err
 	}
-	if to, err = plainAddress(to); err != nil {
-		return err
+	if msg, err = plainRecipients(msg); err != nil {
+		return nil, err
 	}
 	from, err := s.sender(ctx, accountID, msg.From)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	msg.From = from
-	msg.To = to
 	msg.AccountID = accountID
 	if msg.Subject == "" {
 		msg.Subject = replySubject(original.Subject)
@@ -951,7 +994,7 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	msg.References = append(append([]string{}, original.References...), original.MessageID...)
 	key, err := idempotencyKey(caller, accountID, idemKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return s.submitOnce(ctx, kindReply, key, sendHash("reply", messageID, msg), msg)
 }
@@ -1096,53 +1139,80 @@ func (e errSendLimit) Error() string {
 	if limit == 1 {
 		sends = "send"
 	}
-	if e.per == "minute" {
-		return fmt.Sprintf("send limit reached: %d %s a minute %s; try again in a minute", limit, sends, e.scope)
+	uses := e.bucket.Uses()
+	if uses > limit {
+		return fmt.Sprintf("the email has %d recipients that count as sends, and the limit is %d %s a %s %s; send it to fewer recipients", uses, limit, sends, e.per, e.scope)
 	}
-	return fmt.Sprintf("send limit reached: %d %s a day %s; resets at 00:00 UTC", limit, sends, e.scope)
+	text := fmt.Sprintf("send limit reached: %d %s a %s %s", limit, sends, e.per, e.scope)
+	if uses > 1 {
+		text += fmt.Sprintf(", and the email has %d recipients that count as sends", uses)
+	}
+	if e.per == "minute" {
+		return text + "; try again in a minute"
+	}
+	return text + "; resets at 00:00 UTC"
 }
 
 func (errSendLimit) Is(target error) bool { return target == ErrQuota }
 
 // RetryAfter returns how long a caller refused by a send limit waits before that limit
-// counts again. ok is false for any other error, and for a limit of 0, which does not reset.
+// counts again. ok is false for any other error, for a limit of 0, which does not reset, and for
+// an email with more recipients than the limit, which no wait helps.
 func RetryAfter(err error) (wait time.Duration, ok bool) {
 	var limit errSendLimit
-	if !errors.As(err, &limit) || limit.bucket.Limit <= 0 {
+	if !errors.As(err, &limit) || limit.bucket.Limit <= 0 || limit.bucket.Uses() > limit.bucket.Limit {
 		return 0, false
 	}
 	return limit.retryAfter, true
 }
 
-// sendBuckets lists the counters one send uses. local is the answer of ownDomain for the
-// recipient. Mail that stays on this server counts only for the inbox: the other three limits
-// protect the server's name with outside mail providers, and the inbox limit still stops two
-// inboxes that answer each other without end.
-func (s *Service) sendBuckets(msg mailbackend.Outbound, local bool) []sendLimit {
+// sendBuckets lists the counters one email uses. Every recipient counts as one send. outside is
+// the answer of outsideDomains for the recipients. A recipient on this server counts only for the
+// inbox: the other three limits protect the server's name with outside mail providers, and the
+// inbox limit still stops two inboxes that answer each other without end.
+//
+// Each counter is listed once, with its number, and the recipient domains are sorted. Two emails
+// sent at the same time then lock the counters they share in the same order, so neither waits
+// for the other without end.
+func (s *Service) sendBuckets(msg mailbackend.Outbound, outside map[string]int) []sendLimit {
 	now := s.now().UTC()
 	day := now.Format("2006-01-02")
 	minute := now.Format("2006-01-02T15:04")
 	toDay := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, time.UTC).Sub(now)
 	toMinute := now.Truncate(time.Minute).Add(time.Minute).Sub(now)
-	rcpt := domainOf(msg.To)
-	inbox := sendLimit{store.BucketLimit{Key: "inbox\n" + msg.AccountID + "\n" + day, Limit: s.inboxDaily}, "day", "for this inbox", toDay}
-	if local {
-		return []sendLimit{inbox}
+	limits := []sendLimit{
+		{store.BucketLimit{Key: "inbox\n" + msg.AccountID + "\n" + day, Limit: s.inboxDaily, Count: len(msg.Recipients())}, "day", "for this inbox", toDay},
 	}
-	return []sendLimit{
-		inbox,
-		{store.BucketLimit{Key: "domain\n" + domainOf(msg.From) + "\n" + day, Limit: s.domainDaily}, "day", "for this sender domain", toDay},
-		{store.BucketLimit{Key: "workspace\n" + store.WorkspaceID + "\n" + day, Limit: s.workspaceDaily}, "day", "for this server", toDay},
-		{store.BucketLimit{Key: "rcpt\n" + rcpt + "\n" + minute, Limit: s.recipientPerMinute}, "minute", "to " + rcpt, toMinute},
+	if len(outside) == 0 {
+		return limits
 	}
+	total := 0
+	for _, count := range outside {
+		total += count
+	}
+	limits = append(limits,
+		sendLimit{store.BucketLimit{Key: "domain\n" + domainOf(msg.From) + "\n" + day, Limit: s.domainDaily, Count: total}, "day", "for this sender domain", toDay},
+		sendLimit{store.BucketLimit{Key: "workspace\n" + store.WorkspaceID + "\n" + day, Limit: s.workspaceDaily, Count: total}, "day", "for this server", toDay},
+	)
+	for _, rcpt := range slices.Sorted(maps.Keys(outside)) {
+		limits = append(limits,
+			sendLimit{store.BucketLimit{Key: "rcpt\n" + rcpt + "\n" + minute, Limit: s.recipientPerMinute, Count: outside[rcpt]}, "minute", "to " + rcpt, toMinute})
+	}
+	return limits
 }
 
-// consume counts one send in every bucket, or in none. A refusal names the limit that was hit.
-func (s *Service) consume(ctx context.Context, limits []sendLimit) error {
+// bucketsOf returns the counters of limits, in the same order.
+func bucketsOf(limits []sendLimit) []store.BucketLimit {
 	buckets := make([]store.BucketLimit, len(limits))
 	for i, l := range limits {
 		buckets[i] = l.bucket
 	}
+	return buckets
+}
+
+// consume counts the email in every bucket, or in none. A refusal names the limit that was hit.
+func (s *Service) consume(ctx context.Context, limits []sendLimit) error {
+	buckets := bucketsOf(limits)
 	var refused int
 	if s.db != nil {
 		var err error
@@ -1168,12 +1238,17 @@ func (s *Service) consumeMemory(buckets []store.BucketLimit) int {
 		}
 	}
 	for i, b := range buckets {
-		if s.sent[b.Key] >= b.Limit {
+		if b.Uses() > b.Limit {
+			return i
+		}
+	}
+	for i, b := range buckets {
+		if s.sent[b.Key] > b.Limit-b.Uses() {
 			return i
 		}
 	}
 	for _, b := range buckets {
-		s.sent[b.Key]++
+		s.sent[b.Key] += b.Uses()
 	}
 	return -1
 }
@@ -1181,18 +1256,14 @@ func (s *Service) consumeMemory(buckets []store.BucketLimit) int {
 // refundTimeout is how long refund waits for the database.
 const refundTimeout = 10 * time.Second
 
-// refund gives back one use of every counter consume counted. limits must be the value
+// refund gives back every use consume counted. limits must be the value
 // consume was given. It runs even when the caller has gone away, because the send was already
 // counted. A failure is logged as a warning, and the use then stays until the limit resets.
 func (s *Service) refund(ctx context.Context, inbox string, limits []sendLimit) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundTimeout)
 	defer cancel()
 	if s.db != nil {
-		keys := make([]string, len(limits))
-		for i, l := range limits {
-			keys[i] = l.bucket.Key
-		}
-		if err := s.db.RefundBuckets(ctx, keys); err != nil {
+		if err := s.db.RefundBuckets(ctx, bucketsOf(limits)); err != nil {
 			s.logger().Warn("send failed, but giving its use of the send limits back failed; it counts until the limits reset",
 				"inbox", inbox, "error", err.Error())
 		}
@@ -1201,8 +1272,8 @@ func (s *Service) refund(ctx context.Context, inbox string, limits []sendLimit) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, l := range limits {
-		if s.sent[l.bucket.Key] > 0 {
-			s.sent[l.bucket.Key]--
+		if used, ok := s.sent[l.bucket.Key]; ok {
+			s.sent[l.bucket.Key] = max(used-l.bucket.Uses(), 0)
 		}
 	}
 }
@@ -1215,10 +1286,30 @@ func domainOf(address string) string {
 	return strings.ToLower(domain)
 }
 
+// outsideDomains returns how many of the addresses go to each domain that is not on this server.
+// See ownDomain. It is empty when all mail stays here.
+func (s *Service) outsideDomains(ctx context.Context, addresses []string) (map[string]int, error) {
+	outside, own := make(map[string]int), make(map[string]bool)
+	for _, address := range addresses {
+		domain := domainOf(address)
+		if _, known := own[domain]; !known {
+			ours, err := s.ownDomain(ctx, address)
+			if err != nil {
+				return nil, err
+			}
+			own[domain] = ours
+		}
+		if !own[domain] {
+			outside[domain]++
+		}
+	}
+	return outside, nil
+}
+
 // ownDomain reports whether mail to address stays on this server: the domain domainOf gives
 // is the primary domain or a domain on the list, letter for letter. A subdomain of one of them,
 // or a name that only ends with one, goes out. A failed lookup is an error, never local, so
-// an error cannot skip a limit. Outbound has one recipient, so a send has one domain.
+// an error cannot skip a limit.
 func (s *Service) ownDomain(ctx context.Context, address string) (bool, error) {
 	if !strings.Contains(address, "@") {
 		return false, nil

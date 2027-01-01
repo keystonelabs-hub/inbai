@@ -150,7 +150,9 @@ func (eventMail) CreateInbox(context.Context, mailbackend.InboxSpec) (string, er
 func (eventMail) CreateInboxes(context.Context, []mailbackend.InboxSpec) ([]string, error) {
 	return nil, nil
 }
-func (eventMail) Deliver(context.Context, mailbackend.Outbound) error { return nil }
+func (eventMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, nil
+}
 func (eventMail) SenderAddresses(_ context.Context, account string) ([]string, error) {
 	return []string{account + "@example.com"}, nil
 }
@@ -206,16 +208,16 @@ func TestHardBounceSuppressesTheRecipient(t *testing.T) {
 	if err != nil || suppressed != 1 {
 		t.Fatalf("suppressed %d err %v", suppressed, err)
 	}
-	err = svc.Deliver(context.Background(), Caller{Operator: true}, mailbackend.Outbound{AccountID: "a", From: "a@example.com", To: "bad@example.com", Subject: "hi"}, "")
+	_, err = svc.Deliver(context.Background(), Caller{Operator: true}, mailbackend.Outbound{AccountID: "a", From: "a@example.com", To: "bad@example.com", Subject: "hi"}, "")
 	if !errors.Is(err, ErrSuppressed) || mail.sent != 0 {
 		t.Fatalf("send %v sent %d", err, mail.sent)
 	}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, mailbackend.Outbound{AccountID: "a", From: "a@example.com", To: "soft@example.com", Subject: "hi"}, ""); err != nil || mail.sent != 1 {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, mailbackend.Outbound{AccountID: "a", From: "a@example.com", To: "soft@example.com", Subject: "hi"}, ""); err != nil || mail.sent != 1 {
 		t.Fatalf("soft send %v sent %d", err, mail.sent)
 	}
 	restarted := New(&fakeMail{})
 	restarted.SetFeed(events.New(log))
-	err = restarted.Deliver(context.Background(), Caller{Operator: true}, mailbackend.Outbound{AccountID: "a", From: "a@example.com", To: "bad@example.com", Subject: "again"}, "")
+	_, err = restarted.Deliver(context.Background(), Caller{Operator: true}, mailbackend.Outbound{AccountID: "a", From: "a@example.com", To: "bad@example.com", Subject: "again"}, "")
 	if !errors.Is(err, ErrSuppressed) {
 		t.Fatalf("after restart %v", err)
 	}

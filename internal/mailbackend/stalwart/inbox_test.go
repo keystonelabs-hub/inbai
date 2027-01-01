@@ -99,7 +99,7 @@ func TestCreateInboxAndReadADeliveredMessage(t *testing.T) {
 	if err != nil || id != "alice-id" {
 		t.Fatalf("create %s %v", id, err)
 	}
-	if err := Deliver(context.Background(), client, Delivery{
+	if _, err := Deliver(context.Background(), client, Delivery{
 		AccountID: id,
 		From:      "alice@example.com",
 		To:        "bob@example.com",
@@ -145,7 +145,7 @@ func TestDeliverFallsBackToInboxWhenSentMailboxIsMissing(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	if err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, Delivery{
+	if _, err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, Delivery{
 		AccountID: "alice-id", From: "alice@example.com", To: "bob@example.com", Subject: "hi", Body: "hi",
 	}); err != nil {
 		t.Fatal(err)
@@ -252,9 +252,10 @@ func submissionServer(t *testing.T, send []any, status map[string]any, destroy m
 }
 
 func deliverTo(srv *httptest.Server) error {
-	return Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, Delivery{
+	_, err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, Delivery{
 		AccountID: "alice-id", From: "alice@example.com", To: "bob@example.com", Subject: "hi", Body: "hi",
 	})
+	return err
 }
 
 var destroyedMsg = map[string]any{"destroyed": []string{"msg"}}
@@ -479,7 +480,7 @@ func TestDeliverIsSureWhenItCannotConnect(t *testing.T) {
 	srv := httptest.NewServer(submitHandler(t, func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	dropped := &droppedAt{}
-	err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key", HTTP: &http.Client{Transport: dropped}}, Delivery{
+	_, err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key", HTTP: &http.Client{Transport: dropped}}, Delivery{
 		AccountID: "alice-id", From: "alice@example.com", To: "bob@example.com", Subject: "hi", Body: "hi",
 	})
 	if !dropped.submit || err == nil || errors.Is(err, mailbackend.ErrUnsure) {

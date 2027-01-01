@@ -245,7 +245,7 @@ func TestReplySetsThreadingHeaders(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, Delivery{
+	_, err := Deliver(context.Background(), &Client{BaseURL: srv.URL, APIKey: "key"}, Delivery{
 		AccountID: "alice-id", From: "alice@example.com", To: "bob@example.com",
 		Subject: "Re: hello", Body: "reply", InReplyTo: []string{"<a@example.com>"},
 	})

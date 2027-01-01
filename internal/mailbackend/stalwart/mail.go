@@ -83,17 +83,20 @@ func (m Mail) SetStorageQuota(ctx context.Context, accountID string, limitBytes 
 	return SetStorageQuota(ctx, m.Client, accountID, limitBytes)
 }
 
-func (m Mail) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
-	return m.noAccount(ctx, msg.AccountID, Deliver(ctx, m.Client, Delivery{
+func (m Mail) Deliver(ctx context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	refused, err := Deliver(ctx, m.Client, Delivery{
 		AccountID:   msg.AccountID,
 		From:        msg.From,
 		To:          msg.To,
+		Cc:          msg.Cc,
+		Bcc:         msg.Bcc,
 		Subject:     msg.Subject,
 		Body:        msg.Body,
 		InReplyTo:   msg.InReplyTo,
 		References:  msg.References,
 		Attachments: msg.Attachments,
-	}))
+	})
+	return refused, m.noAccount(ctx, msg.AccountID, err)
 }
 
 // noInbox turns Stalwart's accountNotFound into mailbackend.ErrNoInbox. It is

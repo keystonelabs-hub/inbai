@@ -288,14 +288,25 @@ func (b *Backend) Download(context.Context, string, string) ([]byte, error) {
 // before the end of the message is sent, the message is not sent. After that
 // Deliver waits for the server's reply, also when ctx ends. A send whose login was refused,
 // now or a short time ago, is mailbackend.ErrLoginRefused, and the message is not sent.
-func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
+// When the server refuses one of several recipients, nothing is sent to the others either,
+// and the error names the address. So it never returns a refused recipient without an error.
+func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
+	return nil, b.deliver(ctx, msg)
+}
+
+func (b *Backend) deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	for _, file := range msg.Attachments {
 		if err := noLineBreaks("attachment type", file.Type); err != nil {
 			return err
 		}
 	}
-	if !oneAddress(msg.To) {
-		return fmt.Errorf("%w: to must be one address, without a name", mailbackend.ErrInvalid)
+	for _, field := range []struct {
+		name      string
+		addresses []string
+	}{{"to", []string{msg.To}}, {"cc", msg.Cc}, {"bcc", msg.Bcc}} {
+		if slices.ContainsFunc(field.addresses, func(one string) bool { return !oneAddress(one) }) {
+			return fmt.Errorf("%w: %s must be one address, without a name", mailbackend.ErrInvalid, field.name)
+		}
 	}
 	login, err := b.login(msg.AccountID)
 	if err != nil {
@@ -324,12 +335,23 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	if err := client.Mail(from); err != nil {
 		return refused("MAIL", err)
 	}
-	if err := client.Rcpt(msg.To); err != nil {
-		return refused("RCPT", err)
+	// The server sends nothing before it has the message, so when it refuses one recipient,
+	// closing the connection keeps the message from the others too.
+	recipients := msg.Recipients()
+	for _, address := range recipients {
+		if err := client.Rcpt(address); err != nil {
+			err = refusedSend("RCPT", err, len(recipients))
+			var refusal *mailbackend.RefusedError
+			if errors.As(err, &refusal) && refusal.Recipients > 1 {
+				// The server's own text often does not say which one it was.
+				refusal.Refused = []mailbackend.Refusal{{Address: address, Reason: mailbackend.ReplyText(refusal.Description)}}
+			}
+			return err
+		}
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return refused("DATA", err)
+		return refusedSend("DATA", err, len(recipients))
 	}
 	if _, err := writer.Write(messageBytes(msg, from)); err != nil {
 		_ = writer.Close()
@@ -340,7 +362,7 @@ func (b *Backend) Deliver(ctx context.Context, msg mailbackend.Outbound) error {
 	}
 	// Close sends the rest of the message and the final dot, and reads the reply. Without a
 	// clear reply, the server may have the message.
-	err = refused("DATA", writer.Close())
+	err = refusedSend("DATA", writer.Close(), len(recipients))
 	var refusal *mailbackend.RefusedError
 	if err != nil && !errors.As(err, &refusal) {
 		return fmt.Errorf("%w: %w", mailbackend.ErrUnsure, err)
@@ -1050,9 +1072,16 @@ func bracketed(ids []string) []string {
 	return capIDs(out)
 }
 
+// maxAddressBytes is the longest address that fits on a header line of its own, with a
+// space before it or the name of the field, and a comma after it.
+const maxAddressBytes = maxLineBytes - len("Cc: ,")
+
 // oneAddress reports whether to is one address that can stand in a RCPT command and in
-// the To field as it is. The mail server decides if it exists.
+// the To or Cc field as it is. The mail server decides if it exists.
 func oneAddress(to string) bool {
+	if to == "" || len(to) > maxAddressBytes || strings.ContainsAny(to, "\r\n") {
+		return false
+	}
 	if !strings.ContainsAny(to, " \t<>,;") {
 		return true
 	}
@@ -1090,6 +1119,21 @@ func fileType(value string) string {
 	return "application/octet-stream"
 }
 
+// listWords returns the addresses as the words of an address field, each but the last with
+// a comma after it.
+func listWords(addresses []string) []string {
+	words := make([]string, len(addresses))
+	for i, address := range addresses {
+		words[i] = dropLineBreaks.Replace(address)
+		if i < len(addresses)-1 {
+			words[i] += ","
+		}
+	}
+	return words
+}
+
+// messageBytes returns the message as it is sent. It has no Bcc field, because every
+// recipient gets these bytes.
 func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	var body strings.Builder
 	writeHeader := func(name, value string) {
@@ -1117,6 +1161,7 @@ func messageBytes(msg mailbackend.Outbound, from string) []byte {
 	}
 	writeHeader("From", from)
 	writeHeader("To", msg.To)
+	writeFolded("Cc", listWords(msg.Cc))
 	writeFolded("Subject", subjectWords(msg.Subject))
 	writeHeader("Date", time.Now().UTC().Format(time.RFC1123Z))
 	writeHeader("Message-ID", fmt.Sprintf("<inbai.%d@localhost>", time.Now().UnixNano()))

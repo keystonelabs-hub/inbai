@@ -169,10 +169,10 @@ func TestEveryKeyedCallRefusesAControlCharacter(t *testing.T) {
 			if _, err := svc.Generate(ctx, operator, generateRequest("u", 2), key); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("generate %q: %v", key, err)
 			}
-			if err := svc.Deliver(ctx, operator, outbound("hi"), key); !errors.Is(err, ErrInvalid) {
+			if _, err := svc.Deliver(ctx, operator, outbound("hi"), key); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("send %q: %v", key, err)
 			}
-			if err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "thanks"}, key); !errors.Is(err, ErrInvalid) {
+			if _, err := svc.Reply(ctx, operator, "inbox-a", "m", mailbackend.Outbound{Body: "thanks"}, key); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("reply %q: %v", key, err)
 			}
 		}

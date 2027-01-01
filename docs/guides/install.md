@@ -283,6 +283,8 @@ A `429` is fixed in a minute by raising a number. A blocklisted domain or IP add
 | Sends per workspace, per UTC day | 20000 | `INBAI_QUOTA_WORKSPACE_DAILY` | The IP address that all your domains share. |
 | Sends per recipient domain, per minute | 60 | `INBAI_RATE_RECIPIENT_PER_MINUTE` | Pacing toward one mail provider. Counted for the whole server together, not per inbox. |
 
+Every recipient of an email counts as one send, in `to`, `cc`, and `bcc`. One email goes to at most 50 recipients, and that number cannot be changed. An email that does not fit in a limit as a whole is refused as a whole, so with a limit below 50 the largest email is smaller too.
+
 Mail between inboxes on this server counts only toward the limit per inbox. That is mail to the primary domain or to a domain on `inbai domain list`, with the same name in any letter case. A subdomain of one of them counts as mail to another server. The limit per inbox still stops two agents that answer each other without end.
 
 ### Values

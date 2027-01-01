@@ -28,10 +28,10 @@ func TestApplySendLimitsFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg := mailbackend.Outbound{AccountID: "a", From: "a@one.test", To: "x@two.test", Subject: "hi"}
-	if err := svc.Deliver(context.Background(), service.Caller{Operator: true}, msg, ""); err != nil {
+	if _, err := svc.Deliver(context.Background(), service.Caller{Operator: true}, msg, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Deliver(context.Background(), service.Caller{Operator: true}, msg, ""); !errors.Is(err, service.ErrQuota) {
+	if _, err := svc.Deliver(context.Background(), service.Caller{Operator: true}, msg, ""); !errors.Is(err, service.ErrQuota) {
 		t.Fatalf("second send err %v", err)
 	}
 	if err := applySendLimits(svc, func(k string) string {
@@ -107,7 +107,8 @@ func envOf(env map[string]string) func(string) string {
 
 func sendTo(svc *service.Service, rcpt string) error {
 	msg := mailbackend.Outbound{AccountID: "a", From: "a@one.test", To: rcpt, Subject: "hi"}
-	return svc.Deliver(context.Background(), service.Caller{Operator: true}, msg, "")
+	_, err := svc.Deliver(context.Background(), service.Caller{Operator: true}, msg, "")
+	return err
 }
 
 // sameMinute runs a case that counts sends in one UTC minute. The per-minute counter

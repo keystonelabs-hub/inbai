@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/keystonelabs-hub/inbai/internal/config"
+	"github.com/keystonelabs-hub/inbai/internal/mailbackend"
 )
 
 func inboxCreate(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -230,13 +231,26 @@ func messageSend(args []string, stdout, stderr io.Writer, getenv func(string) st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	err := client.send(ctx, accountID, apiSend{From: fromAddress, To: *to, Subject: *subject, Text: *body, Attachments: files}, "")
+	refused, err := client.send(ctx, accountID, apiSend{From: fromAddress, To: *to, Subject: *subject, Text: *body, Attachments: files}, "")
 	if err != nil {
 		writef(stderr, "message send: %s\n", err)
 		return 1
 	}
-	emit(stdout, *asJSON, "Sent "+*subject+" to "+*to+"\n", map[string]string{"status": "submitted"})
+	emitSent(stdout, *asJSON, "Sent "+*subject+" to "+*to+"\n", refused)
 	return 0
+}
+
+// emitSent prints that a message went out, and the recipients the mail server refused.
+func emitSent(stdout io.Writer, asJSON bool, text string, refused []mailbackend.Refusal) {
+	value := map[string]any{"status": "submitted"}
+	if len(refused) > 0 {
+		value["refused"] = refused
+		text += "The mail server refused these recipients. The others get the message:\n"
+		for _, one := range refused {
+			text += "  " + mailField(one.Address) + ": " + mailField(one.Reason) + "\n"
+		}
+	}
+	emit(stdout, asJSON, text, value)
 }
 
 func messageGet(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -378,12 +392,12 @@ func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	err := client.reply(ctx, accountID, fs.Arg(1), apiSend{From: address, To: *to, Text: *body}, "")
+	refused, err := client.reply(ctx, accountID, fs.Arg(1), apiSend{From: address, To: *to, Text: *body}, "")
 	if err != nil {
 		writef(stderr, "message reply: %s\n", err)
 		return 1
 	}
-	emit(stdout, *asJSON, "Replied to "+fs.Arg(1)+"\n", map[string]string{"status": "submitted"})
+	emitSent(stdout, *asJSON, "Replied to "+fs.Arg(1)+"\n", refused)
 	return 0
 }
 

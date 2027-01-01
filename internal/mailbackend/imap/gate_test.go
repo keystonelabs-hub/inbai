@@ -51,7 +51,8 @@ func twoServers(t *testing.T, login, auth func(line string) string) (*Backend, *
 func always(reply string) func(string) string { return func(string) string { return reply } }
 
 func sendAs(ctx context.Context, backend *Backend, account string) error {
-	return backend.Deliver(ctx, mailbackend.Outbound{AccountID: account, To: "carl@example.com", Subject: "Hello", Body: "text"})
+	_, err := backend.Deliver(ctx, mailbackend.Outbound{AccountID: account, To: "carl@example.com", Subject: "Hello", Body: "text"})
+	return err
 }
 
 func readAs(ctx context.Context, backend *Backend, account string) error {
@@ -885,7 +886,7 @@ func TestAMessageIsNotSentWhenTheCallerLeftDuringTheLogin(t *testing.T) {
 		<-reached
 		cancel()
 	}()
-	if err := backend.Deliver(ctx, outbound()); !errors.Is(err, context.Canceled) || errors.Is(err, mailbackend.ErrUnsure) {
+	if _, err := backend.Deliver(ctx, outbound()); !errors.Is(err, context.Canceled) || errors.Is(err, mailbackend.ErrUnsure) {
 		t.Fatalf("err %v", err)
 	}
 	close(answer)

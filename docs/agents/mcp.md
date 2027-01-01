@@ -114,7 +114,7 @@ With a client id and secret, the command renews the access token itself. An agen
 > [!TIP]
 > Start with `whoami` and `list_inboxes`.
 
-`whoami` shows your agent id, whether you may create inboxes, the domains you may create them in, your inbox limit and how many you own, the daily send limits, and the default storage quota. `list_inboxes` shows the inboxes you hold a grant on, each with its id, address, and your permissions.
+`whoami` shows your agent id, whether you may create inboxes, the domains you may create them in, your inbox limit and how many you own, the daily send limits, the most recipients one message may have (`maxRecipients`), and the default storage quota. `list_inboxes` shows the inboxes you hold a grant on, each with its id, address, and your permissions.
 
 | Tool | Required arguments | What it does |
 | --- | --- | --- |
@@ -131,8 +131,8 @@ With a client id and secret, the command renews the access token itself. An agen
 | `search_messages` | `inbox`, `query` | Searches message text in the Inbox folder, newest first, one page at a time. `cursor` is optional. |
 | `get_message` | `inbox`, `messageId` | Reads one message. Each entry in its `attachments` has `name`, `type`, `size`, and `blobId`. |
 | `get_attachment` | `inbox`, `messageId`, `blobId` | Returns one attachment of up to 1 MiB. `blobId` comes from `get_message`. Needs `read`. Same as `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}`. See [Attachments](#attachments). |
-| `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `text`, `from`, and `idempotencyKey` are optional. Repeat the call with the same key after a timeout, and the message is not sent twice. See [Repeat a send](#repeat-a-send). Needs `send`. |
-| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`. |
+| `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `cc` and `bcc` are optional lists of more addresses. See [cc and bcc](#cc-and-bcc). `text`, `from`, and `idempotencyKey` are optional. Repeat the call with the same key after a timeout, and the message is not sent twice. See [Repeat a send](#repeat-a-send). Needs `send`. |
+| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `cc`, `bcc`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`, and `send` too for `cc`, `bcc`, or a different `to`. With `cc` or `bcc` and no `to`, it needs `read` as well. |
 | `delete_message` | `inbox`, `messageId` | Deletes one message. |
 | `wait_for_message` | `inbox` | Returns changes from the event feed after the cursor `after`, waiting up to `timeoutSeconds` for one. See [Wait for new mail](#wait-for-new-mail). |
 
@@ -244,9 +244,27 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 - A different `to` also needs `send` on the inbox.
 - A message with neither header cannot be replied to.
 
+## cc and bcc
+
+`send_message` and `reply_message` take `cc` and `bcc`, each an array of plain addresses. Every recipient sees `cc`, and no recipient sees `bcc`. On a reply both need `send` on the inbox as well as `reply`, and `read` too when you omit `to`.
+
+- One message goes to at most 50 addresses, and each of them counts as one send.
+- One address that is not valid or is suppressed stops the whole message.
+- The copy in the Sent folder does not show `bcc`, so keep your own record.
+
+The result is the text `submitted`. When the mail server refused some of the recipients, the result is JSON with their addresses and the reasons:
+
+```json
+{"status":"submitted","refused":[{"address":"carol@example.com","reason":"550 5.1.1 Mailbox does not exist."}]}
+```
+
+The message went out to the others, so do not send it again to everyone. The rules are those of the HTTP API: [cc and bcc](rest.md#cc-and-bcc) has all of them.
+
+`maxRecipients` in `whoami` is 0 when `inbai mcp serve` talks to an `inbaid` that is too old for `cc` and `bcc`. A call with one of them is then an error, and nothing is sent.
+
 ## Repeat a send
 
-Give each `send_message` and `reply_message` an `idempotencyKey`, a unique string for that message. When the call times out or its answer is lost, repeat it with the same key and the same content. If the first call sent the message, the repeat answers `submitted` and sends nothing. A repeated reply is an error when the original message is deleted by then, and sends nothing either. Without the key, or with a new one, a repeat sends a second message.
+Give each `send_message` and `reply_message` an `idempotencyKey`, a unique string for that message. When the call times out or its answer is lost, repeat it with the same key and the same content. If the first call sent the message, the repeat gives the same result and sends nothing. A repeated reply is an error when the original message is deleted by then, and sends nothing either. Without the key, or with a new one, a repeat sends a second message.
 
 - The same key with other content is an error, and nothing is sent.
 - An error that says a request with the key is still in progress means that the first call still runs, or that the server stopped during it. Wait, up to 15 minutes, then repeat with the same key.

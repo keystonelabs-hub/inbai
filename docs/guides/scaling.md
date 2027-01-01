@@ -19,7 +19,7 @@ go run ./tools/load -url http://127.0.0.1:8787 -inboxes 10 -messages 1 -concurre
 
 `-inboxes` and `-messages` are the size of that run. A count above 50 addresses becomes a job, and the tool waits for it.
 
-The send quotas and per-recipient-domain rate limit still apply, so a large send run stops with HTTP 429 until the operator raises them via these variables, or sets them to `unlimited`:
+The send quotas and per-recipient-domain rate limit still apply, and every recipient of an email counts as one send, so a large send run stops with HTTP 429 until the operator raises them via these variables, or sets them to `unlimited`:
 
 - `INBAI_QUOTA_INBOX_DAILY`
 - `INBAI_QUOTA_DOMAIN_DAILY`

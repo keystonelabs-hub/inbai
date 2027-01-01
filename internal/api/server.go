@@ -848,12 +848,12 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err)
 		return
 	}
-	err := s.Service.Deliver(r.Context(), s.requestCaller(r), body.outbound(r.PathValue("id")), r.Header.Get("Idempotency-Key"))
+	refused, err := s.Service.Deliver(r.Context(), s.requestCaller(r), body.outbound(r.PathValue("id")), r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "submitted"})
+	writeJSON(w, http.StatusAccepted, sendAnswer{Status: "submitted", Refused: refused})
 }
 
 func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) {
@@ -880,19 +880,28 @@ func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
 		writeBodyError(w, err)
 		return
 	}
-	err := s.Service.Reply(r.Context(), s.requestCaller(r), r.PathValue("id"), r.PathValue("messageId"), body.outbound(""), r.Header.Get("Idempotency-Key"))
+	refused, err := s.Service.Reply(r.Context(), s.requestCaller(r), r.PathValue("id"), r.PathValue("messageId"), body.outbound(""), r.Header.Get("Idempotency-Key"))
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "submitted"})
+	writeJSON(w, http.StatusAccepted, sendAnswer{Status: "submitted", Refused: refused})
+}
+
+// sendAnswer is the answer to a send and a reply that went out. Refused is left out when no
+// recipient was refused.
+type sendAnswer struct {
+	Status  string                `json:"status"`
+	Refused []mailbackend.Refusal `json:"refused,omitempty"`
 }
 
 type sendBody struct {
-	From        string `json:"from"`
-	To          string `json:"to"`
-	Subject     string `json:"subject"`
-	Text        string `json:"text"`
+	From        string   `json:"from"`
+	To          string   `json:"to"`
+	Cc          []string `json:"cc"`
+	Bcc         []string `json:"bcc"`
+	Subject     string   `json:"subject"`
+	Text        string   `json:"text"`
 	Attachments []struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
@@ -909,6 +918,8 @@ func (b sendBody) outbound(accountID string) mailbackend.Outbound {
 		AccountID:   accountID,
 		From:        b.From,
 		To:          b.To,
+		Cc:          b.Cc,
+		Bcc:         b.Bcc,
 		Subject:     b.Subject,
 		Body:        b.Text,
 		Attachments: files,
@@ -1218,7 +1229,7 @@ func hiddenDetail(w http.ResponseWriter, err error) string {
 	id := logError(w, err)
 	var refused *mailbackend.RefusedError
 	if errors.As(err, &refused) {
-		return "mail server refused the request: " + refused.Error()
+		return "mail server refused the request: " + refused.Reason()
 	}
 	if errors.Is(err, mailbackend.ErrUnsure) {
 		detail := "no clear answer from the mail server: the message may have gone out, so check whether it arrived before you send it again"

@@ -60,7 +60,7 @@ func TestReadGrantAllowsOnlyThatInbox(t *testing.T) {
 	if _, _, err := svc.List(context.Background(), Caller{Agent: "ada"}, "inbox-b", mailbackend.Page{}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("other inbox err = %v", err)
 	}
-	if err := svc.Deliver(context.Background(), Caller{Agent: "ada"}, mailbackend.Outbound{AccountID: "inbox-a"}, ""); !errors.Is(err, ErrForbidden) {
+	if _, err := svc.Deliver(context.Background(), Caller{Agent: "ada"}, mailbackend.Outbound{AccountID: "inbox-a"}, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("send without send grant err = %v", err)
 	}
 }
@@ -164,7 +164,7 @@ func TestAllowlistNeedsOneAddressInFrom(t *testing.T) {
 			continue
 		}
 		// An allowed address is the one a reply goes to.
-		if err := svc.Reply(ctx, Caller{Agent: "ada"}, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil || !strings.EqualFold(mail.last.To, "bob@example.com") {
+		if _, err := svc.Reply(ctx, Caller{Agent: "ada"}, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil || !strings.EqualFold(mail.last.To, "bob@example.com") {
 			t.Errorf("%q: reply to %q err %v", tc.from, mail.last.To, err)
 		}
 	}
@@ -196,7 +196,7 @@ func TestAllowlistTakesOrdinaryAddresses(t *testing.T) {
 			if err != nil || got.SenderAllowed == nil || !*got.SenderAllowed {
 				t.Errorf("%q: allowed %+v err %v", from, got.SenderAllowed, err)
 			}
-			if err := svc.Reply(ctx, Caller{Agent: "ada"}, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil || mail.last.To != addr {
+			if _, err := svc.Reply(ctx, Caller{Agent: "ada"}, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil || mail.last.To != addr {
 				t.Errorf("%q: reply to %q err %v", from, mail.last.To, err)
 			}
 		}
@@ -295,16 +295,16 @@ func TestSendQuotaAndIdempotency(t *testing.T) {
 	svc.inboxDaily = 1
 	svc.domainDaily = 2
 	msg := mailbackend.Outbound{AccountID: "inbox-a", To: "b@example.com", Subject: "hi"}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, "key-1"); err != nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, "key-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, "key-1"); err != nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, "key-1"); err != nil {
 		t.Fatal(err)
 	}
 	if mail.sent != 1 {
 		t.Fatalf("backend sends = %d", mail.sent)
 	}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, "key-2"); !errors.Is(err, ErrQuota) {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, "key-2"); !errors.Is(err, ErrQuota) {
 		t.Fatalf("quota err = %v", err)
 	}
 	if mail.sent != 1 {
@@ -324,25 +324,25 @@ func TestWorkspaceQuotaAndRecipientDomainRateLimit(t *testing.T) {
 	m1 := mailbackend.Outbound{AccountID: "inbox-a", From: "a@dom1.test", To: "u1@target.test", Subject: "1"}
 	m2 := mailbackend.Outbound{AccountID: "inbox-b", From: "b@dom2.test", To: "u2@target.test", Subject: "2"}
 	m3 := mailbackend.Outbound{AccountID: "inbox-c", From: "c@dom3.test", To: "u3@target.test", Subject: "3"}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, m1, ""); err != nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, m1, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, m2, ""); err != nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, m2, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, m3, ""); !errors.Is(err, ErrQuota) {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, m3, ""); !errors.Is(err, ErrQuota) {
 		t.Fatalf("recipient rate limit err = %v", err)
 	}
 
 	// A different recipient domain still works in the same minute, consuming the 3rd workspace send.
 	mOther := mailbackend.Outbound{AccountID: "inbox-c", From: "c@dom3.test", To: "u@other.test", Subject: "other"}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, mOther, ""); err != nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, mOther, ""); err != nil {
 		t.Fatal(err)
 	}
 
 	// Advancing to the next minute clears recipient rate limit, but workspace daily quota (3) still blocks.
 	now = now.Add(time.Minute)
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, m3, ""); !errors.Is(err, ErrQuota) {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, m3, ""); !errors.Is(err, ErrQuota) {
 		t.Fatalf("workspace daily quota err = %v", err)
 	}
 	if mail.sent != 3 {
@@ -355,11 +355,11 @@ func TestFailedSendDoesNotConsumeQuota(t *testing.T) {
 	svc := New(mail)
 	svc.inboxDaily = 1
 	msg := mailbackend.Outbound{AccountID: "inbox-a", To: "b@example.com"}
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, ""); err == nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, ""); err == nil {
 		t.Fatal("expected send error")
 	}
 	mail.sendErr = nil
-	if err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, ""); err != nil {
+	if _, err := svc.Deliver(context.Background(), Caller{Operator: true}, msg, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -524,11 +524,11 @@ func TestReplyAndDeleteUseTheirOwnGrants(t *testing.T) {
 		t.Fatalf("delete err %v deleted %v", err, mail.deleted)
 	}
 	reply := mailbackend.Outbound{To: "b@example.com"}
-	if err := svc.Reply(context.Background(), Caller{Agent: "ada"}, "inbox-a", "m", reply, ""); !errors.Is(err, ErrForbidden) || mail.got {
+	if _, err := svc.Reply(context.Background(), Caller{Agent: "ada"}, "inbox-a", "m", reply, ""); !errors.Is(err, ErrForbidden) || mail.got {
 		t.Fatalf("reply err %v got %v", err, mail.got)
 	}
 	svc.Allow("ada", "inbox-a", PermReply)
-	if err := svc.Reply(context.Background(), Caller{Agent: "ada"}, "inbox-a", "m", reply, ""); err != nil {
+	if _, err := svc.Reply(context.Background(), Caller{Agent: "ada"}, "inbox-a", "m", reply, ""); err != nil {
 		t.Fatal(err)
 	}
 	if mail.last.Subject != "Re: hello" || len(mail.last.InReplyTo) != 1 || mail.last.InReplyTo[0] != "<a@example.com>" {
@@ -1036,10 +1036,10 @@ func (f *fakeMail) CreateInboxes(_ context.Context, specs []mailbackend.InboxSpe
 	return ids, nil
 }
 
-func (f *fakeMail) Deliver(_ context.Context, msg mailbackend.Outbound) error {
+func (f *fakeMail) Deliver(_ context.Context, msg mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	f.sent++
 	f.last = msg
-	return f.sendErr
+	return nil, f.sendErr
 }
 
 func (f *fakeMail) List(_ context.Context, _ string, page mailbackend.Page) ([]mailbackend.Message, string, error) {
@@ -1156,3 +1156,6 @@ func storeAgents(t *testing.T, svc *Service, agents ...string) {
 		})
 	}
 }
+
+// errorOf is the error of a send, for a test that does not look at the refused recipients.
+func errorOf(_ []mailbackend.Refusal, err error) error { return err }

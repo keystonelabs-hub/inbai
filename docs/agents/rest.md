@@ -161,6 +161,7 @@ A create removes those rows for the new id too, before it stores anything. If th
 - its `label`, when it registered with one
 - `createInboxes`, `inboxLimit`, and `inboxesOwned`. An `inboxLimit` of 2147483647 means the operator set `unlimited`.
 - the daily send limits
+- `maxRecipients`, the most addresses one email may go to. A server without this field does not support `cc` and `bcc`.
 - the default storage quota (`storageQuotaBytes`), or `"unlimited"` for no cap
 
 ## Generate inboxes in bulk
@@ -201,16 +202,48 @@ A message has `"hiddenTextRemoved":true` when text the HTML hides, text shown on
 
 ## Send and reply
 
-`POST /v1/inboxes/{id}/messages` submits `to`, `subject`, `text`, optional `from`, and optional base64 `attachments`. Without `from` the message is sent as the inbox's own address. `to` is one plain address such as `bob@example.com`: a name, angle brackets, white space inside the address, an invisible character before the `@`, or a second address is `400`. An IP address as the domain needs square brackets, as in `bob@[192.0.2.1]` or `bob@[IPv6:2001:db8::1]`. An international domain is sent in its ASCII form (`xn--`), and the suppression list and the limits count every spelling of a domain as one.
+`POST /v1/inboxes/{id}/messages` submits `to`, `subject`, `text`, optional `from`, optional [`cc` and `bcc`](#cc-and-bcc), and optional base64 `attachments`. Without `from` the message is sent as the inbox's own address. `to` is one plain address such as `bob@example.com`: a name, angle brackets, white space inside the address, an invisible character before the `@`, or a second address is `400`. An IP address as the domain needs square brackets, as in `bob@[192.0.2.1]` or `bob@[IPv6:2001:db8::1]`. An international domain is sent in its ASCII form (`xn--`), and the suppression list and the limits count every spelling of a domain as one.
 
 Any other `from` must be an address the mail server lets that inbox send as, compared without case, or the call is `403`. That applies to the operator too.
 
 `POST /v1/inboxes/{id}/messages/{messageId}/reply` takes the same fields and sets `In-Reply-To` and `References` from the original message. The reply goes to the original message's first `Reply-To` address, or to its `From` when it has no `Reply-To`.
 
 - `to` may be omitted or set to that address.
-- A different `to` also needs `send` on the inbox, or the call is `403`.
+- A different `to` also needs `send` on the inbox, or the call is `403`. So does any address in `cc` or `bcc`.
+- A reply with `cc` or `bcc` that omits `to` needs `read` as well, or the call is `403`, because every recipient sees the address in `to`. Without `read`, give `to` yourself.
 - A message with neither header is `400`.
 - An empty `subject` becomes the original subject, with `Re: ` added unless it already starts with `Re:` in any letter case.
+
+### cc and bcc
+
+`cc` and `bcc` are lists of addresses, and each address follows the same rule as `to`. Every recipient sees `to` and `cc`. No recipient sees `bcc`.
+
+```json
+{"to":"bob@example.com","cc":["carol@example.com"],"bcc":["dan@example.org"],"subject":"Report","text":"The report is ready."}
+```
+
+- One email goes to at most 50 different addresses, with `to`, `cc`, and `bcc` together. More is `400`.
+- Each address counts as one send toward the [send limits](#send-limits). An address that is listed twice, compared without letter case, gets one copy and counts once.
+- An address that is in `to` or `cc` as well as in `bcc` is not hidden, because it stays in `to` or `cc`.
+- One address that is not valid is `400`, and one that is [suppressed](events.md#suppression) is `409`. Either stops the whole email: nothing is sent and nothing is counted. The `detail` names the address.
+- The copy in the inbox's Sent folder does not show `bcc`. inbAI does not keep a list of the addresses either, so keep your own record of them. The exception is a refused address, also one in `bcc`: with an `Idempotency-Key` it is stored with the key until the key is removed.
+- A bounce for a `bcc` address comes back to the inbox and names it, so everyone with `read` there can see it.
+- Recipients on the same outside domain may share one delivery. That domain's mail server can then see that the email goes to both addresses, also when one of them is in `bcc`. The recipients cannot.
+
+The mail server can take the email for some recipients and refuse others. The answer is then still `202`, with a `refused` list:
+
+```json
+{"status":"submitted","refused":[{"address":"carol@example.com","reason":"550 5.1.1 Mailbox does not exist."}]}
+```
+
+- The email went out to everyone who is not on the list. Do not send it again to everyone: correct the refused address and send to that one only.
+- A refused address counts as a send. It gets no bounce and no event, so this list is the only notice. A repeat with the same `Idempotency-Key` returns the same list.
+- When every recipient is refused, nothing is sent, and the call is `502`.
+- In rare cases the mail server does not say in time which addresses it refused. The answer then has no `refused` list, and the server log has a line about it.
+- In [IMAP mode](../../examples/imap/README.md) the email goes to everyone or to no one: one refused recipient is `502`, and there is no `refused` list.
+- An address that is refused later, after the mail server took the email, is not on the list. It comes back as a [bounce](events.md#suppression).
+
+When you reply without `to` and do not have `read` on the inbox, the answer does not tell you the address. An error says `the original sender` instead, and leaves out the mail server's reason. The send limit for one recipient domain is then named without the domain.
 
 ## Webhooks
 
@@ -228,7 +261,7 @@ A key belongs to the caller that sent it: the same header value from another age
 
 | Call | The key belongs to | The rest of the request it is bound to |
 | --- | --- | --- |
-| Send | The caller and the inbox | `from`, `to`, `subject`, `text`, and each attachment's name, type, and bytes. |
+| Send | The caller and the inbox | `from`, `to`, `cc`, `bcc`, `subject`, `text`, and each attachment's name, type, and bytes. |
 | Reply | The caller and the inbox | The same as a send, and the message id as well. |
 | Create | The caller and the `localPart` | `quotaBytes` and `domain`. |
 | Generate | The caller | `prefix`, `count`, `domain`, and `quotaBytes`. |
@@ -254,7 +287,7 @@ A send has no clear answer when, for example, the connection to the mail server 
 
 ## Send limits
 
-The server's product defaults allow these submitted messages:
+The server's product defaults allow these sends. Every recipient of an email counts as one send, so an email to 3 addresses counts as 3:
 
 | Limit | Default | Variable |
 | --- | --- | --- |
@@ -265,7 +298,7 @@ The server's product defaults allow these submitted messages:
 
 Mail between inboxes on this server counts only toward the limit per inbox. That is mail to the server's primary domain or to another domain the server has, with the same name in any letter case.
 
-An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send that the limit counts. Once a limit is reached, the next send is `429`, and the `detail` names the limit. A send the mail server did not take does not consume the quota. A send without a clear answer, for example because the connection to the mail server broke, does. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
+An operator can adjust those limits with those variables, or set a variable to `unlimited`. `0` refuses every send that the limit counts. Once a limit is reached, the next send is `429`, and the `detail` names the limit. A send the mail server did not take does not consume the quota. A send without a clear answer, for example because the connection to the mail server broke, does. An email counts in full or not at all. When it has more recipients than a limit allows, waiting does not help: the `429` says so and has no `Retry-After`. [Change the send limits](../guides/install.md#change-the-send-limits) says how, and why the limits are on.
 
 With a database, the counters are in PostgreSQL and stay there after `inbaid` restarts. Without one they stay in the process.
 
@@ -315,6 +348,7 @@ A JSON body may hold only the fields its route documents.
 | `404` | The mail server has no inbox with that id, on a grant, a share, a sender allowlist that is not empty, an inbox retention setting, or a new webhook, after the permission check. Nothing is stored. | `not found: no inbox has id <id>` |
 | `429` | A send is over a daily send limit. `Retry-After` is the seconds to the next 00:00 UTC. | `send limit reached: 500 sends a day for this inbox; resets at 00:00 UTC`, or the same for `this sender domain` or `this server` |
 | `429` | A send is over the per-minute limit for its recipient domain. `Retry-After` is the seconds to the next UTC minute. | `send limit reached: 60 sends a minute to <domain>; try again in a minute` |
+| `429` | An email has more recipients than a send limit allows. There is no `Retry-After`. | `the email has 12 recipients that count as sends, and the limit is 10 sends a day for this inbox; send it to fewer recipients` |
 | `429` | An agent already has 5 bulk jobs waiting or running. There is no `Retry-After`. | `job limit reached: an agent may have 5 bulk jobs waiting or running; wait until one ends` |
 | `429` | A send limit is `0`. There is no `Retry-After`. | `sending is turned off on this server` |
 | `429` | The agent already has 10 open calls that wait on [`GET /v1/events`](events.md#feed) or `wait_for_message`. There is no `Retry-After`. | `this agent already has 10 open waiting calls, the most it may have; wait for one to end, then call again` |

@@ -24,11 +24,11 @@ type heldMail struct {
 	sends   atomic.Int32
 }
 
-func (h *heldMail) Deliver(context.Context, mailbackend.Outbound) error {
+func (h *heldMail) Deliver(context.Context, mailbackend.Outbound) ([]mailbackend.Refusal, error) {
 	h.entered <- struct{}{}
 	<-h.release
 	h.sends.Add(1)
-	return nil
+	return nil, nil
 }
 
 func TestIdempotencyKeyInProgressAndReused(t *testing.T) {

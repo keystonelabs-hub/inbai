@@ -55,7 +55,7 @@ func TestMessageCallsReportAnUnknownInbox(t *testing.T) {
 		"get":     getErr,
 		"delete":  mail.Delete(ctx, "zz404", "m1"),
 		"senders": sendersErr,
-		"deliver": mail.Deliver(ctx, mailbackend.Outbound{AccountID: "zz404", From: "a@example.com", To: "b@example.com", Subject: "s", Body: "b"}),
+		"deliver": errorOf(mail.Deliver(ctx, mailbackend.Outbound{AccountID: "zz404", From: "a@example.com", To: "b@example.com", Subject: "s", Body: "b"})),
 	} {
 		if !errors.Is(err, mailbackend.ErrNoInbox) {
 			t.Errorf("%s: %v", name, err)
@@ -182,7 +182,7 @@ func TestServerUnavailableIsAnUnknownInboxOnlyWhenTheAccountIsGone(t *testing.T)
 			_, sendersErr := mail.SenderAddresses(ctx, "d")
 			for name, err := range map[string]error{
 				"senders": sendersErr,
-				"deliver": mail.Deliver(ctx, mailbackend.Outbound{AccountID: "d", From: "a@example.com", To: "b@example.com", Subject: "s", Body: "b"}),
+				"deliver": errorOf(mail.Deliver(ctx, mailbackend.Outbound{AccountID: "d", From: "a@example.com", To: "b@example.com", Subject: "s", Body: "b"})),
 				"delete":  mail.Delete(ctx, "d", "m1"),
 			} {
 				if errors.Is(err, mailbackend.ErrNoInbox) != noInbox {
@@ -247,3 +247,6 @@ func TestEmptyFirstPageChecksTheAccount(t *testing.T) {
 		})
 	}
 }
+
+// errorOf is the error of a send, for a test that does not look at the refused recipients.
+func errorOf(_ []mailbackend.Refusal, err error) error { return err }

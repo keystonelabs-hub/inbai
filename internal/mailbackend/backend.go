@@ -6,6 +6,7 @@ package mailbackend
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -38,23 +39,6 @@ var ErrBusy = errors.New("the mail server is busy, try again")
 // example because the connection broke after the message went out. The mail
 // server may have taken the message, so the service counts it as sent.
 var ErrUnsure = errors.New("the mail server may have taken the message")
-
-// RefusedError means the mail server processed the request and refused one
-// operation in it, such as a send over quota or from a sender it does not
-// allow. Type and Description are the server's own reason, for example a JMAP
-// SetError. A transport may show them to the caller. It does not show the text
-// of other backend errors, which can name hosts and accounts.
-type RefusedError struct {
-	Type        string
-	Description string
-}
-
-func (e *RefusedError) Error() string {
-	if e.Description == "" {
-		return e.Type
-	}
-	return e.Type + ": " + e.Description
-}
 
 // InboxSpec is an address to create. Local is the part before the @.
 // Domain is the name of the domain after it, and empty is the backend's own
@@ -104,16 +88,25 @@ type Account struct {
 	Local string
 }
 
-// Outbound is a message submitted as an existing account.
+// Outbound is a message submitted as an existing account. It goes to To, Cc and Bcc. A
+// backend never writes Bcc into the message or its stored copy, where a recipient or a
+// reader of the inbox could see it: those addresses belong in the envelope only.
 type Outbound struct {
 	AccountID   string
 	From        string
 	To          string
+	Cc          []string
+	Bcc         []string
 	Subject     string
 	Body        string
 	InReplyTo   []string
 	References  []string
 	Attachments []File
+}
+
+// Recipients returns every address the message goes to: To, then Cc, then Bcc.
+func (o Outbound) Recipients() []string {
+	return slices.Concat([]string{o.To}, o.Cc, o.Bcc)
 }
 
 // MaxTextBytes is the most bytes of a message's text a backend returns. A
@@ -170,8 +163,11 @@ type Backend interface {
 	// each in the place of its spec, and an empty id does not say the address is taken.
 	CreateInboxes(context.Context, []InboxSpec) ([]string, error)
 	// Deliver submits one message. An error that wraps ErrUnsure means the mail server may
-	// have taken it. Any other error means it did not.
-	Deliver(context.Context, Outbound) error
+	// have taken it. Any other error means it did not. Without an error the message went out,
+	// but not to the recipients it returns, which the mail server refused. They are in the order
+	// of Outbound.Recipients. The sender may hear of them in no other way, and sending the
+	// message again would give the others a second copy.
+	Deliver(context.Context, Outbound) ([]Refusal, error)
 	// SenderAddresses returns the addresses the account may send as.
 	// The first is the account's own address. The service refuses any other sender.
 	SenderAddresses(ctx context.Context, accountID string) ([]string, error)
