@@ -1839,7 +1839,7 @@ paths:
     post:
       operationId: replyMessage
       summary: Reply to one message. The server sets In-Reply-To and References.
-      description: The caller needs reply on the inbox. The reply goes to the original message's first Reply-To address, or to its From when it has no Reply-To. to may be omitted or set to that address. A message id the inbox does not have is 404. In IMAP mode, an id from before the mailbox was recreated on the mail server is 404 too. A different to, and any address in cc or bcc, also needs send on the inbox, or the call answers 403. Each address counts as one send, as for sendMessage. A message with neither header answers 400. from follows the same rule as sendMessage. When to is omitted and the caller has no read on the inbox, no answer names the address the reply goes to. A refused list and an error say `the original sender` in its place, and leave out what the mail server wrote about it. The send limit for one recipient domain is then named without the domain. What the caller wrote in to, cc, or bcc is named as it is.
+      description: The caller needs reply on the inbox. The reply goes to the original message's first Reply-To address, or to its From when it has no Reply-To. to may be omitted or set to that address. A message id the inbox does not have is 404. In IMAP mode, an id from before the mailbox was recreated on the mail server is 404 too. A different to, and any address in cc or bcc, also needs send on the inbox, or the call answers 403. A reply with cc or bcc that omits to needs read as well, because every recipient sees the address in to. Each address counts as one send, as for sendMessage. A message with neither header answers 400. from follows the same rule as sendMessage. When to is omitted and the caller has no read on the inbox, no answer names the address the reply goes to. An error says `the original sender` in its place, and leaves out what the mail server wrote about it. The send limit for one recipient domain is then named without the domain.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -1862,7 +1862,7 @@ paths:
           $ref: "#/components/responses/Problem"
         "403":
           $ref: "#/components/responses/Problem"
-          description: The caller has no reply on the inbox, or a different to, cc, or bcc was given without send on it. That is checked for cc and bcc before any address is read. Or from is not an address this inbox may send as. Nothing is sent.
+          description: The caller has no reply on the inbox, or a different to, cc, or bcc was given without send on it. Or cc or bcc was given and to was omitted without read on it. Both are checked for cc and bcc before any address is read. Or from is not an address this inbox may send as. Nothing is sent.
         "404":
           $ref: "#/components/responses/Problem"
         "409":
@@ -2483,12 +2483,12 @@ components:
           description: Optional. The original message's first Reply-To address, or its From, when omitted. Another address needs send on the inbox, and follows the same rule as to on SendMessage.
         cc:
           type: array
-          description: Optional. The same rules as cc on SendMessage. Any address here needs send on the inbox.
+          description: Optional. The same rules as cc on SendMessage. Any address here needs send on the inbox, and read too when to is omitted.
           items:
             type: string
         bcc:
           type: array
-          description: Optional. The same rules as bcc on SendMessage. Any address here needs send on the inbox.
+          description: Optional. The same rules as bcc on SendMessage. Any address here needs send on the inbox, and read too when to is omitted.
           items:
             type: string
         subject:

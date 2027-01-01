@@ -937,7 +937,8 @@ func (s *Service) Attachment(ctx context.Context, caller Caller, accountID, mess
 // An agent needs a reply grant. The send quota still applies.
 // The reply goes to the original sender. See replyRecipient. msg.Cc and msg.Bcc send it to others
 // too, so an agent also needs a send grant for the account when they hold anything. The
-// recipients and the sender follow the same rules as Deliver.
+// recipients and the sender follow the same rules as Deliver. When such a reply leaves out msg.To,
+// the agent needs a read grant as well, because every recipient sees msg.To.
 // It returns the refused recipients, as Deliver does. An agent that leaves out msg.To and holds no
 // read grant is not told who the original sender is. See withoutSender. The full answer is
 // stored with the key, so a repeat follows the grants the agent holds then.
@@ -948,7 +949,8 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	}
 	// Before any address is read or looked up, so an agent without send gets the same answer
 	// for every address and learns nothing about it.
-	if len(msg.Cc)+len(msg.Bcc) > 0 {
+	others := len(msg.Cc)+len(msg.Bcc) > 0
+	if others {
 		ok, err := s.allowed(ctx, caller, accountID, PermSend)
 		if err != nil {
 			return nil, err
@@ -961,6 +963,9 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 		reads, lookup := s.allowed(ctx, caller, accountID, PermRead)
 		if lookup != nil {
 			return nil, lookup
+		}
+		if !reads && others {
+			return nil, fmt.Errorf("%w: a reply with cc or bcc and no to needs read on this inbox", ErrForbidden)
 		}
 		if !reads {
 			defer func() { refused, err = withoutSender(msg.To, refused, err) }()

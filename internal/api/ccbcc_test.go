@@ -168,6 +168,27 @@ func TestMCPSendAndReplyTakeCcAndBcc(t *testing.T) {
 	}
 }
 
+func TestCcAndBccOnAReplyWithoutToNeedRead(t *testing.T) {
+	srv, mail := ccServer(t)
+	token := grantedToken(t, srv.URL, "ada", "reply")
+	expectStatus(t, operatorJSON(t, srv.URL, http.MethodPost, "/v1/grants", `{"agent":"ada","inbox":"inbox-a","permission":"send"}`), http.StatusCreated, "grant")
+	const want = "a reply with cc or bcc and no to needs read on this inbox"
+	for _, lists := range []string{`"cc":["bob@example.org"]`, `"bcc":["bob@example.org"]`} {
+		resp := agentJSON(t, srv.URL, token, http.MethodPost, replyPath, `{"text":"x",`+lists+`}`)
+		status, body := resp.StatusCode, readBody(t, resp)
+		if status != http.StatusForbidden || !strings.Contains(body, want) {
+			t.Errorf("%s over REST: %d %s", lists, status, body)
+		}
+		if text, isErr := callTool(t, srv.URL, token, "reply_message", `{"inbox":"inbox-a","messageId":"m","text":"x",`+lists+`}`); !isErr || !strings.Contains(text, want) {
+			t.Errorf("%s over MCP: %q", lists, text)
+		}
+	}
+	if mail.sent != 0 {
+		t.Fatalf("sent %d", mail.sent)
+	}
+	mustSucceed(t, srv.URL, token, "reply_message", `{"inbox":"inbox-a","messageId":"m","text":"x","to":"ada@example.org","cc":["bob@example.org"]}`)
+}
+
 func TestCcAndBccOnAReplyNeedSendOverMCP(t *testing.T) {
 	srv, mail := ccServer(t)
 	token := grantedToken(t, srv.URL, "ada", "reply")

@@ -46,6 +46,7 @@ func TestMCPStdioPassesCcAndBccAndTheRefusedList(t *testing.T) {
 		t.Fatalf("reply without send: %s, sent %d", got, mail.sent)
 	}
 	grant(service.PermSend)
+	grant(service.PermRead)
 	for tool, args := range keyedCalls {
 		mail.refused = nil
 		if got := sameResult(t, stdio, direct, tool, `{`+args+lists); !strings.Contains(got, `"text":"submitted"`) {

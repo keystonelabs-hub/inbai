@@ -113,7 +113,7 @@ A grant is one permission on one inbox. A grant for one inbox does not apply to 
 
 - `read` lists, searches, and reads messages and attachments.
 - `send` submits a new message to any recipient. One message can go to 50 addresses, with [`cc` and `bcc`](rest.md#cc-and-bcc), and each counts as one send.
-- `reply` answers a message in the inbox. The reply goes to that message's `Reply-To` address, or to its `From` when it has no `Reply-To`. Replying to any other address, or with `cc` or `bcc`, also needs `send`. `reply` does not include `read`.
+- `reply` answers a message in the inbox. The reply goes to that message's `Reply-To` address, or to its `From` when it has no `Reply-To`. Replying to any other address, or with `cc` or `bcc`, also needs `send`. With `cc` or `bcc` and no address in `to`, it needs `read` as well. `reply` does not include `read`.
 - `delete` removes a message.
 - `manage` sets the sender allowlist and the storage quota. An agent may set a quota from 1 byte up to the server's default for new inboxes, and may not clear it.
   Only the operator sets a larger quota or none. When the server default is `unlimited`, this limit does not apply.
