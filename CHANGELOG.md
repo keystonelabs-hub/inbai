@@ -17,6 +17,7 @@ Versions follow semantic versioning. What stays stable during beta is in [What b
 
 - The Compose stack in `deploy/compose` can now record the commit that `inbaid` is built from, in the image label `org.opencontainers.image.revision`. Build with `INBAI_COMMIT` set; without it the label is empty. See [Which commit inbaid is built from](deploy/compose/README.md#which-commit-inbaid-is-built-from).
 - IMAP mode: a message id now carries the mailbox's UIDVALIDITY, as `<uidvalidity>.<uid>`. When the mailbox is recreated on the mail server, for example by a restore, ids from before are not found: read, reply and delete answer `404`, and a list or search cursor from before answers `400`. When the mail server does not name a UIDVALIDITY, list, search, read, reply and delete now fail, and the server log says why. **Upgrade:** message ids you saved, ids in events from before the upgrade, and list and search cursors in the old form stop working. List the inbox again to get the new ids. See [IMAP mode](examples/imap/README.md).
+- **Upgrade:** inbAI now runs Stalwart 1.4.0: both Compose stacks name `stalwartlabs/stalwart:v1.4.0`. An existing install moves to it when you upgrade to this version: `inbai upgrade`, or the `inbai init` after the install script, pulls the image and recreates the Stalwart container. Back up first, as in [Backup](docs/guides/backup.md). A hand-run stack in `deploy/compose` needs the new `compose.yaml`.
 
 ### Fixed
 
