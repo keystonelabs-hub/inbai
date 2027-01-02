@@ -29,6 +29,8 @@ const (
 
 	backupByHand  = `the by-hand steps in docs/guides/backup.md`
 	restartBudget = 5 * time.Minute
+	// stalwartWait is how long a backup waits for Stalwart to answer before it starts inbaid.
+	stalwartWait = time.Minute
 )
 
 // The files of a full backup folder.
@@ -542,22 +544,28 @@ func fullBackup(ctx context.Context, opts fullBackupOptions, getenv func(string)
 		}},
 	})
 	var noteErr error
-	started, startErr := startAgain(ctx, in.stack, opts.Progress, stoppedStalwart, stoppedInbaid, func(stalwartUp bool) (kept bool) {
+	started, slow, startErr := startAgain(ctx, in.stack, in.cfg.StalwartURL, opts.Progress, stoppedStalwart, stoppedInbaid, func(stalwartUp bool) (kept bool) {
 		kept, noteErr = in.keepStopped(lock, stalwartUp)
 		return kept
 	})
 	startErr = errors.Join(startErr, noteErr)
-	if err == nil && startErr == nil {
+	if err == nil && slow == "" && startErr == nil {
 		return res, nil
 	}
 	lines := []string{}
-	if err == nil {
+	switch {
+	case err == nil && startErr == nil: // all is started, but Stalwart does not answer
+		lines = append(lines, "the backup in "+dir+" is complete.")
+	case err == nil:
 		lines = append(lines, "the backup in "+dir+" is complete, but not everything runs again.")
-	} else {
+	default:
 		lines = append(lines, err.Error(), "The folder "+dir+" is incomplete. Do not restore from it. Delete it and run the backup again.")
 	}
 	if started != "" {
 		lines = append(lines, started)
+	}
+	if slow != "" {
+		lines = append(lines, slow)
 	}
 	if startErr != nil {
 		lines = append(lines, startErr.Error())
@@ -620,9 +628,11 @@ func (in fullInstall) keepStopped(lock *config.Lock, stalwartUp bool) (kept bool
 // startAgain starts what a backup stopped. It runs after a failure and after Ctrl-C too, so
 // it does not stop when ctx is cancelled. inbaid needs Stalwart, so without Stalwart it stays
 // stopped. note is called before inbaid starts, with false when Stalwart did not start, and
-// says whether the service is kept stopped.
-func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, inbaid bool, note func(bool) bool) (string, error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restartBudget)
+// says whether the service is kept stopped. inbaid starts after Stalwart answers at stalwartURL,
+// or after stalwartWait, and then slow says that it did not answer. slow is empty otherwise.
+func startAgain(ctx context.Context, stack fullStack, stalwartURL string, out io.Writer, stalwart, inbaid bool, note func(bool) bool) (line, slow string, err error) {
+	base := context.WithoutCancel(ctx)
+	ctx, cancel := context.WithTimeout(base, restartBudget)
 	defer cancel()
 	var started, failed []string
 	startInbaid := strings.Join(hostCommand(true, "systemctl", "start", serviceName), " ")
@@ -637,16 +647,26 @@ func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, i
 		} else {
 			note(true)
 			started = append(started, "Stalwart")
+			if stalwartURL != "" {
+				progress(out, "Waiting for Stalwart to answer...\n")
+				waitCtx, stopWait := context.WithTimeout(base, stalwartWait)
+				defer stopWait()
+				if err := waitForURL(waitCtx, strings.TrimRight(stalwartURL, "/")+"/jmap/", true); err != nil {
+					slow = fmt.Sprintf("Stalwart was started, but it did not answer within %s: %s\nRead its log. In %s, run: docker compose logs stalwart", stalwartWait, err, stack.dir)
+				}
+			}
 		}
 	}
 	if inbaid {
+		// Its own time, which the wait for Stalwart does not use up.
+		ctx, cancel := context.WithTimeout(base, restartBudget)
+		defer cancel()
 		if err := runHost(ctx, out, true, "systemctl", "start", serviceName); err != nil {
 			failed = append(failed, fmt.Sprintf("inbaid is stopped: %s\nStart it by hand: %s", err, startInbaid))
 		} else {
 			started = append(started, serviceName)
 		}
 	}
-	line := ""
 	switch len(started) {
 	case 1:
 		line = started[0] + " is started again."
@@ -654,9 +674,9 @@ func startAgain(ctx context.Context, stack fullStack, out io.Writer, stalwart, i
 		line = strings.Join(started, " and ") + " are started again."
 	}
 	if len(failed) > 0 {
-		return line, errors.New(strings.Join(failed, "\n"))
+		return line, slow, errors.New(strings.Join(failed, "\n"))
 	}
-	return line, nil
+	return line, slow, nil
 }
 
 // installedPrograms returns the running inbai and the inbaid next to it.

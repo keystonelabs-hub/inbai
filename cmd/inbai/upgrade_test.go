@@ -231,7 +231,7 @@ func TestUpgradeRunsEveryStepInOrder(t *testing.T) {
 	}
 	initCall := "init --config " + h.config
 	h.wantEvents("release /releases", "release "+upgradeSums, "release "+upgradeArchive,
-		callImage, callStopInbaid, callStopStalwart, "backup --file inbai.json", callDump, callVolume+"ls 0123abcd -A /data", callStart, callStartInbaid,
+		callImage, callStopInbaid, callStopStalwart, "backup --file inbai.json", callDump, callVolume+"ls 0123abcd -A /data", callStart, callWait, callStartInbaid,
 		"inbai version", "inbai "+initCall, "GET /healthz", "GET /readyz", "inbai doctor --config "+h.config)
 	h.wantPrograms("new inbai", "new inbaid")
 	if got := modeOf(t, filepath.Join(h.programs, "inbai")); got != 0o755 {
@@ -556,6 +556,18 @@ func TestUpgradeStopsWhenTheBackupFails(t *testing.T) {
 	if strings.Contains(stderr, "Roll back with") || strings.Contains(stderr, "Nothing was changed") {
 		t.Errorf("stderr: %s", stderr)
 	}
+}
+
+// The backup is complete here, and the upgrade still stops before it replaces a program.
+func TestUpgradeStopsWhenStalwartDoesNotAnswerAfterTheBackup(t *testing.T) {
+	h := newUpgradeHost(t)
+	h.fail[callWait] = context.DeadlineExceeded
+	code, _, stderr := h.upgrade("--yes")
+	if code != 1 || h.childEnv != nil {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	h.wantPrograms("inbai program", "inbaid program")
+	assertInOrder(t, stderr, "could not back up: the backup in ", "is complete.", "Stalwart and inbaid are started again.", "did not answer within", "The programs were not replaced. inbAI 0.1.0 is still installed.")
 }
 
 func TestUpgradeAfterARunInTheSameMinute(t *testing.T) {
