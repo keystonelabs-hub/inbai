@@ -1072,7 +1072,7 @@ func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	if _, ok := c.size(pMinWidth); !ok && !c.auto(pMinWidth) {
 		return
 	}
-	if word := sizeWord(c.own[pWidth]); word != "" && (word != "max-content" || !c.outOfFlow() || !c.auto(pMaxWidth)) {
+	if word := sizeWord(c.own[pWidth]); word != "" && (word != "max-content" && (word != "fit-content" || !f.origin.ended) || !c.outOfFlow() || !c.auto(pMaxWidth)) {
 		return
 	}
 	if c.outOfFlow() && !c.auto(pLeft) || !c.outOfFlow() && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) != layoutBox {

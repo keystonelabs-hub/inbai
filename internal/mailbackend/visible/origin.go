@@ -35,6 +35,8 @@ type origin struct {
 	by            *computed // the style of the box, when there is one
 	sided         bool      // see flow.sided
 	put           float64   // see flow.putBy
+	ended         bool      // it is a box that putAtEnd put
+	stays         float64   // how much of what the box can be narrower does not move its right side
 }
 
 // whole is true for the page itself, which stands around the outermost box that cuts something off.
@@ -201,18 +203,26 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
-		less := 0.0
-		if set == lenNone && c.isSnug {
+		less, snug := 0.0, c.isSnug && (set == lenNone || sizeWord(c.own[pWidth]) == "fit-content")
+		if snug {
 			w, less = c.snugIn(at.w - v)
 			x = at.x + at.w - v - w
 		}
-		if end := at.x + at.w - v; paged || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
+		f.slides, f.soft = f.slides-at.stays, max(0, f.soft-at.stays)
+		// What is in a box with a width can go past its right side.
+		sure := set == lenKnown && c.auto(pMinWidth) && x > f.x
+		if end := at.x + at.w - v; paged || sure || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
-			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {0, less}})
+			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {at.stays, less - at.stays}})
 			f.slides += less
 			if alone { // a length of a size that is not sure says nothing about the page
 				f.xBy[2].lo = max(f.xBy[2].lo, 0)
+			}
+		} else {
+			f.xBy[2].hi = max(0, f.xBy[2].hi-at.stays) // it ends before the edge
+			if snug && at.ended && x < f.x { // and it is wider than the box it counts from
+				f.x = x
 			}
 		}
 	}

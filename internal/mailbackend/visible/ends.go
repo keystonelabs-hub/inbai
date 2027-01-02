@@ -34,6 +34,17 @@ func toRight(d decl) bool {
 	return false
 }
 
+// anyToRight is toRight for a style with list in it. What is in a box that ends at the right side can
+// go past that when the box has a width.
+func anyToRight(list []decl) bool {
+	ends, wide := false, false
+	for _, d := range list {
+		ends = ends || d.p == pRight || d.p == pRightRTL || d.p == pLeftRTL
+		wide = wide || (d.p == pWidth || d.p == pMaxWidth) && d.v != "auto" && sizeWord(d.v) != "fit-content"
+	}
+	return ends && wide || slices.ContainsFunc(list, toRight)
+}
+
 // goesIn is true when something in n can go to the right. It reads the whole part the first time,
 // in the steps for side, and counts each rule that can be for an element, in any view.
 func (w *walker) goesIn(n *html.Node) bool {
@@ -81,13 +92,13 @@ func (w *walker) moving(n *html.Node, m *matcher) (found bool) {
 		return true
 	}
 	if f := w.seen[n]; f != nil {
-		return slices.ContainsFunc(f.inline, toRight)
+		return anyToRight(f.inline)
 	}
 	style, ok := attrOf(n, "style")
 	if !ok || !m.pay(len(style)/64) {
 		return false
 	}
-	return slices.ContainsFunc(w.sheet.define(parseDecls(stripComments(style), nil)), toRight)
+	return anyToRight(w.sheet.define(parseDecls(stripComments(style), nil)))
 }
 
 // stands is where the box c stands in a line with room left: 0 at the left side, 0.5 in the middle

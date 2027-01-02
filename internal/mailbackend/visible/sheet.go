@@ -418,8 +418,8 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	r := &rule{decls: sh.define(decls), wider: wide, unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky, r.moves = r.quirky || d.quirk, r.moves || d.p == pMotion || d.p == pPace
-		r.toRight = r.toRight || toRight(d)
 	}
+	r.toRight = anyToRight(r.decls)
 	sh.toRight = sh.toRight || r.toRight
 	if len(r.decls) > 0 && len(sels) > 0 {
 		sh.inUse = append(sh.inUse, r)

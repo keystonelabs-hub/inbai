@@ -110,7 +110,8 @@ type flow struct {
 	stop     float64 // where such a box ends at most
 	soft     float64 // the part of slides that comes from boxes placed by putAtEnd
 	putBy    float64 // how far to the right the boxes around the text are put by putAtEnd
-	putSlim  bool    // slimCutX counts from where such a box is on a narrow screen
+	slimLeft float64 // the left edge for such a box on a narrow screen, or -infinite
+	slimEnd  float64 // the same for the right edge, or infinite
 	away     float64 // the same for a box out of the flow that stays where it is read
 	bend     bending // for the lines of a box that counts from a box that is put: see ends.go
 	allBoxes bool    // boxes also stands for a box that does not stand in a line
@@ -1955,7 +1956,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	p.boxed = true
 	if !f.on {
-		*f = flow{on: true, page: f.page, whole: f.whole, sided: f.whole && tag == "body", aged: f.aged, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, wideCutX: infinite, deep: -infinite, first: -infinite, reach: -infinite, last: -infinite, lines: f.lines}
+		*f = flow{on: true, page: f.page, whole: f.whole, sided: f.whole && tag == "body", aged: f.aged, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, wideCutX: infinite, slimLeft: -infinite, slimEnd: infinite, deep: -infinite, first: -infinite, reach: -infinite, last: -infinite, lines: f.lines}
 		f.origin.cut, f.still.cut = noEdges, noEdges
 		f.origin.page, f.origin.left, f.still.page, f.still.left = f.page && c.corner.page, c.corner.left, f.page && c.corner.window, true
 	}
@@ -2185,8 +2186,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			c.wide, c.slim, wide = c.endIn, min(c.slim, c.endIn), min(wide, c.endIn)
 		}
 		if c.endIn > 0 {
-			if f.putSlim = f.slimCutX < infinite && f.slim < f.width && c.atEnd.most <= f.slim; f.putSlim {
-				f.slimCutX += min(by, (f.width-f.slim)*c.spot.at)
+			if less := min(by, (f.width-f.slim)*c.spot.at); less > 0 && f.slimCutX < infinite && c.atEnd.most <= f.slim {
+				f.slimCutX += less
+				f.slimLeft = max(f.slimLeft, f.cut.left) + less
+				f.slimEnd = min(f.slimEnd+less, f.slimCutX)
 			}
 		} else if thin := f.width - f.slim - c.wide + c.slim; by > 0 && (p.side || c.own[pMarginLeft] != "auto") && !item && c.nowrap && !c.floats() && f.boxes > 0 && !f.past(1) && f.slimCutX < infinite && thin > 0 {
 			f.slimCutX += min(by, thin*f.boxes) // the line has less room on a narrow screen
@@ -2357,11 +2360,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 				room, by, loose = max(0, inner), rates{2: {-less, 0}}, false
 			}
 		}
+		stays := 0.0
+		if c.endIn > 0 && c.auto(pWidth) { // its right side stays where it is when it stands there
+			by, loose, stays = rates{2: {-f.gives, 0}}, false, f.gives*f.givesAt
+		}
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
 			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false, room, 0, 0, 0, 0, noEdges, false, c,
-			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(), f.putBy,
+			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(), f.putBy, c.endIn > 0, stays,
 		}
 		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
 		if h := c.found; h.known() {
@@ -2751,7 +2758,7 @@ func (f *flow) drawnAt(c *computed, d drawn, sure, filled bool) {
 	}
 	f.cut.left, f.cut.right, f.cutBy.held.x = f.cut.left-x, f.cut.right-x, f.cutBy.held.x-x
 	f.cut.top, f.cut.bottom = f.cut.top-y, f.cut.bottom-y
-	f.foot.y, f.brim.y = f.foot.y-y, f.brim.y-y
+	f.foot.y, f.brim.y, f.slimLeft, f.slimEnd = f.foot.y-y, f.brim.y-y, f.slimLeft-x, f.slimEnd-x
 	if !sure {
 		f.cut, f.foot.y, f.brim.y = f.cut.and(was), min(f.foot.y, f.foot.y+y), min(f.brim.y, f.brim.y+y)
 	}
@@ -3306,15 +3313,14 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			f.narrowClip = true // it can have less room there, and more lines
 		}
 		if f.gives > 0 || f.putBy > 0 {
-			edge := f.cut.right
-			if f.putSlim {
-				edge = min(edge, f.slimCutX)
-			}
-			if f.furthest(x, width, mid, c.nowrap) > edge+edgeRoom {
+			if f.furthest(x, width, mid, c.nowrap) > min(f.cut.right, f.slimEnd)+edgeRoom {
 				f.narrowClip = true
 			}
 		}
 		if f.drift > 0 && min(far+f.drift, max(f.stop, x+width)-width/2)+max(0, f.relX) > f.cut.right+edgeRoom {
+			f.narrowClip = true
+		}
+		if x+width/2 < f.slimLeft-tinyPx && (f.push == 0 || mid < f.slimLeft) {
 			f.narrowClip = true
 		}
 		if far+f.aside > f.wideCutX || f.aside > 0 && far+f.aside > f.cut.right {
