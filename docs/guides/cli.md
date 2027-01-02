@@ -595,7 +595,7 @@ The message commands and `inbox delete` look the address up in the `inboxes` map
 | `--limit` and `--cursor` | Page the result. |
 | `inbai message get` | Prints one message and each attachment as `blobId` and name. An attachment without a `blobId` has `-` in its place. A subject or a name with a character that does not print is printed as in `message list`. |
 | `inbai message attachment --output note.txt alice@example.com <message-id> <blob-id>` | Writes that file, with mode `0600`. A file that is there is replaced. |
-| `inbai message reply` | Answers a message. |
+| `inbai message reply` | Answers a message. Without `--subject`, the reply gets the original subject. An agent without `read` on the inbox must give `--subject` when `--to` is not the original sender. |
 | `inbai message delete` | Removes a message. |
 | `--json` | Prints the API document. `message send` and `message reply` print `{"status":"submitted"}`, and `message delete` prints `{"deleted":"<id>"}`. |
 

@@ -186,7 +186,23 @@ func TestCcAndBccOnAReplyWithoutToNeedRead(t *testing.T) {
 	if mail.sent != 0 {
 		t.Fatalf("sent %d", mail.sent)
 	}
-	mustSucceed(t, srv.URL, token, "reply_message", `{"inbox":"inbox-a","messageId":"m","text":"x","to":"ada@example.org","cc":["bob@example.org"]}`)
+	const wantSubject = "a reply to another recipient with no subject needs read on this inbox"
+	for _, payload := range []string{
+		`{"text":"x","to":"bob@example.org"}`,
+		`{"text":"x","to":"ada@example.org","cc":["bob@example.org"]}`,
+	} {
+		resp := agentJSON(t, srv.URL, token, http.MethodPost, replyPath, payload)
+		if status, body := resp.StatusCode, readBody(t, resp); status != http.StatusForbidden || !strings.Contains(body, wantSubject) {
+			t.Errorf("%s over REST: %d %s", payload, status, body)
+		}
+	}
+	if text, isErr := callTool(t, srv.URL, token, "reply_message", `{"inbox":"inbox-a","messageId":"m","text":"x","to":"bob@example.org"}`); !isErr || !strings.Contains(text, wantSubject) {
+		t.Errorf("different to without subject over MCP: %q", text)
+	}
+	if mail.sent != 0 {
+		t.Fatalf("sent %d", mail.sent)
+	}
+	mustSucceed(t, srv.URL, token, "reply_message", `{"inbox":"inbox-a","messageId":"m","text":"x","to":"ada@example.org","cc":["bob@example.org"],"subject":"hi"}`)
 }
 
 func TestCcAndBccOnAReplyNeedSendOverMCP(t *testing.T) {

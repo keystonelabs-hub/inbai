@@ -182,9 +182,14 @@ func TestMessageCommandsTalkToTheAPI(t *testing.T) {
 
 func TestMessageReplyTakesFlagsBeforeArguments(t *testing.T) {
 	var replied bool
+	var sent map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reply") {
 			replied = true
+			sent = nil
+			if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+				t.Error(err)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"status":"submitted"}`))
@@ -221,13 +226,26 @@ func TestMessageReplyTakesFlagsBeforeArguments(t *testing.T) {
 	if !replied {
 		t.Fatal("reply was not sent to the API")
 	}
+	if subject, ok := sent["subject"]; ok {
+		t.Fatalf("reply without --subject sent subject %q", subject)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	args = []string{"message", "reply", "--config", path, "--to", "bob@example.com", "--subject", "Lunch", "--body", "hi", "alice@example.com", "m"}
+	if code := run(args, &stdout, &stderr, env); code != 0 {
+		t.Fatalf("reply with --subject exit %d stderr %s", code, stderr.String())
+	}
+	if sent["subject"] != "Lunch" {
+		t.Fatalf("reply sent subject %v, want Lunch", sent["subject"])
+	}
 
 	stdout.Reset()
 	stderr.Reset()
 	if code := run([]string{"message", "reply", "--config", path, "alice@example.com", "m"}, &stdout, &stderr, env); code != 2 {
 		t.Fatalf("reply without --to exit %d, want 2", code)
 	}
-	want := "usage: inbai message reply --to <address> [--body <text>] <address|local-part> <message-id>"
+	want := "usage: inbai message reply --to <address> [--subject <text>] [--body <text>] <address|local-part> <message-id>"
 	if !strings.Contains(stderr.String(), want) {
 		t.Fatalf("usage stderr %q, want %q", stderr.String(), want)
 	}
