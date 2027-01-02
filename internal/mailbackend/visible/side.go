@@ -1331,11 +1331,9 @@ func surePicture(n *html.Node, c *computed) (wide, high float64) {
 	if n.Data != "img" || n.Namespace != "" || c.maybe != nil || c.zoom != 0 {
 		return 0, 0
 	}
-	// Without a picture to load, a text in its place is drawn as text.
-	if src, _ := attrOf(n, "src"); strings.Trim(src, " \t\n\r\f") == "" {
-		if alt, _ := attrOf(n, "alt"); alt != "" {
-			return 0, 0
-		}
+	// A picture that does not load is drawn as its text, without the size.
+	if alt, _ := attrOf(n, "alt"); alt != "" {
+		return 0, 0
 	}
 	for _, p := range []prop{pZoom, pMaxWidth, pMaxHeight, pMinWidth, pMinHeight, pShape, pOddShape, pOdd, pContain, pContentVisibility} {
 		if c.own[p] != "" {

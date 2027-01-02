@@ -667,6 +667,7 @@ func labelCases() (near, far []labelCase) {
 		{"over a picture with a largest height", top(tall(` style="max-height:60px"`)), "Thank you"},
 		{"over a picture in a box at another size", top(`<p style="margin:0">` + link("", `<span style="zoom:0.3"><img src="lamp.png" width="60" height="200" alt=""></span>`+label("left:0;bottom:160px"+small)) + `</p>`), "Thank you"},
 		{"over a picture with a text for it", top(`<p style="margin:0">` + link("", `<img width="200" height="90" alt="Lamp">`+label("left:0;bottom:60px"+small)) + `</p>`), "Thank you"},
+		{"over a picture with an address and a text for it", top(`<p style="margin:0">` + link("", `<img src="lamp.png" width="200" height="90" alt="Lamp">`+label("left:0;bottom:60px"+small)) + `</p>`), "Thank you"},
 		{"in more words over a picture wider than the card", top(`<p style="margin:0">` + link("", `<img src="lamp.png" width="560" height="90" alt=""><span style="position:absolute;left:0;bottom:40px">MARKER for the lamp on sale</span>`) + `</p>`), "Thank you"},
 		{"over a wide picture in a narrow column", `<div style="font:16px/24px Arial;overflow:hidden;width:20px"><p style="margin:0">` + link("", `<img src="lamp.png" width="300" height="60" alt="">`+
 			`<span style="position:absolute;bottom:46px;left:0;white-space:nowrap">New MARKER</span>`) + `</p></div><p>Thank you</p>`, "Thank you"},
