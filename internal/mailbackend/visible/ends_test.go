@@ -84,6 +84,7 @@ func TestHTMLReadsALabelOnABoxAtTheRight(t *testing.T) {
 		{"after a word, from right to left", cutCard("", `<div style="direction:rtl"><div style="width:fit-content">Coat and scarf <b style="display:inline-block;transform:translateX(70px)">MARKER</b></div></div>`)},
 		{"wider than a link at the right", cutCard("", `<div style="text-align:right">`+badge("display:inline-block", "right:-10px")+`</div>`)},
 		{"wider than a link in the middle", cutCard("", line+badge("display:inline-block", "right:-20px;font-size:14px;padding:0 6px")+`</div>`)},
+		{"far from the side, on a link in a row", cutCard("", `<div style="display:flex;justify-content:flex-end"><a href="#" style="position:relative">Coat and scarf<b style="position:absolute;top:0;right:190px;white-space:nowrap">MARKER</b></a></div>`)},
 		{"on a button at the right", cutCard("", `<div style="text-align:right;padding-right:20px">`+badge("display:inline-block;width:120px", "right:-10px")+`</div>`)},
 	})
 	checkBoxes(t, false, []boxCase{

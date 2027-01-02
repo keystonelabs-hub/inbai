@@ -197,7 +197,11 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		}
 		// A box that is as wide as what is in it can end before the place that its most width gives.
 		// The widths are measured roughly, so less than a letter before the edge is not counted.
-		if at.least < at.w && f.cut.left > -infinite && !c.startsIn(tag, at.x+at.least-v, w, set, at.x, f.cut.left-c.font/4) {
+		least := at.least
+		if at.ended && at.by.auto(pWidth) { // the right side of such a box moves less than the box can be narrower
+			least = max(least, at.w+at.wBy[2].lo+at.stays)
+		}
+		if least < at.w && f.cut.left > -infinite && !c.startsIn(tag, at.x+least-v, w, set, at.x, f.cut.left-c.font/4) {
 			f.allOut()
 			return
 		}
