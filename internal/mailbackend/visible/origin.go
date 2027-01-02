@@ -19,13 +19,21 @@ type origin struct {
 	cover         float64 // see flow.cover
 	low, lowCover float64 // where the box ends, or infinite, and cover there
 	lowBy         rates
-	gridPad       bool    // a grid with padding-top that positions what is in it: evaluate static top at both padding and content edge
-	outer         *origin // the one that counts in a browser that does not go by this box, or nil
-	hugs          bool    // see flow.hugs
-	ends          bool    // the lower edge of cut is the end of the box itself, and no other box ends near it
-	loose         bool    // how wide it is depends on what is in it, and w is only the most
-	line          bool    // a box on a line stands in it, which counts instead and is not known here
-	page, left    bool    // it is the page or the window, and nobody can scroll to what is before its left side
+	gridPad       bool      // a grid with padding-top that positions what is in it: evaluate static top at both padding and content edge
+	outer         *origin   // the one that counts in a browser that does not go by this box, or nil
+	hugs          bool      // see flow.hugs
+	ends          bool      // the lower edge of cut is the end of the box itself, and no other box ends near it
+	loose         bool      // how wide it is depends on what is in it, and w is only the most
+	line          bool      // a box on a line stands in it, which counts instead and is not known here
+	page, left    bool      // it is the page or the window, and nobody can scroll to what is before its left side
+	least         float64   // with loose: how wide it is at least
+	lineX, lineAt float64   // with line: where the line starts that the box on it stands in, and that box
+	lineLeft      float64   // and where a line starts that has nothing beside it
+	lineY         float64   // and how far down that line is
+	lineCut       edges     // and what cuts that line off
+	lineSide      bool      // and the left side of the page is what cuts it off
+	by            *computed // the style of the box, when there is one
+	sided         bool      // see flow.sided
 }
 
 // whole is true for the page itself, which stands around the outermost box that cuts something off.
@@ -36,10 +44,14 @@ const maxOrigins = 8
 
 // place puts a box where its offsets say. When it is not certain which box they count
 // from, a word must be inside the edges from each of the ones it can be.
-func (f *flow) place(c *computed, tag string) {
+func (f *flow) place(c *computed, tag string, x, y, low float64) {
 	at := &f.origin
 	if c.own[pPosition] == "fixed" {
 		at = &f.still
+	}
+	if at == &f.origin && at.line && (!f.onLine(c, tag, at, x, y) || !c.belowTop(tag, low, at.lineCut.top)) {
+		f.allOut()
+		return
 	}
 	if at.page {
 		f.onPage(c, tag, at)
@@ -58,13 +70,111 @@ func (f *flow) place(c *computed, tag string) {
 	}
 }
 
+// allOut leaves out all that is read next. On the page that is what stands before its left side,
+// which is found word by word: see walker.find.
+func (f *flow) allOut() {
+	if f.page {
+		f.cut.left = infinite
+		return
+	}
+	f.cut = edges{infinite, -infinite, -infinite, infinite}
+}
+
+// onLine is false when a box that counts from the right side of a box on a line can start before
+// the left edge around that line. The box on the line ends where its line starts, or after that.
+// When nothing comes after the placed box in it, or the placed box stands on its first line, at y,
+// it ends at x or after that.
+func (f *flow) onLine(c *computed, tag string, at *origin, x, y float64) bool {
+	if v, state := c.px(pLeft, 0); state == lenKnown {
+		// The box on the line starts where its line does, or after that.
+		by := c.pad(pMarginLeft)
+		if strings.Contains(c.own[pMarginLeft], "%") { // of a width that is not known, and at least 0
+			if by, state = c.px(pMarginLeft, 0); state != lenKnown || at.lineAt+v+by < at.lineCut.left {
+				return false
+			}
+		}
+		return strings.Contains(c.own[pLeft], "%") || c.moves() || at.lineX+v+by < at.lineCut.right
+	}
+	if at.lineCut.left == -infinite {
+		return true
+	}
+	v, state := c.px(pRight, 0)
+	if state != lenKnown {
+		return state == lenNone
+	}
+	if strings.Contains(c.own[pRight], "%") {
+		return false
+	}
+	w, set := c.px(pWidth, 0)
+	if set == lenKnown {
+		if strings.Contains(c.own[pWidth], "%") {
+			return false
+		}
+		w = c.boxOf(tag, w, c.pad(pPadLeft)+c.pad(pPadRight)) + c.pad(pMarginLeft) + c.pad(pMarginRight)
+	}
+	end, from := at.lineX-v, at.lineX-v
+	if c.endsLine || y == at.lineY {
+		end, from = x-v, at.lineAt
+	}
+	if c.startsIn(tag, end, w, set, from, at.lineCut.left) {
+		return true
+	}
+	// The first word in the box on the line is on its first line, which starts no further left than
+	// this. Its own text stays on one line when that word is as wide as all of it.
+	if c.lineWord == 0 || set != lenNone || c.breaks(set, c.lineWord-v) {
+		return false
+	}
+	start := min(at.lineAt, at.lineX, at.lineLeft)
+	if at.lineSide { // in a small window the line can start at the side of the page
+		start = min(start, 0)
+	}
+	end = start + c.lineWord - v
+	return c.startsIn(tag, end, w, set, min(from, end), at.lineCut.left)
+}
+
+// belowTop is false when a box that counts from the lower side of a box on a line has its first
+// line above top. low is where the line ends that the box stands on.
+func (c *computed) belowTop(tag string, low, top float64) bool {
+	if !c.auto(pTop) || top == -infinite || strings.Contains(c.own[pBottom], "%") || c.pad(pPadTop) != 0 || c.pad(pPadBottom) != 0 {
+		return true
+	}
+	v, state := c.px(pBottom, 0)
+	if state != lenKnown || !c.plainMove() {
+		return true
+	}
+	end := low - v - c.margin(pMarginBottom, tag) + max(c.drawn.by[1], c.drawnMoz.by[1])
+	if c.auto(pHeight) {
+		return end-c.lineHeight()/2 >= top
+	}
+	h, ok := c.size(pHeight)
+	return !ok || end-h+c.lineHeight()/2 >= top
+}
+
 // placeFrom puts a box where its offsets say when they count from at.
 func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 	f.cut, f.cutBy = at.cut, at.cutBy
 	f.stand(c, tag, at)
 	if v, state := c.px(pLeft, at.w); state == lenKnown {
 		f.x, f.xBy = at.x+v, at.xBy.plus(c.rateIn(pLeft, at.wBy, false))
+		// A margin that is a share of a box that is as wide as what is in it is less in a narrower box.
+		if at.least < at.w && strings.Contains(c.own[pMarginLeft], "%") {
+			left := f.cut.left
+			if f.page && at.sided && c.onDesktop() {
+				left = max(left, 0)
+			}
+			in, _ := c.px(pLeft, at.least)
+			if by, state := c.px(pMarginLeft, at.least); left > -infinite && (state != lenKnown || at.x+in+by < left) {
+				f.allOut()
+				return
+			}
+		}
 	} else if v, state := c.px(pRight, at.w); state == lenKnown {
+		paged := f.page && at.sided && c.onDesktop()
+		alone := paged && f.cut.left == -infinite
+		if paged { // nobody can scroll to what is before the left side of the page
+			f.cutBy.left = nearer(c.win, f.cut.left, f.cutBy.left, 0, rates{}, rates{}, false)
+			f.cut.left = max(f.cut.left, 0)
+		}
 		w, set := c.px(pWidth, at.w)
 		var beside rates
 		if set == lenKnown { // the end is that of its margin, and the width that of what is in it
@@ -77,7 +187,13 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		x := at.x + at.w - v - w
 		// Without a width all of its text is before the place it ends at.
 		if set == lenNone && c.own[pMaxWidth] == "" && x-c.pad(pMarginRight)+c.movedBack() <= f.cut.left {
-			f.cut = edges{infinite, -infinite, -infinite, infinite}
+			f.allOut()
+			return
+		}
+		// A box that is as wide as what is in it can end before the place that its most width gives.
+		// The widths are measured roughly, so less than a letter before the edge is not counted.
+		if at.least < at.w && f.cut.left > -infinite && !c.startsIn(tag, at.x+at.least-v, w, set, at.x, f.cut.left-c.font/4) {
+			f.allOut()
 			return
 		}
 		if at.wBy.unknown() && f.cut.right < infinite {
@@ -89,14 +205,61 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			w, less = c.snugIn(at.w - v)
 			x = at.x + at.w - v - w
 		}
-		if end := at.x + at.w - v; end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
+		if end := at.x + at.w - v; paged || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {0, less}})
 			f.slides += less
+			if alone { // a length of a size that is not sure says nothing about the page
+				f.xBy[2].lo = max(f.xBy[2].lo, 0)
+			}
 		}
 	}
 }
+
+// breaks is true when the text of a box without a width can go on to a second line, in a box that
+// is room wide at least.
+func (c *computed) breaks(set lenState, room float64) bool {
+	return set == lenNone && (c.own[pMaxWidth] != "" || c.hugs.most > c.hugs.least && room < c.hugs.most)
+}
+
+// oneRow is true when the box surely has one line that ends before the edge, which is far from
+// where it counts from: see computed.rowWide. Without nowrap it must be the last thing in a box on
+// a line that is room wide at least.
+func (c *computed) oneRow(room, far float64) bool {
+	v, state := c.px(pLeft, 0)
+	if c.rowWide == 0 || state != lenKnown || v < 0 || strings.Contains(c.own[pLeft], "%") {
+		return false
+	}
+	if !c.auto(pRight) || !c.auto(pWidth) || c.own[pMaxWidth] != "" {
+		return false
+	}
+	sides := c.rims.left + c.rims.right + c.pad(pPadLeft) + c.pad(pPadRight)
+	return v+c.rowWide+sides <= far && (c.nowrap || c.endsLine && v+c.rowWide+sides <= room)
+}
+
+// startsIn is true when a box that ends at end, or after it, surely starts at left or after it.
+// The box it counts from starts at x. w is the width of the box when set says that it has one.
+func (c *computed) startsIn(tag string, end, w float64, set lenState, x, left float64) bool {
+	switch least, state := c.px(pMinWidth, 0); {
+	case state == lenKnown && strings.Contains(c.own[pMinWidth], "%"), state != lenKnown && !c.auto(pMinWidth):
+		return false
+	case set == lenKnown:
+		if state == lenKnown {
+			w = max(w, c.boxOf(tag, least, c.pad(pPadLeft)+c.pad(pPadRight))+c.pad(pMarginLeft)+c.pad(pMarginRight))
+		}
+		return end-w >= left
+	case set != lenNone || !c.isSnug:
+		return false
+	case c.nowrap || !c.auto(pWidth):
+		return end-c.hugs.most >= left
+	}
+	return min(x, end-c.hugs.least) >= left // its lines end where the other box starts
+}
+
+// onDesktop is true in a window that is not that of a phone, where a wide box can start before the
+// left side of the page.
+func (c *computed) onDesktop() bool { return c.win == nil || c.win.w >= screenWidth }
 
 // movedBack is how far to the right a transform of the box itself is sure to draw it.
 func (c *computed) movedBack() float64 {
@@ -272,7 +435,7 @@ func (f *flow) standsAt(c *computed, tag string, item bool, on, next *flow) {
 	if !on.stack && !item && kind != layoutBlock && on.push > 0 && !on.rtl {
 		at.x += max(0, on.end-at.x) * on.push
 	}
-	if along && f.origin.hugs && c.own[pPosition] == "absolute" && at.x > on.left {
+	if along && f.origin.hugs && c.own[pPosition] == "absolute" && at.x > on.left && !f.whole {
 		// The box that cuts is taken to be as wide as it can be. Of that room, this much is not
 		// for the words before the text here.
 		rest := f.cut.right - on.left - on.flat

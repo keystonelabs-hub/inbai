@@ -219,8 +219,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	tables := map[*html.Node]*tableHints{}
 	letters := slices.ContainsFunc(valid, lettersRTL)
 	pages := make([]*page, len(docs))
-	placed := make([]bool, len(docs)) // the part has a box that is placed on the page
-	edge := m                         // for the readings that look for the edge of the page: see offpage.go
+	placed := make([]bool, len(docs))  // the part has a box that is placed on the page
+	ends := make([]bool, len(docs))    // and one that counts from the right side of another box
+	offs := make([]offPage, len(docs)) // what is outside the page in one of the windows
+	edge := m                          // for the readings that look for the edge of the page: see offpage.go
 	styles := new([maxDepth + 1]*computed)
 	outside := &cutWords{words: map[cutWord]bool{}}
 	labels := map[*html.Node]*html.Node{}
@@ -247,13 +249,14 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					w.age = age
 				}
 				w.flow.page, w.flow.aged, w.flow.lines, w.outside = page, aged, &lineLog{old: age == oldAge}, outside
+				w.flow.whole = page && ends[i]
 				w.out.keeps = age != newAge && !page && doc != altDocs[i]
 				for n := doc.FirstChild; n != nil; n = n.NextSibling {
 					if n.Type == html.ElementNode {
 						w.element(n, &root, nil, 0)
 					}
 				}
-				*m, placed[i] = w.m, placed[i] || w.placed
+				*m, placed[i], ends[i] = w.m, placed[i] || w.placed || w.byRight, ends[i] || w.byRight
 				return w
 			}
 			late := false // the reading without what is outside the page took too long
@@ -268,12 +271,19 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					// What this takes is not taken from what is left for the reading without it.
 					was := edge.left() + again.left()
 					at := read(doc, &edge, offPage{}, true, false, false)
-					off = at.off
+					if offs[i] == nil {
+						offs[i] = offPage{}
+					}
+					// It is left out in all the windows, so that the text beside it is the same in each.
+					if edge.pay(len(at.off)/8) && offs[i].join(at.off) && v > 0 {
+						grown = true
+					}
+					off = offs[i]
 					removed = removed || at.cuts > 0
 					if w == nil {
-						w = read(doc, &m, at.off, false, single, false)
-					} else if len(at.off) > 0 {
-						w = read(doc, &again, at.off, false, single, false)
+						w = read(doc, &m, off, false, single, false)
+					} else if len(off) > 0 {
+						w = read(doc, &again, off, false, single, false)
 						late = late || again.spent || again.steps < 0
 					}
 					more += was - edge.left() - again.left()
@@ -360,6 +370,7 @@ type walker struct {
 	rows      *rows                      // the table being read, when where its cells end matters
 	inRow     inRow                      // the box that gets the room that is left in the row being read
 	placed    bool                       // it has a box that is placed on the page
+	byRight   bool                       // it has a box that counts from the right side of another box
 	off       offPage                    // see offpage.go
 	columns   int                        // how many columns the table being read has, or 0 when that is not known
 	single    bool                       // that table has one cell in each row and nothing else
@@ -1083,9 +1094,9 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 		c.slimIn(parent, n.Data)
 	}
 	w.inRow.give(n, c)
-	w.placed = w.placed || c.opens()
+	w.placed, w.byRight = w.placed || c.opens(), w.byRight || c.endsAt() && !c.corner.page
 	for i := range alts {
-		w.placed = w.placed || alts[i].opens()
+		w.placed, w.byRight = w.placed || alts[i].opens(), w.byRight || alts[i].endsAt() && !alts[i].corner.page
 	}
 	if !w.flow.page {
 		hide = hide || c.unread(n.Data, item, w.flow.on)
