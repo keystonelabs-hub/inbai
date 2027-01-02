@@ -274,6 +274,7 @@ type flow struct {
 	doubt     bool
 	lack, out float64
 	opened    float64 // the part of out that is not of elements that ended in the line
+	back      float64 // how far elements in the line are pulled over the text before them: see pullsBack
 	base      float64 // how high the pictures are at least that stand on the baseline of the line at baseY
 	baseW     float64 // and how wide such a picture is at least that is the first thing on that line
 	baseX     float64 // and where the first of them starts
@@ -1972,6 +1973,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			} else {
 				f.relOut, f.doubt = -infinite, true
 			}
+			if !c.noBox(tag) {
+				f.pullsBack(c, f.x-in, 2*edgeRoom)
+			}
 			if out := max(0, -c.pad(pMarginRight)); !c.noBox(tag) {
 				if !f.rtl {
 					out *= f.push
@@ -2662,6 +2666,11 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	if p.before.gives > 0 && c.endIn == 0 && layoutOf(tag, c.own[pDisplay]) == layoutCell && f.end >= p.before.end-tinyPx && c.movesRight() == 0 {
 		f.gives, f.givesAt = p.before.gives, p.before.givesAt // the last cell ends where the table does
 	}
+	if p.before.on && p.side && !item && !c.floats() && !c.outOfFlow() {
+		p.before.pullsBack(c, p.before.x, 3*edgeRoom) // it takes some of the line itself
+		f.narrowClip = f.narrowClip || p.before.narrowClip
+	}
+	f.back = 0
 	if !item {
 		f.out = 0
 	} else if before := p.before.x - p.before.from(); p.before.gives > 0 && !f.rtl {
@@ -2864,6 +2873,17 @@ func (f *flow) drawnAt(c *computed, d drawn, sure, filled bool) {
 	}
 }
 
+// pullsBack counts a margin below 0 at the left of an element that starts at x in a line that does not
+// stand at the left. The line is shorter by it, so the text before the element stands further to the
+// right, and it can go past what is shown there. Less than limit px is not enough for that.
+func (f *flow) pullsBack(c *computed, x, limit float64) {
+	if f.push == 0 || x <= f.from() {
+		return
+	}
+	f.back += max(0, -c.pad(pMarginLeft)) * f.push
+	f.narrowClip = f.narrowClip || f.back >= limit && f.cut.right < infinite
+}
+
 // settleFar takes a place more than farthest from the start of the page as one that is not known:
 // lengths that are each less than that can add up to more than a browser counts to.
 func (f *flow) settleFar() {
@@ -2910,6 +2930,9 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		return in
 	}
 	f.doubt, f.lack, f.out, f.opened, f.laterX = p.before.doubt, p.before.lack, p.before.out, p.before.opened, p.before.laterX
+	if f.back = 0; p.side {
+		f.back = p.before.back
+	}
 	if item && f.rtl { // what comes after it is pulled to the right
 		p.before.out += max(0, -c.pad(pMarginLeft)) + max(0, -c.pad(pMarginRight))
 	}
@@ -3296,7 +3319,7 @@ func (f *flow) slack(c *computed, h float64) float64 {
 // br ends a line that is at least h high. by and src are for grow.
 func (f *flow) br(c *computed, h float64, by rates, src *byte) {
 	f.shutStrips()
-	f.insideMark, f.flat, f.ran, f.out = 0, 0, ran{}, f.opened
+	f.insideMark, f.flat, f.ran, f.out, f.back = 0, 0, ran{}, f.opened, 0
 	if f.line == 0 {
 		f.settle()
 	}

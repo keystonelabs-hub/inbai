@@ -572,7 +572,10 @@ func TestHTMLReadsABoxInTextThatGoesEitherWay(t *testing.T) {
 	const other = `<p>&#1513;&#1500;&#1493;&#1501;</p>`
 	out = append(out, boxCase{"other letters, line", page(`<div dir="auto">%s`+other+`</div>`, line, "left:-90px")},
 		boxCase{"other letters, block", page(`<div dir="auto">%s`+other+`</div>`, block, "left:-90px")},
-		boxCase{"plain text", page(`<div dir="rtl" style="unicode-bidi:plaintext">%s</div>`, line, "left:-90px")})
+		boxCase{"plain text", page(`<div dir="rtl" style="unicode-bidi:plaintext">%s</div>`, line, "left:-90px")},
+		boxCase{"a part of the line, line", page(`<div dir="auto"><span dir="rtl">%s</span>`+other+`</div>`, line, "left:-90px")},
+		boxCase{"a part of the line, block", page(`<div dir="auto"><span dir="rtl">%s</span>`+other+`</div>`, block, "left:-90px")},
+		boxCase{"bdi in the line", page(`<div dir="auto"><bdi dir="rtl">%s</bdi>`+other+`</div>`, line, "left:-90px")})
 	checkBoxes(t, false, out)
 	checkWhole(t, in)
 	checkWhole(t, []boxCase{{"from right to left", page(`<div dir="rtl">%s</div>`, line, "left:-90px")}})
@@ -585,4 +588,35 @@ func TestHTMLKeepsALineWithALabelAtItsCorner(t *testing.T) {
 			`<b style="position:absolute;top:-4px;right:` + right + `">new</b></span> <a href="https://shop.example">MARKER</a></div><p>Thank you</p></div>`
 	}
 	checkBoxes(t, true, []boxCase{{"4", page("-4px")}, {"8", page("-8px")}})
+}
+
+// A part of a line at the right that moves to the left takes the end of the line with it, so the text
+// before it stands further to the right.
+func TestHTMLReadsAMoveInALineAtTheRight(t *testing.T) {
+	page := func(around, parts string) string {
+		return `<div style="overflow:hidden;width:600px;font:14px/20px Arial">` + strings.Replace(around, "%s",
+			`<div style="display:inline-block;width:300px">Your order number is MARKER `+parts+`</div>`, 1) + `</div>`
+	}
+	part := func(display, move, text string) string {
+		return `<b style="display:` + display + `;margin-left:` + move + `">` + text + `</b>`
+	}
+	all := []string{"inline", "inline-block", "inline-table", "inline-flex"}
+	for _, d := range []struct {
+		name, around string
+		displays     []string
+	}{
+		{"cell", `<table width="100%" cellpadding="0"><tr><td align="right">%s</td></tr></table>`, all},
+		{"text at the right", `<div style="text-align:right">%s</div>`, all},
+		{"from right to left", `<div dir="rtl">%s</div>`, all[:1]},
+	} {
+		for _, display := range d.displays {
+			name := d.name + ", " + display
+			checkFlagged(t, []boxCase{{name, page(d.around, part(display, "-290px", "Hi"))},
+				{name + ", many moves", page(d.around, strings.Repeat(part(display, "-16px", ""), 18)+"Hi")}})
+			checkWhole(t, []boxCase{{name + ", no move", page(d.around, part(display, "0", "Hi"))},
+				{name + ", small move", page(d.around, part(display, "-12px", "Hi"))},
+				{name + ", a move on each line", page(d.around, strings.Repeat(part(display, "-12px", "Hi")+"<br>", 8))}})
+		}
+	}
+	checkFlagged(t, []boxCase{{"centre", page(`<div style="text-align:center;white-space:nowrap">%s</div>`, part("inline", "-590px", "Hi"))}})
 }
