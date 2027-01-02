@@ -6,6 +6,7 @@ package imap
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -34,6 +35,17 @@ import (
 // When a part cannot be read for certain, no HTML part gives any text. Its
 // style may hide text in the others. A text/plain part that was read still does.
 func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
+	text, truncated, removed, _ = messageTextContext(context.Background(), raw, limit)
+	return text, truncated, removed
+}
+
+func messageTextContext(ctx context.Context, raw []byte, limit int) (text string, truncated, removed bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", false, true, err
+	}
 	cut := len(raw) > limit
 	if cut {
 		raw = raw[:limit]
@@ -99,14 +111,23 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 			shown = append(shown, n)
 		}
 	}
-	if sure && !clearMarkup(pages, known) {
-		sure, removed = false, true
+	if sure {
+		clear, err := clearMarkupContext(ctx, pages, known)
+		if err != nil {
+			return "", false, true, err
+		}
+		if !clear {
+			sure, removed = false, true
+		}
 	}
 	if !sure {
 		pages = make([]string, len(pages))
 	} else if len(pages) > 0 {
 		var gone bool
-		pages, gone = visible.Parts(pages)
+		pages, gone, err = visible.PartsContext(ctx, pages)
+		if err != nil {
+			return "", false, true, err
+		}
 		removed = removed || gone
 	}
 	var out []string
@@ -123,7 +144,7 @@ func messageText(raw []byte, limit int) (text string, truncated, removed bool) {
 		out[i] = strings.TrimRight(out[i], "\r\n")
 	}
 	text, over := capText([]byte(strings.Join(out, "\n\n")))
-	return text, truncated || over, removed
+	return text, truncated || over, removed, nil
 }
 
 // settle drops what is inside a part that is in doubt, and returns whether
@@ -403,6 +424,11 @@ var foreignTag = regexp.MustCompile(`(?i)<(?:svg|math)`)
 // app that shows them as one page can also use the styles of one for the attributes
 // of another.
 func clearMarkup(pages []string, sure []bool) bool {
+	clear, err := clearMarkupContext(context.Background(), pages, sure)
+	return err == nil && clear
+}
+
+func clearMarkupContext(ctx context.Context, pages []string, sure []bool) (bool, error) {
 	// A character reference such as &eacute; is clear, so the ones that are not
 	// get a mark before the page is parsed. It is from a private use area.
 	const mark = '\ue000'
@@ -419,15 +445,18 @@ func clearMarkup(pages []string, sure []bool) bool {
 		// In some charsets the byte takes the bracket after it along, and the section
 		// goes on past its end. Outside of SVG and MathML there are no such sections.
 		if unclear[i] && foreign && strings.Contains(page, "<![CDATA[") {
-			return false
+			return false, nil
 		}
 	}
 	if !slices.Contains(unclear, true) {
-		return true
+		return true, nil
 	}
-	docs, err := visible.Parse(marked...)
+	docs, err := visible.ParseContext(ctx, marked...)
 	if err != nil {
-		return false
+		if cerr := ctx.Err(); cerr != nil {
+			return false, cerr
+		}
+		return false, nil
 	}
 	names := map[string]bool{} // the attributes with an unclear value
 	for i, doc := range docs {
@@ -439,22 +468,22 @@ func clearMarkup(pages []string, sure []bool) bool {
 				continue
 			}
 			if strings.ContainsRune(n.Data, mark) || strings.ContainsRune(styleCode(n), mark) {
-				return false
+				return false, nil
 			}
 			for _, a := range n.Attr {
 				if strings.ContainsRune(a.Key, mark) {
-					return false
+					return false, nil
 				}
 				if strings.ContainsRune(a.Val, mark) {
 					if !aside(n, a) {
-						return false
+						return false, nil
 					}
 					names[a.Key] = true
 				}
 			}
 		}
 	}
-	return len(names) == 0 || !tests(docs, names)
+	return len(names) == 0 || !tests(docs, names), nil
 }
 
 // styleText returns all text in the style element n, or "" when n is another

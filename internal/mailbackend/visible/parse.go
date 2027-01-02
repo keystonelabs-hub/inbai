@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"context"
 	"errors"
 	"io"
 	"reflect"
@@ -48,11 +49,20 @@ var errCostly = errors.New("visible: page takes too much to parse")
 var errParser = errors.New("visible: unknown HTML parser")
 
 // allowance is what the parser may still use.
-type allowance struct{ copies, work int }
+type allowance struct {
+	ctx    context.Context
+	checks int
+	copies int
+	work   int
+}
 
 // allow returns the allowance for pages of size bytes together.
 func allow(size int) *allowance {
 	return &allowance{copies: baseCopies + copiesPerByte*size, work: baseWork + workPerByte*size}
+}
+
+func allowContext(ctx context.Context, size int) *allowance {
+	return &allowance{ctx: ctx, copies: baseCopies + copiesPerByte*size, work: baseWork + workPerByte*size}
 }
 
 // steps returns what was used of the allowance for pages of size bytes, as the steps of a
@@ -66,16 +76,31 @@ func (a *allowance) steps(size int) int {
 // returns an error when one nests too deep, or when they take much more memory or time than
 // parts of their size need. The answer is the same on every computer.
 func Parse(pages ...string) ([]*html.Node, error) {
+	return ParseContext(context.Background(), pages...)
+}
+
+// ParseContext is Parse, stopping early and returning ctx.Err() when ctx is cancelled.
+func ParseContext(ctx context.Context, pages ...string) ([]*html.Node, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	size := 0
 	for _, page := range pages {
 		size += len(page)
 	}
-	return parseAll(allow(size), pages)
+	return parseAll(allowContext(ctx, size), pages)
 }
 
 func parseAll(left *allowance, pages []string) ([]*html.Node, error) {
 	docs := make([]*html.Node, len(pages))
 	for i, page := range pages {
+		if left.ctx != nil {
+			if err := left.ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		doc, err := parse(page, left)
 		if err != nil {
 			return nil, err
@@ -309,6 +334,14 @@ func watch[P any](m *meter, _ func(*P)) func(*P) {
 func (m *meter) Read(p []byte) (int, error) {
 	if !m.known {
 		return 0, errParser
+	}
+	if m.left.ctx != nil {
+		if m.left.checks&255 == 0 {
+			if err := m.left.ctx.Err(); err != nil {
+				return 0, err
+			}
+		}
+		m.left.checks++
 	}
 	m.count()
 	if m.left.copies < 0 || m.left.work < 0 {

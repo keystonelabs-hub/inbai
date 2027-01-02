@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- HTML mail: cancelling a message read, or a message list in Stalwart mode, now stops reading the HTML of the current message. A message stopped in the middle is neither returned nor cached.
+
 ## v0.1.0-beta.10 (2027-01-02)
 
 Beta release. Changes since `v0.1.0-beta.9`. Read the **Upgrade** lines under Changed and Fixed before upgrading.

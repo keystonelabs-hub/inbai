@@ -355,6 +355,9 @@ func (w *walker) widths(depth int, read func()) bool {
 	read()
 	spent := w.m.spent || w.m.steps < 0
 	was.m.sides = max(0, w.m.steps)
+	if w.m.canceled {
+		was.m.spent, was.m.canceled = true, true
+	}
 	*w = was
 	return !spent
 }

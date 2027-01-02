@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -48,6 +49,8 @@ type ruleSel struct {
 
 // sheet holds every rule of a message, indexed by the last compound of its selector.
 type sheet struct {
+	ctx                  context.Context
+	checks               int
 	byID, byClass, byTag map[string][]ruleSel
 	rest                 []ruleSel
 	rules                uint32
@@ -112,6 +115,11 @@ func (sh *sheet) parse(css string, cond, depth int) {
 	late := depth > 0
 	outer := cond
 	for i := 0; i < len(css) && !sh.tooBig; {
+		if sh.ctx != nil && sh.checks&255 == 0 && sh.ctx.Err() != nil {
+			sh.tooBig = true
+			return
+		}
+		sh.checks++
 		switch {
 		case cssSpace(css[i]), css[i] == commentMark[0]:
 			i++

@@ -4,6 +4,8 @@
 package visible
 
 import (
+	"context"
+	"errors"
 	"runtime"
 	"slices"
 	"strings"
@@ -128,5 +130,63 @@ func TestBudgetCountsTheRowsOfAGridOnce(t *testing.T) {
 		if more-short > 10*boxes {
 			t.Errorf("long list of %s: %d steps, and %d with a short one", name, more, short)
 		}
+	}
+}
+
+// cancelAfter cancels once Err has been checked left times.
+type cancelAfter struct {
+	context.Context
+	left int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.left <= 0 {
+		return context.Canceled
+	}
+	c.left--
+	return nil
+}
+
+func TestPartsContextStopsWhenCancelled(t *testing.T) {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if docs, err := ParseContext(done, "<p>Hello</p>"); !errors.Is(err, context.Canceled) || docs != nil {
+		t.Fatalf("ParseContext(done): %v, %v", docs, err)
+	}
+	if texts, removed, err := PartsContext(done, []string{"<p>Hello</p>"}); !errors.Is(err, context.Canceled) || texts != nil || !removed {
+		t.Fatalf("PartsContext(done): %q, removed %v, %v", texts, removed, err)
+	}
+	b := NewBudget(1)
+	start := b.left
+	if texts, removed, ok, err := b.PartsContext(done, []string{"<p>Hello</p>"}); !errors.Is(err, context.Canceled) || texts != nil || !removed || ok || b.left != start {
+		t.Fatalf("Budget.PartsContext(done): %q, removed %v, ok %v, left %d, %v", texts, removed, ok, b.left, err)
+	}
+
+	// Cancelling during HTML parsing stops before finishing the page.
+	big := strings.Repeat("<p>some words</p>", 2000)
+	if docs, err := ParseContext(&cancelAfter{Context: context.Background(), left: 4}, big); !errors.Is(err, context.Canceled) || docs != nil {
+		t.Fatalf("ParseContext mid-parse: %v, %v", docs, err)
+	}
+
+	// Cancelling during style parsing stops before finishing the stylesheet.
+	styled := "<style>" + strings.Repeat(".a{color:red}", 3000) + "</style><p class=a>Hello</p>"
+	if texts, removed, err := PartsContext(&cancelAfter{Context: context.Background(), left: 6}, []string{styled}); !errors.Is(err, context.Canceled) || texts != nil || !removed {
+		t.Fatalf("PartsContext mid-style: %q, removed %v, %v", texts, removed, err)
+	}
+
+	// Cancelling during layout stops partway through one message and leaves the budget intact.
+	heavy := []string{"<style>.a{color:red}@media (max-width:600px){.a{color:blue}}</style>" + strings.Repeat("<p class=a>some words</p>", 2000)}
+	_, _, full := parts(heavy)
+	texts, removed, work, err := partsContext(&cancelAfter{Context: context.Background(), left: 20}, heavy)
+	if !errors.Is(err, context.Canceled) || texts != nil || !removed {
+		t.Fatalf("partsContext mid-walk: %q, removed %v, %v", texts, removed, err)
+	}
+	if work >= full/2 {
+		t.Errorf("cancelled walk did %d steps, full message did %d", work, full)
+	}
+	texts, removed, ok, err := b.PartsContext(&cancelAfter{Context: context.Background(), left: 20}, heavy)
+	if !errors.Is(err, context.Canceled) || texts != nil || !removed || ok || b.left != start {
+		t.Fatalf("Budget.PartsContext mid-walk: %q, removed %v, ok %v, left %d, %v", texts, removed, ok, b.left, err)
 	}
 }

@@ -95,7 +95,12 @@ func GetMessage(ctx context.Context, client *Client, accountID, messageID, auths
 	}
 	item := got.List[0]
 	subject, removed := visible.Clean(item.Subject)
-	text, truncated, gone := visibleBody(item.emailBody, maxBodyValueBytes, visible.Parts)
+	text, truncated, gone, err := visibleBody(item.emailBody, maxBodyValueBytes, func(pages []string) ([]string, bool, error) {
+		return visible.PartsContext(ctx, pages)
+	})
+	if err != nil {
+		return Message{}, err
+	}
 	removed = removed || gone
 	fields := headerFields(item.Headers)
 	message := Message{
@@ -159,7 +164,7 @@ type emailBody struct {
 // arrive, and in the other HTML parts where a mail app shows them as one page.
 // So what a person sees of them cannot be known. read turns the HTML parts into
 // text. See visible.Parts.
-func visibleBody(body emailBody, limit int, read func([]string) ([]string, bool)) (text string, truncated, removed bool) {
+func visibleBody(body emailBody, limit int, read func([]string) ([]string, bool, error)) (text string, truncated, removed bool, err error) {
 	type shownPart struct {
 		value string
 		html  bool
@@ -198,7 +203,10 @@ func visibleBody(body emailBody, limit int, read func([]string) ([]string, bool)
 		pages = make([]string, len(pages))
 	} else if len(pages) > 0 {
 		var gone bool
-		pages, gone = read(pages)
+		pages, gone, err = read(pages)
+		if err != nil {
+			return "", false, true, err
+		}
 		removed = removed || gone
 	}
 	var texts []string
@@ -222,7 +230,7 @@ func visibleBody(body emailBody, limit int, read func([]string) ([]string, bool)
 		}
 		text, truncated = text[:cut], true
 	}
-	return text, truncated, removed
+	return text, truncated, removed, nil
 }
 
 // htmlPart reports whether a body part is read as HTML: its Content-Type
