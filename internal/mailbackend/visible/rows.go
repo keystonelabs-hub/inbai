@@ -151,9 +151,12 @@ const (
 )
 
 func partOf(tag, display string) tablePart {
-	first, _, _ := strings.Cut(display, " ")
+	first := display
+	if i := strings.IndexByte(display, ' '); i >= 0 {
+		first = display[:i]
+	}
 	switch {
-	case layoutOf(tag, display) == layoutCell:
+	case first == "table-cell", first == "" && (tag == "td" || tag == "th"):
 		return partCell
 	case first == "table-caption", first == "" && tag == "caption":
 		return partCaption
@@ -168,9 +171,21 @@ func partOf(tag, display string) tablePart {
 	return partNone
 }
 
+// tableScope holds the state of an active table part started by inTable.
+type tableScope struct {
+	active bool
+	kind   tablePart
+	n      *html.Node
+	c      *computed
+	p      place
+	outer  *rows
+	t      *rows
+	cell   tableCell
+}
+
 // inTable starts a part of a table, which stands at p, and returns what ends it, with what
 // was in it.
-func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (leave func(in inBox)) {
+func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p *place) tableScope {
 	kind := partOf(n.Data, c.own[pDisplay])
 	if t := w.rows; t != nil && w.flow.on && (kind == partNone || c.floats() || c.outOfFlow()) && c.boxed(n.Data) {
 		// A browser makes a row and a cell around it, or a cell in the row it is in.
@@ -182,7 +197,7 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 		cut = w.flow.cut.bottom
 	}
 	if kind == partNone || w.sizing || kind != partTable && (c.floats() || c.outOfFlow()) || !w.reread.sizes && (!p.before.on || w.rows == nil && math.IsInf(cut, 1)) {
-		return func(inBox) {}
+		return tableScope{}
 	}
 	outer := w.rows
 	if w.rows == nil || kind == partTable {
@@ -238,86 +253,101 @@ func (w *walker) inTable(n *html.Node, c *computed, alts []computed, p place) (l
 	default:
 		t.open = false
 	}
-	return func(in inBox) {
-		var extra tall
-		switch kind {
-		case partCell:
-			if !t.open {
-				t.rows, t.open = append(t.rows, tableRow{
-					group: t.group,
-					order: t.groupOrder,
-					y0:    p.y - t.tableY0,
-					y0By:  p.yBy.since(t.tableY0By),
-				}), true
-			}
-			cell.row, cell.span = len(t.rows)-1, w.span(n, "rowspan")
-			if v, _ := attrOf(n, "rowspan"); cssTrim(v) == "0" && w.m.pay(maxColumns) {
-				cell.span = maxColumns
-			}
-			if cell.span > 1 {
-				t.hasSpan = true
-				// Defer a spanning cell's height until settle so subsequent rows are not
-				// pushed down prematurely by its entire height.
-				if p.side && !c.floats() && !c.outOfFlow() && w.flow.on {
-					w.flow.low = p.before.low
-					w.flow.lineBy, w.flow.lined, w.flow.lineSrc = p.before.lineBy, p.before.lined, p.before.lineSrc
-				}
-			}
-			cell.inBox, cell.to, cell.found = in, len(w.marks), w.reread.boxes[n]
-			cell.empty = in.full.px <= c.pad(pPadTop)+c.pad(pPadBottom)+tinyPx
-			for i := len(t.cells) - 1; i >= 0 && t.cells[i].to > cell.from; i-- { // some of it was left out
-				t.cells[i].to = cell.from
-			}
-			t.cells = append(t.cells, cell)
-		case partCaption:
-			order := -2
-			if c.captionDown {
-				order = 2
-			}
-			t.rows = append(t.rows, tableRow{
-				high:      in.high,
-				set:       true,
-				group:     -1,
-				order:     order,
-				isCaption: true,
-				y0:        p.y - t.tableY0,
-				y0By:      p.yBy.since(t.tableY0By),
-			})
-			cell.row, cell.span, cell.rise = len(t.rows)-1, 1, riseTop
-			cell.inBox, cell.to, cell.found = in, len(w.marks), w.reread.boxes[n]
-			for i := len(t.cells) - 1; i >= 0 && t.cells[i].to > cell.from; i-- {
-				t.cells[i].to = cell.from
-			}
-			t.cells = append(t.cells, cell)
-			t.open = false
-		case partRow:
-			if t.open = false; c.maybe != nil {
-				t.rows[len(t.rows)-1].high = in.high
-			}
-		case partRows:
-			t.groupOrder = 0
-			t.group++
-			t.open = false
-		default:
-			extra, t.open = in.spare, false
+	return tableScope{
+		active: true,
+		kind:   kind,
+		n:      n,
+		c:      c,
+		p:      *p,
+		outer:  outer,
+		t:      t,
+		cell:   cell,
+	}
+}
+
+func (s *tableScope) end(w *walker, in inBox) {
+	if !s.active {
+		return
+	}
+	kind, n, c, p, outer, t, cell := s.kind, s.n, s.c, s.p, s.outer, s.t, s.cell
+	var extra tall
+	switch kind {
+	case partCell:
+		if !t.open {
+			t.rows, t.open = append(t.rows, tableRow{
+				group: t.group,
+				order: t.groupOrder,
+				y0:    p.y - t.tableY0,
+				y0By:  p.yBy.since(t.tableY0By),
+			}), true
 		}
-		if w.rows = outer; outer == nil || kind == partTable {
-			var tbl *html.Node
-			if kind == partTable {
-				tbl = n
-			}
-			if c.outOfFlow() { // it has ends of its own, and nothing around it is as high as it is
-				around := w.flow
-				w.flow.cut.bottom, w.flow.cutBy.bottom = in.end, in.endBy
-				w.settle(t, extra, tbl, c, p)
-				w.flow = around
-			} else {
-				w.settle(t, extra, tbl, c, p)
+		cell.row, cell.span = len(t.rows)-1, w.span(n, "rowspan")
+		if v, _ := attrOf(n, "rowspan"); cssTrim(v) == "0" && w.m.pay(maxColumns) {
+			cell.span = maxColumns
+		}
+		if cell.span > 1 {
+			t.hasSpan = true
+			// Defer a spanning cell's height until settle so subsequent rows are not
+			// pushed down prematurely by its entire height.
+			if p.side && !c.floats() && !c.outOfFlow() && w.flow.on {
+				w.flow.low = p.before.low
+				w.flow.lineBy, w.flow.lined, w.flow.lineSrc = p.before.lineBy, p.before.lined, p.before.lineSrc
 			}
 		}
-		if outer == nil && !w.flow.marked() {
-			w.marks = w.marks[:0] // no cell is left that can move them
+		cell.inBox, cell.to, cell.found = in, len(w.marks), w.reread.boxes[n]
+		cell.empty = in.full.px <= c.pad(pPadTop)+c.pad(pPadBottom)+tinyPx
+		for i := len(t.cells) - 1; i >= 0 && t.cells[i].to > cell.from; i-- { // some of it was left out
+			t.cells[i].to = cell.from
 		}
+		t.cells = append(t.cells, cell)
+	case partCaption:
+		order := -2
+		if c.captionDown {
+			order = 2
+		}
+		t.rows = append(t.rows, tableRow{
+			high:      in.high,
+			set:       true,
+			group:     -1,
+			order:     order,
+			isCaption: true,
+			y0:        p.y - t.tableY0,
+			y0By:      p.yBy.since(t.tableY0By),
+		})
+		cell.row, cell.span, cell.rise = len(t.rows)-1, 1, riseTop
+		cell.inBox, cell.to, cell.found = in, len(w.marks), w.reread.boxes[n]
+		for i := len(t.cells) - 1; i >= 0 && t.cells[i].to > cell.from; i-- {
+			t.cells[i].to = cell.from
+		}
+		t.cells = append(t.cells, cell)
+		t.open = false
+	case partRow:
+		if t.open = false; c.maybe != nil {
+			t.rows[len(t.rows)-1].high = in.high
+		}
+	case partRows:
+		t.groupOrder = 0
+		t.group++
+		t.open = false
+	default:
+		extra, t.open = in.spare, false
+	}
+	if w.rows = outer; outer == nil || kind == partTable {
+		var tbl *html.Node
+		if kind == partTable {
+			tbl = n
+		}
+		if c.outOfFlow() { // it has ends of its own, and nothing around it is as high as it is
+			around := w.flow
+			w.flow.cut.bottom, w.flow.cutBy.bottom = in.end, in.endBy
+			w.settle(t, extra, tbl, c, p)
+			w.flow = around
+		} else {
+			w.settle(t, extra, tbl, c, p)
+		}
+	}
+	if outer == nil && !w.flow.marked() {
+		w.marks = w.marks[:0] // no cell is left that can move them
 	}
 }
 

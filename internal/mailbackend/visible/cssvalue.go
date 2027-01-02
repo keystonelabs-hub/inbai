@@ -558,6 +558,9 @@ func limited(v float64) float64 { return max(-mostNumber, min(v, mostNumber)) }
 
 // readNumber reads digits. One that is too large is mostNumber, with its sign.
 func readNumber(s string) (v float64, ok bool) {
+	if s == "" {
+		return 0, false
+	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return 0, false

@@ -100,13 +100,13 @@ const (
 // of the reading the styles of the elements in it go by.
 type onceKey struct {
 	fitKey
-	depth               int
-	age                 pageAge
-	on, floated, pulled bool
-	sheet               [5]bool // what a style that is read later can still set: see sheet.define
-	below               int     // the same
-	gone                uint64  // see goneIn in walker
-	style               uint64
+	depth                           int
+	age                             pageAge
+	on, floated, pulled, singleView bool
+	sheet                           [5]bool // what a style that is read later can still set: see sheet.define
+	below                           int     // the same
+	gone                            uint64  // see goneIn in walker
+	style                           uint64
 }
 
 // onceFit is such a width, and what it took to work it out.
@@ -133,6 +133,17 @@ type onceFits struct {
 	kept        map[onceKey]*onceFit
 	now         *onceFit // the one being worked out, or nil
 	time, round int
+	slab        []onceFit
+}
+
+func (all *onceFits) alloc(key onceKey, since int) *onceFit {
+	if len(all.slab) == 0 {
+		all.slab = make([]onceFit, 64)
+	}
+	o := &all.slab[0]
+	all.slab = all.slab[1:]
+	o.key, o.since = key, since
+	return o
 }
 
 // onceNote is the onceFit that a width in sizeNotes is from, and when it was noted.
@@ -169,7 +180,7 @@ func (w *walker) onceKey(key fitKey, c *computed, depth int) onceKey {
 		maphash.WriteComparable(&h, *c.maybe)
 	}
 	sh := w.sheet
-	return onceKey{key, depth, w.age, w.flow.on, w.floated, w.pulled, [5]bool{sh.capitals, sh.spaces, sh.widens, sh.reflows, sh.unread},
+	return onceKey{key, depth, w.age, w.flow.on, w.floated, w.pulled, w.singleView, [5]bool{sh.capitals, sh.spaces, sh.widens, sh.reflows, sh.unread},
 		len(sh.below), w.goneIn[key.n], h.Sum64()}
 }
 
@@ -197,7 +208,7 @@ func (w *walker) workOut(key fitKey, c *computed, depth int, read func() fit) fi
 	if o != nil && w.agrees(o) {
 		w.notes(o)
 	} else {
-		o = &onceFit{key: once, since: all.time}
+		o = all.alloc(once, all.time)
 		all.now = o
 		o.fit = read()
 		all.now = around
@@ -344,12 +355,12 @@ func (w *walker) spare(depth int, read func()) bool {
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, single: map[*html.Node]bool{}, rows: map[*html.Node]*rowSum{}}
-	if depth > 0 { // it holds for the other boxes in the same one too
-		if in := w.styles[depth-1]; in.sizes == nil {
-			in.sizes = w.sizes
-		} else {
-			w.sizes = in.sizes
+	if depth > 0 && w.styles[depth-1].sizes != nil { // it holds for the other boxes in the same one too
+		w.sizes = w.styles[depth-1].sizes
+	} else {
+		w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, single: map[*html.Node]bool{}, rows: map[*html.Node]*rowSum{}}
+		if depth > 0 {
+			w.styles[depth-1].sizes = w.sizes
 		}
 	}
 	read()
@@ -1574,6 +1585,8 @@ func (w *walker) oneWide(table *html.Node, c *computed) bool {
 	}
 	var rows func(n *html.Node, c *computed) bool
 	rows = func(n *html.Node, c *computed) bool {
+		in := w.takeStyle()
+		defer w.dropStyle()
 		for ch := range n.ChildNodes() {
 			switch {
 			case ch.Type != html.ElementNode || ch.Data == "caption":
@@ -1581,12 +1594,12 @@ func (w *walker) oneWide(table *html.Node, c *computed) bool {
 			case !partTags[ch.Data]:
 				return false
 			}
-			in, there := w.styled(ch, c)
+			there := w.styledInto(ch, c, in)
 			if d := in.own[pDisplay]; w.m.spent || there && d != "" && !strings.HasPrefix(d, "table-row") || in.outOfFlow() || in.floats() {
 				return false
 			}
 			if ch.Data != "tr" {
-				if n != table || !rows(ch, &in) {
+				if n != table || !rows(ch, in) {
 					return false
 				}
 				continue
@@ -1916,14 +1929,21 @@ func (c *computed) lowest(s string) (px float64) {
 // styled is the style of ch, which is in a box with the style c. ok is false when it takes up no
 // room in it.
 func (w *walker) styled(ch *html.Node, c *computed) (in computed, ok bool) {
+	ok = w.styledInto(ch, c, &in)
+	return in, ok
+}
+
+func (w *walker) styledInto(ch *html.Node, c, dst *computed) bool {
 	if !w.m.read(ch) || !w.m.pay(1) || w.gone[ch] {
-		return in, false
+		*dst = computed{}
+		return false
 	}
 	if _, open := attrOf(ch, "open"); ch.Data == "dialog" && !open {
-		return in, false
+		*dst = computed{}
+		return false
 	}
-	in, _, _ = w.style(ch, c, nil)
-	return in, in.own[pDisplay] != "none" && !in.outOfFlow()
+	w.styleInto(ch, c, nil, dst)
+	return dst.own[pDisplay] != "none" && !dst.outOfFlow()
 }
 
 // element reads ch, which is in a box with the style c.
@@ -1937,20 +1957,21 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 		l.gap()
 		return
 	}
-	in, ok := w.styled(ch, c)
-	if !ok {
+	in := w.takeStyle()
+	defer w.dropStyle()
+	if !w.styledInto(ch, c, in) {
 		return
 	}
 	kind := layoutOf(ch.Data, in.own[pDisplay])
 	part := partOf(ch.Data, in.own[pDisplay])
 	switch {
 	case in.floats() || in.own[pFloat] == opaqueValue:
-		f := w.boxFit(ch, &in, depth)
+		f := w.boxFit(ch, in, depth)
 		l.all.least, l.floats, l.less = max(l.all.least, f.least), l.floats+max(0, f.most), l.less+f.less
 		l.lowFloats, l.loss, l.all.share = l.lowFloats+max(0, f.low), l.loss+f.loss, l.all.share || f.share
 		l.all.parted, l.all.pull = l.all.parted || f.parted, l.all.pull+f.pull
 	case isPicture(ch):
-		f := w.boxFit(ch, &in, depth)
+		f := w.boxFit(ch, in, depth)
 		if kind != layoutInline && kind != layoutBox {
 			l.end()
 			defer l.end()
@@ -1967,7 +1988,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 	case part == partRow, part == partRows:
 		l.lost = true
 	case part == partCell:
-		l.box(w.boxFit(ch, &in, depth))
+		l.box(w.boxFit(ch, in, depth))
 	case kind == layoutInline:
 		if in.oddly() || depth >= maxDepth {
 			l.lost = true
@@ -1978,19 +1999,19 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 		l.lost, l.all.share = l.lost || !ok || !also, l.all.share || in.shares()
 		l.all.parted, l.all.pull = l.all.parted || in.fluid(), l.all.pull-min(0, in.pad(pMarginLeft))-min(0, in.pad(pMarginRight))
 		l.add(left, left)
-		l.read(ch, &in, depth)
+		l.read(ch, in, depth)
 		l.add(right, right)
 	case kind == layoutBox && c.nowrap:
-		l.box(w.boxFit(ch, &in, depth))
+		l.box(w.boxFit(ch, in, depth))
 		l.part = l.part || in.partly()
 	case kind == layoutBox:
-		f := w.boxFit(ch, &in, depth)
+		f := w.boxFit(ch, in, depth)
 		l.gap()
 		l.box(f)
 		l.gap()
 		l.part = l.part || in.partly()
 	default:
-		f := w.boxFit(ch, &in, depth)
+		f := w.boxFit(ch, in, depth)
 		l.end()
 		l.all, l.less, l.loss = l.all.below(f), l.less+f.less, l.loss+f.loss
 	}
@@ -2295,6 +2316,8 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 			add(exactly(b.w))
 		}
 	}
+	in := w.takeStyle()
+	defer w.dropStyle()
 	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
 		switch ch.Type {
 		case html.TextNode:
@@ -2308,16 +2331,15 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 			}
 			add(l.all)
 		case html.ElementNode:
-			in, ok := w.styled(ch, c)
-			if !ok {
+			if !w.styledInto(ch, c, in) {
 				continue
 			}
 			if c.grid() && !inRow {
-				if _, _, _, ok := placeOf(&in, count); !ok {
+				if _, _, _, ok := placeOf(in, count); !ok {
 					return unfit // it can add columns
 				}
 			}
-			f, ok := w.itemFit(ch, &in, c, depth, kind)
+			f, ok := w.itemFit(ch, in, c, depth, kind)
 			if !ok {
 				return unfit
 			}
@@ -2403,6 +2425,10 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 		}
 		return f
 	}
+	in := w.takeStyle()
+	defer w.dropStyle()
+	at := w.takeStyle()
+	defer w.dropStyle()
 	parts, cells := false, false
 	for ch := n.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
 		if ch.Type == html.TextNode && strings.Trim(ch.Data, cssSpaces) != "" {
@@ -2415,8 +2441,7 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 			t.columns(ch, c)
 			continue
 		}
-		in, ok := w.styled(ch, c)
-		if !ok {
+		if !w.styledInto(ch, c, in) {
 			t.lost = t.lost || in.asColumn
 			continue
 		}
@@ -2427,22 +2452,21 @@ func (w *walker) tableFit(n *html.Node, c *computed, depth int) fit {
 		switch part {
 		case partCell:
 		case partCaption:
-			t.caption = max(t.caption, w.boxFit(ch, &in, depth+1).least)
+			t.caption = max(t.caption, w.boxFit(ch, in, depth+1).least)
 		case partRow:
-			t.row(ch, &in, depth+1)
+			t.row(ch, in, depth+1)
 		case partRows:
 			for r := ch.FirstChild; r != nil && !w.m.spent; r = r.NextSibling {
 				if r.Type != html.ElementNode {
 					continue
 				}
-				at, ok := w.styled(r, &in)
-				if !ok {
+				if !w.styledInto(r, in, at) {
 					continue
 				}
 				if partOf(r.Data, at.own[pDisplay]) != partRow {
 					return unfit
 				}
-				t.row(r, &at, depth+2)
+				t.row(r, at, depth+2)
 			}
 		default:
 			return cell()
@@ -2549,6 +2573,8 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 			at++
 		}
 	}
+	in := t.w.takeStyle()
+	defer t.w.dropStyle()
 	for ch := n.FirstChild; ch != nil && !t.w.m.spent; ch = ch.NextSibling {
 		if ch.Type == html.TextNode && strings.Trim(ch.Data, cssSpaces) != "" {
 			t.lost = true
@@ -2556,8 +2582,7 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 		if ch.Type != html.ElementNode {
 			continue
 		}
-		in, ok := t.w.styled(ch, c)
-		if !ok {
+		if !t.w.styledInto(ch, c, in) {
 			continue
 		}
 		if partOf(ch.Data, in.own[pDisplay]) != partCell || in.floats() {
@@ -2572,7 +2597,7 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 		}
 		end := min(at+span, len(t.cols))
 		t.joined = t.joined || span > 1
-		f := t.w.boxFit(ch, &in, depth+1)
+		f := t.w.boxFit(ch, in, depth+1)
 		has, px := fit{}, 0.0
 		for i := at; i < end; i++ {
 			has, px = has.beside(t.cols[i]), px+t.px[i]
@@ -2592,12 +2617,12 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 		last.parted, last.pull = last.parted || f.parted, max(last.pull, f.pull)
 		words := f.least
 		if v, ok := in.size(pWidth); ok {
-			room, _ := t.w.cellRoom(ch, &in)
+			room, _ := t.w.cellRoom(ch, in)
 			if v = in.boxOf(ch.Data, v, in.padsIn(0)+room); v > px {
 				t.px[end-1] += v - px
 			}
 			if in.own[pMinWidth] == "" { // a table with too little room makes the cell less wide than that
-				words = min(words, t.w.fitIn(ch, &in, depth+1).least+in.padsIn(0)+room)
+				words = min(words, t.w.fitIn(ch, in, depth+1).least+in.padsIn(0)+room)
 			}
 		}
 		t.words[end-1] = max(t.words[end-1], words)

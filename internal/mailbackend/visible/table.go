@@ -150,6 +150,10 @@ func (w *walker) span(n *html.Node, name string) int {
 	for end < len(v) && v[end] >= '0' && v[end] <= '9' {
 		end++
 	}
+	if end == 0 {
+		w.m.steps--
+		return 1
+	}
 	count, err := strconv.Atoi(v[:end])
 	if errors.Is(err, strconv.ErrRange) {
 		count = maxColumns

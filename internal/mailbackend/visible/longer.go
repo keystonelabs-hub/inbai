@@ -178,8 +178,9 @@ func (w *walker) firm(ch *html.Node, c *computed, depth int) (px float64, there 
 	if ch.Type != html.ElementNode {
 		return 0, false
 	}
-	in, ok := w.styled(ch, c)
-	if !ok {
+	in := w.takeStyle()
+	defer w.dropStyle()
+	if !w.styledInto(ch, c, in) {
 		return 0, false
 	}
 	// length is what a style says, for a room that is known.
@@ -192,11 +193,11 @@ func (w *walker) firm(ch *html.Node, c *computed, depth int) (px float64, there 
 	wide, set := length(pWidth)
 	least, most := pads, wide
 	if isPicture(ch) || ch.Data == "table" || !set {
-		f := w.boxFit(ch, &in, depth+1)
+		f := w.boxFit(ch, in, depth+1)
 		if least, most = f.least-sides, max(f.most-sides, wide); f.least >= infinite {
 			least = pads
 		}
-	} else if f := w.fitIn(ch, &in, depth+1); f.least < infinite {
+	} else if f := w.fitIn(ch, in, depth+1); f.least < infinite {
 		least = min(f.least+pads, wide)
 	}
 	if v, ok := length(pBasis); ok {
