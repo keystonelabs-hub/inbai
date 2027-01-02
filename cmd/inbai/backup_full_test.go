@@ -31,6 +31,8 @@ const (
 	fullPGWord = "made-up-pg-word"
 	fullDSN    = "postgres://stalwart:" + fullPGWord + "@db-host.internal:5433/inbai?sslmode=disable"
 	fullUID    = 1000
+	// The trailing slash is there to be trimmed.
+	fullStalwart = "https://stalwart.invalid:8443/"
 )
 
 // fullHost is a host with a Docker-mode install in temporary folders. Every command the code
@@ -109,10 +111,21 @@ func newFullHost(t *testing.T) *fullHost {
 
 	origCompose, origDocker, origSnapshot, origNow, origHome := runCompose, runDocker, fullSnapshot, fullNow, userHomeDir
 	origOwner, origInit, origTerminal, origWritable, origInput := fileOwner, restoreInit, confirmTerminal, dirWritable, confirmInput
+	origWait := waitForURL
 	t.Cleanup(func() {
 		runCompose, runDocker, fullSnapshot, fullNow, userHomeDir = origCompose, origDocker, origSnapshot, origNow, origHome
 		fileOwner, restoreInit, confirmTerminal, dirWritable, confirmInput = origOwner, origInit, origTerminal, origWritable, origInput
+		waitForURL = origWait
 	})
+	waitForURL = func(ctx context.Context, rawURL string, insecure bool) error {
+		if left, ok := ctx.Deadline(); !ok || time.Until(left) > time.Minute {
+			t.Errorf("the wait for Stalwart has the deadline %v %v", left, ok)
+		}
+		if !insecure {
+			t.Errorf("the wait for %s checks the certificate", rawURL)
+		}
+		return h.record(ctx, "wait "+rawURL)
+	}
 	runCompose = func(ctx context.Context, dir string, _ []string, _ io.Writer, args ...string) ([]byte, error) {
 		h.inStack(dir)
 		return []byte("compose says PG_PASSWORD=" + fullPGWord), h.record(ctx, "docker compose "+strings.Join(args, " "))
@@ -163,7 +176,7 @@ func (h *fullHost) writeConfig(path, hostname string) {
 	h.t.Helper()
 	writeStored(h.t, path, storedConfig{OperatorPassword: "made-up-operator-word", File: config.File{
 		Domain: "agents.example.com", Hostname: hostname, APIURL: h.api.URL, StackDir: h.stack,
-		DatabaseURL: fullDSN, APIKey: "made-up-api-key", OperatorToken: "made-up-operator-token",
+		StalwartURL: fullStalwart, DatabaseURL: fullDSN, APIKey: "made-up-api-key", OperatorToken: "made-up-operator-token",
 	}})
 }
 
@@ -312,6 +325,7 @@ const (
 	callRestart      = "sudo systemctl restart inbaid"
 	callStopStalwart = "docker compose -f compose.yaml stop stalwart"
 	callStart        = "docker compose -f compose.yaml start stalwart"
+	callWait         = "wait " + fullStalwart + "jmap/"
 	callDump         = "docker compose -f compose.yaml exec -T postgres pg_dump -U stalwart -d stalwart"
 	callVolume       = "docker run --rm --pull never --network none -v mailbox_stalwart:/data:ro --entrypoint "
 )
@@ -323,7 +337,7 @@ func TestFullBackupCopiesEverythingInOrder(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	h.wantCalls(callImage, callStopInbaid, callStopStalwart, "backup --file inbai.json", callDump, callVolume+"ls 0123abcd -A /data", callStart, callStartInbaid)
+	h.wantCalls(callImage, callStopInbaid, callStopStalwart, "backup --file inbai.json", callDump, callVolume+"ls 0123abcd -A /data", callStart, callWait, callStartInbaid)
 
 	dir := filepath.Join(h.home, "inbai-backup-20261223-1405-"+version.Version)
 	for name, mode := range map[string]os.FileMode{
@@ -436,7 +450,7 @@ func TestFullBackupStartsTheServicesAgainAfterAFailure(t *testing.T) {
 			if code != 1 || stdout != "" {
 				t.Fatalf("exit %d stdout %q", code, stdout)
 			}
-			if got := h.calls[len(h.calls)-2:]; !slices.Equal(got, []string{callStart, callStartInbaid}) {
+			if got := h.calls[len(h.calls)-3:]; !slices.Equal(got, []string{callStart, callWait, callStartInbaid}) {
 				t.Errorf("last commands %v", got)
 			}
 			assertInOrder(t, stderr, step, "made-up failure", dir+" is incomplete", "Stalwart and inbaid are started again.")
@@ -468,7 +482,7 @@ func TestFullBackupInterrupted(t *testing.T) {
 	if code != 143 || !strings.Contains(stderr, "could not copy the Stalwart database: interrupted by SIGTERM") {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	if got := h.calls[len(h.calls)-2:]; !slices.Equal(got, []string{callStart, callStartInbaid}) {
+	if got := h.calls[len(h.calls)-3:]; !slices.Equal(got, []string{callStart, callWait, callStartInbaid}) {
 		t.Errorf("last commands %v", got)
 	}
 }
@@ -483,6 +497,86 @@ func TestFullBackupSaysHowToStartByHand(t *testing.T) {
 	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is started again", "inbaid is stopped", "Start it by hand: "+callStartInbaid)
 }
 
+// The wait for Stalwart has its own time, so systemctl start has all of restartBudget after it.
+func TestFullBackupWaitDoesNotUseTheTimeOfInbaid(t *testing.T) {
+	h := newFullHost(t)
+	var waited, deadline time.Time
+	h.onCall = func(call string) {
+		if call == callWait {
+			waited = time.Now()
+		}
+	}
+	sh := serviceEnv
+	sh.run = func(ctx context.Context, out io.Writer, name string, args ...string) error {
+		if strings.Join(append([]string{name}, args...), " ") == callStartInbaid {
+			deadline, _ = ctx.Deadline()
+		}
+		return h.runHost(ctx, out, name, args...)
+	}
+	useServiceHost(t, sh)
+	code, _, stderr := h.backup()
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	assertInOrder(t, stderr, "Waiting for Stalwart to answer...", "+ sudo systemctl start inbaid")
+	if waited.IsZero() || deadline.Sub(waited) < restartBudget {
+		t.Errorf("systemctl start inbaid had %v after the wait began", deadline.Sub(waited))
+	}
+}
+
+// inbaid starts also when Stalwart does not answer in time, and the error says what is true.
+func TestFullBackupWhenStalwartDoesNotAnswer(t *testing.T) {
+	const slow = "Stalwart was started, but it did not answer within 1m0s: context deadline exceeded"
+	for _, copyFails := range []bool{false, true} {
+		h := newFullHost(t)
+		h.fail[callWait] = context.DeadlineExceeded
+		if copyFails {
+			h.fail["pg_dump"] = errors.New("made-up failure")
+		}
+		dir := filepath.Join(t.TempDir(), "copy")
+		code, stdout, stderr := h.backup("--dir", dir)
+		if code != 1 || stdout != "" || !h.active {
+			t.Fatalf("exit %d, active %v, stdout %q: %s", code, h.active, stdout, stderr)
+		}
+		first := "backup: the backup in " + dir + " is complete.\n"
+		if copyFails {
+			first = dir + " is incomplete"
+			if strings.Contains(stderr, "is complete") {
+				t.Errorf("an incomplete folder is called complete: %s", stderr)
+			}
+		}
+		assertInOrder(t, stderr, first, "Stalwart and inbaid are started again.", slow, "In "+h.stack+", run: docker compose logs stalwart")
+		if strings.Contains(stderr, "not everything runs") {
+			t.Errorf("stderr: %s", stderr)
+		}
+		if reason, err := config.CheckLock(h.config); err != nil || reason != "" {
+			t.Errorf("a note is left: %q %v", reason, err)
+		}
+	}
+
+	// Without inbaid, not everything runs again.
+	h := newFullHost(t)
+	h.fail[callWait] = context.DeadlineExceeded
+	h.fail["start inbaid"] = errors.New("exit status 1")
+	code, _, stderr := h.backup()
+	if code != 1 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	assertInOrder(t, stderr, "is complete, but not everything runs again", "Stalwart is started again.", slow, "inbaid is stopped")
+}
+
+// A config without a stalwartUrl has no address to wait for.
+func TestFullBackupWithoutAStalwartURL(t *testing.T) {
+	h := newFullHost(t)
+	writeStored(t, h.config, storedConfig{File: config.File{Domain: "agents.example.com", APIURL: h.api.URL, StackDir: h.stack, DatabaseURL: fullDSN}})
+	if code, _, stderr := h.backup(); code != 0 || strings.Contains(stderr, "Waiting for Stalwart") {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if got := h.calls[len(h.calls)-2:]; !slices.Equal(got, []string{callStart, callStartInbaid}) {
+		t.Errorf("last commands %v", got)
+	}
+}
+
 // inbaid needs Stalwart, so it stays stopped until Stalwart runs, and the
 // error gives both commands in the right order.
 func TestFullBackupLeavesInbaidStoppedWithoutStalwart(t *testing.T) {
@@ -491,6 +585,9 @@ func TestFullBackupLeavesInbaidStoppedWithoutStalwart(t *testing.T) {
 	code, _, stderr := h.backup()
 	if code != 1 {
 		t.Fatalf("exit %d", code)
+	}
+	if slices.Contains(h.calls, callWait) {
+		t.Errorf("waited for a Stalwart that did not start: %v", h.calls)
 	}
 	if slices.Contains(h.calls, callStartInbaid) || h.active {
 		t.Errorf("inbaid was started without Stalwart: %v", h.calls)
@@ -526,7 +623,7 @@ func TestFullBackupHoldsTheLockWhileInbaidIsStopped(t *testing.T) {
 		if code, _, stderr := h.backup(); code != 0 {
 			t.Fatalf("exit %d: %s", code, stderr)
 		}
-		if !slices.Contains(h.calls, callStopInbaid) || slices.Contains(h.calls, callStartInbaid) != active {
+		if !slices.Contains(h.calls, callStopInbaid) || !slices.Contains(h.calls, callWait) || slices.Contains(h.calls, callStartInbaid) != active {
 			t.Errorf("active %v: ran %v", active, h.calls)
 		}
 		if reason, err := config.CheckLock(h.config); err != nil || reason != "" {

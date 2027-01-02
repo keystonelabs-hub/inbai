@@ -29,7 +29,7 @@ inbai backup --full
 
 [`inbai upgrade`](install.md#upgrade) makes this backup itself before it replaces anything.
 
-The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. If Stalwart does not start, `inbaid` stays stopped too, and the error gives the commands that start both. The command writes the reason in `config.json.lock`, next to `config.json`, and `inbaid` waits while it is there. `inbai service install` removes it. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
+The command stops `inbaid` and Stalwart, copies everything to a new folder, and starts them again. It starts `inbaid` after Stalwart answers. When Stalwart does not answer within 1 minute, the command starts `inbaid` anyway and exits 1: the error says whether the backup is complete, and `docker compose logs stalwart`, run in the stack folder, shows why. If Stalwart does not start, `inbaid` stays stopped too, and the error gives the commands that start both. The command writes the reason in `config.json.lock`, next to `config.json`, and `inbaid` waits while it is there. `inbai service install` removes it. It uses `sudo` only for `systemctl`. If you run `inbaid serve` in a terminal, stop it with Ctrl-C first and start it again after. While Stalwart is stopped, other mail servers cannot deliver to you. They keep the mail and try again later.
 
 The folder is `~/inbai-backup-<time>-<version>`. `--dir` chooses another one, which must be new or empty. It holds:
 
