@@ -132,6 +132,7 @@ type spot struct {
 	at, ahead, behind, slack, column float64
 	over                             float64 // how much wider the box was taken to be before it was put there
 	alone                            bool
+	shares                           bool // something can stand after it on its line, so it can start further to the left
 }
 
 // spotMap says where the boxes in a flex box or a grid stand, and how wide they are. With nil it
@@ -158,8 +159,15 @@ func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 		if !w.spare(depth, func() { in, goes = w.standsIn(n, c, depth) }) {
 			in, goes, c.spot = unfit, true, spot{at: 1}
 		}
-	} else if c.spot.at = f.stands(c, n.Data); c.spot.at > 0 && !w.spare(depth, func() { in = w.boxFit(n, c, depth) }) {
-		in = unfit
+	} else if c.spot.at = f.stands(c, n.Data); c.spot.at > 0 {
+		if !w.spare(depth, func() { in = w.boxFit(n, c, depth) }) {
+			in = unfit
+		}
+		// From right to left, what comes after the first box of a line stands to the left of it.
+		first := f.rtl && c.spot.at == 1 && f.line == 0 && f.x <= f.from() && w.styles[depth-1].boxed(n.Parent.Data)
+		if !first && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) == layoutBox && !w.spare(depth, func() { c.spot.shares = w.goesOn(n, depth) }) {
+			c.spot.shares = true
+		}
 	}
 	if !goes || c.spot.at == 0 {
 		return
@@ -175,6 +183,45 @@ func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 		}
 		c.drifts = !c.endSure // it stays where it is read
 	}
+}
+
+// goesOn is true when something after box n can stand on the same line, or make that line shorter.
+func (w *walker) goesOn(n *html.Node, depth int) bool {
+	left := 32
+	for ; depth > 0; depth-- {
+		in := w.styles[depth-1]
+		for s := n.NextSibling; s != nil; s = s.NextSibling {
+			if left--; left < 0 || !w.m.pay(1) {
+				return true
+			}
+			switch s.Type {
+			case html.CommentNode:
+				continue
+			case html.ElementNode:
+			default:
+				if in.space == spaceNormal && strings.Trim(s.Data, cssSpaces) == "" {
+					continue
+				}
+				return true
+			}
+			c, ok := w.styled(s, in)
+			if !ok && !w.m.spent || ok && c.outOfFlow() {
+				continue
+			}
+			return !ok || c.floats() || s.Data != "br" && (!c.boxed(s.Data) || layoutOf(s.Data, c.own[pDisplay]) == layoutBox)
+		}
+		if _, after := w.addedBoxes(n.Parent, in); after.present {
+			return true
+		}
+		if in.boxed(n.Parent.Data) {
+			return false
+		}
+		if px, known := in.sideOf(pMarginRight, pPadRight); !known || px != 0 {
+			return true
+		}
+		n = n.Parent
+	}
+	return false
 }
 
 // holdsEnd is false when how near to a float the box c ends says where what has the given place at in it
@@ -408,7 +455,7 @@ func (f *flow) putAtEnd(c *computed, tag string) float64 {
 	f.xBy[2].hi, f.slides, f.soft, f.gives, f.givesAt = f.xBy[2].hi+by, f.slides+by, f.soft+by, less, push
 	f.fits = (f.fits || !f.hazy && !f.tight) && c.atEnd.most <= room && !c.atEnd.parted && (c.kids == kidsFlow || c.kids == kidsRow)
 	put := max(0, f.left+(room-px-others)*push+c.spot.ahead+c.pad(pMarginLeft)-f.x)
-	if f.taken.right > 0 {
+	if f.taken.right > 0 || c.spot.shares {
 		f.xBy[2].lo -= put // the room can be less than it is taken to be
 	} else if narrower > 0 {
 		f.xBy[2].lo -= min(put, narrower)

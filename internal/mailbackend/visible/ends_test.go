@@ -455,3 +455,95 @@ func TestHTMLFlagsAMarginThatPullsTextPastTheRightSide(t *testing.T) {
 		{"text", row(text, "margin-left:-8px")},
 	})
 }
+
+// What stands behind a box on its line moves the box to the left, and the label on it goes along.
+func TestHTMLReadsALabelOnABoxWithMoreOnItsLine(t *testing.T) {
+	page := func(align, left, around string) string {
+		box := `<span style="display:inline-block;position:relative">Cup<b style="position:absolute;top:0;white-space:nowrap;left:` + left + `">MARKER</b></span>`
+		return cutCard("", `<div style="text-align:`+align+`">`+strings.Replace(around, "%s", box, 1)+`</div>`)
+	}
+	const more = `Thank you, and see you again soon`
+	var out, in []boxCase
+	for _, b := range []struct{ name, around string }{
+		{"text", `%s ` + more},
+		{"text in an element", `<span>%s</span> ` + more},
+		{"link", `<i>%s</i> <!-- --><a href="https://shop.example">` + more + `</a>`},
+		{"picture", `%s<img src="a.png" width="262" height="18">`},
+		{"box", `%s <span style="display:inline-block;width:258px">Tea</span>`},
+		{"float", `%s<span style="float:right;width:258px">Tea</span>`},
+		{"padding", `<span style="padding-right:262px">%s</span>`},
+	} {
+		out = append(out, boxCase{b.name, page("right", "-85px", b.around)}, boxCase{b.name + " in the middle", page("center", "-140px", b.around)})
+		in = append(in, boxCase{b.name, page("right", "0", b.around)})
+	}
+	for _, b := range []struct{ name, around string }{
+		{"nothing", `%s`},
+		{"line end", `%s<br>` + more},
+		{"block", `%s<div>` + more + `</div>`},
+		{"text before it", `Tea %s`},
+	} {
+		in = append(in, boxCase{b.name, page("right", "-85px", b.around)})
+	}
+	checkBoxes(t, false, out)
+	checkWhole(t, in)
+	checkBoxes(t, true, []boxCase{{"not shown", page("right", "-85px", `%s<span style="display:none">`+more+`</span>`)}})
+}
+
+// The box behind one with a label stands where it did.
+func TestHTMLReadsABoxBehindOneWithALabel(t *testing.T) {
+	var in []boxCase
+	for _, align := range []string{"right", "center"} {
+		for _, left := range []string{"-40px", "0", "60px"} {
+			in = append(in, boxCase{align + " " + left, cutCard("", `<div style="text-align:`+align+`"><span style="display:inline-block;position:relative">Cup`+
+				`<b style="position:absolute;top:0;left:`+left+`">new</b></span> <span style="display:inline-block;width:220px">MARKER</span></div>`)})
+		}
+	}
+	checkBoxes(t, true, in)
+}
+
+// What stands behind a box can keep it further to the left, and a label at its right side in view, which
+// is not worked out. From right to left it does not move the first box of a line.
+func TestHTMLKeepsALabelThatMoreOnTheLineCanHoldInView(t *testing.T) {
+	page := func(dir, style, more string) string {
+		return cutCard("", `<div dir="`+dir+`" style="text-align:right"><span dir="ltr" style="display:inline-block;position:relative">Receipt`+
+			`<b style="position:absolute;top:0;white-space:nowrap;`+style+`">MARKER</b></span>`+more+`</div>`)
+	}
+	const more = ` Thank you, and see you soon`
+	checkBoxes(t, true, []boxCase{
+		{"text", page("ltr", "left:60px", more)},
+		{"from the right side", page("ltr", "right:-90px", more)},
+		{"picture", page("ltr", "left:60px", `<img src="a.png" width="200" height="18">`)},
+	})
+	checkWhole(t, []boxCase{{"from right to left", page("rtl", "left:-85px", more)}})
+	checkBoxes(t, false, []boxCase{
+		{"nothing", page("ltr", "left:60px", "")},
+		{"from right to left", page("rtl", "left:60px", more)},
+		{"a label in another box", cutCard("", `<div style="text-align:right"><span style="display:inline-flex"><span style="position:relative">Cup`+
+			`<b style="position:absolute;top:0;right:60px">MARKER</b></span></span> Thank you, and we hope to see you</div>`)},
+	})
+}
+
+// A box that is not the first of its row can start further to the right than it is read, so a small
+// move to the left does not leave its text out.
+func TestHTMLKeepsAMoveToTheLeftInALaterBox(t *testing.T) {
+	const b, far = `<b style="position:relative;left:-60px">MARKER</b>`, `<b style="position:relative;left:-90px">MARKER</b>`
+	checkBoxes(t, true, []boxCase{
+		{"cell", cutCard("", `<table width="300"><tr><td width="50%">Cup</td><td>`+b+`</td></tr></table>`)},
+		{"row", cutCard("", `<div style="display:flex"><div style="flex:1">Cup</div><div style="flex:1">`+b+`</div></div>`)},
+		{"grid", cutCard("", `<div style="display:grid;grid-template-columns:1fr 1fr"><div>Cup</div><div>`+b+`</div></div>`)},
+		{"from the right", cutCard("", `<div style="position:absolute;right:0;width:150px">`+b+`</div>`)},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"first cell", cutCard("", `<table width="300"><tr><td width="50%">`+far+`</td><td>Cup</td></tr></table>`)},
+		{"first of a row", cutCard("", `<div style="display:flex"><div style="flex:1">`+far+`</div><div style="flex:1">Cup</div></div>`)},
+	})
+}
+
+// Small margins do not add up over lines, and a move by a share of 0 is none.
+func TestHTMLDoesNotFlagSmallMarginsOnManyLines(t *testing.T) {
+	lines := strings.Repeat(`<span style="margin-right:-4px">Cup</span><br>`, 20)
+	checkWhole(t, []boxCase{
+		{"lines", cutCard("", `<div style="text-align:right">`+lines+`MARKER</div>`)},
+		{"0%", cutCard("", `<b style="position:relative;left:0%">MARKER</b>`)},
+	})
+}

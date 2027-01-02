@@ -36,6 +36,7 @@ type origin struct {
 	sided         bool      // see flow.sided
 	put           float64   // see flow.putBy
 	ended         bool      // it is a box that putAtEnd put
+	sharesBy      float64   // see flow.sharesBy
 	was           float64   // how wide it was taken to be before that
 	stays         float64   // how much of what the box can be narrower does not move its right side
 	less          bool      // it can be less wide than w, and then it is canBe wide at least
@@ -241,7 +242,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		f.slides, f.soft = f.slides-at.stays, max(0, f.soft-at.stays)
 		// What is in a box with a width can go past its right side.
 		sure := set == lenKnown && (held || c.auto(pMinWidth)) && x > f.x
-		if end := at.x + at.w - v; paged || sure || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
+		if end := at.x + at.w - v; paged || sure || at.sharesBy > 0 || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {at.stays, less - at.stays}})
