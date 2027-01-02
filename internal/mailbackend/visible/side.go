@@ -1035,7 +1035,7 @@ func (w *walker) placer(n *html.Node, c *computed, depth int) (wide float64, by 
 // counts from.
 func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	f := &w.flow
-	c.hugs, c.isSnug, c.fitted, c.atLeast, c.endsLine, c.lineWord, c.rowWide, c.held = fit{}, false, false, 0, false, 0, 0, false
+	c.hugs, c.isSnug, c.fitted, c.atLeast, c.atLeastIs, c.endsLine, c.lineWord, c.rowWide, c.held = fit{}, false, false, 0, widthLeast, false, 0, 0, false
 	if !f.on || c.own[pPosition] == "" || c.own[pPosition] == "static" {
 		return
 	}
@@ -1101,19 +1101,37 @@ func (w *walker) originFit(n *html.Node, depth int) {
 	}
 	if !by.fitted {
 		by.fitted, by.atLeast = true, infinite
-		if at.loose || d > 0 && !by.outOfFlow() && by.auto(pWidth) && w.styles[d-1].kids != kidsFlow {
-			by.atLeast = w.originWide(m, by, d, at.w)
+		if at.loose || d > 0 && !by.outOfFlow() && w.styles[d-1].kids != kidsFlow &&
+			(by.auto(pWidth) || w.styles[d-1].grid() && strings.Contains(by.own[pWidth], "%")) {
+			by.atLeast, by.atLeastIs = w.originWide(m, by, d, at.w)
 		}
+	}
+	switch by.atLeastIs {
+	case widthKnown:
+		at.w = min(at.w, by.atLeast)
+	case widthUnsure:
+		at.less, at.canBe = true, by.atLeast
+		return
 	}
 	at.least = min(at.w, by.atLeast)
 }
 
+// widthIs is what is known of a width.
+type widthIs uint8
+
+const (
+	widthLeast  widthIs = iota // the box is that wide at least, and about that wide
+	widthKnown                 // it is just that wide
+	widthUnsure                // it can be that wide, and it can be much wider
+)
+
 // originWide is how wide box n is at least inside its border when it is as wide as what is in it
 // and has room px at most. It is as wide as its text on one line when there is room for that. A
 // cell and a box in a flex row can get less room than that, and are as wide as their longest word.
-// For a box that shares a row in another way, and for what cannot be measured, it is infinite.
-func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) float64 {
-	shared := partOf(n.Data, c.own[pDisplay]) == partCell
+// For what cannot be measured it is infinite.
+func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) (px float64, is widthIs) {
+	shared, parted, all, snug := partOf(n.Data, c.own[pDisplay]) == partCell, false, false, false
+	wide := 0.0 // how wide the row is at least
 	if depth > 0 && !c.outOfFlow() {
 		if in := w.styles[depth-1]; in.kids != kidsFlow {
 			self := func(p, all prop) bool { // the box is not made as wide as its row or column
@@ -1124,31 +1142,55 @@ func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) 
 				return !stretches(v) && v != opaqueValue && c.auto(pWidth)
 			}
 			grow, known := c.factor(pGrow, 0)
+			fills := in.auto(pWidth) && in.auto(pMaxWidth) && !in.floats() && !in.outOfFlow() && !strings.HasPrefix(in.own[pDisplay], "inline") &&
+				(depth < 2 || w.styles[depth-2].kids == kidsFlow) // the row is as wide as the box around it
+			if _, state := in.px(pWidth, 0); fills || state == lenKnown {
+				wide = in.wide
+			}
 			switch {
 			case in.flex() && in.column():
 				if !self(pAlignSelf, pAlignItems) {
-					return infinite
+					return infinite, widthLeast
 				}
 			case in.flex():
-				if !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis) {
-					return infinite
+				shared, parted = true, !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis)
+			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "":
+				shared, parted, snug = true, true, self(pJustifySelf, pJustifyItems)
+			case !self(pJustifySelf, pJustifyItems):
+				if in.own[pGridTracks] != "" || fills && stretches(in.own[pJustify]) || !c.auto(pWidth) {
+					return infinite, widthLeast
 				}
-				shared = true
-			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "" || !self(pJustifySelf, pJustifyItems):
-				return infinite
+				all = true // it is as wide as the widest box in its column
 			}
 		}
 	}
 	var in fit
-	if !w.spare(depth, func() { in = w.boxFit(n, c, depth) }) || in.most >= infinite || in.share {
-		return infinite
-	}
+	known := w.spare(depth, func() {
+		if in = w.boxFit(n, c, depth); all {
+			in = w.itemsFit(n.Parent, w.styles[depth-1], depth-1, fitItem)
+		}
+	}) && in.most < infinite && !in.share
 	around := c.pad(pMarginLeft) + c.pad(pMarginRight) + c.rims.left + c.rims.right
-	if shared {
-		return max(0, in.least-around)
+	switch {
+	case !known && (all || shared && w.styles[depth-1].flex()):
+		return 0, widthUnsure
+	case !known && !parted:
+		return infinite, widthLeast
+	case all:
+		return max(0, in.lineIn(room+around)-around), widthUnsure
+	case !shared:
+		return max(0, in.lineIn(room+around)-around), widthLeast
+	case !parted:
+		return max(0, in.least-around), widthLeast
+	case !known:
+		in = fit{}
 	}
-	px := min(in.most, max(room+around, in.least))
-	return max(0, max(in.least, px-min(px, max(0, px-in.low, in.less-(in.most-px))))-around)
+	is = widthUnsure
+	w.spare(depth, func() { px, is = w.shareWide(n, c, in, depth, wide) })
+	if snug {
+		px, is = in.lineIn(px), widthUnsure
+	}
+	return max(0, max(px, in.least)-around), is
 }
 
 // lastOnLine is true when box n is the last thing in its parent, which is a box on a line with a

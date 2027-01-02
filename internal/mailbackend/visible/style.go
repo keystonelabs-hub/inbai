@@ -409,6 +409,7 @@ type computed struct {
 	spots          *spotMap      // the same for the boxes in it
 	fitted         bool          // atLeast is worked out: see walker.originFit
 	atLeast        float64       // how wide it is at least inside its border, when it is as wide as what is in it
+	atLeastIs      widthIs       // and what is known of that
 	endsLine       bool          // it is out of the flow, and the last thing in a box on a line with a position
 	held           bool          // it is out of the flow in a box on a line, and a line can end right after it or after that box
 	rowWide        float64       // it counts from the lower side of a box on a line and is one run of text: how wide that is at most

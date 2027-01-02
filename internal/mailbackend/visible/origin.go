@@ -37,6 +37,8 @@ type origin struct {
 	put           float64   // see flow.putBy
 	ended         bool      // it is a box that putAtEnd put
 	stays         float64   // how much of what the box can be narrower does not move its right side
+	less          bool      // it can be less wide than w, and then it is canBe wide at least
+	canBe         float64
 }
 
 // whole is true for the page itself, which stands around the outermost box that cuts something off.
@@ -199,6 +201,15 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			f.allOut()
 			return
 		}
+		if at.less && at.canBe < at.w && f.cut.left > -infinite {
+			part, in := w, at.canBe
+			if set == lenKnown && strings.Contains(c.own[pWidth], "%") {
+				part = w * in / at.w
+			}
+			if v, _ := c.px(pRight, in); !c.startsIn(tag, at.x+in-v, part, set, at.x, f.cut.left-c.font/4) {
+				f.narrowClip = true
+			}
+		}
 		if at.wBy.unknown() && f.cut.right < infinite {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
@@ -221,7 +232,8 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			}
 		} else {
 			f.xBy[2].hi = max(0, f.xBy[2].hi-at.stays) // it ends before the edge
-			if snug && at.ended && x < f.x { // and it is wider than the box it counts from
+			if snug && at.ended && x < f.x {
+				// It is wider than the box it counts from.
 				f.x = x
 			}
 		}
