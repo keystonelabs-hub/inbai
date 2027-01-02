@@ -4,6 +4,12 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+### Fixed
+
+- `inbai backup --full` now waits until Stalwart answers before it starts `inbaid` again. Before, a request right after a backup could get `502`. When Stalwart does not answer within 1 minute, the command starts `inbaid` anyway, says so and exits 1. `inbai upgrade` makes its backup in the same way, so it stops there, before it replaces a program. See [Backup](docs/guides/backup.md).
+
 ## v0.1.0-beta.10 (2027-01-02)
 
 Beta release. Changes since `v0.1.0-beta.9`. Read the **Upgrade** lines under Changed and Fixed before upgrading.
