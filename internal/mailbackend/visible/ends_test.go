@@ -279,3 +279,34 @@ func TestHTMLReadsABoxInRoomThatIsNotKnown(t *testing.T) {
 		{"beside a float", page(root + box("float:right", "40", "left:140px") + `</div>`)},
 	})
 }
+
+// A label with a least width that is a share of the box it counts from starts further to the left
+// than its text is wide. On a narrow screen that can be before the side of the card.
+func TestHTMLReadsALabelWithALeastWidth(t *testing.T) {
+	const (
+		middle = `<div style="display:flex;flex-direction:column;align-items:center">%s</div>`
+		line   = `<div style="text-align:center">%s</div>`
+		end    = `<div style="display:flex;justify-content:flex-end">%s</div>`
+		table  = `<div style="display:table;margin-left:auto"><div>%s</div></div>`
+	)
+	page := func(around, style, label string) string {
+		box := `<div style="position:relative;padding-bottom:40px;` + style + `">Lamp on sale<div style="position:absolute;top:20px;` + label + `"><i>MARKER</i></div></div>`
+		return `<div style="overflow:hidden;max-width:600px;margin:0 auto;font:16px Arial">` + strings.Replace(around, "%s", box, 1) + `</div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"on a link in the middle", page(line, "display:inline-block;padding-left:80px", "right:20px;min-width:50%")},
+		{"at the right", page(end, "padding-left:80px", "right:20px;width:40px;min-width:120px")},
+	})
+	checkFlag(t, false, []boxCase{
+		{"on a link in the middle", page(line, "display:inline-block;padding-left:80px", "right:20px;min-width:50%")},
+		{"at the right", page(end, "padding-left:80px", "right:20px;width:40px;min-width:120px")},
+	})
+	checkFlag(t, true, []boxCase{
+		{"in the middle", page(middle, "padding-left:0", "right:192px;min-width:100%")},
+		{"on a link in the middle", page(line, "display:inline-block;padding-left:80px", "right:210px;min-width:50%")},
+		{"with a margin", page(line, "display:inline-block;padding-left:80px", "right:230px;margin-right:10%")},
+		{"at the right", page(end, "padding-left:80px", "right:280px;min-width:100%")},
+		{"at the right, with a width", page(end, "", "right:280px;width:40px;min-width:120px")},
+		{"in a table at the right, with a width", page(table, "", "right:280px;width:40px;min-width:120px")},
+	})
+}

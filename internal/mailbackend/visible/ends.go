@@ -130,6 +130,7 @@ func (f *flow) stands(c *computed, tag string) float64 {
 // is that it stands in, when that is not as wide as the grid.
 type spot struct {
 	at, ahead, behind, slack, column float64
+	over                             float64 // how much wider the box was taken to be before it was put there
 	alone                            bool
 }
 

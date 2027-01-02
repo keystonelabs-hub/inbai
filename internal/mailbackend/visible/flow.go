@@ -2211,6 +2211,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			c.wide, wide = c.endIn, max(wide, c.endIn)
 		}
 		if c.endIn > 0 && c.endIn < c.wide { // what is in it stands at the same side
+			c.spot.over = c.wide - c.endIn
 			c.wide, c.slim, wide = c.endIn, min(c.slim, c.endIn), min(wide, c.endIn)
 		}
 		if c.endIn > 0 {
@@ -2369,7 +2370,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if c.wideUnsure {
 			by = by.plus(unknownMore)
 		}
-		loose := f.loosely(c, tag, &p)
+		loose, was := f.loosely(c, tag, &p), room+c.spot.over
 		if h := c.found; c.trim != nil && h != nil && h.wide.px > 0 && (h.fits || partOf(tag, c.own[pDisplay]) == partTable && c.auto(pWidth)) {
 			is := h.wide
 			switch v, state := c.px(pMinWidth, c.room); state {
@@ -2381,12 +2382,15 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			if inner := is.px - c.rims.left - c.rims.right; inner < room { // a box as wide as what is in it
 				room, by, loose = max(0, inner), is.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight)), false
 			}
+			was = min(was, max(0, is.px-c.rims.left-c.rims.right))
 		}
 		if c.isSnug {
 			px, less := c.snugIn(c.room)
-			if inner := px - c.pad(pMarginLeft) - c.pad(pMarginRight) - c.rims.left - c.rims.right; inner < room {
+			inner := px - c.pad(pMarginLeft) - c.pad(pMarginRight) - c.rims.left - c.rims.right
+			if inner < room {
 				room, by, loose = max(0, inner), rates{2: {-less, 0}}, false
 			}
+			was = min(was, max(0, inner))
 		}
 		stays := 0.0
 		if c.endIn > 0 && c.auto(pWidth) { // its right side stays where it is when it stands there
@@ -2396,7 +2400,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
 			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false, room, 0, 0, 0, 0, noEdges, false, c,
-			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(), f.putBy, c.endIn > 0, stays, false, 0,
+			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(), f.putBy, c.endIn > 0, was, stays, false, 0,
 		}
 		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
 		if h := c.found; h.known() {
