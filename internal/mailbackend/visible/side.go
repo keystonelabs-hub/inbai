@@ -1155,7 +1155,8 @@ func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) 
 			case in.flex():
 				shared, parted = true, !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis)
 			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "":
-				shared, parted, snug = true, true, self(pJustifySelf, pJustifyItems)
+				auto := c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"
+				shared, parted, snug = true, true, self(pJustifySelf, pJustifyItems) || auto && c.auto(pWidth)
 			case !self(pJustifySelf, pJustifyItems):
 				if in.own[pGridTracks] != "" || fills && stretches(in.own[pJustify]) || !c.auto(pWidth) {
 					return infinite, widthLeast
@@ -1187,10 +1188,13 @@ func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) 
 	}
 	is = widthUnsure
 	w.spare(depth, func() { px, is = w.shareWide(n, c, in, depth, wide) })
-	if snug {
-		px, is = in.lineIn(px), widthUnsure
+	switch {
+	case snug:
+		px, is = max(in.lineIn(px), in.least), widthUnsure
+	case w.styles[depth-1].flex() && c.auto(pMinWidth) && !c.scrollBox(), partOf(n.Data, c.own[pDisplay]) == partTable:
+		px = max(px, in.least)
 	}
-	return max(0, max(px, in.least)-around), is
+	return max(0, px-around), is
 }
 
 // lastOnLine is true when box n is the last thing in its parent, which is a box on a line with a

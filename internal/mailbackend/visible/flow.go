@@ -2179,6 +2179,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if c.endIn > 0 && p.side {
 			p.put, p.putHi = by, f.xBy[2].hi-hi
 		}
+		if back := p.before.x - p.before.from(); back > 0 && p.before.rtl && p.before.putBy > 0 && p.side && !c.floats() && layoutOf(tag, c.own[pDisplay]) == layoutBox {
+			f.x, p.put = f.x-back, p.put-back // it stands to the left of the text before it
+			f.drifts(p.before.end-p.before.from(), p.before.end)
+		}
 		if c.endIn > c.wide && c.auto(pWidth) { // a margin below 0 makes it wider
 			c.wide, wide = c.endIn, max(wide, c.endIn)
 		}
@@ -2875,7 +2879,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	} else if c.leastW > width {
 		width = max(width, min(c.leastW, f.far-shiftX-p.x+c.pad(pPadRight)))
 	}
-	if p.put > 0 && state != lenKnown {
+	if p.put != 0 && state != lenKnown {
 		width = max(0, width-p.put) // what comes next starts where it does without that
 		wideBy[2].hi -= p.putHi
 	}

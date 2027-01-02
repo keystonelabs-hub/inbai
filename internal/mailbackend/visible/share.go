@@ -1337,6 +1337,9 @@ func (w *walker) shareWide(n *html.Node, c *computed, f fit, depth int, wide flo
 	if row.strange() || row.maybe != nil || c.maybe != nil || row.own[pOldBox] != "" || row.opaque(pGapX) || row.opaque(pJustify) {
 		return 0, widthUnsure
 	}
+	if shape, known := c.shape(); shape != 0 || !known { // its height can say how wide it is
+		return 0, widthUnsure
+	}
 	if row.grid() {
 		return w.columnWide(n, c, f, depth, wide)
 	}
