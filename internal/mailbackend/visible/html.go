@@ -226,9 +226,20 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	edge := m                          // for the readings that look for the edge of the page: see offpage.go
 	goes := make([]goings, 2*len(docs))
 	styles := new([maxDepth + 1]*computed)
+	pool := &stylePool{}
+	viewCaches := make([]*styleCache, len(views))
+	viewOnce := make([]*onceFits, len(views))
 	outside := &cutWords{words: map[cutWord]bool{}}
 	labels := map[*html.Node]*html.Node{}
 	for v, grown, again := 0, false, false; v < len(views); v++ {
+		if viewCaches[v] == nil {
+			if !disableStyleCache {
+				viewCaches[v] = newStyleCache(seen == nil)
+			}
+			viewOnce[v] = &onceFits{kept: map[onceKey]*onceFit{}}
+		}
+		vcache := viewCaches[v]
+		vonce := viewOnce[v]
 		root := rootStyle
 		root.win, root.wide, root.wideBy = &views[v].win, views[v].win.w, rates{}
 		if !root.win.still() {
@@ -246,7 +257,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			read := func(doc *html.Node, m *matcher, off offPage, page, single, aged bool) *walker {
 				root := root
 				root.aged, root.forgets = aged, aged && age == oldAge
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels, goes: &goes[i], once: &onceFits{kept: map[onceKey]*onceFit{}}}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, cache: vcache, pool: pool, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels, goes: &goes[i], once: vonce}
 				if doc != docs[i] {
 					w.goes = &goes[len(docs)+i]
 				}
@@ -429,6 +440,8 @@ type walker struct {
 	// The style of the element being read, and of each one around it, by depth. The place
 	// is used again for the next element, because a style is large.
 	styles *[maxDepth + 1]*computed
+	cache  *styleCache
+	pool   *stylePool
 
 	listNum  int // next ordinal for an item in the current list
 	listStep int // +1 for normal lists, -1 for reversed <ol>, 0 outside a list
@@ -765,12 +778,26 @@ func (w *walker) match(n *html.Node) *matched {
 		w.once.matched(f, cost)
 		return f
 	}
-	f, left := &matched{}, w.m.steps
+	if w.seen == nil && w.cache != nil && !w.m.spent {
+		if sm := w.cache.matches[n]; sm != nil && (len(sm.f.inline) == 0 || sm.below == len(w.sheet.below)) {
+			if sm.pays {
+				w.m.pay(sm.steps)
+			} else {
+				w.m.steps -= sm.steps
+			}
+			return sm.f
+		}
+	}
+	f, left, pays := &matched{}, w.m.steps, false
 	w.sheet.each(n, func(list []ruleSel) {
 		w.m.steps -= len(list) / 8
 		for _, rs := range list {
 			w.m.loose = false
-			if w.m.spent || (w.seen == nil && w.state[rs.r.cond] == no) || !w.m.matches(rs.s, n) {
+			if w.m.spent || (w.seen == nil && w.state[rs.r.cond] == no) {
+				continue
+			}
+			pays = true
+			if !w.m.matches(rs.s, n) {
 				continue
 			}
 			f.rules = append(f.rules, matchedRule{rs, w.m.loose})
@@ -778,6 +805,7 @@ func (w *walker) match(n *html.Node) *matched {
 	})
 	if style, ok := attrOf(n, "style"); ok {
 		f.inline = w.sheet.define(parseDecls(stripComments(style), nil))
+		pays = true
 		w.m.pay(w.sheet.settle(f.inline))
 		if w.inline != always && n.Data != "html" { // a browser reads the html element before the policy
 			r := &rule{decls: f.inline, part: w.part, cond: w.inline}
@@ -787,9 +815,21 @@ func (w *walker) match(n *html.Node) *matched {
 			f.inline = nil
 		}
 	}
-	if w.seen != nil && !w.m.spent {
-		w.seen[n] = f
-		w.once.matched(f, left-w.m.steps)
+	if len(f.rules) == 0 && len(f.inline) == 0 {
+		f = emptyMatched
+	}
+	if !w.m.spent {
+		if w.seen != nil {
+			w.seen[n] = f
+			w.once.matched(f, left-w.m.steps)
+		} else if w.cache != nil {
+			w.cache.matches[n] = &singleMatch{
+				f:     f,
+				steps: left - w.m.steps,
+				pays:  pays,
+				below: len(w.sheet.below),
+			}
+		}
 	}
 	return f
 }
@@ -797,22 +837,56 @@ func (w *walker) match(n *html.Node) *matched {
 // style works out the style of n. alts are the other styles its parent may have, and the
 // result has the other styles n may have. hide is true when n is not shown in one of them.
 func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c computed, own []computed, hide bool) {
-	// p[0] is the style as the standard has it. p[1] also has the declarations that are
-	// valid only as a quirk: a mail app may read a message the way old pages are read.
-	var p [2]props
-	w.hints(n, &p[0])
-	p[1] = p[0]
+	own, hide = w.styleInto(n, parent, alts, &c)
+	return c, own, hide
+}
+
+func (w *walker) styleInto(n *html.Node, parent *computed, alts []computed, dst *computed) (own []computed, hide bool) {
+	f := w.match(n)
+	var snap sheetSnap
+	var ck contentStyleKey
+	hasCK := false
+	canCache := len(alts) == 0 && !w.m.spent && w.cache != nil
+	if canCache {
+		snap = snapOf(w.sheet)
+		var e *cachedStyle
+		if ck, hasCK = w.contentKey(n, f, parent, snap); hasCK {
+			e = w.cache.byContent[ck]
+		}
+		if e == nil {
+			e = w.cache.lookup(n, parent, w.singleView, w.floated, w.pulled, snap)
+		}
+		if e != nil && w.m.steps >= e.directSteps+e.paySteps+16 {
+			w.m.steps -= e.directSteps
+			w.m.pay(e.paySteps)
+			*dst = w.cache.pool[e.resultID]
+			copyStyleTransient(dst, parent, n, e.setsStarts)
+			w.floated = w.floated || e.setsFloated
+			w.led = w.led || e.setsLed
+			w.pulled = w.pulled || e.setsPulled
+			return nil, e.hide
+		}
+	}
+	return w.styleSlow(n, parent, alts, dst, f, canCache, hasCK, ck, snap)
+}
+
+func (w *walker) styleSlow(n *html.Node, parent *computed, alts []computed, dst *computed, f *matched, canCache, hasCK bool, ck contentStyleKey, snap sheetSnap) (own []computed, hide bool) {
+	// p0 is the style as the standard has it. p1 (built lazily when quirks are needed) also has
+	// the declarations that are valid only as a quirk: a mail app may read a message the way old
+	// pages are read.
+	var p0 props
+	w.hints(n, &p0)
 	quirky := false
 	stirs := uint8(0)
 	var asks []decl
 	var unsure []ruleSel
-	f := w.match(n)
 	// apply and settle pay for what they read.
 	apply := func(p *props, rs ruleSel, quirks bool) {
 		w.m.steps -= len(rs.r.decls) / 16
 		p.apply(rs.r.decls, rulePrio(rs), quirks)
 	}
-	settle := func(p *props, from *computed) (computed, bool) {
+	directSteps, paySteps := 0, 0
+	settle := func(p *props, from *computed, track bool) (computed, bool) {
 		if old := p[pOldBox].v; old == oldBox || old == oldInline || old == "inherit" {
 			if old == "inherit" {
 				old = from.own[pOldBox]
@@ -822,17 +896,35 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			}
 		}
 		// resolve reads the attributes of n again.
-		if !w.m.pay(p.cost(from)+len(n.Attr)/8) || (n.Data == "body" && !w.m.read(n)) {
+		cost := p.cost(from) + len(n.Attr)/8
+		if track {
+			paySteps = cost
+		}
+		if !w.m.pay(cost) {
 			return *from, true
+		}
+		if n.Data == "body" {
+			before := w.m.steps
+			if !w.m.read(n) {
+				return *from, true
+			}
+			if track {
+				paySteps += before - w.m.steps
+			}
 		}
 		c, hidden := resolve(n, p, from, w.floated, w.pulled)
 		for _, t := range [...]*trim{c.trim, c.strip} {
 			for ; t != nil; t = t.next {
-				w.m.steps -= trimCost + 2*len(t.shape) + t.said.work()
+				step := trimCost + 2*len(t.shape) + t.said.work()
+				w.m.steps -= step
+				if track {
+					directSteps += step
+				}
 			}
 		}
 		return c, hidden
 	}
+	var sureRules []ruleSel
 	for _, rs := range f.rules {
 		state := w.state[rs.r.cond]
 		if state == no || !w.m.pay(0) {
@@ -847,8 +939,9 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			unsure = append(unsure, rs.ruleSel)
 			continue
 		}
-		apply(&p[0], rs.ruleSel, false)
-		apply(&p[1], rs.ruleSel, true)
+		directSteps += len(rs.r.decls) / 16
+		apply(&p0, rs.ruleSel, false)
+		sureRules = append(sureRules, rs.ruleSel)
 	}
 	for _, d := range f.inline {
 		quirky = quirky || d.quirk
@@ -856,30 +949,37 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	stirs |= w.stirs(f.inline)
 	runs := w.runs(motions(asks, f.inline))
 	quirky = quirky || runs.quirky
-	p[0].apply(f.inline, prioInline, false)
-	p[1].apply(f.inline, prioInline, true)
+	p0.apply(f.inline, prioInline, false)
 	several := len(unsure) > 0 || len(alts) > 0 || quirky || runs.moves
 	one := !several && !runs.any()
 	w.doubt = w.doubt || several
 	mixed := parent.mixed
 	parent.mixed = mixed || several
+	wasFloated, wasPulled := w.floated, w.pulled
 	defer func() {
 		parent.mixed = mixed
-		w.beside(&c)
-		c.mixed, c.vague = several, c.vague || several
-		c.stirs, c.astir = stirs, parent.astir || stirs != 0
+		w.beside(dst)
+		dst.mixed, dst.vague = several, dst.vague || several
+		dst.stirs, dst.astir = stirs, parent.astir || stirs != 0
 		for i := range own {
 			w.beside(&own[i])
 			own[i].mixed = true
 		}
+		if canCache && one && !w.m.spent && w.m.steps >= 0 {
+			if hasCK {
+				w.cache.storeContent(ck, n, parent, dst, hide, directSteps, paySteps)
+			} else {
+				w.cache.store(n, parent, dst, w.singleView, wasFloated, wasPulled, snap, hide, directSteps, paySteps)
+			}
+		}
 	}()
-	if c, hide = settle(&p[0], parent); one || (hide && !w.flow.on) {
+	if *dst, hide = settle(&p0, parent, one); one || (hide && !w.flow.on) {
 		if (hide || parent.netOff.active) && w.singleView && one {
-			clips := clipping(c.own[pOverflowX]) || clipping(c.own[pOverflowY]) || c.containsPaint() || c.trimmed()
-			if net, selfHidden, ok := c.evalNestedPxOffset(n.Data, parent, parent.kids == kidsRow, clips, parent.inClip, w.singleView, several); ok {
-				c.netOff, c.hideSelfOffset = net, selfHidden
+			clips := clipping(dst.own[pOverflowX]) || clipping(dst.own[pOverflowY]) || dst.containsPaint() || dst.trimmed()
+			if net, selfHidden, ok := dst.evalNestedPxOffset(n.Data, parent, parent.kids == kidsRow, clips, parent.inClip, w.singleView, several); ok {
+				dst.netOff, dst.hideSelfOffset = net, selfHidden
 				if !selfHidden {
-					c.off, c.aside, c.kept = false, false, false
+					dst.off, dst.aside, dst.kept = false, false, false
 				}
 				hide = false
 			} else if parent.hideSelfOffset {
@@ -888,29 +988,41 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		} else if parent.hideSelfOffset {
 			hide = true
 		}
-		return c, nil, hide
+		return nil, hide
 	}
-	maybe, high := newLeeway(&c), attrHeight(n)
+	maybe, high := newLeeway(dst), attrHeight(n)
 	defer func() {
-		if *maybe != *newLeeway(&c) {
-			c.widen(maybe)
+		if *maybe != *newLeeway(dst) {
+			dst.widen(maybe)
 		}
 	}()
 	if len(unsure) > maxUnsure || runs.lost {
 		maybe.gone, maybe.more = true, unknownPx
-		return c, nil, true
+		return nil, true
 	}
-	c.sway = c.sway.join(runs.sway)
+	dst.sway = dst.sway.join(runs.sway)
 
+	var p1 props
+	p1Built := false
 	other := func(from *computed, quirks bool, with ...ruleSel) (computed, bool) {
-		q := p[0]
+		var q props
 		if quirks {
-			q = p[1]
+			if !p1Built {
+				w.hints(n, &p1)
+				for _, rs := range sureRules {
+					p1.apply(rs.r.decls, rulePrio(rs), true)
+				}
+				p1.apply(f.inline, prioInline, true)
+				p1Built = true
+			}
+			q = p1
+		} else {
+			q = p0
 		}
 		for _, rs := range with {
 			apply(&q, rs, quirks)
 		}
-		return settle(&q, from)
+		return settle(&q, from, false)
 	}
 	var still computed    // the style of the case being tried without its animations, and what they show on their way
 	var stays []*computed // the styles before this one, while the steps an animation can stay at are tried
@@ -921,7 +1033,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		}
 		alt, hidden := other(from, quirks, with...)
 		if !w.m.spent {
-			maybe.add(n, &c, &alt, high)
+			maybe.add(n, dst, &alt, high)
 		}
 		// Where the room of the element matters, its other styles are read for that.
 		hide = hide || hidden
@@ -932,16 +1044,16 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			return !w.flow.on
 		}
 		alt.quirk = quirks
-		c.odd, c.facing, c.typeface = c.odd || alt.odd, c.facing.or(alt.facing), c.typeface.or(alt.typeface)
-		if alt.block != c.block || alt.lineSaid != c.lineSaid {
-			c.block.set = 0
+		dst.odd, dst.facing, dst.typeface = dst.odd || alt.odd, dst.facing.or(alt.facing), dst.typeface.or(alt.typeface)
+		if alt.block != dst.block || alt.lineSaid != dst.lineSaid {
+			dst.block.set = 0
 		}
-		c.stand.or(&alt.stand)
-		if alt.own[pClear] != c.own[pClear] {
-			c.own[pClear] = opaqueValue
+		dst.stand.or(&alt.stand)
+		if alt.own[pClear] != dst.own[pClear] {
+			dst.own[pClear] = opaqueValue
 		}
-		if alt.own[pGridAreas] != c.own[pGridAreas] {
-			c.own[pGridAreas] = opaqueValue
+		if alt.own[pGridAreas] != dst.own[pGridAreas] {
+			dst.own[pGridAreas] = opaqueValue
 		}
 		if stays != nil {
 			was := alt
@@ -951,18 +1063,18 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 		w.beside(&alt)
 		// The box clips at the smaller size of the two, which is that of either one in
 		// another window.
-		if c.clipH == infinite {
-			c.clipHBy = alt.clipHBy
+		if dst.clipH == infinite {
+			dst.clipHBy = alt.clipHBy
 		} else if alt.clipH < infinite {
-			c.clipHBy = c.clipHBy.or(alt.clipHBy)
+			dst.clipHBy = dst.clipHBy.or(alt.clipHBy)
 		}
-		if c.clipW == infinite {
-			c.clipWBy = alt.clipWBy
+		if dst.clipW == infinite {
+			dst.clipWBy = alt.clipWBy
 		} else if alt.clipW < infinite {
-			c.clipWBy = c.clipWBy.or(alt.clipWBy)
+			dst.clipWBy = dst.clipWBy.or(alt.clipWBy)
 		}
-		c.clipH, c.clipW, c.shut = min(c.clipH, alt.clipH), min(c.clipW, alt.clipW), max(c.shut, alt.shut)
-		c.trim, c.strip, c.cellGap = c.trim.or(alt.trim), c.strip.or(alt.strip), c.cellGap.or(alt.cellGap)
+		dst.clipH, dst.clipW, dst.shut = min(dst.clipH, alt.clipH), min(dst.clipW, alt.clipW), max(dst.shut, alt.shut)
+		dst.trim, dst.strip, dst.cellGap = dst.trim.or(alt.trim), dst.strip.or(alt.strip), dst.cellGap.or(alt.cellGap)
 		same := func(o *computed) bool {
 			if a := alt; runs.any() {
 				a.alpha, a.behind, a.alphaWebkit, a.behindWebkit = o.alpha, o.behind, o.alphaWebkit, o.behindWebkit
@@ -976,7 +1088,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 			o.sway = o.sway.join(alt.sway)
 			return true
 		}
-		if same(&c) {
+		if same(dst) {
 			return false
 		}
 		for i := range own {
@@ -1020,7 +1132,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 					break
 				}
 				if (at > 0 || quirks || i > 0) && try(f, quirks, more...) {
-					return c, nil, true
+					return nil, true
 				}
 				if !runs.any() {
 					continue
@@ -1039,7 +1151,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 					}
 					return try(f, quirks, slices.Concat(with, more)...)
 				}) {
-					return c, nil, true
+					return nil, true
 				}
 				stays = nil
 			}
@@ -1051,7 +1163,7 @@ func (w *walker) style(n *html.Node, parent *computed, alts []computed) (c compu
 	if hide {
 		own = nil
 	}
-	return c, own, hide
+	return own, hide
 }
 
 func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth int) {
@@ -1092,7 +1204,7 @@ func (w *walker) element(n *html.Node, parent *computed, alts []computed, depth 
 	}
 	var hide bool
 	led := w.led
-	*c, alts, hide = w.style(n, parent, alts)
+	alts, hide = w.styleInto(n, parent, alts, c)
 	if w.led != led { // what is in it does not stand after it
 		w.led = led
 		defer func() { w.led = true }()
@@ -1410,7 +1522,8 @@ func (w *walker) insideSelect(n *html.Node, c *computed, alts []computed, item b
 			return
 		}
 		w.hangIn(n, c, depth)
-		defer w.boxAgain(n, c, alts, item)()
+		ba := w.boxAgain(n, c, alts, item)
+		defer ba.end(w)
 		from := len(w.marks)
 		at := w.flow.enter(c, n.Data, item)
 		w.out.space()
@@ -1887,7 +2000,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		return
 	}
 	w.hangIn(n, c, depth)
-	defer w.boxAgain(n, c, alts, item)()
+	ba := w.boxAgain(n, c, alts, item)
+	defer ba.end(w)
 	if led := w.led; c.outOfFlow() {
 		w.led = false
 		defer func() { w.led = led }()
@@ -2137,14 +2251,15 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 		c.wide, c.slim = c.wide+less, c.slim+less
 		defer func() { w.inRow = inRow }()
 	}
-	leave := w.inTable(n, c, alts, at)
+	leave := w.inTable(n, c, alts, &at)
 	if w.flow.on {
 		defer func(cuts int) {
 			if c.endFits {
 				w.placedOff += w.cuts - cuts
 			}
 		}(w.cuts)
-		defer w.whole(n, c, alts)()
+		wh := w.whole(n, c, alts)
+		defer wh.end(w)
 		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
 			outer, single := w.columns, w.single
 			defer func() { w.columns, w.single = outer, single }()
@@ -2331,7 +2446,7 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 			w.reread.spills[w.reread.box] = true
 		}
 	}
-	leave(in)
+	leave.end(w, in)
 	if c.strip != nil {
 		w.flow.strip = w.flow.strip.leave()
 	}
@@ -2437,20 +2552,45 @@ func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
 	return scan(n, c, alts)
 }
 
+// wholeScope holds the state saved by whole.
+type wholeScope struct {
+	n         *html.Node
+	out       writer
+	cuts      int
+	moved     bool
+	ordered   bool
+	link      *link
+	marks     []mark
+	since     int
+	tilted    bool
+	placedOff int
+	known     bool
+	label     []byte
+	image     bool
+}
+
 // whole starts a box that clips or is in one, and returns what ends it. When the order of
 // what is in the box is not known, and some of it is cut off, it is not known which: then
 // all of it is left out.
-func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) {
-	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, w.marks
-	since, tilted, placedOff := w.since, w.tilted, w.placedOff
+func (w *walker) whole(n *html.Node, c *computed, alts []computed) wholeScope {
+	s := wholeScope{
+		n:         n,
+		out:       w.out,
+		cuts:      w.cuts,
+		moved:     w.moved,
+		ordered:   w.ordered,
+		link:      w.link,
+		marks:     w.marks,
+		since:     w.since,
+		tilted:    w.tilted,
+		placedOff: w.placedOff,
+		known:     len(alts) == 0 && c.maybe == nil && c.onlyAcross(),
+	}
 	w.placedOff = 0
-	known := len(alts) == 0 && c.maybe == nil && c.onlyAcross()
 	w.tilted = len(alts) > 0 || c.maybe != nil || !c.onlyLevel()
-	w.since = len(out.b)
-	var label []byte
-	var image bool
-	if link != nil {
-		label, image = link.label, link.image
+	w.since = len(s.out.b)
+	if s.link != nil {
+		s.label, s.image = s.link.label, s.link.image
 	}
 	w.ordered = strings.Contains(c.own[pFlexDirection], "column-reverse") || strings.Contains(c.own[pFlexWrap], "reverse")
 	if w.moved = c.moves() || (c.maybe != nil && c.maybe.moves) || w.moved && c.adrift(); !w.moved {
@@ -2458,25 +2598,28 @@ func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) 
 			w.moved = w.moved || alts[i].moves()
 		}
 	}
-	return func() {
-		if !w.tilted { // each box in the row goes up or down by itself
-			cuts = w.cuts
-		}
-		if known && !moved {
-			cuts += w.placedOff
-		}
-		switch all := (w.moved && w.cuts > cuts) || w.flow.under; {
-		case all && w.flow.page:
-			w.allOff(n)
-		case all:
-			w.out, w.removed, w.marks = out, true, marks
-			w.out.space()
-			if link != nil {
-				link.label, link.image = label, image
-			}
-		}
-		w.moved, w.ordered, w.flow.under, w.since, w.tilted, w.placedOff = moved, ordered, false, since, tilted, placedOff
+	return s
+}
+
+func (s *wholeScope) end(w *walker) {
+	cuts := s.cuts
+	if !w.tilted { // each box in the row goes up or down by itself
+		cuts = w.cuts
 	}
+	if s.known && !s.moved {
+		cuts += w.placedOff
+	}
+	switch all := (w.moved && w.cuts > cuts) || w.flow.under; {
+	case all && w.flow.page:
+		w.allOff(s.n)
+	case all:
+		w.out, w.removed, w.marks = s.out, true, s.marks
+		w.out.space()
+		if s.link != nil {
+			s.link.label, s.link.image = s.label, s.image
+		}
+	}
+	w.moved, w.ordered, w.flow.under, w.since, w.tilted, w.placedOff = s.moved, s.ordered, false, s.since, s.tilted, s.placedOff
 }
 
 // hasSummary is true when n has a line of its own for what a reader opens it with.
@@ -2696,23 +2839,13 @@ const (
 
 // layoutOf says how an element is laid out, from its tag and its display value.
 func layoutOf(tag, display string) layout {
-	byTag := layoutInline
-	switch {
-	case paraTags[tag]:
-		byTag = layoutPara
-	case blockTags[tag]:
-		byTag = layoutBlock
-	case tag == "li":
-		byTag = layoutItem
-	case tag == "td" || tag == "th":
-		byTag = layoutCell
-	case formControl(tag):
-		byTag = layoutBox
+	first := display
+	if i := strings.IndexByte(display, ' '); i >= 0 {
+		first = display[:i]
 	}
-	first, _, _ := strings.Cut(display, " ")
 	switch first {
 	case "":
-		return byTag
+		return tagLayout(tag)
 	case "inline":
 		if formControl(tag) {
 			return layoutBox
@@ -2727,10 +2860,34 @@ func layoutOf(tag, display string) layout {
 	case "list-item":
 		return layoutItem
 	}
-	if byTag == layoutPara {
+	if isParaTag(tag) {
 		return layoutPara
 	}
 	return layoutBlock
+}
+
+func isParaTag(tag string) bool {
+	switch tag {
+	case "blockquote", "dl", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "listing", "ol", "p", "plaintext", "pre", "ul", "xmp":
+		return true
+	}
+	return false
+}
+
+func tagLayout(tag string) layout {
+	switch tag {
+	case "td", "th":
+		return layoutCell
+	case "div", "tr", "tbody", "table", "thead", "tfoot", "body", "section", "header", "footer", "article", "main", "nav", "aside", "form", "center", "address", "caption", "dd", "details", "dialog", "dir", "dt", "fieldset", "figcaption", "hgroup", "html", "legend", "menu", "optgroup", "option", "summary":
+		return layoutBlock
+	case "p", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "blockquote", "pre", "hr", "dl", "figure", "listing", "plaintext", "xmp":
+		return layoutPara
+	case "li":
+		return layoutItem
+	case "input", "select", "textarea", "button":
+		return layoutBox
+	}
+	return layoutInline
 }
 
 // writer builds the text. It owes line breaks and spaces until the next visible character,

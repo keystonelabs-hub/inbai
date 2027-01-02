@@ -221,8 +221,12 @@ func shapeDecl(out []decl, val string) []decl {
 // shape is the height of a box divided by its width when a style says that, or 0. sure is
 // false when a style says something that is not read here.
 func (c *computed) shape() (v float64, sure bool) {
-	v, _ = strconv.ParseFloat(c.own[pShape], 64)
-	return v, c.own[pShape] != "odd" && !strings.HasPrefix(c.own[pShape], "auto ")
+	s := c.own[pShape]
+	if s == "" {
+		return 0, true
+	}
+	v, _ = strconv.ParseFloat(s, 64)
+	return v, s != "odd" && !strings.HasPrefix(s, "auto ")
 }
 
 // shaped is the height of a box without one of its own, with its padding, when aspect-ratio

@@ -197,11 +197,22 @@ func (w *walker) again(n *html.Node, c *computed, alts []computed, item, open bo
 	w.inside(n, c, others, item, open, depth)
 }
 
+// boxAgainScope holds the reread state saved by boxAgain.
+type boxAgainScope struct {
+	active bool
+	shut   bool
+	loose  bool
+	box    *html.Node
+	cuts   int
+	always bool
+	c      *computed
+}
+
 // boxAgain notes what the box of n means for the text in it, and returns what ends that.
-func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool) (end func()) {
+func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool) boxAgainScope {
 	r := &w.reread
 	if r.of == nil {
-		return func() {}
+		return boxAgainScope{}
 	}
 	placed, floats := c.outOfFlow(), c.floats() && !item
 	downMove := c.downwardMove(c.lineHeight())
@@ -227,12 +238,24 @@ func (w *walker) boxAgain(n *html.Node, c *computed, alts []computed, item bool)
 		r.box = n
 	}
 	r.loose = !c.holdsFloats(n.Data, item) && (loose || c.closes())
-	cuts := w.cuts
-	return func() {
-		r.shut, r.loose, r.box = shut, loose, box
-		if always && c.found.known() {
-			w.cuts = cuts // where the others are does not go by it
-		}
+	return boxAgainScope{
+		active: true,
+		shut:   shut,
+		loose:  loose,
+		box:    box,
+		cuts:   w.cuts,
+		always: always,
+		c:      c,
+	}
+}
+
+func (s *boxAgainScope) end(w *walker) {
+	if !s.active {
+		return
+	}
+	w.reread.shut, w.reread.loose, w.reread.box = s.shut, s.loose, s.box
+	if s.always && s.c.found.known() {
+		w.cuts = s.cuts // where the others are does not go by it
 	}
 }
 

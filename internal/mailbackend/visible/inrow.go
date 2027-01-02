@@ -106,7 +106,10 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 	left := share{px: c.wide, slim: c.slim, part: 1}
 	firm, boxes := true, 0
 	var box *html.Node
-	var own computed
+	in := w.takeStyle()
+	defer w.dropStyle()
+	own := w.takeStyle()
+	defer w.dropStyle()
 	fallback := func() inRow {
 		if !cells && c.wide > 0 && c.slim == c.wide && !c.wideBy.unknown() {
 			return w.shareFlexRow(n, c, depth)
@@ -120,11 +123,11 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 		if ch.Type != html.ElementNode {
 			continue
 		}
-		in, state := w.plain(ch, c)
+		state := w.plainInto(ch, c, in)
 		switch {
 		case state == boxOdd && in.widened(ch):
 			return inRow{n: ch, unsure: true}
-		case state == boxOdd || cells && !w.plainCell(ch, &in):
+		case state == boxOdd || cells && !w.plainCell(ch, in):
 			return inRow{}
 		case state == boxNone || in.outOfFlow():
 			continue
@@ -132,20 +135,21 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 			return inRow{}
 		}
 		boxes++
-		framed := in.unsized(ch) && w.frames(ch, &in, depth+1)
+		framed := in.unsized(ch) && w.frames(ch, in, depth+1)
 		grow, _ := in.factor(pGrow, 0)
 		switch shrink, _ := in.factor(pShrink, 1); {
 		case in.unsized(ch):
 			if box != nil || !in.free() || !cells && !in.fills(grow) {
 				return fallback()
 			}
-			box, own = ch, in
-		case !cells && grow != 0 || !left.take(&in, ch, c):
+			box = ch
+			in, own = own, in
+		case !cells && grow != 0 || !left.take(in, ch, c):
 			return fallback()
 		case cells || framed:
 			// What is in a cell can make it wider than its width.
 			words := inBlock{w: w, fits: in.wide + 3*lineSlack}
-			if in.wide <= 0 || !words.read(ch, &in, depth+1) || !words.end() {
+			if in.wide <= 0 || !words.read(ch, in, depth+1) || !words.end() {
 				return inRow{}
 			}
 		case shrink != 0:
@@ -164,13 +168,13 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 	} else if boxes > 1 && (c.opaque(pGapX) || !left.length(c, pGapX, c, float64(boxes-1))) {
 		return inRow{}
 	}
-	if !left.pads(&own, c) || own.nowrap {
+	if !left.pads(own, c) || own.nowrap {
 		return inRow{}
 	}
 	r = inRow{n: box, wide: left.px, slim: min(left.slim, left.px), wideBy: c.wideBy.times(left.part, left.part).minus(left.rest), firm: firm}
 	words := inBlock{w: w, fits: r.slim - 2*pageMargin - float64(boxes)*lineSlack}
 	switch {
-	case r.slim > 0 && words.read(box, &own, depth+1) && words.end() && !w.sheet.widens:
+	case r.slim > 0 && words.read(box, own, depth+1) && words.end() && !w.sheet.widens:
 		return r
 	case words.wider:
 		return inRow{n: box, unsure: true}
@@ -994,34 +998,41 @@ const (
 
 // plain works out the style of n for this file.
 func (w *walker) plain(n *html.Node, parent *computed) (c computed, state boxState) {
+	state = w.plainInto(n, parent, &c)
+	return c, state
+}
+
+func (w *walker) plainInto(n *html.Node, parent, dst *computed) boxState {
 	if w.m.spent || !w.m.read(n) {
-		return c, boxOdd
+		*dst = computed{}
+		return boxOdd
 	}
 	_, hidden := attrOf(n, "hidden")
 	_, popover := attrOf(n, "popover")
 	skip := n.Namespace == "" && skipTags[n.Data]
 	if n.Namespace != "" || !skip && (dropTags[n.Data] || hidden || popover || w.gone[n]) {
-		return c, boxOdd
+		*dst = computed{}
+		return boxOdd
 	}
-	c, alts, _ := w.style(n, parent, nil)
-	odd := c.odd
+	alts, _ := w.styleInto(n, parent, nil, dst)
+	odd := dst.odd
 	if n.Data == "img" || n.Data == "br" || skip { // these are not among the plain ones
-		odd = c.oddly() || c.own[pZoom] != "" || c.rtl
+		odd = dst.oddly() || dst.own[pZoom] != "" || dst.rtl
 	}
-	if len(alts) > 0 || c.vague || c.maybe != nil || odd {
-		return c, boxOdd
+	if len(alts) > 0 || dst.vague || dst.maybe != nil || odd {
+		return boxOdd
 	}
-	switch c.own[pDisplay] {
+	switch dst.own[pDisplay] {
 	case "none":
-		return c, boxNone
+		return boxNone
 	case "", "block", "inline", "inline-block":
 	default:
-		return c, boxOdd
+		return boxOdd
 	}
-	if skip || c.floats() || c.opaque(pLeft) || c.opaque(pRight) || c.own[pFloat] == opaqueValue || c.own[pPosition] == opaqueValue {
-		return c, boxOdd
+	if skip || dst.floats() || dst.opaque(pLeft) || dst.opaque(pRight) || dst.own[pFloat] == opaqueValue || dst.own[pPosition] == opaqueValue {
+		return boxOdd
 	}
-	return c, boxPlain
+	return boxPlain
 }
 
 // inBlock adds up how wide the longest thing in a box is that no line can end in. Where that
@@ -1049,6 +1060,8 @@ func (b *inBlock) read(n *html.Node, c *computed, depth int) bool {
 	if before, after := b.w.addedBoxes(n, c); depth > maxDepth || before.present || after.present {
 		return false
 	}
+	in := b.w.takeStyle()
+	defer b.w.dropStyle()
 	for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
 		switch ch.Type {
 		case html.TextNode:
@@ -1056,7 +1069,7 @@ func (b *inBlock) read(n *html.Node, c *computed, depth int) bool {
 				return false
 			}
 		case html.ElementNode:
-			in, state := b.w.plain(ch, c)
+			state := b.w.plainInto(ch, c, in)
 			if state == boxNone {
 				continue
 			}
@@ -1064,7 +1077,7 @@ func (b *inBlock) read(n *html.Node, c *computed, depth int) bool {
 				b.wider = b.wider || in.widened(ch)
 				return false
 			}
-			if !b.box(ch, &in, depth) {
+			if !b.box(ch, in, depth) {
 				return false
 			}
 		}

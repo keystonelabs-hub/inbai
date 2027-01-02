@@ -183,12 +183,44 @@ func mathParts(v string) int {
 func (p *props) cost(parent *computed) int {
 	words, funcs := len(parent.align), 0
 	for i := range p {
-		pr, v := prop(i), p[i].v
-		if pr == pLeftRTL && v == p[pLeft].v || pr == pRightRTL && v == p[pRight].v ||
-			pr == pBlockStart && v == p[pTop].v || pr == pBlockEnd && v == p[pBottom].v ||
-			pr == pTransformMoz && v == p[pTransform].v || pr == pOpacityWebkit && v == p[pOpacity].v ||
-			pr == pTallX && v == p[pOverflowX].v || pr == pTallY && v == p[pOverflowY].v {
-			continue // read once
+		v := p[i].v
+		if v == "" {
+			continue
+		}
+		pr := prop(i)
+		switch pr {
+		case pLeftRTL:
+			if v == p[pLeft].v {
+				continue
+			}
+		case pRightRTL:
+			if v == p[pRight].v {
+				continue
+			}
+		case pBlockStart:
+			if v == p[pTop].v {
+				continue
+			}
+		case pBlockEnd:
+			if v == p[pBottom].v {
+				continue
+			}
+		case pTransformMoz:
+			if v == p[pTransform].v {
+				continue
+			}
+		case pOpacityWebkit:
+			if v == p[pOpacity].v {
+				continue
+			}
+		case pTallX:
+			if v == p[pOverflowX].v {
+				continue
+			}
+		case pTallY:
+			if v == p[pOverflowY].v {
+				continue
+			}
 		}
 		if v == "inherit" && pr < firstInherited {
 			v = parent.own[pr]
@@ -1230,15 +1262,16 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 		return bg, known, opaque
 	}
-	colSpecs := strings.Split(c.own[pBgColour], "|")
-	imgSpecs := strings.Split(c.own[pBgImage], "|")
-	if len(colSpecs) == 1 && len(imgSpecs) == 1 {
+	bgCol, bgImg := c.own[pBgColour], c.own[pBgImage]
+	if !strings.Contains(bgCol, "|") && !strings.Contains(bgImg, "|") {
 		var opaque bool
-		c.bg, c.bgKnown, opaque = paintBg(c.bg, c.bgKnown, colSpecs[0], imgSpecs[0])
+		c.bg, c.bgKnown, opaque = paintBg(c.bg, c.bgKnown, bgCol, bgImg)
 		if opaque {
 			c.bgAlt = ""
 		}
 	} else {
+		colSpecs := strings.Split(bgCol, "|")
+		imgSpecs := strings.Split(bgImg, "|")
 		baseBg, baseKnown := c.bg, c.bgKnown
 		var alts []string
 		addAlt := func(col rgba) {

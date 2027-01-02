@@ -423,6 +423,12 @@ func (h sizeHint) or(usual float64) float64 {
 	return usual
 }
 
+var bareTableHints = &tableHints{
+	spacing: sizeHint{unknown: true},
+	padding: sizeHint{unknown: true},
+	border:  sizeHint{unknown: true},
+}
+
 // table returns the hints of n, or of the table around it, and nil when there is none. They
 // are read once, because every cell asks for them and an attribute can be long.
 func (w *walker) table(n *html.Node) *tableHints {
@@ -432,17 +438,27 @@ func (w *walker) table(n *html.Node) *tableHints {
 	if n == nil {
 		return nil
 	}
+	if len(n.Attr) == 0 {
+		return bareTableHints
+	}
 	if t := w.tables[n]; t != nil {
 		return t
 	}
 	size := func(name string) sizeHint {
 		v, set := attrOf(n, name)
+		if !set {
+			return sizeHint{unknown: true}
+		}
 		d, _ := dimension(v)
 		l, known := evalLength(d, lenCtx{})
 		return sizeHint{set, l.v, !known || strings.Contains(d, "%")}
 	}
 	t := &tableHints{spacing: size("cellspacing"), padding: size("cellpadding"), border: size("border")}
 	t.line, t.lineStyle = w.lineHint(n)
+	if *t == *bareTableHints {
+		w.tables[n] = bareTableHints
+		return bareTableHints
+	}
 	w.tables[n] = t
 	return t
 }
