@@ -126,10 +126,11 @@ func (f *flow) stands(c *computed, tag string) float64 {
 
 // spot is where a box stands in a flex box or a grid: at is as for stands, ahead is how much room
 // what is before it takes, behind is the same for what is after it, and slack is how much less
-// that can be. alone is true for the only box in a flex row.
+// that can be. alone is true for the only box in a flex row. column is how wide the column of a grid
+// is that it stands in, when that is not as wide as the grid.
 type spot struct {
-	at, ahead, behind, slack float64
-	alone                    bool
+	at, ahead, behind, slack, column float64
+	alone                            bool
 }
 
 // spotMap says where the boxes in a flex box or a grid stand, and how wide they are. With nil it
@@ -190,7 +191,10 @@ func (w *walker) standsIn(n *html.Node, c *computed, depth int) (fit, bool) {
 	if in.grid() {
 		self, all = c.own[pJustifySelf], in.own[pJustifyItems]
 		c.spot.at = pushOf(in.own[pJustify], in.rtl)
-		known = in.own[pGridColumns] == "" && in.own[pGridAreas] == "" && in.own[pGridFlow] == "" && in.own[pGridAuto] == "" && c.own[pPlace] == "" && c.spot.at == 0
+		var fills bool
+		c.spot.column, fills = in.oneColumn()
+		known = in.own[pGridColumns] == "" && in.own[pGridAreas] == "" && in.own[pGridFlow] == "" && in.own[pGridAuto] == "" && c.own[pPlace] == "" && c.spot.at == 0 &&
+			(c.spot.column > 0 || fills)
 	}
 	if self == "" || self == "auto" {
 		self = all
@@ -215,6 +219,25 @@ func (w *walker) standsIn(n *html.Node, c *computed, depth int) (fit, bool) {
 		return f, true
 	}
 	return unfit, true
+}
+
+// oneColumn is how wide the only column of a grid is that stands at its left side, when the style
+// gives a length. fills is true for a column that is as wide as the grid.
+func (c *computed) oneColumn() (px float64, fills bool) {
+	track := c.own[pGridTracks]
+	switch {
+	case track == "" || track == "auto":
+		return 0, stretches(c.own[pJustify])
+	case track == "1fr" || track == "100%" || strings.HasPrefix(track, "minmax(0"):
+		return 0, true
+	case c.rtl || strings.Contains(c.own[pJustify], "space-") && !strings.HasSuffix(c.own[pJustify], "space-between"),
+		strings.ContainsAny(track, "(%") || asksWindow(track) || isOpaque(track) || c.fontUnknown || c.remUnknown || c.fontBy != (rates{}):
+		return 0, false
+	}
+	if l, ok := evalLength(track, lenCtx{c.font, 0, c.rem, c.win}); ok && !l.unitless {
+		return l.v, false
+	}
+	return 0, false
 }
 
 // standRow is where the boxes in the flex row n, which has the style c, stand. It leaves out what it
@@ -346,6 +369,9 @@ func (f *flow) putAtEnd(c *computed, tag string) float64 {
 	push := c.spot.at
 	c.shareOf(tag, f.end-f.left)
 	room := f.end - f.left - f.taken.right
+	if c.spot.column > 0 {
+		room = c.spot.column
+	}
 	px := min(c.atEnd.most, max(room, c.atEnd.least))
 	others := c.spot.ahead + c.spot.behind
 	if f.endsNear { // it is as wide as what is in it, and can be wider than that
@@ -429,14 +455,18 @@ type bending struct {
 
 // bendIn is for the box c, which counts from at.
 func (f *flow) bendIn(c *computed, at *origin) {
-	if at.put <= 0 || c.nowrap || !c.auto(pWidth) && !strings.Contains(c.own[pWidth], "fit-content") {
+	if c.nowrap || !c.auto(pWidth) && !strings.Contains(c.own[pWidth], "fit-content") {
 		return
 	}
-	room := min(at.w, at.least) - c.pad(pMarginLeft) - c.pad(pMarginRight) - c.pad(pPadLeft) - c.pad(pPadRight)
+	pads := c.pad(pMarginLeft) + c.pad(pMarginRight) + c.pad(pPadLeft) + c.pad(pPadRight)
+	room := min(at.w, at.least) - pads
 	for _, p := range []prop{pLeft, pRight} {
 		if v, state := c.px(p, at.w); state == lenKnown {
 			room -= v
 		}
+	}
+	if at.put <= 0 && (at.less || !c.isSnug || !c.outOfFlow() || c.auto(pRight) || c.hugs.low-pads <= room) {
+		return // all of it can be on one line
 	}
 	f.bend = bending{on: true, up: c.auto(pTop) && !c.auto(pBottom), room: room, top: f.y, y: f.y}
 }

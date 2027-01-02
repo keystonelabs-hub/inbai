@@ -1108,7 +1108,7 @@ func (w *walker) originFit(n *html.Node, depth int) {
 	}
 	switch by.atLeastIs {
 	case widthKnown:
-		at.w = min(at.w, by.atLeast)
+		at.w = by.atLeast
 	case widthUnsure:
 		at.less, at.canBe = true, by.atLeast
 		return
@@ -1141,6 +1141,7 @@ func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) 
 				}
 				return !stretches(v) && v != opaqueValue && c.auto(pWidth)
 			}
+			auto := c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"
 			grow, known := c.factor(pGrow, 0)
 			fills := in.auto(pWidth) && in.auto(pMaxWidth) && !in.floats() && !in.outOfFlow() && !strings.HasPrefix(in.own[pDisplay], "inline") &&
 				(depth < 2 || w.styles[depth-2].kids == kidsFlow) // the row is as wide as the box around it
@@ -1155,9 +1156,12 @@ func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) 
 			case in.flex():
 				shared, parted = true, !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis)
 			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "":
-				auto := c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"
 				shared, parted, snug = true, true, self(pJustifySelf, pJustifyItems) || auto && c.auto(pWidth)
 			case !self(pJustifySelf, pJustifyItems):
+				if track := in.own[pGridTracks]; track != "" && !strings.Contains(track, "fr") && !strings.Contains(track, "auto") && !auto {
+					shared, parted = true, true // one column of a length of its own
+					break
+				}
 				if in.own[pGridTracks] != "" || fills && stretches(in.own[pJustify]) || !c.auto(pWidth) {
 					return infinite, widthLeast
 				}

@@ -124,16 +124,21 @@ func TestHTMLReadsALabelOnAnItemOfARow(t *testing.T) {
 	}
 	checkBoxes(t, true, []boxCase{
 		{"on a track", row("grid;grid-template-columns:150px 150px", "", "right:0")},
+		{"on a track that is wider than the grid", row("grid;grid-template-columns:500px", "", "right:260px")},
 		{"on an item with a width", row("flex", "flex:0 0 150px", "right:20px")},
+		{"past the end of an item with a width", row("flex", "flex:0 0 150px", "right:-80px")},
+		{"on an item in the middle of a track", row("grid;grid-template-columns:500px", "margin:0 auto", "right:0")},
 		{"on a share of the grid", row("grid;grid-template-columns:1fr 1fr", "", "right:0")},
 		{"on a share of the row", row("flex", "flex:1", "right:0")},
 		{"on an item as wide as its height says", row("grid;grid-template-columns:100px 200px", "aspect-ratio:3;height:80px", "right:150px")},
 		{"on an item with long text in the middle of a track", row("grid;grid-template-columns:50px 250px", "margin:auto;white-space:nowrap;font-size:30px", "right:0;font-size:12px")},
+		{"beside an item in a row that goes up", cutCard("", `<div style="display:flex;flex-wrap:wrap-reverse"><div style="position:relative;flex:0 0 100px">Coat<b style="position:absolute;top:0;right:190px">blue</b></div><div>MARKER</div></div>`)},
 		{"on an item that is alone", cutCard("", `<div style="display:flex"><div style="position:relative;flex:1">Coat<b style="position:absolute;top:0;right:120px">MARKER</b></div></div>`)},
 	})
 	checkBoxes(t, false, []boxCase{
 		{"before a track", row("grid;grid-template-columns:100px 200px", "", "right:190px")},
 		{"before a track that is less wide than its text", row("grid;grid-template-columns:50px 250px", "font-size:30px;white-space:nowrap", "right:90px;font-size:12px")},
+		{"at the end of a track that is wider than the grid", row("grid;grid-template-columns:500px", "", "right:0")},
 		{"before an item with a width", row("flex", "flex:0 0 100px", "right:190px")},
 	})
 	const far = "right:190px"
@@ -141,11 +146,35 @@ func TestHTMLReadsALabelOnAnItemOfARow(t *testing.T) {
 		{"share of the grid", row("grid;grid-template-columns:1fr 2fr", "", far)},
 		{"share of the row", row("flex", "flex:1", far)},
 		{"as wide as its text in a row", row("flex", "", far)},
+		{"two words on a box that is as wide as its text", cutCard("", `<div style="display:inline-block;position:relative">Coat<b style="position:absolute;top:0;right:-10px">New price</b></div>`)},
 		{"as wide as its text in a grid", row("grid;justify-items:start", "", far)},
+		{"badge past the end of a track with room around it", row("grid;grid-template-columns:200px;place-content:start space-around", "left:40px", "right:-60px")},
 	})
 	checkFlag(t, false, []boxCase{
 		{"badge on a share of the grid", row("grid;grid-template-columns:1fr 1fr", "", "right:0")},
 		{"badge on a share of the row", row("flex", "flex:1", "right:0")},
+		{"badge past the end of an item with a width", cutCard("", `<div style="display:flex"><div style="position:relative;flex:0 0 200px">Coat<b style="position:absolute;top:0;right:-60px">MARKER</b></div></div>`)},
 		{"badge on a list of cards", row("grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))", "", "right:0")},
+	})
+}
+
+// A grid with one column that is not as wide as the grid: a box at the end of it stands where the
+// column ends.
+func TestHTMLReadsABoxAtTheEndOfAColumn(t *testing.T) {
+	column := func(style, label string) string {
+		return `<div style="max-width:300px;margin:0 auto;overflow:hidden;font-family:Arial"><div style="display:grid;` + style + `"><div style="position:relative;justify-self:end"><img src="coat.png" width="100" height="40"><b style="position:absolute;top:0;white-space:nowrap;` + label + `">MARKER</b></div></div></div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"as wide as the grid", column("", "right:160px")},
+		{"with a width", column("grid-template-columns:200px", "right:60px")},
+		{"moved past the column", column("grid-template-columns:200px", "right:-60px")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"with a width", column("grid-template-columns:200px", "right:190px")},
+	})
+	checkFlag(t, true, []boxCase{
+		{"as wide as the picture", column("grid-template-columns:max-content", "right:160px")},
+		{"as wide as the picture at the left", column("justify-content:start", "right:160px")},
+		{"with a smaller width", column("grid-template-columns:140px", "right:160px")},
 	})
 }

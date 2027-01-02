@@ -1344,6 +1344,7 @@ func (w *walker) shareWide(n *html.Node, c *computed, f fit, depth int, wide flo
 		return w.columnWide(n, c, f, depth, wide)
 	}
 	sure := c.auto(pMinWidth) && c.auto(pMaxWidth) && !row.rtl && row.push() == 0 &&
+		!strings.Contains(row.own[pFlexWrap], "reverse") &&
 		(row.own[pFlexDirection] == "" || row.own[pFlexDirection] == "row")
 	before, after := w.addedBoxes(rowNode, row)
 	if before.present || before.unsure || after.present || after.unsure {
@@ -1382,7 +1383,7 @@ func (w *walker) shareWide(n *html.Node, c *computed, f fit, depth int, wide flo
 		if ch == n {
 			own = len(list)
 			shrink, ok := in.factor(pShrink, 1)
-			sure = sure && ok && shrink == 0 && grow == 0 && own == 0 && s.base >= 2*g.least && state == lenKnown
+			sure = sure && ok && shrink == 0 && grow == 0 && own == 0 && s.base >= 2*f.least && state == lenKnown
 			if ok && shrink == 0 {
 				s.least = s.base
 			} else if s.least = f.least; !in.auto(pMinWidth) || in.scrollBox() {
@@ -1471,7 +1472,8 @@ func (w *walker) columnWide(n *html.Node, c *computed, f fit, depth int, wide fl
 	}
 	one := max(0, shareOut(parts, left))
 	alone := to == from+1
-	sure := from == 0 && !row.rtl && pushOf(row.own[pJustify], false) == 0 && c.auto(pWidth) && c.auto(pMinWidth) && c.auto(pMaxWidth)
+	between := strings.HasSuffix(row.own[pJustify], "space-between")
+	sure := from == 0 && !row.rtl && pushOf(row.own[pJustify], false) == 0 && (between || !strings.Contains(row.own[pJustify], "space-")) && c.auto(pWidth) && c.auto(pMinWidth) && c.auto(pMaxWidth)
 	holds := true
 	for _, t := range list[from:to] {
 		holds, sure = holds && t.holds, sure && !t.fr && !t.rest && !t.words && !t.share && t.low == t.high
