@@ -2565,7 +2565,7 @@ func (w *walker) text(n *html.Node, c *computed, alts []computed) {
 			if visibleText(s) {
 				w.removed = true
 				w.cuts++
-				w.out.clipped = true
+				w.out.cutWord()
 			}
 			w.out.space()
 			return
@@ -2749,6 +2749,15 @@ type writer struct {
 }
 
 type clipLine struct{ start, end int }
+
+// cutWord says that a word was left out of the line that was written last, and of the next one when that
+// is another one: which of them it stood on is not known yet.
+func (w *writer) cutWord() {
+	w.clipped = true
+	if at := len(w.b); at > 0 && w.b[at-1] != '\n' {
+		w.clips = append(w.clips, clipLine{at - 1, at})
+	}
+}
 
 func (w *writer) brk(n int) {
 	w.breaks = max(w.breaks, n)

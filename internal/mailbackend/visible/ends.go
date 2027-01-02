@@ -150,7 +150,7 @@ func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 	c.drifts, c.floatLeft, c.floatRight = false, false, false
 	c.atEnd, c.endsKnown, c.endSure, c.endMore, c.endFits, c.endIn, c.spot, c.spots = fit{}, false, false, 0, false, 0, spot{}, nil
 	if !f.on || f.page || f.cut.right == infinite || c.outOfFlow() || !c.boxed(n.Data) || c.own[pDisplay] == "contents" ||
-		layoutOf(n.Data, c.own[pDisplay]) == layoutCell || !w.goesIn(n) && c.movesRight() == 0 && c.pad(pMarginRight) >= 0 {
+		layoutOf(n.Data, c.own[pDisplay]) == layoutCell || !w.goesIn(n) && c.movesRight() == 0 && c.pad(pMarginRight) >= 0 && !c.narrowNoWrap() {
 		return
 	}
 	in, goes := unfit, true
@@ -523,4 +523,10 @@ func (c *computed) onlyAcross() bool {
 	of := *c
 	of.own[pAlignItems] = ""
 	return !of.moves()
+}
+
+// narrowNoWrap is true for a box with a width whose text does not wrap, so that the text can go past the
+// right side of the box.
+func (c *computed) narrowNoWrap() bool {
+	return c.nowrap && !c.rtl && (!c.auto(pWidth) || c.own[pMaxWidth] != "")
 }

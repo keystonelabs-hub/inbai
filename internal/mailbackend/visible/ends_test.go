@@ -310,3 +310,148 @@ func TestHTMLReadsALabelWithALeastWidth(t *testing.T) {
 		{"in a table at the right, with a width", page(table, "", "right:280px;width:40px;min-width:120px")},
 	})
 }
+
+// When a label is cut off on one screen and not on another, the words beside it are kept and a mark
+// stands where the label was.
+func TestHTMLMarksWhereALabelWasCutOff(t *testing.T) {
+	const label = `<b style="position:absolute;top:0;right:-12px">`
+	card := func(in string) string {
+		return `<!doctype html><div style="overflow:hidden;max-width:600px;margin:0 auto"><p>Hello</p>` + in + `<p>Thanks</p></div>`
+	}
+	table := func(in string) string {
+		return card(`<table align="right"><tr><td style="position:relative">` + in + `</td></tr></table>`)
+	}
+	for _, c := range []struct{ name, src, want string }{
+		{"at the end", table("Cart " + label + "3</b>"), "Hello\n\nCart […]\n\nThanks"},
+		{"in the middle", table("Winter offer " + label + "new</b> Small account"), "Hello\n\nWinter offer […] Small account\n\nThanks"},
+		{"a word that matters", table("Do " + label + "not</b> pay Bob"), "Hello\n\nDo […] pay Bob\n\nThanks"},
+		{"beside other text", card(`<div style="display:flex"><div>Shop</div><div style="margin-left:auto;position:relative">Cart ` + label + `3</b></div></div>`), "Hello\n\nShop\nCart […]\n\nThanks"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got, removed := HTML(c.src); got != c.want || !removed {
+				t.Errorf("HTML = %q, %v; want %q and true", got, removed, c.want)
+			}
+		})
+	}
+}
+
+func TestGapIn(t *testing.T) {
+	for _, c := range []struct {
+		short, long string
+		want        int
+	}{
+		{"pay Bob", "do not pay Bob", 1},
+		{"do pay Bob", "do not pay Bob", 4},
+		{"do pay", "do pay Bob", 7},
+		{"å pay", "å not pay", 4},
+		{"a bcd", "a xbcd", 0}, // a part of a word
+		{"do", "done it", 0},
+		{"do pay Bob", "do not ever say Bob", 0},
+		{"pay Bob", "pay Bob", 0},
+		{"pay Bob now", "pay Bob", 0},
+		{"", "pay Bob", 0},
+	} {
+		if got := gapIn(c.short, c.long); got != c.want {
+			t.Errorf("gapIn(%q, %q) = %d, want %d", c.short, c.long, got, c.want)
+		}
+	}
+}
+
+// Text on one line can be longer than the box at the right side that it stands in, and goes on past the
+// side of the card.
+func TestHTMLReadsALongLineInANarrowBoxAtTheRight(t *testing.T) {
+	page := func(around, size, end string) string {
+		return `<div style="overflow:hidden;max-width:600px;margin:0 auto;font:16px Arial">` +
+			strings.Replace(around, "%s", `<div style="`+size+`;white-space:nowrap">Cart total for your order of Monday `+end+`</div>`, 1) + `</div>`
+	}
+	var out, in []boxCase
+	for _, b := range []struct{ name, src string }{
+		{"row", `<div style="display:flex;justify-content:flex-end">%s</div>`},
+		{"row of two", `<div style="display:flex;justify-content:space-between"><div>Shop</div>%s</div>`},
+		{"grid", `<div style="display:grid;justify-items:end">%s</div>`},
+		{"column", `<div style="display:flex;flex-direction:column;align-items:flex-end">%s</div>`},
+	} {
+		for _, size := range []string{"width:60px", "max-width:60px"} {
+			out = append(out, boxCase{b.name + " " + size, page(b.src, size, "MARKER")})
+		}
+		in = append(in, boxCase{b.name, page(b.src, "width:330px", "MARKER")})
+	}
+	checkBoxes(t, false, out)
+	checkBoxes(t, true, in)
+}
+
+// In a box that is read from right to left an indent below 0 moves the first line out at the right side.
+func TestHTMLReadsAnIndentFromRightToLeft(t *testing.T) {
+	page := func(box, more string) string {
+		return cutCard("", `<div dir="rtl"><div style="`+box+`">MARKER`+more+`</div></div>`)
+	}
+	var out, in []boxCase
+	for _, more := range []string{"", `<span style="left:1px"> </span>`, `<i style="position:absolute;left:9px"></i>`} {
+		out = append(out, boxCase{"float " + more, page("float:right;text-indent:-90px", more)},
+			boxCase{"width " + more, page("width:100px;text-indent:-90px", more)})
+		in = append(in, boxCase{"float " + more, page("float:right;text-indent:-4px", more)})
+	}
+	checkBoxes(t, false, out)
+	checkBoxes(t, true, in)
+}
+
+// A small move to the left adds up with a margin.
+func TestHTMLAddsUpAMoveToTheLeftAndAMargin(t *testing.T) {
+	page := func(box, style string) string {
+		return cutCard("", `<div style="`+box+`"><b style="position:relative;`+style+`">MARKER</b></div>`)
+	}
+	checkBoxes(t, false, []boxCase{
+		{"at the right", page("float:right;width:200px", "left:-90px;margin-left:-90px")},
+		{"from the right side", page("float:right;width:200px", "right:90px;margin-left:-90px")},
+		{"at the left", page("padding-left:20px", "left:-90px")},
+		{"in another one", cutCard("", `<div><b style="position:relative;left:-60px"><i style="position:relative;left:-60px">MARKER</i></b></div>`)},
+	})
+	checkWhole(t, []boxCase{
+		{"at the right", page("float:right;width:200px", "left:-90px")},
+		{"and back", cutCard("", `<div><b style="position:relative;left:-60px"><i style="position:relative;left:60px">MARKER</i></b></div>`)},
+		{"at the left", page("padding-left:100px", "left:-90px")},
+	})
+}
+
+// Where text from right to left stands when the spaces beside it are wider than its box is not worked
+// out, and neither is where a length that is not in px moves it, so the flag is set.
+func TestHTMLFlagsTextItCannotPlace(t *testing.T) {
+	checkFlagged(t, []boxCase{
+		{"padding", cutCard("", `<div dir="rtl"><div style="padding-right:310px">MARKER</div></div>`)},
+		{"margin", cutCard("", `<div dir="rtl"><b style="margin-right:-90px">MARKER</b></div>`)},
+		{"from the left", cutCard("", `<div dir="rtl"><b style="position:relative;left:90%">MARKER</b></div>`)},
+	})
+	checkWhole(t, []boxCase{
+		{"padding", cutCard("", `<div dir="rtl"><div style="padding-right:100px">MARKER</div></div>`)},
+		{"margin", cutCard("", `<div dir="rtl"><b style="margin-right:-4px">MARKER</b></div>`)},
+	})
+}
+
+// A margin below 0 makes a line, or the box around a row, shorter, so what stands at the right side goes
+// further to the right.
+func TestHTMLFlagsAMarginThatPullsTextPastTheRightSide(t *testing.T) {
+	line := func(style string) string {
+		return cutCard("", `<div style="text-align:right"><div style="display:inline-block;width:80px"><b style="`+style+`">MARKER</b> Cup</div></div>`)
+	}
+	row := func(around, style string) string {
+		return cutCard("", strings.Replace(around, "%s", `MARKER<b style="`+style+`">Cup</b>`, 1))
+	}
+	const (
+		float = `<div style="float:right;display:flex">%s</div>`
+		end   = `<div style="display:flex;justify-content:flex-end"><div style="display:flex">%s</div></div>`
+		text  = `<div style="text-align:right"><div style="display:inline-flex">%s</div></div>`
+	)
+	checkFlagged(t, []boxCase{
+		{"line", line("margin-right:-120px")},
+		{"float", row(float, "margin-left:-120px")},
+		{"end of a row", row(end, "margin-left:-120px")},
+		{"text", row(text, "margin-left:-120px")},
+		{"from right to left", cutCard("", `<div dir="rtl"><div style="display:inline-flex"><b style="margin-left:-90px">MARKER</b><span>Cup</span></div></div>`)},
+	})
+	checkWhole(t, []boxCase{
+		{"line", line("margin-right:-2px")},
+		{"float", row(float, "margin-left:-8px")},
+		{"end of a row", row(end, "margin-left:-8px")},
+		{"text", row(text, "margin-left:-8px")},
+	})
+}
