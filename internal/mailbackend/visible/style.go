@@ -401,8 +401,10 @@ type computed struct {
 	fitted         bool          // atLeast is worked out: see walker.originFit
 	atLeast        float64       // how wide it is at least inside its border, when it is as wide as what is in it
 	endsLine       bool          // it is out of the flow, and the last thing in a box on a line with a position
+	held           bool          // it is out of the flow in a box on a line, and a line can end right after it or after that box
 	rowWide        float64       // it counts from the lower side of a box on a line and is one run of text: how wide that is at most
-	unbroken       bool          // it is only measured when its own text surely stays on one line
+	setWide        bool          // a style says something about its width
+	setHigh        bool          // and about its height
 	lineWord       float64       // it is out of the flow and the first thing in such a box: how wide the word after it is at least
 	keepsLine      bool          // a table that does not go to the next line, also when it does not fit on this one
 	wideUnsure     bool          // a table cell whose table may be wider than its written width
@@ -831,6 +833,7 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 		}
 		c.own[pr] = v
 	}
+	c.setWide, c.setHigh = p[pWidth].set, p[pHeight].set
 	if v := p[pPosition]; v.set && c.own[pPosition] == "" && !strings.HasPrefix(v.v, "revert") {
 		c.own[pPosition] = "static" // not the same as no position for an element a browser places
 	}

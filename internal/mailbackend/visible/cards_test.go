@@ -609,7 +609,28 @@ func labelCases() (near, far []labelCase) {
 	lines := func(style string) string {
 		return `<span style="position:absolute;` + style + `">New today MARKER</span>`
 	}
+	// wide is a label with more words on one line.
+	wide := func(style string) string {
+		return `<span style="position:absolute;white-space:nowrap;` + style + `">MARKER new today</span>`
+	}
+	tall := func(attrs string) string {
+		return `<p style="margin:0">` + link("", `<img src="lamp.png" width="60" height="200" alt=""`+attrs+`>`+label("left:0;bottom:160px"+small)) + `</p>`
+	}
+	const (
+		word   = "Internationalshipment"
+		number = "12345678901234567890123"
+	)
 	near = []labelCase{
+		{"a wide badge before a long name", card(`<p>` + link("", wide("top:0;right:0"+small)+word) + `</p>`), word},
+		{"a badge on a word before a number", card(`<p>Your order is on its way ` + link("", "No"+label("top:0;right:30px"+small)) + ` ` + number + `</p>`), number},
+		{"a label on a tall picture", `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + tall("") + `</div><p>Thank you</p>`, "Thank you"},
+		{"a label on a picture", `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + picture("", "left:0;bottom:60px") + `</div><p>Thank you</p>`, "Thank you"},
+	}
+	top := func(in string) string {
+		return `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + in + `</div><p>Thank you</p>`
+	}
+	far = []labelCase{
+		// Where the place of a label is not sure, only the label is left out too.
 		{"a badge on a link in an order mail", mail(order(link("display:inline-flex", "Track it here"+label("top:-8px;right:-8px"+small)))), total},
 		{"a badge on a link in an order mail in a card", card(order(link("display:inline-flex", "Track it here"+label("top:-8px;right:-8px"+small)))), total},
 		{"a badge on a button", mail(`<p>` + link("display:inline-flex;padding:10px 20px", lamp+label("top:0;right:0"+small)) + `</p>`), lamp},
@@ -619,12 +640,6 @@ func labelCases() (near, far []labelCase) {
 		{"a badge before a picture", card(`<p>` + link("", label("top:0;right:0"+small)+pic) + `</p>`), "Hello Anna"},
 		{"a badge as wide as its text", mail(`<div style="position:relative;float:left">` + lamp + label("top:0;right:0;width:fit-content"+small) + `</div><p style="clear:both">Hi</p>`), lamp},
 		{"a badge as wide as its text in a card", card(`<div style="position:relative;float:left">` + lamp + label("top:0;right:0;width:fit-content"+small) + `</div><p style="clear:both">Hi</p>`), lamp},
-		{"a label on a picture", `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + picture("", "left:0;bottom:60px") + `</div><p>Thank you</p>`, "Thank you"},
-	}
-	top := func(in string) string {
-		return `<div style="font:16px/24px Arial;overflow:hidden;width:300px">` + in + `</div><p>Thank you</p>`
-	}
-	far = []labelCase{
 		{"far from a link at the start of a line", page(order(link("display:inline-flex", "Track it here"+label("top:-8px;right:700px"+small)))), total},
 		{"far from a link at the start of a page", page(`<p>` + link("display:inline-flex", "Track it here"+label("top:-8px;right:120px"+small)) + " " + total + `</p>`), total},
 		{"far from a plain link at the start of a page", page(`<p>` + link("", "Track it here"+label("top:-8px;right:300px"+small)) + " " + total + `</p>`), total},
@@ -639,6 +654,22 @@ func labelCases() (near, far []labelCase) {
 		{"in three lines before a short name", card(`<p>` + link("", lines("top:0;right:0")+"Desk") + `</p>`), "Desk"},
 		{"in three lines on a short button after a word", card(`<p>Order ` + link("display:inline-flex", "Desk"+lines("top:0;right:0")) + `</p>`), "Desk"},
 		{"over a picture shown at half size", top(picture(` style="zoom:0.5"`, "left:0;bottom:60px")), "Thank you"},
+		{"far before a long name at the right of a page", `<div style="font:16px/24px Arial;margin-left:50%"><p>Hello Anna</p><p>` + link("", label("top:0;right:500px")+word) + `</p><p>Thank you</p></div>`, word},
+		{"before a long name on two lines", card(`<p>` + link("", wide("top:0;right:0"+small)+word+`<br>x2`) + `</p>`), word},
+		{"before a box of another kind", card(`<p>` + link("", label("top:0;right:0"+small)+`<object width="200" height="90"></object>`) + `</p>`), "Hello Anna"},
+		{"at another size before a long name", card(`<p>` + link("", label("top:0;right:0;scale:0.1;transform-origin:-300px 0"+small)+word) + `</p>`), word},
+		{"after a picture in two columns", `<div style="font:16px/24px Arial;overflow:hidden"><p style="columns:2">` + link("", `<img src="lamp.png" width="300" height="10" alt="">a`+
+			`<span style="position:absolute;top:0;right:20px;width:fit-content;padding:2px 6px;border:10px solid red">MARKER</span>`) + `</p></div><p>Thank you</p>`, "Thank you"},
+		{"over a picture as high as its width says", top(tall(` style="height:auto"`)), "Thank you"},
+		{"over a picture with no height of its own", top(tall(` style="height:unset"`)), "Thank you"},
+		{"over a picture set lower on its line", top(tall(` style="vertical-align:-40px"`)), "Thank you"},
+		{"over a picture with less room under it", top(tall(` style="margin-bottom:-150px"`)), "Thank you"},
+		{"over a picture with a largest height", top(tall(` style="max-height:60px"`)), "Thank you"},
+		{"over a picture in a box at another size", top(`<p style="margin:0">` + link("", `<span style="zoom:0.3"><img src="lamp.png" width="60" height="200" alt=""></span>`+label("left:0;bottom:160px"+small)) + `</p>`), "Thank you"},
+		{"over a picture with a text for it", top(`<p style="margin:0">` + link("", `<img width="200" height="90" alt="Lamp">`+label("left:0;bottom:60px"+small)) + `</p>`), "Thank you"},
+		{"in more words over a picture wider than the card", top(`<p style="margin:0">` + link("", `<img src="lamp.png" width="560" height="90" alt=""><span style="position:absolute;left:0;bottom:40px">MARKER for the lamp on sale</span>`) + `</p>`), "Thank you"},
+		{"over a wide picture in a narrow column", `<div style="font:16px/24px Arial;overflow:hidden;width:20px"><p style="margin:0">` + link("", `<img src="lamp.png" width="300" height="60" alt="">`+
+			`<span style="position:absolute;bottom:46px;left:0;white-space:nowrap">New MARKER</span>`) + `</p></div><p>Thank you</p>`, "Thank you"},
 		{"in more words over a narrow picture", top(`<p style="margin:0">` + link("", `<img src="lamp.png" width="40" height="90" alt=""><span style="position:absolute;left:0;bottom:60px">MARKER for the lamp</span>`) + `</p>`), "Thank you"},
 	}
 	return near, far

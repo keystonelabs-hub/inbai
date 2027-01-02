@@ -31,6 +31,7 @@ type origin struct {
 	lineLeft      float64   // and where a line starts that has nothing beside it
 	lineY         float64   // and how far down that line is
 	lineCut       edges     // and what cuts that line off
+	lineSide      bool      // and the left side of the page is what cuts it off
 	by            *computed // the style of the box, when there is one
 	sided         bool      // see flow.sided
 }
@@ -115,9 +116,6 @@ func (f *flow) onLine(c *computed, tag string, at *origin, x, y float64) bool {
 	if c.endsLine || y == at.lineY {
 		end, from = x-v, at.lineAt
 	}
-	if c.unbroken && (y != at.lineY || c.breaks(set, x-at.lineAt-v)) {
-		return false
-	}
 	if c.startsIn(tag, end, w, set, from, at.lineCut.left) {
 		return true
 	}
@@ -126,7 +124,11 @@ func (f *flow) onLine(c *computed, tag string, at *origin, x, y float64) bool {
 	if c.lineWord == 0 || set != lenNone || c.breaks(set, c.lineWord-v) {
 		return false
 	}
-	end = min(at.lineAt, at.lineX, at.lineLeft) + c.lineWord - v
+	start := min(at.lineAt, at.lineX, at.lineLeft)
+	if at.lineSide { // in a small window the line can start at the side of the page
+		start = min(start, 0)
+	}
+	end = start + c.lineWord - v
 	return c.startsIn(tag, end, w, set, min(from, end), at.lineCut.left)
 }
 
@@ -182,15 +184,6 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 				beside = beside.plus(c.rate(pPadLeft, false)).plus(c.rate(pPadRight, false))
 			}
 		}
-		if room := at.w; c.unbroken {
-			if at.loose {
-				room = min(room, at.least)
-			}
-			if c.breaks(set, room-v) {
-				f.allOut()
-				return
-			}
-		}
 		x := at.x + at.w - v - w
 		// Without a width all of its text is before the place it ends at.
 		if set == lenNone && c.own[pMaxWidth] == "" && x-c.pad(pMarginRight)+c.movedBack() <= f.cut.left {
@@ -230,14 +223,19 @@ func (c *computed) breaks(set lenState, room float64) bool {
 	return set == lenNone && (c.own[pMaxWidth] != "" || c.hugs.most > c.hugs.least && room < c.hugs.most)
 }
 
-// oneRow is true when the box surely has one line, in a box that is room wide at least: see
-// computed.rowWide.
-func (c *computed) oneRow(room float64) bool {
+// oneRow is true when the box surely has one line that ends before the edge, which is far from
+// where it counts from: see computed.rowWide. Without nowrap it must be the last thing in a box on
+// a line that is room wide at least.
+func (c *computed) oneRow(room, far float64) bool {
 	v, state := c.px(pLeft, 0)
 	if c.rowWide == 0 || state != lenKnown || v < 0 || strings.Contains(c.own[pLeft], "%") {
 		return false
 	}
-	return c.auto(pRight) && c.auto(pWidth) && c.own[pMaxWidth] == "" && (c.nowrap || v+c.rowWide <= room)
+	if !c.auto(pRight) || !c.auto(pWidth) || c.own[pMaxWidth] != "" {
+		return false
+	}
+	sides := c.rims.left + c.rims.right + c.pad(pPadLeft) + c.pad(pPadRight)
+	return v+c.rowWide+sides <= far && (c.nowrap || c.endsLine && v+c.rowWide+sides <= room)
 }
 
 // startsIn is true when a box that ends at end, or after it, surely starts at left or after it.

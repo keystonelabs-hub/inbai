@@ -247,6 +247,8 @@ type flow struct {
 	relYBy rates
 	relX   float64 // how far to the right such an element is drawn at least
 	base   float64 // how high the pictures are at least that stand on the baseline of the line at baseY
+	baseW  float64 // and how wide such a picture is at least that is the first thing on that line
+	baseX  float64 // and where the first of them starts
 	baseY  float64
 	raised bool // an element around the text does not stand on the baseline of its line
 
@@ -1871,7 +1873,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 				p.before.nextColumn()
 			}
 			f.clearInner(c, pClearFirst)
-			if v := c.own[pVAlign]; v != "" && v != "baseline" || tag == "sub" || tag == "sup" || c.noBox(tag) {
+			if v := c.own[pVAlign]; v != "" && v != "baseline" || !plainInline(tag) || c.noBox(tag) || c.nudged() {
 				f.raised = true
 			}
 			if c.nowrap && !c.onOneLine && !f.one {
@@ -1901,8 +1903,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.relX += c.drawnRight(f.rtl)
 			if pos := c.own[pPosition]; pos != "" && pos != "static" {
 				f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = true, f.from()+f.relX, f.x-in+f.relX, f.y, f.cut
-				f.origin.lineLeft = f.left + f.relX
+				f.origin.lineLeft, f.origin.lineSide = f.left+f.relX, false
 				if f.page && f.sided && f.push == 0 && !f.rtl && c.onDesktop() {
+					f.origin.lineSide = f.origin.lineCut.left < 0
 					f.origin.lineCut.left = max(f.origin.lineCut.left, 0)
 				}
 			}
@@ -1933,7 +1936,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		// A picture on the baseline of the line makes the line that high, and a box on it ends below that.
 		high := c.lineHeight()
 		x := p.before.x + p.before.relX
-		if was, at := &p.before, &f.origin; was.base > 0 && was.baseY == was.y && !was.raised && at.line && was.y == at.lineY && c.oneRow(x-at.lineAt) {
+		if was, at := &p.before, &f.origin; was.base > 0 && was.baseY == was.y && !was.raised && at.line && was.y == at.lineY && at.lineAt <= was.baseX && c.held && c.oneRow(was.baseW, at.lineCut.right-at.lineAt) {
 			high = max(high, was.base)
 		}
 		f.place(c, tag, x, p.before.y, max(f.y, p.before.y+high)+p.before.relY)
@@ -2294,7 +2297,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
-			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false, room, 0, 0, 0, 0, noEdges, c,
+			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false, room, 0, 0, 0, 0, noEdges, false, c,
 			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(),
 		}
 		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
@@ -2346,7 +2349,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.spare = 0
 	}
 	f.line, f.low, f.left, f.far, f.width, f.leftBy, f.tie = 0, f.y, f.x, f.x, wide, f.xBy, 0
-	f.base, f.raised = 0, false
+	f.base, f.baseW, f.raised = 0, 0, false
 	f.longer, f.oneLiner, f.spreads = c.longer, c.oneLiner, c.spreads
 	if p.side || partOf(tag, c.own[pDisplay]) == partTable {
 		f.broad = false
@@ -2680,7 +2683,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.relY, f.relYBy, f.asks = p.before.relY, p.before.relYBy, p.before.asks
 		f.relX, f.raised = p.before.relX, p.before.raised
 		f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = p.before.origin.line, p.before.origin.lineX, p.before.origin.lineAt, p.before.origin.lineY, p.before.origin.lineCut
-		f.origin.lineLeft = p.before.origin.lineLeft
+		f.origin.lineLeft, f.origin.lineSide = p.before.origin.lineLeft, p.before.origin.lineSide
 		if f.on {
 			f.span(c, tag, &p.before.stood)
 			out, by := c.beside(tag, pMarginRight, pPadRight)
@@ -2701,7 +2704,7 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		f.under, f.narrowClip = under, f.narrowClip || narrowClip
 		return in
 	}
-	f.base, f.raised = 0, p.before.raised // what is in the box says nothing about the line it stands on
+	f.base, f.baseW, f.raised = 0, 0, p.before.raised // what is in the box says nothing about the line it stands on
 	under := !item && !p.stack && f.endsAbove(c, tag, p)
 	past := !p.columns && (f.col.past || f.pastColumn())
 	farBy := f.xBy.since(p.xBy).or(rates{})                   // of how far the last line reaches into the box
@@ -4114,6 +4117,8 @@ func mostWidth(r rune, w float64) float64 {
 // is true when only the room it takes up counts. drawn is its height when that comes from its
 // width, or nil.
 func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height) bool {
+	sureW, sureH := surePicture(n, c)
+	raised := f.raised
 	size := func(p prop, attr string) float64 {
 		v, ok := c.size(p)
 		if s, has := attrOf(n, attr); has && !ok {
@@ -4212,13 +4217,16 @@ func (f *flow) image(n *html.Node, c *computed, item, hidden bool, drawn *height
 	if !at.boxed {
 		f.box(c, h, 0, taller)
 	}
+	f.raised = raised // the picture is no box around what comes next
 	_, moved := attrOf(n, "align")
-	plain := n.Data == "img" && !moved && !at.boxed && !item && !hidden && !c.floats() && !f.raised && hBy == (rates{})
-	if v := c.own[pVAlign]; plain && (v == "" || v == "baseline") && c.pad(pMarginTop) >= 0 && c.pad(pMarginBottom) >= 0 && c.own[pZoom] == "" {
-		if f.baseY != f.y {
-			f.base, f.baseY = 0, f.y
+	plain := sureH > 0 && !moved && !at.boxed && !item && !hidden && !c.floats() && !c.outOfFlow() && !raised && hBy == (rates{})
+	if v := c.own[pVAlign]; plain && (v == "" || v == "baseline") && c.own[pDisplay] == "" && c.own[pMarginTop] == "" && c.own[pMarginBottom] == "" {
+		if f.baseY != f.y || f.base == 0 {
+			f.base, f.baseW, f.baseX, f.baseY = sureH, 0, x+f.relX, f.y
+			if x <= f.from() && x+sureW <= f.from()+min(f.width, f.slim) && c.own[pMarginLeft] == "" && c.own[pMarginRight] == "" {
+				f.baseW = sureW
+			}
 		}
-		f.base = max(f.base, h)
 	}
 	f.gap = true // a line can end on each side of a picture
 	f.along(nil, w, h, h)
