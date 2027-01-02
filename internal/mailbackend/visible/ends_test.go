@@ -547,3 +547,42 @@ func TestHTMLDoesNotFlagSmallMarginsOnManyLines(t *testing.T) {
 		{"0%", cutCard("", `<b style="position:relative;left:0%">MARKER</b>`)},
 	})
 }
+
+// Text that only can go from right to left does not say that a box stands at the right side: dir="auto"
+// goes by the first letter in it.
+func TestHTMLReadsABoxInTextThatGoesEitherWay(t *testing.T) {
+	const line, block = `<span style="display:inline-block;position:relative">%s</span>`, `<div style="position:relative;width:120px">%s</div>`
+	page := func(around, box, style string) string {
+		label := `Receipt<b style="position:absolute;top:0;white-space:nowrap;` + style + `">MARKER</b>`
+		return cutCard("", strings.Replace(around, "%s", strings.Replace(box, "%s", label, 1), 1))
+	}
+	var out, in []boxCase
+	for _, d := range []struct{ name, around string }{
+		{"auto", `<div dir="auto">%s</div>`},
+		{"auto in a mail", `<div dir="ltr"><div dir="auto">%s<div dir="auto">Kind regards</div></div></div>`},
+		{"auto from right to left", `<div dir="rtl"><div dir="auto">%s</div></div>`},
+		{"bdi", `<div dir="rtl"><bdi style="display:block">%s</bdi></div>`},
+	} {
+		for _, b := range []struct{ name, box string }{{"line", line}, {"block", block}} {
+			name := d.name + ", " + b.name
+			out = append(out, boxCase{name, page(d.around, b.box, "left:-90px")}, boxCase{name + ", margin", page(d.around, b.box, "left:0;margin-left:-90px")})
+			in = append(in, boxCase{name, page(d.around, b.box, "left:60px")})
+		}
+	}
+	const other = `<p>&#1513;&#1500;&#1493;&#1501;</p>`
+	out = append(out, boxCase{"other letters, line", page(`<div dir="auto">%s`+other+`</div>`, line, "left:-90px")},
+		boxCase{"other letters, block", page(`<div dir="auto">%s`+other+`</div>`, block, "left:-90px")},
+		boxCase{"plain text", page(`<div dir="rtl" style="unicode-bidi:plaintext">%s</div>`, line, "left:-90px")})
+	checkBoxes(t, false, out)
+	checkWhole(t, in)
+	checkWhole(t, []boxCase{{"from right to left", page(`<div dir="rtl">%s</div>`, line, "left:-90px")}})
+}
+
+// How wide a label is can be unknown. With more behind its box, where it ends is not where it starts.
+func TestHTMLKeepsALineWithALabelAtItsCorner(t *testing.T) {
+	page := func(right string) string {
+		return `<div style="overflow:hidden;max-width:600px;font:14px/20px Arial"><p>Dear Anna</p><div style="text-align:right"><span style="display:inline-flex;position:relative">Cart` +
+			`<b style="position:absolute;top:-4px;right:` + right + `">new</b></span> <a href="https://shop.example">MARKER</a></div><p>Thank you</p></div>`
+	}
+	checkBoxes(t, true, []boxCase{{"4", page("-4px")}, {"8", page("-8px")}})
+}

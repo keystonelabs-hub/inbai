@@ -242,7 +242,7 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		f.slides, f.soft = f.slides-at.stays, max(0, f.soft-at.stays)
 		// What is in a box with a width can go past its right side.
 		sure := set == lenKnown && (held || c.auto(pMinWidth)) && x > f.x
-		if end := at.x + at.w - v; paged || sure || at.sharesBy > 0 || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
+		if end := at.x + at.w - v; paged || sure || at.sharesBy > 0 && (snug || set == lenKnown) || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {at.stays, less - at.stays}})
@@ -252,6 +252,10 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			}
 		} else {
 			f.xBy[2].hi = max(0, f.xBy[2].hi-at.stays) // it ends before the edge
+			if at.sharesBy > 0 {
+				// Where it starts is not known, as its width is not.
+				f.narrowClip = f.narrowClip || f.cut.left > -infinite
+			}
 			if snug && at.ended && x < f.x {
 				// It is wider than the box it counts from.
 				f.x = x

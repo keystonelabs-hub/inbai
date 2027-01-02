@@ -80,8 +80,8 @@ func lettersRTL(src string) bool {
 func (c *computed) face(tag string, p *props) {
 	switch v := p[pDirection]; {
 	case v.set && v.v == "auto", !v.set && tag == "bdi":
-		// The first letter in it says which.
-		c.rtl = c.rtl || v.set
+		// The first letter in it says which. Without one that goes from right to left it is the other way.
+		c.rtl = c.facing.letters && (c.rtl || v.set)
 		c.facing.own = leftToRight
 		if c.facing.letters {
 			c.facing.own = eitherWay

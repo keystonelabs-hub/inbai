@@ -164,10 +164,13 @@ func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 			in = unfit
 		}
 		// From right to left, what comes after the first box of a line stands to the left of it.
-		first := f.rtl && c.spot.at == 1 && f.line == 0 && f.x <= f.from() && w.styles[depth-1].boxed(n.Parent.Data)
+		first := f.rtl && !w.eitherSide(depth) && c.spot.at == 1 && f.line == 0 && f.x <= f.from() && w.styles[depth-1].boxed(n.Parent.Data)
 		if !first && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) == layoutBox && !w.spare(depth, func() { c.spot.shares = w.goesOn(n, depth) }) {
 			c.spot.shares = true
 		}
+	}
+	if goes && c.spot.at > 0 && w.eitherSide(depth) {
+		c.spot.shares = true
 	}
 	if !goes || c.spot.at == 0 {
 		return
@@ -576,4 +579,14 @@ func (c *computed) onlyAcross() bool {
 // right side of the box.
 func (c *computed) narrowNoWrap() bool {
 	return c.nowrap && !c.rtl && (!c.auto(pWidth) || c.own[pMaxWidth] != "")
+}
+
+// eitherSide is true when the text around the box is read from right to left, but it is not sure
+// that it goes that way. The box can then stand at the left side.
+func (w *walker) eitherSide(depth int) bool {
+	if !w.flow.rtl || depth == 0 {
+		return false
+	}
+	in := w.styles[depth-1]
+	return in.facing.own != rightToLeft || in.sheet == nil || in.sheet.reorders
 }
