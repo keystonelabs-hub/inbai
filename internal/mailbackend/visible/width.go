@@ -949,6 +949,7 @@ const (
 	reflows  = "reflows"
 	spaces   = "spaces"
 	hyphened = "hyphened"
+	reorders = "reorders"
 )
 
 // widerDecl says that a declaration is of a property that is not read here and can make a word
@@ -962,6 +963,10 @@ func widerDecl(name, val string) string {
 	case "text-transform":
 		if val != "none" && val != "normal" && val != "lowercase" {
 			return capitals
+		}
+	case "unicode-bidi":
+		if val != "normal" && val != "embed" && val != "isolate" {
+			return reorders
 		}
 	case "white-space", "white-space-collapse":
 		if strings.Contains(val, " ") || strings.HasPrefix(val, "preserve") || name == "white-space-collapse" && val != "collapse" {

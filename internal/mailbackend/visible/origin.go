@@ -34,6 +34,7 @@ type origin struct {
 	lineSide      bool      // and the left side of the page is what cuts it off
 	by            *computed // the style of the box, when there is one
 	sided         bool      // see flow.sided
+	put           float64   // see flow.putBy
 }
 
 // whole is true for the page itself, which stands around the outermost box that cuts something off.

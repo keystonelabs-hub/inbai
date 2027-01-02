@@ -59,6 +59,13 @@ func (f facing) or(o facing) facing {
 		f.stuck || o.stuck, f.letters || o.letters, f.bounded || o.bounded, f.late || o.late, f.within || o.within, f.lost || o.lost, f.held || o.held, min(f.high, o.high), f.cuts || o.cuts, f.cut || o.cut, f.whole || o.whole, min(f.wide, o.wide)}
 }
 
+// ordersLetters is true when an HTML text has an element or a sign that says which way letters go.
+func ordersLetters(src string) bool {
+	return strings.Contains(asciiLower(src), "<bdo") || strings.ContainsFunc(html.UnescapeString(src), func(r rune) bool {
+		return r == 0x200E || r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069
+	})
+}
+
 // lettersRTL is true when an HTML text has a letter or a mark that goes from right to left. It
 // looks at all of the source, also at what is not text, so that it never misses one.
 func lettersRTL(src string) bool {

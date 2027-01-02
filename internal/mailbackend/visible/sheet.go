@@ -29,14 +29,15 @@ const (
 // a condition this package cannot work out, or its selector has a part it does not read.
 // An unsure rule is never used to show text. It is used only when it would hide text.
 type rule struct {
-	decls  []decl
-	unsure bool
-	quirky bool // a declaration in it is valid only as a quirk
-	wider  bool // letters it styles can have other widths than their size says
-	moves  bool // it asks for an animation, or says how one runs
-	cond   int  // the index in sheet.conds of the condition it is in
-	order  uint32
-	part   int // the message part it is in. See Parts.
+	decls   []decl
+	unsure  bool
+	quirky  bool // a declaration in it is valid only as a quirk
+	wider   bool // letters it styles can have other widths than their size says
+	moves   bool // it asks for an animation, or says how one runs
+	toRight bool // it can move an element to the right of its place: see ends.go
+	cond    int  // the index in sheet.conds of the condition it is in
+	order   uint32
+	part    int // the message part it is in. See Parts.
 }
 
 // ruleSel is one selector of a rule.
@@ -52,7 +53,8 @@ type sheet struct {
 	rules                uint32
 	selectors            int
 	tooBig               bool
-	part                 int // the message part being parsed
+	toRight              bool // a rule can move an element to the right of its place
+	part                 int  // the message part being parsed
 
 	conds []condition       // conds[always] always holds
 	known map[string]int    // the index in conds of a media query list, or -1 when it never applies
@@ -71,6 +73,7 @@ type sheet struct {
 	capitals     bool             // a style turns small letters into large ones
 	spaces       bool             // a style can keep the spaces in a way that is not read
 	widens       bool             // a style can make text wider, or add something, in a way that is not worked out here
+	reorders     bool             // a style can turn the order of the letters around
 	hyphened     bool             // a style lets a browser end a line inside a word
 	reflows      bool             // a style can change how wide the letters of a font are, or where a line of them breaks
 	counterStyle bool             // a @counter-style rule is declared in the message
@@ -415,7 +418,9 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 	r := &rule{decls: sh.define(decls), wider: wide, unsure: unsure, order: sh.rules, part: sh.part, cond: cond}
 	for _, d := range r.decls {
 		r.quirky, r.moves = r.quirky || d.quirk, r.moves || d.p == pMotion || d.p == pPace
+		r.toRight = r.toRight || toRight(d)
 	}
+	sh.toRight = sh.toRight || r.toRight
 	if len(r.decls) > 0 && len(sels) > 0 {
 		sh.inUse = append(sh.inUse, r)
 		for _, s := range sels {
@@ -424,7 +429,7 @@ func (sh *sheet) addTo(sels []*selector, body string, cond int, unsure bool, nes
 				of := *s // the element itself
 				of.never = false
 				own := *r
-				own.decls, own.moves = []decl{{p: s.side, v: "both"}}, false
+				own.decls, own.moves, own.toRight = []decl{{p: s.side, v: "both"}}, false, false
 				sh.inUse = append(sh.inUse, &own)
 				sh.index(&own, &of)
 			}

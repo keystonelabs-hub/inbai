@@ -41,6 +41,7 @@ const longList = 3888
 type fit struct {
 	least, most, less, low, loss float64
 	share, parted                bool
+	pull                         float64 // how much the margins below 0 of what is in a line take off it
 }
 
 var unfit = fit{least: infinite, most: infinite, less: infinite, loss: infinite}
@@ -50,17 +51,17 @@ func exactly(px float64) fit { return fit{least: px, most: px, low: px} }
 
 // below is a and b, one below the other.
 func (a fit) below(b fit) fit {
-	return fit{max(a.least, b.least), max(a.most, b.most), max(a.less, b.less), max(a.low, b.low), max(a.loss, b.loss), a.share || b.share, a.parted || b.parted}
+	return fit{max(a.least, b.least), max(a.most, b.most), max(a.less, b.less), max(a.low, b.low), max(a.loss, b.loss), a.share || b.share, a.parted || b.parted, max(a.pull, b.pull)}
 }
 
 // beside is a and b, one beside the other.
 func (a fit) beside(b fit) fit {
-	return fit{a.least + b.least, a.most + b.most, a.less + b.less, a.low + b.low, a.loss + b.loss, a.share || b.share, a.parted || b.parted}
+	return fit{a.least + b.least, a.most + b.most, a.less + b.less, a.low + b.low, a.loss + b.loss, a.share || b.share, a.parted || b.parted, a.pull + b.pull}
 }
 
 // wider is a with px more.
 func (a fit) wider(px float64) fit {
-	return fit{a.least + px, a.most + px, a.less, a.low + px, a.loss, a.share, a.parted}
+	return fit{a.least + px, a.most + px, a.less, a.low + px, a.loss, a.share, a.parted, a.pull}
 }
 
 // fitKey is a box, the room it is read in, and what is worked out for it.
@@ -157,6 +158,8 @@ func (w *walker) onceKey(key fitKey, c *computed, depth int) onceKey {
 	of.around, of.out, of.trim, of.strip, of.maybe, of.lineSrc, of.found, of.sizes = nil, nil, nil, nil, nil, nil, nil, nil
 	of.leastW, of.leastIn, of.wordsW, of.lineW, of.rightW, of.rightLess, of.rightShare = 0, 0, 0, 0, 0, 0, false
 	of.most, of.holds, of.reaches, of.asWide, of.hugs, of.isSnug, of.unshared = 0, 0, extentX{}, false, fit{}, false, false
+	of.atEnd, of.endsKnown, of.endFits, of.endIn, of.spot, of.spots = fit{}, false, false, 0, spot{}, nil
+	of.lineLast, of.drifts = false, false
 	var h maphash.Hash
 	h.SetSeed(onceSeed)
 	maphash.WriteComparable(&h, of)
@@ -1580,7 +1583,7 @@ func (w *walker) linesFit(n *html.Node, c *computed, depth int, tied bool) fit {
 	if l.end(); l.lost {
 		return unfit
 	}
-	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.loss, l.all.share, l.all.parted}
+	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.loss, l.all.share, l.all.parted, l.all.pull}
 	if _, one := attrOf(n, "nowrap"); one && partOf(n.Data, c.own[pDisplay]) == partCell {
 		if _, ok := c.size(pWidth); !ok {
 			f.least = f.most
@@ -1630,7 +1633,7 @@ func (l *lineFit) add(px, low float64) {
 func (l *lineFit) box(f fit) {
 	l.word, l.line, l.less, l.loss = l.word+f.least, l.line+f.most, l.less+f.less, l.loss+f.loss
 	l.low, l.parts, l.all.share = l.low+f.low, l.parts+1, l.all.share || f.share
-	l.all.parted = l.all.parted || f.parted
+	l.all.parted, l.all.pull = l.all.parted || f.parted, l.all.pull+f.pull
 }
 
 func (l *lineFit) added(b addedBox) {
@@ -1803,7 +1806,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 		f := w.boxFit(ch, &in, depth)
 		l.all.least, l.floats, l.less = max(l.all.least, f.least), l.floats+max(0, f.most), l.less+f.less
 		l.lowFloats, l.loss, l.all.share = l.lowFloats+max(0, f.low), l.loss+f.loss, l.all.share || f.share
-		l.all.parted = l.all.parted || f.parted
+		l.all.parted, l.all.pull = l.all.parted || f.parted, l.all.pull+f.pull
 	case isPicture(ch):
 		f := w.boxFit(ch, &in, depth)
 		if kind != layoutInline && kind != layoutBox {
@@ -1831,7 +1834,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 		left, ok := in.sideOf(pMarginLeft, pPadLeft)
 		right, also := in.sideOf(pMarginRight, pPadRight)
 		l.lost, l.all.share = l.lost || !ok || !also, l.all.share || in.shares()
-		l.all.parted = l.all.parted || in.fluid()
+		l.all.parted, l.all.pull = l.all.parted || in.fluid(), l.all.pull-min(0, in.pad(pMarginLeft))-min(0, in.pad(pMarginRight))
 		l.add(left, left)
 		l.read(ch, &in, depth)
 		l.add(right, right)
@@ -2189,9 +2192,9 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 	}
 	more := px + gap*float64(count-1)
 	if others == 0 { // the boxes in it make no column wider
-		return fit{more, more, infinite, more, infinite, most.share, most.parted}
+		return fit{more, more, infinite, more, infinite, most.share, most.parted, most.pull}
 	}
-	return fit{more + others*most.least, more + parts*most.most, infinite, more + others*most.low, infinite, most.share, most.parted}
+	return fit{more + others*most.least, more + parts*most.most, infinite, more + others*most.low, infinite, most.share, most.parted, most.pull}
 }
 
 // itemFit is boxFit for ch, a box with the style in, in a flex box or a grid with the style c
@@ -2443,7 +2446,7 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 			last.low = f.low - (has.low - last.low)
 		}
 		last.share, last.loss = last.share || f.share, max(last.loss, f.loss)
-		last.parted = last.parted || f.parted
+		last.parted, last.pull = last.parted || f.parted, max(last.pull, f.pull)
 		words := f.least
 		if v, ok := in.size(pWidth); ok {
 			room, _ := t.w.cellRoom(ch, &in)

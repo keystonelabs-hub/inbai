@@ -306,6 +306,7 @@ type computed struct {
 	capped            bool    // a greatest width in px keeps it from growing with the window, or one around it does
 	spare             float64 // how far to the right of it the box that cuts it ends: see spareRoom
 	align             string  // where lines go: text-align
+	alignAll          bool    // it is for the boxes in the element as well
 	lastLine          bool    // the last line can go to another place than the others: text-align-last
 	minH, maxH        float64 // the height of the box, in px
 	rowsMost          int     // how many sizes in grid-auto-rows count, 0 for all of them
@@ -398,6 +399,14 @@ type computed struct {
 	rightShare     bool          // the same
 	hugs           fit           // how wide a box with a position of its own is that is as wide as what is in it, with its margins
 	isSnug         bool          // that is known
+	atEnd          fit           // the same for a box that stands at the right side of its line, or in the middle: see ends.go
+	endsKnown      bool          // that is known
+	drifts         bool          // it is not, and the box or something in it can go to the right
+	endFits        bool          // and it is no wider than the room
+	endIn          float64       // how wide such a box is without what is around what is in it
+	lineLast       bool          // it is in a line, which ends after it, and nothing at its right side takes it further
+	spot           spot          // where it stands
+	spots          *spotMap      // the same for the boxes in it
 	fitted         bool          // atLeast is worked out: see walker.originFit
 	atLeast        float64       // how wide it is at least inside its border, when it is as wide as what is in it
 	endsLine       bool          // it is out of the flow, and the last thing in a box on a line with a position
@@ -450,7 +459,7 @@ func (c *computed) sameText(o *computed) bool {
 	a, b := *c, *o
 	a.own, b.own = [firstInherited]string{}, [firstInherited]string{}
 	for _, s := range []*computed{&a, &b} {
-		s.quirk, s.nowrap, s.onOneLine, s.cellNowrap, s.thin, s.keepsLines, s.leaned, s.ways, s.rtl, s.align, s.kids = false, false, false, false, false, false, false, 0, false, "", kidsFlow
+		s.quirk, s.nowrap, s.onOneLine, s.cellNowrap, s.thin, s.keepsLines, s.leaned, s.ways, s.rtl, s.align, s.alignAll, s.kids = false, false, false, false, false, false, false, 0, false, "", false, kidsFlow
 		s.lineTimes, s.linePx, s.room, s.wide, s.minH, s.maxH, s.clipH, s.clipW = 0, 0, 0, 0, 0, 0, 0, 0
 		s.cutsTop, s.cutsLeft, s.snug, s.extra, s.extraLeft = false, false, false, 0, 0
 		s.heightBy, s.clipHBy, s.clipWBy, s.linePxBy, s.lineSrc, s.trim, s.strip, s.lined = rates{}, rates{}, rates{}, rates{}, nil, nil, nil, false
@@ -574,6 +583,9 @@ func hexString(c rgba) string {
 // maxDigits is how many digits of an HTML width or height are kept as they are written.
 const maxDigits = 40
 
+// alignAll stands behind a value of text-align that comes from an align attribute.
+const alignAll = " all"
+
 // dimension reads an HTML width or height attribute as a CSS length. It is read for many of the
 // elements below it, so a number with more than maxDigits is written again in fewer.
 func dimension(s string) (string, bool) {
@@ -657,7 +669,7 @@ func (w *walker) hints(n *html.Node, p *props) {
 		case n.Data == "img" && v != "center" && v != "justify":
 			set(pFloat, v)
 		case n.Data != "table":
-			set(pTextAlign, v)
+			set(pTextAlign, v+alignAll)
 		case v == "center":
 			set(pMarginLeft, "auto")
 			set(pMarginRight, "auto")
@@ -690,7 +702,7 @@ func (w *walker) hints(n *html.Node, p *props) {
 		}
 		set(pPosition, "absolute")
 	case "center":
-		set(pTextAlign, "center")
+		set(pTextAlign, "center"+alignAll)
 	case "nobr":
 		set(pWhiteSpace, "nowrap")
 	case "font":
@@ -1146,9 +1158,10 @@ func resolve(n *html.Node, p *props, parent *computed, floated, pulled bool) (c 
 	}
 	switch v := p[pTextAlign]; {
 	case v.set && !globalWords[v.v]:
-		c.align = v.v
+		c.align, c.alignAll = strings.CutSuffix(v.v, alignAll)
+		c.alignAll = c.alignAll || strings.HasPrefix(v.v, "-")
 	case v.set && v.v == "initial":
-		c.align = ""
+		c.align, c.alignAll = "", false
 	case !v.set && n.Data == "th" && c.align == "":
 		c.align = "center"
 	}

@@ -218,11 +218,13 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	}
 	tables := map[*html.Node]*tableHints{}
 	letters := slices.ContainsFunc(valid, lettersRTL)
+	all.reorders = all.reorders || all.unread || slices.ContainsFunc(valid, ordersLetters)
 	pages := make([]*page, len(docs))
 	placed := make([]bool, len(docs))  // the part has a box that is placed on the page
 	ends := make([]bool, len(docs))    // and one that counts from the right side of another box
 	offs := make([]offPage, len(docs)) // what is outside the page in one of the windows
 	edge := m                          // for the readings that look for the edge of the page: see offpage.go
+	goes := make([]goings, 2*len(docs))
 	styles := new([maxDepth + 1]*computed)
 	outside := &cutWords{words: map[cutWord]bool{}}
 	labels := map[*html.Node]*html.Node{}
@@ -244,7 +246,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			read := func(doc *html.Node, m *matcher, off offPage, page, single, aged bool) *walker {
 				root := root
 				root.aged, root.forgets = aged, aged && age == oldAge
-				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels, once: &onceFits{kept: map[onceKey]*onceFit{}}}
+				w := &walker{sheet: all, tables: tables, state: views[v].state, seen: seen, part: i, inline: inline[i], m: *m, floated: i > 0, pulled: i > 0, unsure: unsure, singleView: single, styles: styles, selectRows: -1, off: off, age: newAge, labels: labels, goes: &goes[i], once: &onceFits{kept: map[onceKey]*onceFit{}}}
+				if doc != docs[i] {
+					w.goes = &goes[len(docs)+i]
+				}
 				if aged {
 					w.age = age
 				}
@@ -381,6 +386,7 @@ type walker struct {
 	laid      bool                       // it has a box that cuts off what is in it
 	unseen    []*html.Node               // the images that are cut off, when it is read in both ways
 	labels    map[*html.Node]*html.Node  // the text of the options that are shown, the same in each reading
+	goes      *goings                    // which boxes have something in them that can go to the right, the same
 	flow      flow                       // where the next text goes in a box that clips
 	since     int                        // where in out the box being read starts
 	selfUp    float64                    // the upFactor of the box being read in a row, or below 0 when the row says it
@@ -397,6 +403,7 @@ type walker struct {
 	sizes     *sizeNotes                 // what side works out more than once
 	once      *onceFits                  // the same for the whole reading
 	cuts      int                        // how many pieces of text such a box cut off
+	placedOff int                        // how many of them are in boxes whose place at the side is known: see ends.go
 	late      []cutWord                  // the words outside the shape of an element in a line
 	outside   *cutWords                  // the same for all windows
 	blank     bool                       // what is being read is not shown, and only takes up room
@@ -1985,6 +1992,8 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	c.rightW, c.rightLess, c.rightShare = w.rightWide(n, c, item, depth)
 	w.snugly(n, c, item, depth)
+	w.endly(n, c, item, depth)
+	c.lineLast = depth > 0 && w.flow.on && !item && c.own[pDisplay] == "" && c.partOfLine(n.Data) && c.pad(pMarginRight) >= 0 && w.ends(n, w.styles[depth-1])
 	if !marked {
 		w.shrinkInline(n, c, item, depth)
 	}
@@ -2127,6 +2136,11 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	}
 	leave := w.inTable(n, c, alts, at)
 	if w.flow.on {
+		defer func(cuts int) {
+			if c.endFits {
+				w.placedOff += w.cuts - cuts
+			}
+		}(w.cuts)
 		defer w.whole(n, c, alts)()
 		if kind := layoutOf(n.Data, c.own[pDisplay]); n.Data == "table" || kind == layoutCell {
 			outer, single := w.columns, w.single
@@ -2425,7 +2439,9 @@ func (w *walker) emptyTable(n *html.Node, c *computed, alts []computed) bool {
 // all of it is left out.
 func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) {
 	out, cuts, moved, ordered, link, marks := w.out, w.cuts, w.moved, w.ordered, w.link, w.marks
-	since, tilted := w.since, w.tilted
+	since, tilted, placedOff := w.since, w.tilted, w.placedOff
+	w.placedOff = 0
+	known := len(alts) == 0 && c.maybe == nil && c.onlyAcross()
 	w.tilted = len(alts) > 0 || c.maybe != nil || !c.onlyLevel()
 	w.since = len(out.b)
 	var label []byte
@@ -2443,6 +2459,9 @@ func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) 
 		if !w.tilted { // each box in the row goes up or down by itself
 			cuts = w.cuts
 		}
+		if known && !moved {
+			cuts += w.placedOff
+		}
 		switch all := (w.moved && w.cuts > cuts) || w.flow.under; {
 		case all && w.flow.page:
 			w.allOff(n)
@@ -2453,7 +2472,7 @@ func (w *walker) whole(n *html.Node, c *computed, alts []computed) (end func()) 
 				link.label, link.image = label, image
 			}
 		}
-		w.moved, w.ordered, w.flow.under, w.since, w.tilted = moved, ordered, false, since, tilted
+		w.moved, w.ordered, w.flow.under, w.since, w.tilted, w.placedOff = moved, ordered, false, since, tilted, placedOff
 	}
 }
 
