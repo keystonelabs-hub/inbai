@@ -1292,3 +1292,241 @@ func (c *computed) longRun(s string, line bool) (px float64) {
 	end(len(s))
 	return px
 }
+
+// sharer is a box that shares the room of a flex row with others, or a column of a grid.
+type sharer struct {
+	least, base float64 // how wide it is at least, and before the room that is left is shared
+	part        float64 // its part of that room
+}
+
+// shareOut is how much of the room px that is left one part gets when list shares it.
+func shareOut(list []sharer, px float64) float64 {
+	parts := 0.0
+	for _, s := range list {
+		px -= s.base
+		parts += s.part
+	}
+	kept := make([]bool, len(list))
+	for range list {
+		one, again := px/max(1, parts), false
+		for i, s := range list {
+			if !kept[i] && s.least > s.base+s.part*one {
+				kept[i], again = true, true
+				px, parts = px+s.base-s.least, parts-s.part
+			}
+		}
+		if !again {
+			break
+		}
+	}
+	return px / max(1, parts)
+}
+
+// lineIn is how wide a box that is as wide as what is in it is at least, with its margins, when it
+// has room px. It is as wide as its text on one line when there is room for that.
+func (f fit) lineIn(room float64) float64 {
+	px := min(f.most, max(room, f.least))
+	return max(f.least, px-min(px, max(0, px-f.low, f.less-(f.most-px))))
+}
+
+// shareWide is how wide box n is at least, with its margins, in a flex row or a grid that gives it
+// a part of its room. f is how wide it is for what is in it, and wide is how wide the row is at least.
+// That is sure only for a box that stands where the row starts and does not grow or shrink.
+func (w *walker) shareWide(n *html.Node, c *computed, f fit, depth int, wide float64) (px float64, is widthIs) {
+	rowNode, row := n.Parent, w.styles[depth-1]
+	if row.strange() || row.maybe != nil || c.maybe != nil || row.own[pOldBox] != "" || row.opaque(pGapX) || row.opaque(pJustify) {
+		return 0, widthUnsure
+	}
+	if shape, known := c.shape(); shape != 0 || !known { // its height can say how wide it is
+		return 0, widthUnsure
+	}
+	if row.grid() {
+		return w.columnWide(n, c, f, depth, wide)
+	}
+	sure := c.auto(pMinWidth) && c.auto(pMaxWidth) && !row.rtl && row.push() == 0 &&
+		!strings.Contains(row.own[pFlexWrap], "reverse") &&
+		(row.own[pFlexDirection] == "" || row.own[pFlexDirection] == "row")
+	before, after := w.addedBoxes(rowNode, row)
+	if before.present || before.unsure || after.present || after.unsure {
+		return 0, widthUnsure
+	}
+	var list []sharer
+	own, left, lost := -1, wide, wide == 0
+	for ch := rowNode.FirstChild; ch != nil && !w.m.spent; ch = ch.NextSibling {
+		if ch.Type == html.TextNode && strings.Trim(ch.Data, cssSpaces) != "" {
+			lost, sure = true, false
+		}
+		if ch.Type != html.ElementNode {
+			continue
+		}
+		in, there := w.styled(ch, row)
+		if !there {
+			continue
+		}
+		g, known := w.itemFit(ch, &in, row, depth-1, fitItem)
+		grow, ok := in.factor(pGrow, 0)
+		lost = lost || !known || !ok || grow < 0 || g.most >= infinite && ch != n
+		if order := in.own[pOrder]; order != "" && order != "0" || in.own[pDisplay] == "contents" {
+			sure = false
+		}
+		margins := in.pad(pMarginLeft) + in.pad(pMarginRight)
+		s, from := sharer{g.least, g.most, grow}, pBasis
+		if in.auto(pBasis) {
+			from = pWidth
+		}
+		v, state := in.px(from, wide)
+		if sized := !in.auto(from) && in.own[from] != "content"; sized && state == lenKnown {
+			s.base = in.boxOf(ch.Data, v, in.padsIn(wide)) + margins
+		} else if state, lost = lenNone, lost || sized; ch == n {
+			s.base = f.lineIn(infinite)
+		}
+		if ch == n {
+			own = len(list)
+			shrink, ok := in.factor(pShrink, 1)
+			sure = sure && ok && shrink == 0 && grow == 0 && own == 0 && s.base >= 2*f.least && state == lenKnown
+			if ok && shrink == 0 {
+				s.least = s.base
+			} else if s.least = f.least; !in.auto(pMinWidth) || in.scrollBox() {
+				s.least = min(s.least, g.least)
+			}
+		}
+		if len(list) > 0 {
+			left -= row.gap(pGapX)
+		}
+		list = append(list, s)
+	}
+	if own < 0 || w.m.spent {
+		return 0, widthUnsure
+	}
+	if px = list[own].least; !lost {
+		px = max(px, rowPart(list, own, left, row.flexWraps()))
+	}
+	if c.own[pMaxWidth] != "" {
+		v, state := c.px(pMaxWidth, wide)
+		if state != lenKnown {
+			return 0, widthUnsure
+		}
+		px = min(px, c.boxOf(n.Data, v, c.padsIn(wide))+c.pad(pMarginLeft)+c.pad(pMarginRight))
+	}
+	if sure {
+		return px, widthKnown
+	}
+	return px, widthUnsure
+}
+
+// rowPart is how wide box own of list is in a flex row that leaves them px together.
+func rowPart(list []sharer, own int, px float64, wraps bool) float64 {
+	s, one := list[own], shareOut(list, px)
+	if one >= 0 || wraps {
+		return s.base + s.part*max(0, one)
+	}
+	for i, o := range list {
+		if i != own {
+			px -= max(o.base, o.least)
+		}
+	}
+	return min(s.base, px)
+}
+
+// columnWide is shareWide for a grid.
+func (w *walker) columnWide(n *html.Node, c *computed, f fit, depth int, wide float64) (px float64, is widthIs) {
+	rowNode, row := n.Parent, w.styles[depth-1]
+	list := w.holding(rowNode, row, depth-1, row.wide)
+	from, to, known := w.lines(n, c, rowNode, row, len(list))
+	if len(list) == 0 {
+		return max(f.least, fillLeast(row)), widthUnsure
+	}
+	if !known || to <= from || !w.m.pay(1+len(list)/8) {
+		return 0, widthUnsure
+	}
+	gap := row.gap(pGapX)
+	left := wide - gap*float64(len(list)-1) // what the columns have that take what is left
+	var parts []sharer
+	most := func(t track) float64 {
+		switch {
+		case t.line:
+			return max(t.all, t.least)
+		case t.rest && !t.holds:
+			return infinite
+		case t.rest:
+			return max(t.all, t.low, t.least)
+		case t.words:
+			return max(t.held, t.low)
+		}
+		return max(t.high, t.low)
+	}
+	fills := 0 // how many columns are as wide as what is in them, and wider when there is room
+	for _, t := range list {
+		if t.fr {
+			s := sharer{t.low, 0, t.part}
+			if t.holds {
+				s.least = max(s.least, t.held)
+			}
+			parts = append(parts, s)
+			continue
+		}
+		left -= most(t)
+		if t.rest && !t.line {
+			fills++
+		}
+	}
+	one := max(0, shareOut(parts, left))
+	alone := to == from+1
+	between := strings.HasSuffix(row.own[pJustify], "space-between")
+	sure := from == 0 && !row.rtl && pushOf(row.own[pJustify], false) == 0 && (between || !strings.Contains(row.own[pJustify], "space-")) && c.auto(pWidth) && c.auto(pMinWidth) && c.auto(pMaxWidth)
+	holds := true
+	for _, t := range list[from:to] {
+		holds, sure = holds && t.holds, sure && !t.fr && !t.rest && !t.words && !t.share && t.low == t.high
+		own := f.least
+		if !alone {
+			own = 0
+		}
+		switch {
+		case t.fr:
+			if px += max(t.low, t.part*one); alone && t.holds {
+				px = max(px, own)
+			}
+		case t.rest || t.words:
+			room := left + most(t)
+			if t.words {
+				px += max(t.low, own)
+			} else if t.line {
+				px += max(t.low, f.lineIn(room))
+			} else if own = max(t.low, own); len(parts) == 0 && stretches(row.own[pJustify]) && room < infinite {
+				part := 1 / float64(fills)
+				px += max(own, own*(1-part)+room*part)
+			} else if alone && room < infinite {
+				px += max(own, f.lineIn(room))
+			} else {
+				px += own
+			}
+		default:
+			px += t.low
+		}
+	}
+	px += gap * float64(to-from-1)
+	if holds {
+		px = max(px, f.least)
+	}
+	if !c.auto(pWidth) {
+		margins := c.pad(pMarginLeft) + c.pad(pMarginRight)
+		if v, state := c.px(pWidth, max(0, px-margins)); state == lenKnown {
+			px = c.boxOf(n.Data, v, c.padsIn(px)) + margins
+		}
+	}
+	if sure {
+		return px, widthKnown
+	}
+	return px, widthUnsure
+}
+
+// fillLeast is how wide a column is at least in a grid that has as many as there is room for.
+func fillLeast(row *computed) float64 {
+	in, is := strings.CutPrefix(row.own[pGridTracks], "repeat(auto-fi")
+	if _, rest, ok := strings.Cut(strings.TrimSuffix(in, ")"), ","); is && ok && len(cssWords(rest, "")) == 1 {
+		if t, ok := trackOf(cssTrim(rest), row, row.wide); ok && row.own[pGridFlow] == "" {
+			return t.low
+		}
+	}
+	return 0
+}

@@ -41,6 +41,7 @@ const longList = 3888
 type fit struct {
 	least, most, less, low, loss float64
 	share, parted                bool
+	pull                         float64 // how much the margins below 0 of what is in a line take off it
 }
 
 var unfit = fit{least: infinite, most: infinite, less: infinite, loss: infinite}
@@ -50,17 +51,17 @@ func exactly(px float64) fit { return fit{least: px, most: px, low: px} }
 
 // below is a and b, one below the other.
 func (a fit) below(b fit) fit {
-	return fit{max(a.least, b.least), max(a.most, b.most), max(a.less, b.less), max(a.low, b.low), max(a.loss, b.loss), a.share || b.share, a.parted || b.parted}
+	return fit{max(a.least, b.least), max(a.most, b.most), max(a.less, b.less), max(a.low, b.low), max(a.loss, b.loss), a.share || b.share, a.parted || b.parted, max(a.pull, b.pull)}
 }
 
 // beside is a and b, one beside the other.
 func (a fit) beside(b fit) fit {
-	return fit{a.least + b.least, a.most + b.most, a.less + b.less, a.low + b.low, a.loss + b.loss, a.share || b.share, a.parted || b.parted}
+	return fit{a.least + b.least, a.most + b.most, a.less + b.less, a.low + b.low, a.loss + b.loss, a.share || b.share, a.parted || b.parted, a.pull + b.pull}
 }
 
 // wider is a with px more.
 func (a fit) wider(px float64) fit {
-	return fit{a.least + px, a.most + px, a.less, a.low + px, a.loss, a.share, a.parted}
+	return fit{a.least + px, a.most + px, a.less, a.low + px, a.loss, a.share, a.parted, a.pull}
 }
 
 // fitKey is a box, the room it is read in, and what is worked out for it.
@@ -76,6 +77,7 @@ type sizeNotes struct {
 	fits   map[fitKey]fit         // how wide what is in a box is: see fitIn
 	tracks map[fitKey][]track     // the columns of the grids and tables: see holding and columnsOf
 	order  map[*html.Node]*turns  // see turns and cells
+	single map[*html.Node]bool    // see oneWide
 	rows   map[*html.Node]*rowSum // the rows of the grids: see inRows
 	bare   bool                   // a picture that does not say how wide it is asks for no room
 	grows  map[*html.Node]growing
@@ -157,6 +159,9 @@ func (w *walker) onceKey(key fitKey, c *computed, depth int) onceKey {
 	of.around, of.out, of.trim, of.strip, of.maybe, of.lineSrc, of.found, of.sizes = nil, nil, nil, nil, nil, nil, nil, nil
 	of.leastW, of.leastIn, of.wordsW, of.lineW, of.rightW, of.rightLess, of.rightShare = 0, 0, 0, 0, 0, 0, false
 	of.most, of.holds, of.reaches, of.asWide, of.hugs, of.isSnug, of.unshared = 0, 0, extentX{}, false, fit{}, false, false
+	of.floatLeft, of.floatRight = false, false
+	of.atEnd, of.endsKnown, of.endSure, of.endMore, of.endFits, of.endIn, of.spot, of.spots = fit{}, false, false, 0, false, 0, spot{}, nil
+	of.lineLast, of.drifts = false, false
 	var h maphash.Hash
 	h.SetSeed(onceSeed)
 	maphash.WriteComparable(&h, of)
@@ -339,7 +344,7 @@ func (w *walker) spare(depth int, read func()) bool {
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, rows: map[*html.Node]*rowSum{}}
+	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, single: map[*html.Node]bool{}, rows: map[*html.Node]*rowSum{}}
 	if depth > 0 { // it holds for the other boxes in the same one too
 		if in := w.styles[depth-1]; in.sizes == nil {
 			in.sizes = w.sizes
@@ -1032,7 +1037,7 @@ func (w *walker) placer(n *html.Node, c *computed, depth int) (wide float64, by 
 // counts from.
 func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	f := &w.flow
-	c.hugs, c.isSnug, c.fitted, c.atLeast, c.endsLine, c.lineWord, c.rowWide, c.held = fit{}, false, false, 0, false, 0, 0, false
+	c.hugs, c.isSnug, c.fitted, c.atLeast, c.atLeastIs, c.endsLine, c.lineWord, c.rowWide, c.held = fit{}, false, false, 0, widthLeast, false, 0, 0, false
 	if !f.on || c.own[pPosition] == "" || c.own[pPosition] == "static" {
 		return
 	}
@@ -1069,7 +1074,7 @@ func (w *walker) snugly(n *html.Node, c *computed, item bool, depth int) {
 	if _, ok := c.size(pMinWidth); !ok && !c.auto(pMinWidth) {
 		return
 	}
-	if word := sizeWord(c.own[pWidth]); word != "" && (word != "max-content" || !c.outOfFlow() || !c.auto(pMaxWidth)) {
+	if word := sizeWord(c.own[pWidth]); word != "" && (word != "max-content" && (word != "fit-content" || !f.origin.ended) || !c.outOfFlow() || !c.auto(pMaxWidth)) {
 		return
 	}
 	if c.outOfFlow() && !c.auto(pLeft) || !c.outOfFlow() && !c.floats() && layoutOf(n.Data, c.own[pDisplay]) != layoutBox {
@@ -1098,19 +1103,37 @@ func (w *walker) originFit(n *html.Node, depth int) {
 	}
 	if !by.fitted {
 		by.fitted, by.atLeast = true, infinite
-		if at.loose || d > 0 && !by.outOfFlow() && by.auto(pWidth) && w.styles[d-1].kids != kidsFlow {
-			by.atLeast = w.originWide(m, by, d, at.w)
+		if at.loose || d > 0 && !by.outOfFlow() && w.styles[d-1].kids != kidsFlow &&
+			(by.auto(pWidth) || w.styles[d-1].grid() && strings.Contains(by.own[pWidth], "%")) {
+			by.atLeast, by.atLeastIs = w.originWide(m, by, d, at.w)
 		}
+	}
+	switch by.atLeastIs {
+	case widthKnown:
+		at.w = by.atLeast
+	case widthUnsure:
+		at.less, at.canBe = true, by.atLeast
+		return
 	}
 	at.least = min(at.w, by.atLeast)
 }
 
+// widthIs is what is known of a width.
+type widthIs uint8
+
+const (
+	widthLeast  widthIs = iota // the box is that wide at least, and about that wide
+	widthKnown                 // it is just that wide
+	widthUnsure                // it can be that wide, and it can be much wider
+)
+
 // originWide is how wide box n is at least inside its border when it is as wide as what is in it
 // and has room px at most. It is as wide as its text on one line when there is room for that. A
 // cell and a box in a flex row can get less room than that, and are as wide as their longest word.
-// For a box that shares a row in another way, and for what cannot be measured, it is infinite.
-func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) float64 {
-	shared := partOf(n.Data, c.own[pDisplay]) == partCell
+// For what cannot be measured it is infinite.
+func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) (px float64, is widthIs) {
+	shared, parted, all, snug := partOf(n.Data, c.own[pDisplay]) == partCell, false, false, false
+	wide := 0.0 // how wide the row is at least
 	if depth > 0 && !c.outOfFlow() {
 		if in := w.styles[depth-1]; in.kids != kidsFlow {
 			self := func(p, all prop) bool { // the box is not made as wide as its row or column
@@ -1120,32 +1143,64 @@ func (w *walker) originWide(n *html.Node, c *computed, depth int, room float64) 
 				}
 				return !stretches(v) && v != opaqueValue && c.auto(pWidth)
 			}
+			auto := c.own[pMarginLeft] == "auto" || c.own[pMarginRight] == "auto"
 			grow, known := c.factor(pGrow, 0)
+			fills := in.auto(pWidth) && in.auto(pMaxWidth) && !in.floats() && !in.outOfFlow() && !strings.HasPrefix(in.own[pDisplay], "inline") &&
+				(depth < 2 || w.styles[depth-2].kids == kidsFlow) // the row is as wide as the box around it
+			if _, state := in.px(pWidth, 0); fills || state == lenKnown {
+				wide = in.wide
+			}
 			switch {
 			case in.flex() && in.column():
 				if !self(pAlignSelf, pAlignItems) {
-					return infinite
+					return infinite, widthLeast
 				}
 			case in.flex():
-				if !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis) {
-					return infinite
+				shared, parted = true, !known || grow != 0 || !c.auto(pWidth) || !c.auto(pBasis)
+			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "":
+				shared, parted, snug = true, true, self(pJustifySelf, pJustifyItems) || auto && c.auto(pWidth)
+			case !self(pJustifySelf, pJustifyItems):
+				if track := in.own[pGridTracks]; track != "" && !strings.Contains(track, "fr") && !strings.Contains(track, "auto") && !auto {
+					shared, parted = true, true // one column of a length of its own
+					break
 				}
-				shared = true
-			case in.own[pGridColumns] != "" || in.own[pGridAreas] != "" || in.own[pGridFlow] != "" || in.own[pGridAuto] != "" || c.own[pPlace] != "" || !self(pJustifySelf, pJustifyItems):
-				return infinite
+				if in.own[pGridTracks] != "" || fills && stretches(in.own[pJustify]) || !c.auto(pWidth) {
+					return infinite, widthLeast
+				}
+				all = true // it is as wide as the widest box in its column
 			}
 		}
 	}
 	var in fit
-	if !w.spare(depth, func() { in = w.boxFit(n, c, depth) }) || in.most >= infinite || in.share {
-		return infinite
-	}
+	known := w.spare(depth, func() {
+		if in = w.boxFit(n, c, depth); all {
+			in = w.itemsFit(n.Parent, w.styles[depth-1], depth-1, fitItem)
+		}
+	}) && in.most < infinite && !in.share
 	around := c.pad(pMarginLeft) + c.pad(pMarginRight) + c.rims.left + c.rims.right
-	if shared {
-		return max(0, in.least-around)
+	switch {
+	case !known && (all || shared && w.styles[depth-1].flex()):
+		return 0, widthUnsure
+	case !known && !parted:
+		return infinite, widthLeast
+	case all:
+		return max(0, in.lineIn(room+around)-around), widthUnsure
+	case !shared:
+		return max(0, in.lineIn(room+around)-around), widthLeast
+	case !parted:
+		return max(0, in.least-around), widthLeast
+	case !known:
+		in = fit{}
 	}
-	px := min(in.most, max(room+around, in.least))
-	return max(0, max(in.least, px-min(px, max(0, px-in.low, in.less-(in.most-px))))-around)
+	is = widthUnsure
+	w.spare(depth, func() { px, is = w.shareWide(n, c, in, depth, wide) })
+	switch {
+	case snug:
+		px, is = max(in.lineIn(px), in.least), widthUnsure
+	case w.styles[depth-1].flex() && c.auto(pMinWidth) && !c.scrollBox(), partOf(n.Data, c.own[pDisplay]) == partTable:
+		px = max(px, in.least)
+	}
+	return max(0, px-around), is
 }
 
 // lastOnLine is true when box n is the last thing in its parent, which is a box on a line with a
@@ -1445,37 +1500,127 @@ func (w *walker) emptyOn(ch *html.Node, c *computed, depth int, one bool, left *
 }
 
 // roomSure is true when the room that a percentage of box n is a part of is known: the boxes
-// around it are plain blocks, up to one with a width of its own.
-func (w *walker) roomSure(n *html.Node, depth int) bool {
+// around it are plain blocks, up to one with a width of its own. For a box that stands at, see spot,
+// that can also be a box that putAtEnd put, and more is how much wider than it is read a table is by
+// what is in it.
+func (w *walker) roomSure(n *html.Node, depth int, at float64) (sure bool, more float64) {
+	room := w.flow.end - w.flow.left // at least, and how much there is in the box that is looked at
 	for range maxNear {
 		if depth == 0 {
-			return true
+			return true, 0
 		}
 		if !w.m.pay(1) {
-			return false
+			return false, 0
 		}
 		n = n.Parent
 		c, item := w.styles[depth-1], depth > 1 && w.styles[depth-2].kids != kidsFlow
+		for _, p := range []prop{pMarginLeft, pMarginRight, pPadLeft, pPadRight} {
+			room += max(0, c.pad(p))
+		}
+		if at > 0 && (c.endIn > 0 || item && c.spot.alone && w.styles[depth-2].hugsOne(c)) {
+			return true, 0
+		}
 		depth--
 		as := layoutOf(n.Data, c.own[pDisplay])
+		if at > 0 && as == layoutCell && !c.strange() {
+			table, up := w.tableOf(n, depth)
+			if table == nil || !w.oneWide(table, w.styles[up]) {
+				return false, 0
+			}
+			if wide := w.boxFit(table, w.styles[up], up).least; wide > room+tinyPx {
+				return false, min(wide, unknownPx) - room
+			}
+			if in := w.styles[up]; in.endIn > 0 {
+				return true, 0
+			} else if _, state := in.px(pWidth, 0); state != lenKnown || in.strange() || !in.auto(pMinWidth) || !in.auto(pMaxWidth) ||
+				in.floats() || in.outOfFlow() || up > 0 && w.styles[up-1].kids != kidsFlow {
+				return false, 0
+			} else if _, ok := in.size(pWidth); ok {
+				return true, 0
+			} else if !in.holdsEnd(at) {
+				return false, 0
+			}
+			n, depth = table, up
+			continue
+		}
 		if as == layoutInline && !item && !c.floats() && !c.outOfFlow() {
 			continue
 		}
 		if c.strange() || item || partOf(n.Data, c.own[pDisplay]) != partNone || c.opaque(pMinWidth) || c.opaque(pMaxWidth) ||
 			n.Data == "fieldset" || n.Data == "legend" { // as wide as what is in it
-			return false
+			return false, 0
 		}
 		if _, ok := c.size(pWidth); ok && !strings.Contains(c.own[pMinWidth]+c.own[pMaxWidth], "%") {
-			return true
+			return true, 0
+		}
+		if at > 0 && !c.holdsEnd(at) {
+			return false, 0
 		}
 		if _, state := c.px(pWidth, 0); state == lenKnown {
 			continue
 		}
 		if !c.auto(pWidth) || c.floats() || c.outOfFlow() || as == layoutBox {
-			return false
+			return false, 0
 		}
 	}
-	return false
+	return false, 0
+}
+
+// oneWide is true for a table with the style c that surely has one column, which is as wide as it.
+func (w *walker) oneWide(table *html.Node, c *computed) bool {
+	one, ok := w.sizes.single[table]
+	if ok || table.Data != "table" || c.own[pDisplay] != "" && c.own[pDisplay] != "table" {
+		return one
+	}
+	var rows func(n *html.Node, c *computed) bool
+	rows = func(n *html.Node, c *computed) bool {
+		for ch := range n.ChildNodes() {
+			switch {
+			case ch.Type != html.ElementNode || ch.Data == "caption":
+				continue
+			case !partTags[ch.Data]:
+				return false
+			}
+			in, there := w.styled(ch, c)
+			if d := in.own[pDisplay]; w.m.spent || there && d != "" && !strings.HasPrefix(d, "table-row") || in.outOfFlow() || in.floats() {
+				return false
+			}
+			if ch.Data != "tr" {
+				if n != table || !rows(ch, &in) {
+					return false
+				}
+				continue
+			}
+			cells := 0
+			for cell := range ch.ChildNodes() {
+				if cell.Type != html.ElementNode {
+					continue
+				}
+				if v, _ := attrOf(cell, "rowspan"); v != "" && v != "1" {
+					return false // it can be beside the cells of the next rows
+				}
+				cells += w.span(cell, "colspan")
+			}
+			if cells > 1 {
+				return false
+			}
+		}
+		return true
+	}
+	one = !w.sheet.hasAdded && rows(table, c)
+	if !w.m.spent {
+		w.sizes.single[table] = one
+	}
+	return one
+}
+
+// partTags are the parts of a table that have cells in them.
+var partTags = words("tr tbody thead tfoot")
+
+// hugsOne is true for a row that putAtEnd put and that is as wide as the only box in it, which has the
+// style in.
+func (c *computed) hugsOne(in *computed) bool {
+	return c.endIn > 0 && c.auto(pWidth) && c.auto(pMinWidth) && c.auto(pMaxWidth) && in.auto(pWidth) && in.auto(pMaxWidth)
 }
 
 // drawnOff is true for a box that a style can draw at another place than its own.
@@ -1580,7 +1725,7 @@ func (w *walker) linesFit(n *html.Node, c *computed, depth int, tied bool) fit {
 	if l.end(); l.lost {
 		return unfit
 	}
-	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.loss, l.all.share, l.all.parted}
+	f := fit{l.all.least, l.all.most + l.floats, l.less, l.all.low + l.lowFloats, l.loss, l.all.share, l.all.parted, l.all.pull}
 	if _, one := attrOf(n, "nowrap"); one && partOf(n.Data, c.own[pDisplay]) == partCell {
 		if _, ok := c.size(pWidth); !ok {
 			f.least = f.most
@@ -1630,7 +1775,7 @@ func (l *lineFit) add(px, low float64) {
 func (l *lineFit) box(f fit) {
 	l.word, l.line, l.less, l.loss = l.word+f.least, l.line+f.most, l.less+f.less, l.loss+f.loss
 	l.low, l.parts, l.all.share = l.low+f.low, l.parts+1, l.all.share || f.share
-	l.all.parted = l.all.parted || f.parted
+	l.all.parted, l.all.pull = l.all.parted || f.parted, l.all.pull+f.pull
 }
 
 func (l *lineFit) added(b addedBox) {
@@ -1803,7 +1948,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 		f := w.boxFit(ch, &in, depth)
 		l.all.least, l.floats, l.less = max(l.all.least, f.least), l.floats+max(0, f.most), l.less+f.less
 		l.lowFloats, l.loss, l.all.share = l.lowFloats+max(0, f.low), l.loss+f.loss, l.all.share || f.share
-		l.all.parted = l.all.parted || f.parted
+		l.all.parted, l.all.pull = l.all.parted || f.parted, l.all.pull+f.pull
 	case isPicture(ch):
 		f := w.boxFit(ch, &in, depth)
 		if kind != layoutInline && kind != layoutBox {
@@ -1831,7 +1976,7 @@ func (l *lineFit) element(ch *html.Node, c *computed, depth int) {
 		left, ok := in.sideOf(pMarginLeft, pPadLeft)
 		right, also := in.sideOf(pMarginRight, pPadRight)
 		l.lost, l.all.share = l.lost || !ok || !also, l.all.share || in.shares()
-		l.all.parted = l.all.parted || in.fluid()
+		l.all.parted, l.all.pull = l.all.parted || in.fluid(), l.all.pull-min(0, in.pad(pMarginLeft))-min(0, in.pad(pMarginRight))
 		l.add(left, left)
 		l.read(ch, &in, depth)
 		l.add(right, right)
@@ -1930,6 +2075,7 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 	default:
 		if f = w.fitIn(n, c, depth).wider(pads); n.Data == "button" {
 			f = f.wider(buttonRoom)
+			f.low -= buttonRoom // its edges can be set to nothing
 		}
 	}
 	switch wide = c.boxOf(n.Data, wide, pads); {
@@ -2189,9 +2335,9 @@ func (w *walker) itemsFit(n *html.Node, c *computed, depth int, kind fitKind) fi
 	}
 	more := px + gap*float64(count-1)
 	if others == 0 { // the boxes in it make no column wider
-		return fit{more, more, infinite, more, infinite, most.share, most.parted}
+		return fit{more, more, infinite, more, infinite, most.share, most.parted, most.pull}
 	}
-	return fit{more + others*most.least, more + parts*most.most, infinite, more + others*most.low, infinite, most.share, most.parted}
+	return fit{more + others*most.least, more + parts*most.most, infinite, more + others*most.low, infinite, most.share, most.parted, most.pull}
 }
 
 // itemFit is boxFit for ch, a box with the style in, in a flex box or a grid with the style c
@@ -2443,7 +2589,7 @@ func (t *columnFit) row(n *html.Node, c *computed, depth int) {
 			last.low = f.low - (has.low - last.low)
 		}
 		last.share, last.loss = last.share || f.share, max(last.loss, f.loss)
-		last.parted = last.parted || f.parted
+		last.parted, last.pull = last.parted || f.parted, max(last.pull, f.pull)
 		words := f.least
 		if v, ok := in.size(pWidth); ok {
 			room, _ := t.w.cellRoom(ch, &in)

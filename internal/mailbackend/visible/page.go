@@ -18,7 +18,9 @@ const (
 	maxScattered = 2
 	shortPiece   = 32
 
-	leftOut = "[…]" // stands for the cells left out of a line of a table
+	nearLines = 3 // how far to look for the line that the other view shows more or less of
+
+	leftOut = "[…]" // stands for the cells left out of a line of a table, or words left out of a line
 )
 
 // page is the text of a message part in one view, made to be compared with the same part
@@ -46,6 +48,7 @@ type pageLine struct {
 	// This line lost a word to a layout clip in flow.go (so different view widths may clip at
 	// different word boundaries while leaving the same visible tail).
 	clipped bool
+	gap     int // where words that only one of the views shows were left out of text, plus one
 }
 
 type unit struct{ start, line int }
@@ -212,6 +215,9 @@ func (p *page) keep(q *page, steps *int) {
 			pt := strings.Join(strings.Fields(strings.ToLower(p.lines[p.units[i].line].text)), " ")
 			pu := p.unit(i)
 			for j := next; j < len(q.units); j++ {
+				if *steps--; *steps < 0 {
+					return 0, 0, 0
+				}
 				if used[j] || !q.lines[q.units[j].line].clipped {
 					continue
 				}
@@ -223,6 +229,31 @@ func (p *page) keep(q *page, steps *int) {
 				if pt != "" && strings.HasSuffix(qt, " "+pt) {
 					return i + 1, j, j + 1
 				}
+			}
+		}
+		// If one view left a run of words out of the line and the other did not, keep what both have
+		// and say where it was.
+		at := &p.lines[p.units[i].line]
+		mine := strings.Join(strings.Fields(at.text), " ")
+		for j := next; j < min(len(q.units), next+nearLines); j++ {
+			other := &q.lines[q.units[j].line]
+			if used[j] || !at.clipped && !other.clipped {
+				continue
+			}
+			theirs := strings.Join(strings.Fields(other.text), " ")
+			if *steps -= 1 + (len(mine)+len(theirs))/16; *steps < 0 {
+				return 0, 0, 0
+			}
+			if at.gap > 0 && theirs == mine {
+				return i + 1, j, j + 1
+			}
+			short, long := mine, theirs
+			if len(short) > len(long) {
+				short, long = long, short
+			}
+			if gap := gapIn(short, long); gap > 0 && (at.gap == 0 || at.gap == gap && short == mine) {
+				at.text, at.gap = short, gap
+				return i + 1, j, j + 1
 			}
 		}
 		return 0, 0, 0
@@ -274,6 +305,27 @@ func (p *page) keep(q *page, steps *int) {
 	}
 }
 
+// gapIn returns where long has one run of words that short does not have, plus one, or 0 when that is
+// not the only thing it has more.
+func gapIn(short, long string) int {
+	if short == "" || len(short) >= len(long) {
+		return 0
+	}
+	at := 0 // where the first word starts that is not the same
+	for i := 0; i < len(short) && short[i] == long[i]; i++ {
+		if short[i] == ' ' {
+			at = i + 1
+		}
+	}
+	if strings.HasPrefix(long, short+" ") {
+		return len(short) + 1
+	}
+	if rest := short[at:]; !strings.HasSuffix(long, " "+rest) {
+		return 0
+	}
+	return at + 1
+}
+
 // run is text that stands together in two views: units i to iEnd of the page, and j to jEnd
 // of the other one.
 type run struct{ i, iEnd, j, jEnd int }
@@ -312,6 +364,10 @@ func (p *page) result() (text string, dropped bool) {
 		}
 	}
 	for _, l := range p.lines {
+		if l.gap > 0 {
+			dropped = true
+			l.text = strings.TrimSpace(strings.TrimSpace(l.text[:l.gap-1]) + " " + leftOut + " " + l.text[l.gap-1:])
+		}
 		if p.lines[l.like].gone {
 			mark()
 		} else {

@@ -34,6 +34,13 @@ type origin struct {
 	lineSide      bool      // and the left side of the page is what cuts it off
 	by            *computed // the style of the box, when there is one
 	sided         bool      // see flow.sided
+	put           float64   // see flow.putBy
+	ended         bool      // it is a box that putAtEnd put
+	sharesBy      float64   // see flow.sharesBy
+	was           float64   // how wide it was taken to be before that
+	stays         float64   // how much of what the box can be narrower does not move its right side
+	less          bool      // it can be less wide than w, and then it is canBe wide at least
+	canBe         float64
 }
 
 // whole is true for the page itself, which stands around the outermost box that cuts something off.
@@ -177,6 +184,12 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		}
 		w, set := c.px(pWidth, at.w)
 		var beside rates
+		held := false // its least width is a length, and it is that wide
+		if set == lenKnown && (at.ended || at.put > 0) && at.by != nil && at.by.auto(pWidth) && !strings.Contains(c.own[pMinWidth], "%") {
+			if least, state := c.px(pMinWidth, at.w); state == lenKnown && least > w {
+				w, held = least, true
+			}
+		}
 		if set == lenKnown { // the end is that of its margin, and the width that of what is in it
 			w = c.boxOf(tag, w, c.pad(pPadLeft)+c.pad(pPadRight)) + c.pad(pMarginLeft) + c.pad(pMarginRight)
 			beside = c.rate(pMarginLeft, false).plus(c.rate(pMarginRight, false))
@@ -192,26 +205,60 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 		}
 		// A box that is as wide as what is in it can end before the place that its most width gives.
 		// The widths are measured roughly, so less than a letter before the edge is not counted.
-		if at.least < at.w && f.cut.left > -infinite && !c.startsIn(tag, at.x+at.least-v, w, set, at.x, f.cut.left-c.font/4) {
+		least := at.least
+		if at.ended && at.by.auto(pWidth) {
+			if at.put > 0 && (!c.startKnown(set) || c.isSnug && c.shares()) {
+				// Where it starts is not known well enough to go by where that box was put.
+				if start := at.x - at.put; !c.keptAt(tag, start, at.was, least, v, w, set, f.cut.left) {
+					f.allOut()
+					return
+				}
+			}
+			// The right side of such a box moves less than the box can be narrower.
+			least = max(least, at.w+at.wBy[2].lo+at.stays)
+		}
+		if least < at.w && f.cut.left > -infinite && !c.startsIn(tag, at.x+least-v, w, set, at.x, f.cut.left-c.font/4) {
 			f.allOut()
 			return
+		}
+		if at.less && at.canBe < at.w && f.cut.left > -infinite {
+			part, in := w, at.canBe
+			if set == lenKnown && strings.Contains(c.own[pWidth], "%") {
+				part = w * in / at.w
+			}
+			if v, _ := c.px(pRight, in); !c.startsIn(tag, at.x+in-v, part, set, at.x, f.cut.left-c.font/4) {
+				f.narrowClip = true
+			}
 		}
 		if at.wBy.unknown() && f.cut.right < infinite {
 			f.cut = edges{infinite, -infinite, -infinite, infinite}
 			return
 		}
-		less := 0.0
-		if set == lenNone && c.isSnug {
+		less, snug := 0.0, c.isSnug && (set == lenNone || sizeWord(c.own[pWidth]) == "fit-content")
+		if snug {
 			w, less = c.snugIn(at.w - v)
 			x = at.x + at.w - v - w
 		}
-		if end := at.x + at.w - v; paged || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
+		f.slides, f.soft = f.slides-at.stays, max(0, f.soft-at.stays)
+		// What is in a box with a width can go past its right side.
+		sure := set == lenKnown && (held || c.auto(pMinWidth)) && x > f.x
+		if end := at.x + at.w - v; paged || sure || at.sharesBy > 0 && (snug || set == lenKnown) || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
-			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {0, less}})
+			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {at.stays, less - at.stays}})
 			f.slides += less
 			if alone { // a length of a size that is not sure says nothing about the page
 				f.xBy[2].lo = max(f.xBy[2].lo, 0)
+			}
+		} else {
+			f.xBy[2].hi = max(0, f.xBy[2].hi-at.stays) // it ends before the edge
+			if at.sharesBy > 0 {
+				// Where it starts is not known, as its width is not.
+				f.narrowClip = f.narrowClip || f.cut.left > -infinite
+			}
+			if snug && at.ended && x < f.x {
+				// It is wider than the box it counts from.
+				f.x = x
 			}
 		}
 	}
@@ -238,19 +285,39 @@ func (c *computed) oneRow(room, far float64) bool {
 	return v+c.rowWide+sides <= far && (c.nowrap || c.endsLine && v+c.rowWide+sides <= room)
 }
 
+// startKnown is true when it is known how far before its end a box starts at most. set says whether
+// it has a width.
+func (c *computed) startKnown(set lenState) bool {
+	_, state := c.px(pMinWidth, 0)
+	if state == lenKnown && strings.Contains(c.own[pMinWidth], "%") || state != lenKnown && !c.auto(pMinWidth) {
+		return false
+	}
+	return set == lenKnown || set == lenNone && c.isSnug
+}
+
+// keptAt is false when a box that ends v before the right side of the box it counts from can start
+// before left. That box starts at x, and is wide at most and least at least.
+func (c *computed) keptAt(tag string, x, wide, least, v, w float64, set lenState, left float64) bool {
+	if set == lenNone && c.own[pMaxWidth] == "" && x+wide-v-c.pad(pMarginRight)+c.movedBack() <= left {
+		return false
+	}
+	if set == lenKnown && x+wide-v-w < left {
+		return false
+	}
+	return least >= wide || left == -infinite || c.startsIn(tag, x+least-v, w, set, x, left-c.font/4)
+}
+
 // startsIn is true when a box that ends at end, or after it, surely starts at left or after it.
 // The box it counts from starts at x. w is the width of the box when set says that it has one.
 func (c *computed) startsIn(tag string, end, w float64, set lenState, x, left float64) bool {
 	switch least, state := c.px(pMinWidth, 0); {
-	case state == lenKnown && strings.Contains(c.own[pMinWidth], "%"), state != lenKnown && !c.auto(pMinWidth):
+	case !c.startKnown(set):
 		return false
 	case set == lenKnown:
 		if state == lenKnown {
 			w = max(w, c.boxOf(tag, least, c.pad(pPadLeft)+c.pad(pPadRight))+c.pad(pMarginLeft)+c.pad(pMarginRight))
 		}
 		return end-w >= left
-	case set != lenNone || !c.isSnug:
-		return false
 	case c.nowrap || !c.auto(pWidth):
 		return end-c.hugs.most >= left
 	}

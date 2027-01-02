@@ -104,6 +104,23 @@ type flow struct {
 	further  float64 // how much further to the right the box can start: see inGrid
 	spill    float64 // the same, also when the box ends before the edge: for text that is too wide for it
 	slides   float64 // how much further to the right all that is here can be: see pushRight
+	gives    float64 // how much narrower the box around the text can be, when it stands at givesAt: see ends.go
+	givesAt  float64 // where that box stands in its line: 0.5 is the middle and 1 the right side
+	drift    float64 // how much further to the right a box of a width that is not known can start
+	stop     float64 // where such a box ends at most
+	soft     float64 // the part of slides that comes from boxes placed by putAtEnd
+	putBy    float64 // how far to the right the boxes around the text are put by putAtEnd
+	sharesBy float64 // the part of putBy of boxes that can start further to the left: see spot
+	sharesIn edges   // and what cuts off the text around such a box
+	slimLeft float64 // the left edge for such a box on a narrow screen, or -infinite
+	slimEnd  float64 // the same for the right edge, or infinite
+	away     float64 // the same for a box out of the flow that stays where it is read
+	bend     bending // for the lines of a box that counts from a box that is put: see ends.go
+	allBoxes bool    // boxes also stands for a box that does not stand in a line
+	fits     bool    // no line in the box around the text ends because the box is narrow: see ends.go
+	endsNear bool    // end is where the box around the text ends in narrow letters, and it can be further
+	limit    float64 // where the right side of that box is at most
+	limitBy  float64 // the part of slides that does not move limit
 	lean     float64 // how much further to the right a rule that may not apply can move what is here
 	leans    float64 // the same for a box that stays as wide as it is then
 	broad    bool    // a box in the box around the text has a width that is not known
@@ -246,11 +263,23 @@ type flow struct {
 	relY   float64 // vertical offset from position:relative on an inline element
 	relYBy rates
 	relX   float64 // how far to the right such an element is drawn at least
-	base   float64 // how high the pictures are at least that stand on the baseline of the line at baseY
-	baseW  float64 // and how wide such a picture is at least that is the first thing on that line
-	baseX  float64 // and where the first of them starts
-	baseY  float64
-	raised bool // an element around the text does not stand on the baseline of its line
+	relOut float64 // and how far to the left, -infinite when that is not known
+	// The box can start further to the right than it is read, and what cuts off its text on the left does
+	// not go along with it.
+	laterX bool
+	// The text in the box can stand out of view in a way that is not worked out, which only adds the
+	// warning: an element around it is moved by a length that is not in px, or it goes from right to left,
+	// where lack is how much too wide the spaces at the sides of its box are and out how far elements
+	// in the line are pulled past the right side.
+	doubt     bool
+	lack, out float64
+	opened    float64 // the part of out that is not of elements that ended in the line
+	back      float64 // how far elements in the line are pulled over the text before them: see pullsBack
+	base      float64 // how high the pictures are at least that stand on the baseline of the line at baseY
+	baseW     float64 // and how wide such a picture is at least that is the first thing on that line
+	baseX     float64 // and where the first of them starts
+	baseY     float64
+	raised    bool // an element around the text does not stand on the baseline of its line
 
 	// What stands on the line: see line.go. strut is how far the letters of the block reach
 	// above and below the place where they stand, and how far off that can be. last is where
@@ -1550,14 +1579,19 @@ func (c *computed) movesRight() float64 {
 	if c.hasOriginAlt {
 		by = max(by, c.drawnAlt.by[0])
 	}
+	return by + c.relRight()
+}
+
+// relRight is the part of movesRight that comes from its position.
+func (c *computed) relRight() float64 {
 	if c.own[pPosition] != "relative" {
-		return by
+		return 0
 	}
 	v, state := c.px(pLeft, c.room)
 	if state != lenKnown {
 		v = 0
 	}
-	return by + max(0, v, -c.pad(pRight))
+	return max(0, v, -c.pad(pRight))
 }
 
 // atRight is how far to the right a box goes that stands at the right side of a line that is
@@ -1573,6 +1607,8 @@ func (f *flow) atRight(c *computed, tag string, fits bool) float64 {
 	narrows := !least && c.auto(pWidth) && c.pad(pMarginRight) >= 0 // a margin at the left makes it narrower, it does not move past the room
 	if out := c.pad(pMarginLeft)*share - c.pad(pMarginRight)*f.boxes; !ends && !narrows && f.boxes > 0 && out > max(0, f.cut.right-f.end)+edgeRoom {
 		f.narrowClip = true // it goes past the room it is aligned in, and how wide it is is not known here
+	} else if (fits || !c.auto(pWidth)) && f.canPut(c) {
+		return f.putAtEnd(c, tag)
 	}
 	if !ends && f.boxes == 0 || c.movesRight() <= max(0, f.cut.right-f.end)+edgeRoom && (fits || !ends && !c.nowrap) {
 		if !ends && !fits && !f.rtl {
@@ -1634,6 +1670,9 @@ func (f *flow) slimmer(c *computed, side bool) {
 // when the line goes past what is shown, and there it is the most it can be.
 func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 	room, cell := f.end-f.left, layoutOf(tag, c.own[pDisplay]) == layoutCell
+	if f.rtl && f.canPut(c) && (c.atEnd.most <= room-f.taken.right || f.endsNear) && !f.past(1) && (item || f.stack || c.shrinks(tag, side) || !c.auto(pWidth)) {
+		return f.putAtEnd(c, tag)
+	}
 	if f.rtl && !cell && !c.floats() && c.own[pFloat] != opaqueValue {
 		w, state := c.px(pWidth, room)
 		least, _ := c.px(pMinWidth, room)
@@ -1649,7 +1688,23 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 			f.pulls, f.apart = out, f.apart+room-w
 		}
 	}
+	if f.stack && f.canPut(c) {
+		return f.putAtEnd(c, tag)
+	}
 	if !f.past(1) {
+		if item && f.canPut(c) {
+			return f.putAtEnd(c, tag)
+		}
+		if c.drifts && (item || f.stack || c.shrinks(tag, side)) {
+			by, stop := room-f.taken.right, f.end-f.taken.right
+			if f.endsNear {
+				by, stop = max(by, f.cut.right-f.left), infinite
+			}
+			if c.endsKnown {
+				by, stop = by+c.endMore-c.atEnd.low, stop+c.endMore+c.atEnd.pull
+			}
+			f.drifts(max(0, by)*c.spot.at, stop)
+		}
 		if f.page || cell || item {
 			return 0
 		}
@@ -1762,6 +1817,9 @@ type inBox struct {
 
 // place is where the box of an element starts.
 type place struct {
+	put      float64 // how far to the right the box is put: see putAtEnd
+	putHi    float64 // the same for how much further it can be
+	putLo    float64 // and for how much less far, 0 or below it
 	boxed    bool
 	side     bool // it stands beside the one before it
 	isLegend bool // it is the first in-flow legend of a fieldset
@@ -1812,24 +1870,34 @@ func (c *computed) indentIn() float64 {
 	return max(0, c.indent)
 }
 
-// drawnRight is how far to the right of its place an element in a line is drawn for sure, when
-// its style says so in px. rtl is true where the text around it goes from right to left.
-func (c *computed) drawnRight(rtl bool) float64 {
-	if c.own[pPosition] != "relative" || rtl || c.rtl || c.facing.turned {
-		return 0
+// putInLine is how far to the right of its place an element in a line is drawn, below 0 for to the left.
+// known is false when its style does not say so in px. rtl is true where the text around it goes from
+// right to left.
+func (c *computed) putInLine(rtl bool) (px float64, known bool) {
+	if c.own[pPosition] != "relative" {
+		return 0, true
+	}
+	if c.facing.turned {
+		return 0, false
 	}
 	p, sign := pLeft, 1.0
-	if c.auto(pLeft) {
+	if backward := c.facing.own == rightToLeft && c.facing.flow == rightToLeft; rtl && !backward {
+		return 0, c.auto(pLeft) && c.auto(pRight)
+	} else if c.auto(pLeft) || backward && !c.auto(pRight) {
 		p, sign = pRight, -1
 	}
-	if raw := c.own[p]; c.auto(p) || c.opaque(p) || strings.ContainsAny(raw, "%(") || asksWindow(raw) {
-		return 0
+	if c.auto(p) {
+		return 0, true
+	}
+	if raw := c.own[p]; c.opaque(p) || strings.ContainsAny(raw, "%(") || asksWindow(raw) {
+		l, ok := evalLength(raw, lenCtx{16, 100, 16, nil})
+		return 0, ok && l.v == 0 && !c.opaque(p) && !strings.Contains(raw, "(") // a share of 0 is no length
 	}
 	v, state := c.px(p, 0)
 	if state != lenKnown {
-		return 0
+		return 0, false
 	}
-	return max(0, v*sign)
+	return v * sign, true
 }
 
 // beside is the space that an element in a line has on one of its sides: a margin and a
@@ -1900,7 +1968,24 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 				dy, dyBy := c.offsetIn(f.high, f.highBy, f.cut != noEdges)
 				f.relY, f.relYBy = f.relY+dy, f.relYBy.plus(dyBy)
 			}
-			f.relX += c.drawnRight(f.rtl)
+			if dx, known := c.putInLine(f.rtl); known {
+				f.relX, f.relOut = f.relX+max(0, dx), f.relOut-dx
+			} else {
+				f.relOut, f.doubt = -infinite, true
+			}
+			if !c.noBox(tag) {
+				f.pullsBack(c, 2*edgeRoom)
+			}
+			if out := max(0, -c.pad(pMarginRight)); !c.noBox(tag) {
+				if !f.rtl {
+					out *= f.push
+				}
+				f.out, f.opened = f.out+out, f.opened+out
+			}
+			if out := -c.pad(pMarginRight) * f.push; f.gives > 0 && out > 0 && !c.noBox(tag) {
+				f.drifts(out, f.end)
+				f.stop += out
+			}
 			if pos := c.own[pPosition]; pos != "" && pos != "static" {
 				f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = true, f.from()+f.relX, f.x-in+f.relX, f.y, f.cut
 				f.origin.lineLeft, f.origin.lineSide = f.left+f.relX, false
@@ -1914,7 +1999,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	p.boxed = true
 	if !f.on {
-		*f = flow{on: true, page: f.page, whole: f.whole, sided: f.whole && tag == "body", aged: f.aged, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, wideCutX: infinite, deep: -infinite, first: -infinite, reach: -infinite, last: -infinite, lines: f.lines}
+		*f = flow{on: true, page: f.page, whole: f.whole, sided: f.whole && tag == "body", aged: f.aged, width: c.wide, slim: c.slim, end: c.wide, high: -1, cut: noEdges, slimCutX: infinite, wideCutX: infinite, slimLeft: -infinite, slimEnd: infinite, deep: -infinite, first: -infinite, reach: -infinite, last: -infinite, lines: f.lines}
 		f.origin.cut, f.still.cut = noEdges, noEdges
 		f.origin.page, f.origin.left, f.still.page, f.still.left = f.page && c.corner.page, c.corner.left, f.page && c.corner.window, true
 	}
@@ -1940,6 +2025,22 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			high = max(high, was.base)
 		}
 		f.place(c, tag, x, p.before.y, max(f.y, p.before.y+high)+p.before.relY)
+		f.away, f.bend = f.putBy, bending{}
+		if !c.auto(pLeft) || !c.auto(pRight) {
+			f.putBy, f.away, f.sharesBy = p.before.origin.put, 0, p.before.origin.sharesBy
+			f.bendIn(c, &p.before.origin)
+		}
+		if at := &p.before.origin; at.ended && at.outer == nil && c.isSnug && c.own[pPosition] == "absolute" {
+			if v, state := c.px(pRight, at.w); state == lenKnown { // it has the room up to its own right side
+				pads, word := c.pad(pMarginLeft)+c.pad(pMarginRight)+c.pad(pPadLeft)+c.pad(pPadRight), c.hugs.least
+				if word >= c.hugs.most { // and one word is on one line in any font
+					word *= wideLetters
+				}
+				if px := max(at.w-v, word) - pads; px > c.wide {
+					c.wide, c.slim, wide = px, max(c.slim, min(px, max(at.w+at.wBy[2].lo-v, word)-pads)), px
+				}
+			}
+		}
 		clips = clips || c.clipH < infinite // a part of the height of the box around it
 		switch was := &p.before; {
 		case !was.col.on:
@@ -2065,6 +2166,12 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 			if p.holds {
 				f.settle()
+				if b, _, _ := f.at(f.y, 1, true); b.left+b.right > 0 { // it can be beside the floats, or below them
+					c.floatLeft, c.floatRight = b.left > 0, b.right > 0
+					if c.endSure && !c.holdsEnd(c.spot.at) {
+						c.endSure, c.drifts = false, true
+					}
+				}
 				if room := f.avoid(c, tag); room > 0 {
 					wide = min(wide, room)
 					if _, state := c.px(pWidth, 0); state != lenKnown {
@@ -2123,9 +2230,36 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.sided = false
 	}
 	if p.before.on && !c.outOfFlow() {
+		was := f.xBy[2]
 		by := f.shift(c, tag, item, p.side)
 		f.x += by
-		if thin := f.width - f.slim - c.wide + c.slim; by > 0 && (p.side || c.own[pMarginLeft] != "auto") && !item && c.nowrap && !c.floats() && f.boxes > 0 && !f.past(1) && f.slimCutX < infinite && thin > 0 {
+		if c.endIn > 0 {
+			f.putBy += by
+			if c.spot.shares {
+				f.sharesBy, f.sharesIn = f.sharesBy+by, p.before.cut
+			}
+		}
+		if c.endIn > 0 && p.side {
+			p.put, p.putHi, p.putLo = by, f.xBy[2].hi-was.hi, f.xBy[2].lo-was.lo
+		}
+		if back := p.before.x - p.before.from(); back > 0 && p.before.rtl && p.before.putBy > 0 && p.side && !c.floats() && layoutOf(tag, c.own[pDisplay]) == layoutBox {
+			f.x, p.put = f.x-back, p.put-back // it stands to the left of the text before it
+			f.drifts(p.before.end-p.before.from(), p.before.end)
+		}
+		if c.endIn > c.wide && c.auto(pWidth) { // a margin below 0 makes it wider
+			c.wide, wide = c.endIn, max(wide, c.endIn)
+		}
+		if c.endIn > 0 && c.endIn < c.wide { // what is in it stands at the same side
+			c.spot.over = c.wide - c.endIn
+			c.wide, c.slim, wide = c.endIn, min(c.slim, c.endIn), min(wide, c.endIn)
+		}
+		if c.endIn > 0 {
+			if less := min(by, (f.width-f.slim)*c.spot.at); less > 0 && f.slimCutX < infinite && c.atEnd.most <= f.slim {
+				f.slimCutX += less
+				f.slimLeft = max(f.slimLeft, f.cut.left) + less
+				f.slimEnd = min(f.slimEnd+less, f.slimCutX)
+			}
+		} else if thin := f.width - f.slim - c.wide + c.slim; by > 0 && (p.side || c.own[pMarginLeft] != "auto") && !item && c.nowrap && !c.floats() && f.boxes > 0 && !f.past(1) && f.slimCutX < infinite && thin > 0 {
 			f.slimCutX += min(by, thin*f.boxes) // the line has less room on a narrow screen
 		} else if layoutOf(tag, c.own[pDisplay]) != layoutCell {
 			f.slimmer(c, p.side && !item)
@@ -2139,7 +2273,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 			f.xBy[2].lo -= max(0, over) * push
 		}
-		if !f.pushRight(c, tag) {
+		if !f.pushRight(c, tag) && c.endIn == 0 {
 			f.pullRight(c, item, p.side, c.shrinks(tag, p.side || f.hug), p.before.spare)
 		}
 		if c.own[pFloat] == opaqueValue {
@@ -2275,7 +2409,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		if c.wideUnsure {
 			by = by.plus(unknownMore)
 		}
-		loose := f.loosely(c, tag, &p)
+		loose, was := f.loosely(c, tag, &p), room+c.spot.over
 		if h := c.found; c.trim != nil && h != nil && h.wide.px > 0 && (h.fits || partOf(tag, c.own[pDisplay]) == partTable && c.auto(pWidth)) {
 			is := h.wide
 			switch v, state := c.px(pMinWidth, c.room); state {
@@ -2287,18 +2421,27 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			if inner := is.px - c.rims.left - c.rims.right; inner < room { // a box as wide as what is in it
 				room, by, loose = max(0, inner), is.by.minus(c.rimBy(pPadLeft)).minus(c.rimBy(pPadRight)), false
 			}
+			was = min(was, max(0, is.px-c.rims.left-c.rims.right))
 		}
 		if c.isSnug {
 			px, less := c.snugIn(c.room)
-			if inner := px - c.pad(pMarginLeft) - c.pad(pMarginRight) - c.rims.left - c.rims.right; inner < room {
+			inner := px - c.pad(pMarginLeft) - c.pad(pMarginRight) - c.rims.left - c.rims.right
+			if inner < room {
 				room, by, loose = max(0, inner), rates{2: {-less, 0}}, false
+			}
+			was = min(was, max(0, inner))
+		}
+		stays := 0.0
+		if c.endIn > 0 && c.auto(pWidth) { // its right side stays where it is when it stands there
+			if by, loose = (rates{2: {-f.gives, 0}}), false; !c.spot.shares { // in a full line its left side does
+				stays = f.gives * f.givesAt
 			}
 		}
 		here := origin{
 			at.x + c.rims.left, at.y + c.rims.top, room, at.cut,
 			at.xBy.plus(c.rimBy(pPadLeft)), at.yBy.plus(c.rimBy(pPadTop)), by, at.cutBy,
 			f.foot, f.cover, infinite, f.cover, rates{}, c.grid() && c.pad(pPadTop) > c.rims.top, nil, f.hugs, ends && c.clipH < infinite, loose, false, false, false, room, 0, 0, 0, 0, noEdges, false, c,
-			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(),
+			f.sided && f.push == 0 && f.boxes == 0 && !f.rtl && !at.xBy.unknown(), f.putBy, c.endIn > 0, f.sharesBy, was, stays, false, 0,
 		}
 		here.cut.right, here.cutBy.right = min(here.cut.right, right), nearer(c.win, here.cut.right, here.cutBy.right, right, rightBy.at, rightBy.size, true)
 		if h := c.found; h.known() {
@@ -2383,7 +2526,10 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		// one that cuts off what is below.
 		f.shared = f.shared || p.before.on && !clips && f.cut.bottom >= infinite && !f.shut
 	}
-	f.push, f.boxes, f.rtl, f.end = c.textPush(), c.push(), c.rtl, f.left+c.wide
+	f.push, f.boxes, f.allBoxes, f.rtl, f.end = c.textPush(), c.push(), c.alignAll, c.rtl, f.left+c.wide
+	if c.endIn == 0 && !c.spot.alone && (!c.fillsRoom() || item || p.side || c.floats() || c.outOfFlow() || !plainKinds[layoutOf(tag, c.own[pDisplay])]) {
+		f.gives, f.fits = 0, false // it stays as wide as it is
+	}
 	if f.keeps && f.holds < 0 { // a table in a cell ends where the cell does
 		f.end += f.holds
 	}
@@ -2467,32 +2613,99 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	switch {
 	case !p.before.on:
 	case layoutOf(tag, c.own[pDisplay]) == layoutCell:
+		moved := 0.0 // it is as wide as it is in its own place
+		if p.before.putBy > 0 && c.own[pPosition] == "relative" {
+			if v, state := c.px(pLeft, c.room); state == lenKnown {
+				moved = max(0, v)
+			} else if v, state := c.px(pRight, c.room); state == lenKnown {
+				moved = max(0, -v)
+			}
+		}
 		if _, ok := c.size(pWidth); !ok || p.before.past(1.25) || (p.before.cells && p.before.past(1)) || (f.end > p.before.end && !p.before.grows && c.colX == 0) {
-			f.end = p.before.end
+			f.end = p.before.end + moved
 			if c.reaches.set {
 				f.end = min(f.end, f.left+c.reaches.inner+edgeRoom)
 			}
 			f.end = max(f.end, f.left+c.leastInner())
 		}
 		// The line ends no later than the room that such a table has.
-		if room := p.before.left + p.before.across() - c.pad(pPadRight) - f.left; f.keeps && !c.nowrap && room > 0 && room < f.across() {
+		if room := p.before.left + p.before.across() - c.pad(pPadRight) - f.left + moved; f.keeps && !c.nowrap && room > 0 && room < f.across() {
 			f.holds = room - f.width
 		}
+	case c.endIn > 0: // it ends where the room around it does
+		f.endsNear, f.limit = false, infinite
+		if c.auto(pWidth) && c.auto(pMaxWidth) { // as wide as what is in it
+			f.limit, f.limitBy = f.end, f.gives*f.givesAt
+		}
+	case c.spot.alone && f.gives > 0:
 	case c.shrinks(tag, p.side || p.before.hug || c.outOfFlow()):
+		if f.endsNear = true; item || c.outOfFlow() {
+			f.limit = infinite
+		}
+		f.limit += c.movesRight() + max(0, -c.pad(pMarginRight))
 		f.end = f.left + min(c.wide, max(c.leastInner(), c.rightWide(tag, c.room)-c.pad(pPadLeft)-c.pad(pPadRight)))
 	case p.before.inCell && !p.side && !c.outOfFlow() && p.before.end > p.before.left && p.before.end < p.before.left+p.before.width:
 		// It is in a cell that is not as wide as it is taken to be.
 		if _, ok := c.size(pWidth); !ok && !c.wider() {
-			f.end = min(f.end, p.before.end-c.pad(pPadRight)-c.pad(pMarginRight))
+			f.end = min(f.end, p.before.end+c.relRight()-c.pad(pPadRight)-c.pad(pMarginRight))
 		}
+	}
+	if kind := partOf(tag, c.own[pDisplay]); kind == partRow || kind == partRows {
+		if !c.auto(pWidth) || !c.auto(pMinWidth) || !c.auto(pMaxWidth) { // the table says how wide it is
+			f.endsNear, f.limit = true, infinite
+		}
+	} else if _, ok := c.size(pWidth); ok && kind != partCell {
+		f.endsNear = false
+	}
+	if out := max(f.end-p.before.end, c.relRight()+max(0, -c.pad(pMarginRight))); f.drift > 0 && out > 0 {
+		f.stop += out
+	}
+	if c.outOfFlow() && c.auto(pRight) {
+		f.stop = infinite // it does not end where the box around it does
+	}
+	if p.before.gives > 0 && c.endIn == 0 && layoutOf(tag, c.own[pDisplay]) == layoutCell && f.end >= p.before.end-tinyPx && c.movesRight() == 0 {
+		f.gives, f.givesAt = p.before.gives, p.before.givesAt // the last cell ends where the table does
+	}
+	if p.before.on && p.side && !item && !c.floats() && !c.outOfFlow() {
+		p.before.pullsBack(c, 3*edgeRoom) // it takes some of the line itself
+		f.narrowClip = f.narrowClip || p.before.narrowClip
+	}
+	f.back = 0
+	if !item {
+		f.out = 0
+	} else if before := p.before.x - p.before.from(); p.before.gives > 0 && !f.rtl {
+		// The box around the row is narrower by a margin below 0, and starts further to the right.
+		left, right := max(0, -c.pad(pMarginLeft))*p.before.givesAt, max(0, -c.pad(pMarginRight))*p.before.givesAt
+		f.out += right
+		f.narrowClip = f.narrowClip || before > 0 && left+right > before/2 && f.cut.right < infinite
+	}
+	f.opened = f.out
+	if after := p.before.later || p.before.x > p.before.from(); clips && f.cut.left > p.before.cut.left {
+		f.laterX = false
+	} else if c.endIn == 0 && !c.colSure {
+		f.laterX = f.laterX || c.drifts || (item || layoutOf(tag, c.own[pDisplay]) == layoutCell) && after || p.stack && p.before.row || c.outOfFlow() && c.auto(pLeft) && !c.auto(pRight)
+	}
+	if f.rtl {
+		f.lack = max(0, p.before.lack+c.pad(pMarginLeft)+c.pad(pMarginRight)+c.pad(pPadLeft)+c.pad(pPadRight)-p.before.across())
+	}
+	if at := &p.before.origin; c.outOfFlow() && !c.auto(pRight) && c.auto(pLeft) && strings.Contains(c.own[pMinWidth], "%") {
+		right, _ := c.px(pRight, at.w)
+		least, _ := c.px(pMinWidth, at.w)
+		f.doubt = f.doubt || at.x+at.w-right-least < p.before.cut.left-edgeRoom // it starts further to the left
 	}
 	f.clearInner(c, pClearFirst)
 	if c.kids == kidsRow { // the text in it starts there, and a box in it does not
 		f.x, f.xBy = f.x+min(c.indent, 0), f.xBy.plus(c.indentBy).plus(rates{2: {0, math.Abs(c.indent)}})
+		if f.rtl && c.indent < 0 {
+			f.x -= f.putBy // it goes past the right side of the box, so how far that is put does not help
+		}
 	} else {
 		f.x, f.xBy = f.x+c.indent, f.xBy.plus(c.indentBy)
 		if f.rtl { // it is on the right of the line, and moves the text the other way
 			f.xBy = f.xBy.plus(rates{2: {min(0, -c.indent), max(0, -c.indent)}})
+			if c.indent < 0 {
+				f.x -= f.putBy
+			}
 		}
 	}
 	f.startHi = max(0, f.xBy[2].hi-f.leftBy[2].hi)
@@ -2654,10 +2867,21 @@ func (f *flow) drawnAt(c *computed, d drawn, sure, filled bool) {
 	}
 	f.cut.left, f.cut.right, f.cutBy.held.x = f.cut.left-x, f.cut.right-x, f.cutBy.held.x-x
 	f.cut.top, f.cut.bottom = f.cut.top-y, f.cut.bottom-y
-	f.foot.y, f.brim.y = f.foot.y-y, f.brim.y-y
+	f.foot.y, f.brim.y, f.slimLeft, f.slimEnd = f.foot.y-y, f.brim.y-y, f.slimLeft-x, f.slimEnd-x
 	if !sure {
 		f.cut, f.foot.y, f.brim.y = f.cut.and(was), min(f.foot.y, f.foot.y+y), min(f.brim.y, f.brim.y+y)
 	}
+}
+
+// pullsBack counts a margin below 0 at the left of an element in a line that does not stand at the
+// left. The line is shorter by it, so what else is in it stands further to the right, and it can go
+// past what is shown there. Less than limit px is not enough for that.
+func (f *flow) pullsBack(c *computed, limit float64) {
+	if f.push == 0 {
+		return
+	}
+	f.back += max(0, -c.pad(pMarginLeft)) * f.push
+	f.narrowClip = f.narrowClip || f.back >= limit && f.cut.right < infinite
 }
 
 // settleFar takes a place more than farthest from the start of the page as one that is not known:
@@ -2681,7 +2905,8 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 	case !p.boxed:
 		f.trail = p.before.trail
 		f.relY, f.relYBy, f.asks = p.before.relY, p.before.relYBy, p.before.asks
-		f.relX, f.raised = p.before.relX, p.before.raised
+		f.relX, f.relOut, f.doubt, f.raised, f.drift, f.stop = p.before.relX, p.before.relOut, p.before.doubt, p.before.raised, p.before.drift, p.before.stop
+		f.opened = p.before.opened
 		f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = p.before.origin.line, p.before.origin.lineX, p.before.origin.lineAt, p.before.origin.lineY, p.before.origin.lineCut
 		f.origin.lineLeft, f.origin.lineSide = p.before.origin.lineLeft, p.before.origin.lineSide
 		if f.on {
@@ -2703,6 +2928,13 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		*f = p.before
 		f.under, f.narrowClip = under, f.narrowClip || narrowClip
 		return in
+	}
+	f.doubt, f.lack, f.out, f.opened, f.laterX = p.before.doubt, p.before.lack, p.before.out, p.before.opened, p.before.laterX
+	if f.back = 0; p.side {
+		f.back = p.before.back
+	}
+	if item && f.rtl { // what comes after it is pulled to the right
+		p.before.out += max(0, -c.pad(pMarginLeft)) + max(0, -c.pad(pMarginRight))
 	}
 	f.base, f.baseW, f.raised = 0, 0, p.before.raised // what is in the box says nothing about the line it stands on
 	under := !item && !p.stack && f.endsAbove(c, tag, p)
@@ -2770,6 +3002,10 @@ func (f *flow) leave(c *computed, tag string, item bool, p place) (in inBox) {
 		}
 	} else if c.leastW > width {
 		width = max(width, min(c.leastW, f.far-shiftX-p.x+c.pad(pPadRight)))
+	}
+	if p.put != 0 && state != lenKnown {
+		width = max(0, width-p.put) // what comes next starts where it does without that
+		wideBy[2].hi, wideBy[2].lo = wideBy[2].hi-p.putHi, wideBy[2].lo-p.putLo
 	}
 	width = c.zoomedBy(width)
 	if c.opaque(pWidth) || c.opaque(pMinWidth) {
@@ -3083,7 +3319,7 @@ func (f *flow) slack(c *computed, h float64) float64 {
 // br ends a line that is at least h high. by and src are for grow.
 func (f *flow) br(c *computed, h float64, by rates, src *byte) {
 	f.shutStrips()
-	f.insideMark, f.flat, f.ran = 0, 0, ran{}
+	f.insideMark, f.flat, f.ran, f.out, f.back = 0, 0, ran{}, f.opened, 0
 	if f.line == 0 {
 		f.settle()
 	}
@@ -3201,6 +3437,29 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		if f.push > 0 {
 			far = max(far, mid-edgeRoom)
 		}
+		if f.away > 0 && x-f.away < f.cut.left-tinyPx || f.bend.on && f.bends(y, h) {
+			f.narrowClip = true // it can have less room there, and more lines
+		}
+		if f.gives > 0 || f.putBy > 0 {
+			if f.furthest(x, width, mid, c.nowrap) > min(f.cut.right, f.slimEnd)+edgeRoom {
+				f.narrowClip = true
+			}
+		}
+		if c.rtl && !c.keepsOrder(s) { // it can be the last one to the right
+			last := f.from() + max(f.flat, width) - width/2
+			if f.end > f.left { // the line ends there
+				last = min(last, f.end+f.drift-min(width, c.font)/2)
+			}
+			if last+max(0, f.relX) > f.cut.right+edgeRoom {
+				f.narrowClip = true
+			}
+		}
+		if f.drift > 0 && min(far+f.drift, max(f.stop, x+width)-width/2)+max(0, f.relX) > f.cut.right+edgeRoom {
+			f.narrowClip = true
+		}
+		if x+width/2 < f.slimLeft-tinyPx && (f.push == 0 || mid < f.slimLeft) {
+			f.narrowClip = true
+		}
 		if far+f.aside > f.wideCutX || f.aside > 0 && far+f.aside > f.cut.right {
 			f.narrowClip = true
 		}
@@ -3270,7 +3529,9 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 			odd = !f.inFigure(f.middleOf(s[start:], x, width, c), y+h/2)
 		}
 		odd = odd || !f.wordInStrips(start, c.font) || over
-		unsure := odd && !f.page || f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
+		stays := f.gives * min(f.push, f.givesAt) // the right side of a box stays there when the box is narrower
+		slides := f.slides - stays
+		xBy[2].hi -= stays
 		mid := max(at-width*(f.push-0.5), f.left+width/2) // of the last word on a line, or of the line
 		far := mid
 		if f.push == 0.5 { // the last word is half of the line to the right of the middle
@@ -3278,30 +3539,64 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		}
 		if aim.on {
 			far = min(far, aim.middle(start, width, c))
+			if f.fits { // as for what stands at the left side of such a box
+				far = min(far, at-aim.low*f.push+x-f.from()+width/2)
+			}
 		}
 		if f.push == 0.5 {
 			far += f.further / 2
 		}
-		pushed := f.push > 0 && (far > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
-		pushed = pushed || f.push == 0 && f.further > 0 && x+width/2+f.further > f.cut.right+edgeRoom
-		if in := c.indentIn(); f.spill > 0 && in+width > max(0, f.width-f.spill)+1 { // it does not fit in the column, so it starts where that does
-			pushed = pushed || f.from()+in+width/2+f.spill > f.cut.right+edgeRoom
-		}
-		if end := x + width/2; f.slides > 0 {
-			if f.push > 0 {
-				end = max(end, far)
+		inView := func(xBy rates) bool {
+			pushed := odd && !f.page || f.push > 0 && (far > f.cut.right+edgeRoom || mid < f.cut.left-edgeRoom)
+			pushed = pushed || f.push == 0 && f.further > 0 && x+width/2+f.further > f.cut.right+edgeRoom
+			if in := c.indentIn(); f.spill > 0 && in+width > max(0, f.width-f.spill)+1 { // it does not fit in the column, so it starts where that does
+				pushed = pushed || f.from()+in+width/2+f.spill > f.cut.right+edgeRoom
 			}
-			pushed = pushed || end+f.slides > f.cut.right+edgeRoom
-		}
-		if end := x + width; f.relX > 0 { // width can be that of more words
-			if f.push > 0 {
-				end = max(end, far)
+			if end := x + width; f.relX > 0 { // width can be that of more words
+				if f.push > 0 {
+					end = max(end, far)
+				}
+				pushed = pushed || end+f.relX > f.cut.right+edgeRoom
 			}
-			pushed = pushed || end+f.relX > f.cut.right+edgeRoom
+			if end := f.left + f.width; f.doubt || f.rtl && (end-f.lack-width/2 < f.cut.left || f.out > 0 && end+f.out-width/2 > f.cut.right) ||
+				!f.rtl && f.out > 0 && f.furthest(x, width, mid, c.nowrap)+f.out > f.cut.right+edgeRoom {
+				f.narrowClip = f.narrowClip || emit != nil && (f.cut.left > -infinite || f.cut.right < infinite)
+			}
+			if f.relOut > 0 && !f.page {
+				middle := x + width/2
+				if f.push > 0 {
+					middle = mid
+				}
+				if least := middle - f.relOut; f.laterX || least >= f.cut.left-edgeRoom {
+					f.narrowClip = f.narrowClip || emit != nil && least+min(0, xBy[2].lo) < f.cut.left-edgeRoom
+				} else {
+					pushed = true
+				}
+			}
+			unsure := func(less float64) bool {
+				xBy[2].hi -= less
+				end := x + width/2
+				if f.push > 0 {
+					end = max(end, far)
+				}
+				return slides > less && end+slides-less > f.cut.right+edgeRoom || f.unsure(c.win, middle, y+h/2, slack, xBy, midBy, slackBy)
+			}
+			if less := max(0, f.soft-stays) * softPart; !pushed && unsure(0) {
+				if pushed = less == 0 || unsure(less); !pushed && emit != nil {
+					f.narrowClip = true // it can go past the edge, and most likely it does not
+				}
+			}
+			footCut := f.foot.set && f.relY >= max(h, 1) && y+h/2-slack >= f.foot.y
+			return !pushed && !footCut && !f.besideColumn(y, h) && !f.cut.off(x, y, width, h, slack) &&
+				(f.taken.lower == 0 || !f.cut.off(x-f.taken.lower, y, width, h, slack))
 		}
-		footCut := f.foot.set && f.relY >= max(h, 1) && y+h/2-slack >= f.foot.y
-		seen := !pushed && !unsure && !footCut && !f.besideColumn(y, h) && !f.cut.off(x, y, width, h, slack) &&
-			(f.taken.lower == 0 || !f.cut.off(x-f.taken.lower, y, width, h, slack))
+		seen := inView(xBy)
+		if cut := f.cut; !seen && f.sharesBy > 0 && cut.left == f.sharesIn.left && cut.right == f.sharesIn.right {
+			// What stands after the box can keep it further to the left, and the text in view.
+			f.cut.right += f.sharesBy
+			seen, f.cut = inView(xBy), cut
+			f.narrowClip = f.narrowClip || seen && emit != nil
+		}
 		if seen {
 			f.sink(y+h/2-slack, midBy)
 		}

@@ -31,6 +31,7 @@ type aligned struct {
 	set          families
 	split        bool    // the word here can be in more than one part
 	gap, wideGap float64 // the space between two words, at least and at most
+	low          float64 // how wide all the words are in narrow letters: see putAtEnd
 }
 
 // ends is true when text n with the style c is the last on its line: a line ends after it, or
@@ -38,7 +39,7 @@ type aligned struct {
 func (w *walker) ends(n *html.Node, c *computed) bool {
 	next := n.NextSibling
 	if next == nil {
-		return n.Parent != nil && layoutOf(n.Parent.Data, c.own[pDisplay]) != layoutInline
+		return c.lineLast || n.Parent != nil && layoutOf(n.Parent.Data, c.own[pDisplay]) != layoutInline
 	}
 	if next.Type != html.ElementNode || next.Data != "br" {
 		return false
@@ -49,9 +50,10 @@ func (w *walker) ends(n *html.Node, c *computed) bool {
 
 // align sets up the line of the text s, which starts where a line starts and goes to at.
 func (f *flow) align(s string, c *computed, at float64) (l aligned) {
-	if f.push == 0 || f.line != 0 || f.x > f.from() || f.rtl || c.rtl || len(f.floats) > 0 || f.longer > 0 || f.figure != nil ||
+	if f.push == 0 || f.line != 0 || f.x > f.from() || len(f.floats) > 0 || f.longer > 0 || f.figure != nil ||
 		c.indented || c.scaled || c.space != spaceNormal || c.spacing < 0 || c.wordSpace < 0 ||
-		c.facing.own != leftToRight || c.facing.letters || c.facing.turned || at <= min(f.cut.right, f.wideCutX) {
+		c.facing.own != leftToRight && (!f.fits || !c.keepsOrder(s)) || c.facing.own == leftToRight && (f.rtl || c.rtl) ||
+		c.facing.letters || c.facing.turned || at+max(0, f.relX) <= min(f.cut.right, f.wideCutX) {
 		return l
 	}
 	l = aligned{on: true, s: s, size: len(s), push: f.push, at: at, set: c.inTable()}
@@ -67,17 +69,29 @@ func (f *flow) align(s string, c *computed, at float64) (l aligned) {
 	last := 0.0
 	for word := range strings.FieldsFuncSeq(s, isCSSSpace) {
 		lo, hi := l.word(word, c)
+		l.low += c.lowest(word) + c.font/4
 		l.after, l.long, last = l.after+lo+l.gap, l.long+hi+l.wideGap, lo+l.gap
 	}
 	// In a box that is narrower than it is taken to be, the words are on more lines, and no line
 	// is longer than all of them.
-	if f.tight || f.hazy || l.long > f.width {
+	if (f.tight || f.hazy) && !f.fits || l.long > f.width {
 		l.least = f.from() + l.long
 	}
 	if !f.closed && !isCSSSpace(rune(s[len(s)-1])) { // what comes next can take the last word to the line below
 		l.after -= last
 	}
 	return l
+}
+
+// keepsOrder is true for text in a box that goes from right to left when its words still follow each
+// other from left to right.
+func (c *computed) keepsOrder(s string) bool {
+	if !c.rtl || c.facing.own != rightToLeft || c.sheet == nil || c.sheet.reorders {
+		return false
+	}
+	s = strings.TrimFunc(s, isCSSSpace)
+	letter := func(b byte) bool { return b|0x20 >= 'a' && b|0x20 <= 'z' }
+	return s != "" && letter(s[0]) && letter(s[len(s)-1]) && !strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 })
 }
 
 func isCSSSpace(r rune) bool { return r < 0x80 && cssSpace(byte(r)) }
