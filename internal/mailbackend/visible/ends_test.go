@@ -178,3 +178,103 @@ func TestHTMLReadsABoxAtTheEndOfAColumn(t *testing.T) {
 		{"with a smaller width", column("grid-template-columns:140px", "right:160px")},
 	})
 }
+
+// A box at the right stands at the end of its parent, which can be less wide than the card.
+func TestHTMLReadsABoxAtTheEndOfItsParent(t *testing.T) {
+	page := func(parent, label string) string {
+		box := `<div style="position:relative;width:fit-content;margin-left:auto"><img src="coat.png" width="100" height="40"><b style="position:absolute;top:0;white-space:nowrap;` + label + `">MARKER</b></div>`
+		return `<div style="position:relative;max-width:300px;margin:0 auto;overflow:hidden;font-family:Arial">` + strings.Replace(parent, "%s", box, 1) + `</div>`
+	}
+	const (
+		float  = `<div style="float:left">%s</div>`
+		link   = `<div style="display:inline-block">%s</div>`
+		wide   = `<table width="100%" cellpadding="0" cellspacing="0"><tr><td>%s</td></tr></table>`
+		narrow = `<table cellpadding="0" cellspacing="0"><tr><td>%s</td></tr></table>`
+		photo  = `<table width="100%" cellpadding="0" cellspacing="0"><tr><td><img src="photo.png" width="380" height="20"></td></tr><tr><td>%s</td></tr></table>`
+		padded = `<table width="100%" cellpadding="10" cellspacing="0"><tr><td>%s</td></tr></table>`
+		nested = `<div style="display:flex;justify-content:flex-end"><div>%s</div></div>`
+		rtl    = `<div dir="rtl" style="display:flex"><div>%s</div></div>`
+	)
+	checkBoxes(t, true, []boxCase{
+		{"float", page(float, "left:100px")},
+		{"link", page(link, "left:100px")},
+		{"table", page(narrow, "left:100px")},
+		{"table with all of the width", page(wide, "right:160px")},
+		{"table with padding", page(padded, "right:160px")},
+		{"at the right twice", page(nested, "right:160px")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"table with all of the width, further", page(wide, "left:100px")},
+		{"table with padding, further", page(padded, "left:120px")},
+		{"at the right twice, further", page(nested, "left:100px")},
+		{"from right to left, further", page(rtl, "left:100px")},
+	})
+	checkFlag(t, true, []boxCase{
+		{"before a float", page(float, "right:160px")},
+		{"before a link", page(link, "right:160px")},
+		{"before a table", page(narrow, "right:160px")},
+		{"table with a wide photo", page(photo, "right:60px")},
+		{"table with a wide photo, further", page(photo, "left:20px")},
+	})
+}
+
+func TestHTMLReadsABoxInRoomThatIsNotKnown(t *testing.T) {
+	page := func(s string) string {
+		return `<div style="position:relative;max-width:300px;margin:0 auto;overflow:hidden;font-family:Arial">` + s + `</div>`
+	}
+	box := func(style, width, label string) string {
+		return `<div style="position:relative;` + style + `"><img src="coat.png" width="` + width + `" height="40"><b style="position:absolute;top:0;white-space:nowrap;` + label + `">MARKER</b></div>`
+	}
+	const (
+		two    = `<table width="100%" cellpadding="0" cellspacing="0"><tr>`
+		photo  = `<td><img src="photo.png" width="220" height="20"></td>`
+		price  = `<div style="float:right">A warm coat</div>`
+		root   = price + `<div style="display:flow-root">`
+		end    = `width:fit-content;margin-left:auto`
+		narrow = `<table width="200" align="right" cellpadding="0" cellspacing="0"><tr><td><img src="photo.png" width="280" height="20"></td></tr><tr><td>`
+	)
+	tags := func(by string) string {
+		return page(two + `<td align="right"><table cellpadding="0" cellspacing="0"><tr><td><span style="display:inline-block;transform:translateX(` + by + `)">MARKER</span></td></tr></table></td></tr></table>`)
+	}
+	rows := func(label string) string {
+		return page(`<table width="100%" cellpadding="0" cellspacing="0"><tr><td rowspan="3">Coat</td></tr><tr><td rowspan="2">` + box("float:right", "40", label) + `</td></tr><tr><td><img src="photo.png" width="120" height="20"></td></tr></table>`)
+	}
+	row := func(style, item, inner string) string {
+		return page(`<div style="text-align:right"><div style="display:inline-flex;` + style + `"><div style="` + item + `">` + inner + `</div></div></div>`)
+	}
+	coat := func(by string) string {
+		return `<div style="display:inline-block"><div style="transform:translateX(` + by + `)">Coat in MARKER</div></div>`
+	}
+	checkBoxes(t, true, []boxCase{
+		{"row with one box", row("", "", coat("16px"))},
+		{"table in a cell at the right", tags("12px")},
+		{"between cells of other rows", rows("left:80px")},
+	})
+	checkBoxes(t, false, []boxCase{
+		{"row with one box, further", row("", "", coat("60px"))},
+		{"table in a cell at the right, further", tags("90px")},
+		{"between cells of other rows, further", rows("right:150px")},
+		{"table with much padding, further", page(`<table width="100%" cellpadding="40" cellspacing="0"><tr><td>` + box(end, "100", "left:140px") + `</td></tr><tr>` + photo + `</tr></table>`)},
+		{"before another cell", page(two + `<td>` + box("float:right", "100", "right:200px") + `</td><td width="90">Coat</td></tr></table>`)},
+		{"beside a float, further", page(price + `<div style="text-align:right">` + box("display:inline-block", "40", "right:190px") + `</div>`)},
+		{"beside a float in a part of its own, further", page(root + box("float:right", "40", "right:190px") + `</div>`)},
+	})
+	checkFlag(t, false, []boxCase{
+		{"row with one box", row("", "", coat("8px"))},
+		{"row with a greatest width", page(`<div style="text-align:center"><div style="display:inline-flex;max-width:80px"><div style="min-width:160px">` + box("float:right", "100", "left:60px") + `</div></div></div>`)},
+		{"table beside a float with room for it", page(price + `<table width="100%" cellpadding="0" cellspacing="0"><tr><td>` + box(end, "100", "left:60px") + `</td></tr></table>`)},
+		{"from right to left", page(`<div dir="rtl">` + box("float:right", "60", "right:10px") + `</div>`)},
+		{"a number at the end of a long line, from right to left", page(`<div dir="rtl" style="font-size:20px">Your order with the warm coat in blue comes to your door today at 10</div>`)},
+	})
+	checkFlag(t, true, []boxCase{
+		{"beside another cell", page(two + `<td>` + box("float:right", "100", "left:100px") + `</td><td width="90">Coat</td></tr></table>`)},
+		{"after another cell", page(two + `<td width="90">Coat</td><td>` + box("float:right", "100", "left:100px") + `</td></tr></table>`)},
+		{"line with less room at its end", page(two + `<td>Coat</td><td align="right"><div style="display:inline-block"><span style="margin-right:-300px">A warm coat in blue</span></div></td></tr></table>`)},
+		{"a number that is drawn last, from right to left", page(`<div dir="rtl"><div style="position:relative;float:right"><img src="coat.png" width="60" height="40"><b style="position:absolute;top:0;white-space:nowrap;right:-20px">25 EUR</b></div></div>`)},
+		{"in the middle", page(`<div style="width:fit-content;margin:0 auto"><p style="margin:0">WARM COATS MADE</p><div style="position:relative;float:right"><img src="coat.png" width="40" height="40"><b style="position:absolute;top:0;white-space:nowrap;right:190px">29 euro</b></div></div>`)},
+		{"narrow table with a wide photo", page(narrow + box(end, "100", "left:20px") + `</td></tr></table>`)},
+		{"in a float with a wide photo", page(`<div style="float:left">` + box("float:right", "100", "left:160px") + `<img src="photo.png" width="300" height="9"></div>`)},
+		{"table beside a float", page(price + `<div>` + box("display:table;margin-left:auto", "40", "left:60px") + `</div>`)},
+		{"beside a float", page(root + box("float:right", "40", "left:140px") + `</div>`)},
+	})
+}

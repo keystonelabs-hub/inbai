@@ -336,89 +336,92 @@ type computed struct {
 	// Where the box is, and the one around it, from side to side. pos is the box that places
 	// what is in this one and out of the flow, and out the one that places this element when
 	// it is. See width.go.
-	box, pos       span
-	around, out    *span
-	up             float64       // how far it and the boxes around it are moved up
-	parentShiftX   float64       // plain horizontal offset inherited from ancestors
-	shiftX         float64       // parentShiftX plus this element's plain horizontal offset
-	netOff         pxOffset      // net fixed-px offset from ancestors hidden only by fixed-px offset
-	hideSelfOffset bool          // hidden strictly by net fixed-px offset; children still checked
-	rightOver      bool          // shifted past the right edge of a cutting box; right-aligned children clipped
-	odd            bool          // something not read here can move it, or one around it
-	mixed          bool          // it may have more than one style
-	vague          bool          // it or one around it may
-	stirs          uint8         // what its animations do to the places in and after it: see motionOf
-	astir          bool          // it is in an element with one that moves what is in it, or is one
-	root           bool          // neither margins nor floats go through it, whatever its display says
-	zoom           float64       // how much larger the box is than its lengths say, or 0: see zoomed
-	less           bool          // it can be less high than what is in it, one below the other
-	most           float64       // how wide the text in it can be on one line, or 0 when that is not known
-	clamps         bool          // it shows no more lines than line-clamp says
-	indent         float64       // how far to the right the first line in it starts, in px
-	indentBy       rates         // how that changes as the window grows
-	indentPart     string        // the indent when a part of the room is in it, which each box works out for itself
-	asWide         bool          // how wide a box that cuts off its text is goes by what is in it: see flow.hugs
-	rowY           float64       // its row in a grid starts at least this far below the first: see inRows
-	rowSet         bool          // and at most that far
-	rowLeast       bool          // or as far as what is in the first row is high
-	indented       bool          // the first line starts at another place, here or in a box around it
-	shows          sight         // what the boxes that clip it show of it
-	posShows       sight         // the same for the box that places what is in it and out of the flow
-	strays         bool          // it is not known to be in the boxes that clip it
-	aside          bool          // lines in it start off the page, or outside what clips it, because of an offset
-	over           bool          // an offset has put it where the end of it is past the end of what clips it
-	past           bool          // the end of it is not, and lines in it do not start at the start
-	placed         bool          // its place is known, and on the screen
-	off            bool          // its place is known to be off the screen in some window
-	kept           bool          // it or one around it is shown only because of that
-	rims           rims          // how wide its borders are: see border.go
-	lineDoubt      [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
-	cellGap        spread        // the room between the cells of a table: see spacing.go
-	collapses      bool          // the borders of the cells in this table are drawn as one
-	vertical       bool          // writing-mode has vertical lines
-	ends           [2][2]bool    // where a cell stands in such a table
-	lines          [2][2]float64 // how wide the borders are that such a table has itself
-	tableHidden    [2][2]bool    // whether a collapsed table has border-style: hidden on each side
-	stand          stand         // where it stands on its line: see line.go
-	rise           rise          // where what is in a cell of a table stands in a row that is higher
-	captionDown    bool          // caption-side: bottom or block-end
-	listPos        uint8         // list-style-position: outside, inside, or unsure
-	listType       string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
-	listNum        int           // item ordinal inside an <ol>/<ul>
-	colMore        float64       // how much further to the right it can start: see inGrid
-	colEnd         float64       // how far from the start of the grid it ends at most then
-	colX           float64       // how far from the first column a cell starts, as far as that is known
-	colGap         float64       // the room before the first column in it
-	colSure        bool          // colX is so in every browser
-	leastW         float64       // how wide a table cell or a box in a row is at least: see leastWide and needs
-	leastIn        float64       // see cellLeast
-	wordsW         float64       // see itemWords
-	lineW          float64       // see lineWide, and tableWide for a table
-	rightW         float64       // see rightWide
-	rightLess      float64       // the same
-	rightShare     bool          // the same
-	hugs           fit           // how wide a box with a position of its own is that is as wide as what is in it, with its margins
-	isSnug         bool          // that is known
-	atEnd          fit           // the same for a box that stands at the right side of its line, or in the middle: see ends.go
-	endsKnown      bool          // that is known
-	drifts         bool          // it is not, and the box or something in it can go to the right
-	endFits        bool          // and it is no wider than the room
-	endIn          float64       // how wide such a box is without what is around what is in it
-	lineLast       bool          // it is in a line, which ends after it, and nothing at its right side takes it further
-	spot           spot          // where it stands
-	spots          *spotMap      // the same for the boxes in it
-	fitted         bool          // atLeast is worked out: see walker.originFit
-	atLeast        float64       // how wide it is at least inside its border, when it is as wide as what is in it
-	atLeastIs      widthIs       // and what is known of that
-	endsLine       bool          // it is out of the flow, and the last thing in a box on a line with a position
-	held           bool          // it is out of the flow in a box on a line, and a line can end right after it or after that box
-	rowWide        float64       // it counts from the lower side of a box on a line and is one run of text: how wide that is at most
-	setWide        bool          // a style says something about its width
-	setHigh        bool          // and about its height
-	lineWord       float64       // it is out of the flow and the first thing in such a box: how wide the word after it is at least
-	keepsLine      bool          // a table that does not go to the next line, also when it does not fit on this one
-	wideUnsure     bool          // a table cell whose table may be wider than its written width
-	maybe          *leeway       // what a rule that may or may not apply can change, or nil
+	box, pos              span
+	around, out           *span
+	up                    float64       // how far it and the boxes around it are moved up
+	parentShiftX          float64       // plain horizontal offset inherited from ancestors
+	shiftX                float64       // parentShiftX plus this element's plain horizontal offset
+	netOff                pxOffset      // net fixed-px offset from ancestors hidden only by fixed-px offset
+	hideSelfOffset        bool          // hidden strictly by net fixed-px offset; children still checked
+	rightOver             bool          // shifted past the right edge of a cutting box; right-aligned children clipped
+	odd                   bool          // something not read here can move it, or one around it
+	mixed                 bool          // it may have more than one style
+	vague                 bool          // it or one around it may
+	stirs                 uint8         // what its animations do to the places in and after it: see motionOf
+	astir                 bool          // it is in an element with one that moves what is in it, or is one
+	root                  bool          // neither margins nor floats go through it, whatever its display says
+	zoom                  float64       // how much larger the box is than its lengths say, or 0: see zoomed
+	less                  bool          // it can be less high than what is in it, one below the other
+	most                  float64       // how wide the text in it can be on one line, or 0 when that is not known
+	clamps                bool          // it shows no more lines than line-clamp says
+	indent                float64       // how far to the right the first line in it starts, in px
+	indentBy              rates         // how that changes as the window grows
+	indentPart            string        // the indent when a part of the room is in it, which each box works out for itself
+	asWide                bool          // how wide a box that cuts off its text is goes by what is in it: see flow.hugs
+	rowY                  float64       // its row in a grid starts at least this far below the first: see inRows
+	rowSet                bool          // and at most that far
+	rowLeast              bool          // or as far as what is in the first row is high
+	indented              bool          // the first line starts at another place, here or in a box around it
+	shows                 sight         // what the boxes that clip it show of it
+	posShows              sight         // the same for the box that places what is in it and out of the flow
+	strays                bool          // it is not known to be in the boxes that clip it
+	aside                 bool          // lines in it start off the page, or outside what clips it, because of an offset
+	over                  bool          // an offset has put it where the end of it is past the end of what clips it
+	past                  bool          // the end of it is not, and lines in it do not start at the start
+	placed                bool          // its place is known, and on the screen
+	off                   bool          // its place is known to be off the screen in some window
+	kept                  bool          // it or one around it is shown only because of that
+	rims                  rims          // how wide its borders are: see border.go
+	lineDoubt             [4]bool       // whether each side's border width may not be drawn (inherited via border-*-width: inherit)
+	cellGap               spread        // the room between the cells of a table: see spacing.go
+	collapses             bool          // the borders of the cells in this table are drawn as one
+	vertical              bool          // writing-mode has vertical lines
+	ends                  [2][2]bool    // where a cell stands in such a table
+	lines                 [2][2]float64 // how wide the borders are that such a table has itself
+	tableHidden           [2][2]bool    // whether a collapsed table has border-style: hidden on each side
+	stand                 stand         // where it stands on its line: see line.go
+	rise                  rise          // where what is in a cell of a table stands in a row that is higher
+	captionDown           bool          // caption-side: bottom or block-end
+	listPos               uint8         // list-style-position: outside, inside, or unsure
+	listType              string        // list-style-type: "" (default disc), "none", keyword, "str:...", or opaqueValue
+	listNum               int           // item ordinal inside an <ol>/<ul>
+	colMore               float64       // how much further to the right it can start: see inGrid
+	colEnd                float64       // how far from the start of the grid it ends at most then
+	colX                  float64       // how far from the first column a cell starts, as far as that is known
+	colGap                float64       // the room before the first column in it
+	colSure               bool          // colX is so in every browser
+	leastW                float64       // how wide a table cell or a box in a row is at least: see leastWide and needs
+	leastIn               float64       // see cellLeast
+	wordsW                float64       // see itemWords
+	lineW                 float64       // see lineWide, and tableWide for a table
+	rightW                float64       // see rightWide
+	rightLess             float64       // the same
+	rightShare            bool          // the same
+	hugs                  fit           // how wide a box with a position of its own is that is as wide as what is in it, with its margins
+	isSnug                bool          // that is known
+	atEnd                 fit           // the same for a box that stands at the right side of its line, or in the middle: see ends.go
+	endsKnown             bool          // that is known
+	endSure               bool          // and so is the room it stands in: see roomSure
+	endMore               float64       // how much wider that is by what is in a table than it is read
+	floatLeft, floatRight bool          // it starts beside a float
+	drifts                bool          // it is not, and the box or something in it can go to the right
+	endFits               bool          // and it is no wider than the room
+	endIn                 float64       // how wide such a box is without what is around what is in it
+	lineLast              bool          // it is in a line, which ends after it, and nothing at its right side takes it further
+	spot                  spot          // where it stands
+	spots                 *spotMap      // the same for the boxes in it
+	fitted                bool          // atLeast is worked out: see walker.originFit
+	atLeast               float64       // how wide it is at least inside its border, when it is as wide as what is in it
+	atLeastIs             widthIs       // and what is known of that
+	endsLine              bool          // it is out of the flow, and the last thing in a box on a line with a position
+	held                  bool          // it is out of the flow in a box on a line, and a line can end right after it or after that box
+	rowWide               float64       // it counts from the lower side of a box on a line and is one run of text: how wide that is at most
+	setWide               bool          // a style says something about its width
+	setHigh               bool          // and about its height
+	lineWord              float64       // it is out of the flow and the first thing in such a box: how wide the word after it is at least
+	keepsLine             bool          // a table that does not go to the next line, also when it does not fit on this one
+	wideUnsure            bool          // a table cell whose table may be wider than its written width
+	maybe                 *leeway       // what a rule that may or may not apply can change, or nil
 
 	starts  *html.Node // the box that the lines in it are in
 	sizes   *sizeNotes // what is worked out for the boxes in it, by side

@@ -1982,7 +1982,10 @@ func (w *walker) inside(n *html.Node, c *computed, alts []computed, item, open b
 	if c.stuck, c.unsureMost = false, false; w.flow.on && !item && (c.onOneLine || w.flow.one) && !c.outOfFlow() && !c.floats() &&
 		(part == partTable || layoutOf(n.Data, c.own[pDisplay]) == layoutBox) {
 		c.stuck, marked = w.staysOn(n, c, depth)
-		c.unsureMost = strings.Contains(c.own[pMaxWidth], "%") && !w.roomSure(n, depth)
+		if strings.Contains(c.own[pMaxWidth], "%") {
+			sure, _ := w.roomSure(n, depth, 0)
+			c.unsureMost = !sure
+		}
 	}
 	if part == partTable {
 		c.lineW = w.tableWide(n, c, depth)

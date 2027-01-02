@@ -77,6 +77,7 @@ type sizeNotes struct {
 	fits   map[fitKey]fit         // how wide what is in a box is: see fitIn
 	tracks map[fitKey][]track     // the columns of the grids and tables: see holding and columnsOf
 	order  map[*html.Node]*turns  // see turns and cells
+	single map[*html.Node]bool    // see oneWide
 	rows   map[*html.Node]*rowSum // the rows of the grids: see inRows
 	bare   bool                   // a picture that does not say how wide it is asks for no room
 	grows  map[*html.Node]growing
@@ -158,7 +159,8 @@ func (w *walker) onceKey(key fitKey, c *computed, depth int) onceKey {
 	of.around, of.out, of.trim, of.strip, of.maybe, of.lineSrc, of.found, of.sizes = nil, nil, nil, nil, nil, nil, nil, nil
 	of.leastW, of.leastIn, of.wordsW, of.lineW, of.rightW, of.rightLess, of.rightShare = 0, 0, 0, 0, 0, 0, false
 	of.most, of.holds, of.reaches, of.asWide, of.hugs, of.isSnug, of.unshared = 0, 0, extentX{}, false, fit{}, false, false
-	of.atEnd, of.endsKnown, of.endFits, of.endIn, of.spot, of.spots = fit{}, false, false, 0, spot{}, nil
+	of.floatLeft, of.floatRight = false, false
+	of.atEnd, of.endsKnown, of.endSure, of.endMore, of.endFits, of.endIn, of.spot, of.spots = fit{}, false, false, 0, false, 0, spot{}, nil
 	of.lineLast, of.drifts = false, false
 	var h maphash.Hash
 	h.SetSeed(onceSeed)
@@ -342,7 +344,7 @@ func (w *walker) spare(depth int, read func()) bool {
 func (w *walker) widths(depth int, read func()) bool {
 	was := *w
 	w.m.steps, w.doubt = w.m.sides, false
-	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, rows: map[*html.Node]*rowSum{}}
+	w.sizes = &sizeNotes{fits: map[fitKey]fit{}, tracks: map[fitKey][]track{}, order: map[*html.Node]*turns{}, single: map[*html.Node]bool{}, rows: map[*html.Node]*rowSum{}}
 	if depth > 0 { // it holds for the other boxes in the same one too
 		if in := w.styles[depth-1]; in.sizes == nil {
 			in.sizes = w.sizes
@@ -1498,37 +1500,127 @@ func (w *walker) emptyOn(ch *html.Node, c *computed, depth int, one bool, left *
 }
 
 // roomSure is true when the room that a percentage of box n is a part of is known: the boxes
-// around it are plain blocks, up to one with a width of its own.
-func (w *walker) roomSure(n *html.Node, depth int) bool {
+// around it are plain blocks, up to one with a width of its own. For a box that stands at, see spot,
+// that can also be a box that putAtEnd put, and more is how much wider than it is read a table is by
+// what is in it.
+func (w *walker) roomSure(n *html.Node, depth int, at float64) (sure bool, more float64) {
+	room := w.flow.end - w.flow.left // at least, and how much there is in the box that is looked at
 	for range maxNear {
 		if depth == 0 {
-			return true
+			return true, 0
 		}
 		if !w.m.pay(1) {
-			return false
+			return false, 0
 		}
 		n = n.Parent
 		c, item := w.styles[depth-1], depth > 1 && w.styles[depth-2].kids != kidsFlow
+		for _, p := range []prop{pMarginLeft, pMarginRight, pPadLeft, pPadRight} {
+			room += max(0, c.pad(p))
+		}
+		if at > 0 && (c.endIn > 0 || item && c.spot.alone && w.styles[depth-2].hugsOne(c)) {
+			return true, 0
+		}
 		depth--
 		as := layoutOf(n.Data, c.own[pDisplay])
+		if at > 0 && as == layoutCell && !c.strange() {
+			table, up := w.tableOf(n, depth)
+			if table == nil || !w.oneWide(table, w.styles[up]) {
+				return false, 0
+			}
+			if wide := w.boxFit(table, w.styles[up], up).least; wide > room+tinyPx {
+				return false, min(wide, unknownPx) - room
+			}
+			if in := w.styles[up]; in.endIn > 0 {
+				return true, 0
+			} else if _, state := in.px(pWidth, 0); state != lenKnown || in.strange() || !in.auto(pMinWidth) || !in.auto(pMaxWidth) ||
+				in.floats() || in.outOfFlow() || up > 0 && w.styles[up-1].kids != kidsFlow {
+				return false, 0
+			} else if _, ok := in.size(pWidth); ok {
+				return true, 0
+			} else if !in.holdsEnd(at) {
+				return false, 0
+			}
+			n, depth = table, up
+			continue
+		}
 		if as == layoutInline && !item && !c.floats() && !c.outOfFlow() {
 			continue
 		}
 		if c.strange() || item || partOf(n.Data, c.own[pDisplay]) != partNone || c.opaque(pMinWidth) || c.opaque(pMaxWidth) ||
 			n.Data == "fieldset" || n.Data == "legend" { // as wide as what is in it
-			return false
+			return false, 0
 		}
 		if _, ok := c.size(pWidth); ok && !strings.Contains(c.own[pMinWidth]+c.own[pMaxWidth], "%") {
-			return true
+			return true, 0
+		}
+		if at > 0 && !c.holdsEnd(at) {
+			return false, 0
 		}
 		if _, state := c.px(pWidth, 0); state == lenKnown {
 			continue
 		}
 		if !c.auto(pWidth) || c.floats() || c.outOfFlow() || as == layoutBox {
-			return false
+			return false, 0
 		}
 	}
-	return false
+	return false, 0
+}
+
+// oneWide is true for a table with the style c that surely has one column, which is as wide as it.
+func (w *walker) oneWide(table *html.Node, c *computed) bool {
+	one, ok := w.sizes.single[table]
+	if ok || table.Data != "table" || c.own[pDisplay] != "" && c.own[pDisplay] != "table" {
+		return one
+	}
+	var rows func(n *html.Node, c *computed) bool
+	rows = func(n *html.Node, c *computed) bool {
+		for ch := range n.ChildNodes() {
+			switch {
+			case ch.Type != html.ElementNode || ch.Data == "caption":
+				continue
+			case !partTags[ch.Data]:
+				return false
+			}
+			in, there := w.styled(ch, c)
+			if d := in.own[pDisplay]; w.m.spent || there && d != "" && !strings.HasPrefix(d, "table-row") || in.outOfFlow() || in.floats() {
+				return false
+			}
+			if ch.Data != "tr" {
+				if n != table || !rows(ch, &in) {
+					return false
+				}
+				continue
+			}
+			cells := 0
+			for cell := range ch.ChildNodes() {
+				if cell.Type != html.ElementNode {
+					continue
+				}
+				if v, _ := attrOf(cell, "rowspan"); v != "" && v != "1" {
+					return false // it can be beside the cells of the next rows
+				}
+				cells += w.span(cell, "colspan")
+			}
+			if cells > 1 {
+				return false
+			}
+		}
+		return true
+	}
+	one = !w.sheet.hasAdded && rows(table, c)
+	if !w.m.spent {
+		w.sizes.single[table] = one
+	}
+	return one
+}
+
+// partTags are the parts of a table that have cells in them.
+var partTags = words("tr tbody thead tfoot")
+
+// hugsOne is true for a row that putAtEnd put and that is as wide as the only box in it, which has the
+// style in.
+func (c *computed) hugsOne(in *computed) bool {
+	return c.endIn > 0 && c.auto(pWidth) && c.auto(pMinWidth) && c.auto(pMaxWidth) && in.auto(pWidth) && in.auto(pMaxWidth)
 }
 
 // drawnOff is true for a box that a style can draw at another place than its own.

@@ -146,8 +146,8 @@ type placed struct {
 // in the middle and something in it, or the box itself, can go to the right.
 func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 	f := &w.flow
-	c.drifts = false
-	c.atEnd, c.endsKnown, c.endFits, c.endIn, c.spot, c.spots = fit{}, false, false, 0, spot{}, nil
+	c.drifts, c.floatLeft, c.floatRight = false, false, false
+	c.atEnd, c.endsKnown, c.endSure, c.endMore, c.endFits, c.endIn, c.spot, c.spots = fit{}, false, false, 0, false, 0, spot{}, nil
 	if !f.on || f.page || f.cut.right == infinite || c.outOfFlow() || !c.boxed(n.Data) || c.own[pDisplay] == "contents" ||
 		layoutOf(n.Data, c.own[pDisplay]) == layoutCell || !w.goesIn(n) && c.movesRight() == 0 && c.pad(pMarginRight) >= 0 {
 		return
@@ -165,8 +165,20 @@ func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 	}
 	if c.drifts = true; in.most < infinite && in.loss < infinite && !in.share {
 		c.atEnd, c.endsKnown, c.drifts = in, true, false
+		c.endSure = c.spot.column > 0
+		if !c.endSure && !w.spare(depth, func() { c.endSure, c.endMore = w.roomSure(n, depth, c.spot.at) }) {
+			c.endSure = false
+		}
+		if _, sized := c.size(pWidth); sized && in.low < in.least { // a table that what is in it makes wider
+			c.endSure = false
+		}
+		c.drifts = !c.endSure // it stays where it is read
 	}
 }
+
+// holdsEnd is false when how near to a float the box c ends says where what has the given place at in it
+// stands: see spot.
+func (c *computed) holdsEnd(at float64) bool { return !c.floatRight && (!c.floatLeft || at == 1) }
 
 // standsIn sets c.spot for box n, which is in a flex box or a grid, and says how wide it is. It is
 // false for a box at the left side.
@@ -360,7 +372,7 @@ func (w *walker) standRow(n *html.Node, c *computed, depth int) spotMap {
 
 // canPut is true when putAtEnd can place the box c.
 func (f *flow) canPut(c *computed) bool {
-	return c.endsKnown && !f.page && (!f.endsNear || !strings.Contains(c.own[pWidth]+c.own[pMinWidth], "%"))
+	return c.endsKnown && c.endSure && !f.page && (!f.endsNear || !strings.Contains(c.own[pWidth]+c.own[pMinWidth], "%"))
 }
 
 // putAtEnd is how far to the right a box goes that is as wide as c.atEnd says. It makes the room in
@@ -390,10 +402,17 @@ func (f *flow) putAtEnd(c *computed, tag string) float64 {
 		f.drifts((less+c.spot.slack)*push+px+c.atEnd.pull, f.left+room+c.atEnd.pull)
 		less, c.spot.slack = 0, 0
 	}
+	narrower := f.gives * (push - f.givesAt) // the box around it
 	by := (less+c.spot.slack)*push - f.gives*min(push, f.givesAt)
 	f.xBy[2].hi, f.slides, f.soft, f.gives, f.givesAt = f.xBy[2].hi+by, f.slides+by, f.soft+by, less, push
 	f.fits = (f.fits || !f.hazy && !f.tight) && c.atEnd.most <= room && !c.atEnd.parted && (c.kids == kidsFlow || c.kids == kidsRow)
-	return max(0, f.left+(room-px-others)*push+c.spot.ahead+c.pad(pMarginLeft)-f.x)
+	put := max(0, f.left+(room-px-others)*push+c.spot.ahead+c.pad(pMarginLeft)-f.x)
+	if f.taken.right > 0 {
+		f.xBy[2].lo -= put // the room can be less than it is taken to be
+	} else if narrower > 0 {
+		f.xBy[2].lo -= min(put, narrower)
+	}
+	return put
 }
 
 // shareOf puts the widths that are a share of the room into c.atEnd.

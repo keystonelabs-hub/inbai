@@ -1682,7 +1682,14 @@ func (f *flow) shift(c *computed, tag string, item, side bool) float64 {
 			return f.putAtEnd(c, tag)
 		}
 		if c.drifts && (item || f.stack || c.shrinks(tag, side)) {
-			f.drifts(max(0, room-f.taken.right)*c.spot.at, f.end-f.taken.right)
+			by, stop := room-f.taken.right, f.end-f.taken.right
+			if f.endsNear {
+				by, stop = max(by, f.cut.right-f.left), infinite
+			}
+			if c.endsKnown {
+				by, stop = by+c.endMore-c.atEnd.low, stop+c.endMore+c.atEnd.pull
+			}
+			f.drifts(max(0, by)*c.spot.at, stop)
 		}
 		if f.page || cell || item {
 			return 0
@@ -2123,6 +2130,12 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			}
 			if p.holds {
 				f.settle()
+				if b, _, _ := f.at(f.y, 1, true); b.left+b.right > 0 { // it can be beside the floats, or below them
+					c.floatLeft, c.floatRight = b.left > 0, b.right > 0
+					if c.endSure && !c.holdsEnd(c.spot.at) {
+						c.endSure, c.drifts = false, true
+					}
+				}
 				if room := f.avoid(c, tag); room > 0 {
 					wide = min(wide, room)
 					if _, state := c.px(pWidth, 0); state != lenKnown {
@@ -2601,6 +2614,9 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	}
 	if out := max(f.end-p.before.end, c.relRight()+max(0, -c.pad(pMarginRight))); f.drift > 0 && out > 0 {
 		f.stop += out
+	}
+	if c.outOfFlow() && c.auto(pRight) {
+		f.stop = infinite // it does not end where the box around it does
 	}
 	if p.before.gives > 0 && c.endIn == 0 && layoutOf(tag, c.own[pDisplay]) == layoutCell && f.end >= p.before.end-tinyPx && c.movesRight() == 0 {
 		f.gives, f.givesAt = p.before.gives, p.before.givesAt // the last cell ends where the table does
@@ -3329,6 +3345,15 @@ func (f *flow) text(s string, c *computed, emit func(piece string, shown bool)) 
 		}
 		if f.gives > 0 || f.putBy > 0 {
 			if f.furthest(x, width, mid, c.nowrap) > min(f.cut.right, f.slimEnd)+edgeRoom {
+				f.narrowClip = true
+			}
+		}
+		if c.rtl && !c.keepsOrder(s) { // it can be the last one to the right
+			last := f.from() + max(f.flat, width) - width/2
+			if f.end > f.left { // the line ends there
+				last = min(last, f.end+f.drift-min(width, c.font)/2)
+			}
+			if last+max(0, f.relX) > f.cut.right+edgeRoom {
 				f.narrowClip = true
 			}
 		}
