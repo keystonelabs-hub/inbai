@@ -1974,7 +1974,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 				f.relOut, f.doubt = -infinite, true
 			}
 			if !c.noBox(tag) {
-				f.pullsBack(c, f.x-in, 2*edgeRoom)
+				f.pullsBack(c, 2*edgeRoom)
 			}
 			if out := max(0, -c.pad(pMarginRight)); !c.noBox(tag) {
 				if !f.rtl {
@@ -2667,7 +2667,7 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 		f.gives, f.givesAt = p.before.gives, p.before.givesAt // the last cell ends where the table does
 	}
 	if p.before.on && p.side && !item && !c.floats() && !c.outOfFlow() {
-		p.before.pullsBack(c, p.before.x, 3*edgeRoom) // it takes some of the line itself
+		p.before.pullsBack(c, 3*edgeRoom) // it takes some of the line itself
 		f.narrowClip = f.narrowClip || p.before.narrowClip
 	}
 	f.back = 0
@@ -2873,11 +2873,11 @@ func (f *flow) drawnAt(c *computed, d drawn, sure, filled bool) {
 	}
 }
 
-// pullsBack counts a margin below 0 at the left of an element that starts at x in a line that does not
-// stand at the left. The line is shorter by it, so the text before the element stands further to the
-// right, and it can go past what is shown there. Less than limit px is not enough for that.
-func (f *flow) pullsBack(c *computed, x, limit float64) {
-	if f.push == 0 || x <= f.from() {
+// pullsBack counts a margin below 0 at the left of an element in a line that does not stand at the
+// left. The line is shorter by it, so what else is in it stands further to the right, and it can go
+// past what is shown there. Less than limit px is not enough for that.
+func (f *flow) pullsBack(c *computed, limit float64) {
+	if f.push == 0 {
 		return
 	}
 	f.back += max(0, -c.pad(pMarginLeft)) * f.push

@@ -618,5 +618,13 @@ func TestHTMLReadsAMoveInALineAtTheRight(t *testing.T) {
 				{name + ", a move on each line", page(d.around, strings.Repeat(part(display, "-12px", "Hi")+"<br>", 8))}})
 		}
 	}
+	// The first thing in the line counts as well.
+	start := func(around, before, after string) string {
+		return `<div style="overflow:hidden;width:600px;font:14px/20px Arial">` + strings.Replace(around, "%s",
+			`<div style="width:300px">`+part("inline-block", before, "")+`Your order number is MARKER`+part("inline-block", after, "")+`</div>`, 1) + `</div>`
+	}
+	const cell, rtl = `<table width="100%" cellpadding="0"><tr><td align="right">%s</td></tr></table>`, `<div dir="rtl">%s</div>`
+	checkFlagged(t, []boxCase{{"at the start, from right to left", start(rtl, "-290px", "0")}, {"at the start and the end, cell", start(cell, "-290px", "-600px")}})
+	checkWhole(t, []boxCase{{"small move at the start, from right to left", start(rtl, "-12px", "0")}, {"small move at the start, cell", start(cell, "-12px", "0")}})
 	checkFlagged(t, []boxCase{{"centre", page(`<div style="text-align:center;white-space:nowrap">%s</div>`, part("inline", "-590px", "Hi"))}})
 }
