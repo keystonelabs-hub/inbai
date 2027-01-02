@@ -1982,9 +1982,13 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 				}
 				f.out, f.opened = f.out+out, f.opened+out
 			}
-			if out := -c.pad(pMarginRight) * f.push; f.gives > 0 && out > 0 && !c.noBox(tag) {
-				f.drifts(out, f.end)
-				f.stop += out
+			if out := -c.pad(pMarginRight); out > 0 && !c.noBox(tag) {
+				if f.gives > 0 && f.push > 0 {
+					f.drifts(out*f.push, f.end)
+					f.stop += out * f.push
+				} else if f.drift > 0 {
+					f.stop += out
+				}
 			}
 			if pos := c.own[pPosition]; pos != "" && pos != "static" {
 				f.origin.line, f.origin.lineX, f.origin.lineAt, f.origin.lineY, f.origin.lineCut = true, f.from()+f.relX, f.x-in+f.relX, f.y, f.cut
@@ -2030,7 +2034,39 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.putBy, f.away, f.sharesBy = p.before.origin.put, 0, p.before.origin.sharesBy
 			f.bendIn(c, &p.before.origin)
 		}
-		if at := &p.before.origin; at.ended && at.outer == nil && c.isSnug && c.own[pPosition] == "absolute" {
+		at := &p.before.origin
+		if c.own[pPosition] == "fixed" {
+			at = &p.before.still
+		}
+		if c.goesRight && c.isSnug && c.hugs.loss < infinite && c.auto(pLeft) && !at.page && !at.loose && !at.less && at.outer == nil && !f.page && f.cut.right < infinite {
+			if v, state := c.px(pRight, at.w); state == lenKnown {
+				if _, set := c.px(pWidth, at.w); set == lenNone || sizeWord(c.own[pWidth]) == "fit-content" {
+					w, _ := c.snugIn(at.w - v)
+					around := c.pad(pMarginLeft) + c.pad(pMarginRight) + c.pad(pPadLeft) + c.pad(pPadRight)
+					c.endIn = max(tinyPx, w-around)
+					if c.endIn > c.wide && c.auto(pWidth) {
+						c.wide, wide = c.endIn, max(wide, c.endIn)
+					}
+					if c.endIn > 0 && c.endIn < c.wide {
+						c.spot.over = c.wide - c.endIn
+						c.holds += c.wide - c.endIn
+						c.wide, c.slim, wide = c.endIn, min(c.slim, c.endIn), min(wide, c.endIn)
+					}
+					if at.by != nil && f.slimCutX < infinite && c.hugs.most <= at.by.slim {
+						d := at.by.wide - at.by.slim
+						if vSlim, st := c.px(pRight, at.by.slim); st == lenKnown {
+							d -= v - vSlim
+						}
+						if less := min(max(0, f.x-at.x), d); less > 0 {
+							f.slimCutX += less
+							f.slimLeft = max(f.slimLeft, f.cut.left) + less
+							f.slimEnd = min(f.slimEnd+less, f.slimCutX)
+						}
+					}
+				}
+			}
+		}
+		if at := &p.before.origin; c.endIn == 0 && at.ended && at.outer == nil && c.isSnug && c.own[pPosition] == "absolute" {
 			if v, state := c.px(pRight, at.w); state == lenKnown { // it has the room up to its own right side
 				pads, word := c.pad(pMarginLeft)+c.pad(pMarginRight)+c.pad(pPadLeft)+c.pad(pPadRight), c.hugs.least
 				if word >= c.hugs.most { // and one word is on one line in any font
@@ -2657,7 +2693,11 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 	} else if _, ok := c.size(pWidth); ok && kind != partCell {
 		f.endsNear = false
 	}
-	if out := max(f.end-p.before.end, c.relRight()+max(0, -c.pad(pMarginRight))); f.drift > 0 && out > 0 {
+	parentEnd := p.before.end
+	if p.before.endsNear {
+		parentEnd = max(parentEnd, p.before.left+p.before.width)
+	}
+	if out := max(f.end-parentEnd, c.relRight()+max(0, -c.pad(pMarginRight))); f.drift > 0 && out > 0 {
 		f.stop += out
 	}
 	if c.outOfFlow() && c.auto(pRight) {

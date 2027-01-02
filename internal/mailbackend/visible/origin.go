@@ -240,13 +240,22 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			x = at.x + at.w - v - w
 		}
 		f.slides, f.soft = f.slides-at.stays, max(0, f.soft-at.stays)
-		// What is in a box with a width can go past its right side.
+		// What is in a box with a width, or one without a width that moves right, can go past its right side.
 		sure := set == lenKnown && (held || c.auto(pMinWidth)) && x > f.x
-		if end := at.x + at.w - v; paged || sure || at.sharesBy > 0 && (snug || set == lenKnown) || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
+		snugEnd := snug && c.goesRight && c.hugs.loss < infinite && !at.loose && !at.less && !f.page && f.cut.right < infinite
+		if snugEnd {
+			margins := c.pad(pMarginLeft) + c.pad(pMarginRight)
+			less = min(max(0, w-margins), max(0, w-c.hugs.low, c.hugs.loss-(c.hugs.most-w)))
+		}
+		if end := at.x + at.w - v; paged || sure || snugEnd || at.sharesBy > 0 && (snug || set == lenKnown) || end > f.cut.right+edgeRoom || x < f.cut.left || at.whole() && f.cut != noEdges {
 			f.x = x
 			by := func(p prop) rates { return c.rateIn(p, at.wBy, false) }
 			f.xBy = at.xBy.plus(at.wBy).minus(by(pRight)).minus(by(pWidth)).minus(beside).plus(rates{2: {at.stays, less - at.stays}})
 			f.slides += less
+			if snugEnd {
+				f.soft += less
+				f.gives, f.givesAt = less, 1
+			}
 			if alone { // a length of a size that is not sure says nothing about the page
 				f.xBy[2].lo = max(f.xBy[2].lo, 0)
 			}
@@ -259,6 +268,17 @@ func (f *flow) placeFrom(c *computed, tag string, at *origin) {
 			if snug && at.ended && x < f.x {
 				// It is wider than the box it counts from.
 				f.x = x
+			}
+			if c.goesRight && set != lenKnown && !f.page && f.cut.right < infinite {
+				right := end - c.pad(pMarginRight)
+				stop := right
+				if c.opaque(pMarginRight) || c.narrowNoWrap() {
+					stop = infinite
+					if c.opaque(pMarginRight) {
+						right = infinite
+					}
+				}
+				f.drifts(max(0, right-f.x), stop)
 			}
 		}
 	}
