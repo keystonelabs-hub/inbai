@@ -628,3 +628,109 @@ func TestHTMLReadsAMoveInALineAtTheRight(t *testing.T) {
 	checkWhole(t, []boxCase{{"small move at the start, from right to left", start(rtl, "-12px", "0")}, {"small move at the start, cell", start(cell, "-12px", "0")}})
 	checkFlagged(t, []boxCase{{"centre", page(`<div style="text-align:center;white-space:nowrap">%s</div>`, part("inline", "-590px", "Hi"))}})
 }
+
+// A box placed from the right side with no width of its own starts where its content does, so
+// text moved further to the right leaves the card.
+func TestHTMLReadsAMoveInABoxPlacedFromTheRight(t *testing.T) {
+	card := func(outer, box, inner string) string {
+		return `<div style="overflow:hidden;` + outer + `"><div style="position:relative;height:40px">Shop<div style="position:absolute;top:0;` + box + `">` + inner + `</div></div></div>`
+	}
+	var out, in []boxCase
+	for _, right := range []string{"right:0", "right:10px"} {
+		for _, m := range []struct{ name, moved, plain string }{
+			{"relative left", `<div style="position:relative;left:180px">MARKER</div>`, `<div style="position:relative;left:0">MARKER</div>`},
+			{"relative left negative", `<div style="position:relative;left:180px">MARKER</div>`, `<div style="position:relative;left:-10px">MARKER</div>`},
+			{"relative right", `<div style="position:relative;right:-180px">MARKER</div>`, `<div style="position:relative;right:10px">MARKER</div>`},
+			{"inline relative left", `<span style="position:relative;left:180px">MARKER</span>`, `<span style="position:relative;left:-10px">MARKER</span>`},
+			{"relative left percent", `<div style="position:relative;left:100%">MARKER</div>`, `<div style="position:relative;left:-20%">MARKER</div>`},
+			{"translateX", `<div style="transform:translateX(180px)">MARKER</div>`, `<div style="transform:translateX(-10px)">MARKER</div>`},
+			{"translate", `<div style="translate:180px">MARKER</div>`, `<div style="translate:-10px">MARKER</div>`},
+			{"inline-block translateX", `<span style="display:inline-block;transform:translateX(180px)">MARKER</span>`, `<span style="display:inline-block;transform:translateX(-10px)">MARKER</span>`},
+			{"negative right margin", `<div style="margin-right:-180px">MARKER</div>`, `<div style="margin-right:-2px">MARKER</div>`},
+			{"inline negative right margin", `<span style="margin-right:-180px">MARKER</span>`, `<span style="margin-right:-2px">MARKER</span>`},
+			{"margin shift", `<div style="margin-left:180px;margin-right:-180px">MARKER</div>`, `<div>MARKER</div>`},
+			{"nested absolute", `<div style="position:absolute;left:180px">MARKER</div>`, `<div>MARKER</div>`},
+			{"sentence", `<div style="position:relative;left:180px">Order for blue coat MARKER</div>`, `<div>Order for blue coat MARKER</div>`},
+			{"sentence margin", `<div style="margin-right:-260px">Order for blue coat MARKER</div>`, `<div>Order for blue coat MARKER</div>`},
+		} {
+			name := right + " " + m.name
+			out = append(out, boxCase{name, card("width:300px", right, m.moved)})
+			in = append(in, boxCase{name, card("width:300px", right, m.plain)})
+		}
+		out = append(out,
+			boxCase{right + " own translateX", card("width:300px", right+";transform:translateX(180px)", `MARKER`)},
+			boxCase{right + " own negative right margin", card("width:300px", right+";margin-right:-180px", `MARKER`)},
+			boxCase{right + " padded", card("width:300px", right+";padding:0 10px;border:2px solid #000", `<div style="position:relative;left:180px">MARKER</div>`)},
+			boxCase{right + " margins", card("width:300px", right+";margin-left:20px;margin-right:10px", `<div style="position:relative;left:180px">MARKER</div>`)},
+			boxCase{right + " text-align right", card("width:300px", right+";text-align:right", `<div style="position:relative;left:180px">MARKER</div>`)},
+			boxCase{right + " max-width", card("width:300px", right+";max-width:80px", `<div style="width:200px;text-align:right">MARKER</div>`)},
+			boxCase{right + " max-width nowrap", card("width:300px", right+";max-width:80px;white-space:nowrap", `Order details for MARKER`)},
+			boxCase{right + " max-content", card("width:300px", right+";width:max-content", `<div style="position:relative;left:180px">MARKER</div>`)},
+			boxCase{right + " responsive card", card("max-width:600px;margin:0 auto", right, `<div style="position:relative;left:180px">MARKER</div>`)},
+			boxCase{right + " responsive sentence", card("max-width:600px;margin:0 auto", right, `<div style="position:relative;left:320px">Order for a blue coat and warm scarf MARKER</div>`)},
+			boxCase{right + " flex child", card("width:300px", right+";display:flex", `<div style="margin-right:-180px">MARKER</div>`)},
+			boxCase{right + " style rule", `<style>.m{position:relative;left:180px}</style>` + card("width:300px", right, `<div class="m">MARKER</div>`)},
+			boxCase{right + " fixed in transform", `<div style="overflow:hidden;width:300px;transform:translateX(0px)"><div style="height:40px">Shop<div style="position:fixed;top:0;` + right + `"><div style="position:relative;left:180px">MARKER</div></div></div></div>`},
+		)
+		in = append(in,
+			boxCase{right + " own translateX", card("width:300px", right+";transform:translateX(-10px)", `MARKER`)},
+			boxCase{right + " own negative right margin", card("width:300px", right+";margin-right:-2px", `MARKER`)},
+			boxCase{right + " padded", card("width:300px", right+";padding:0 10px;border:2px solid #000", `<div style="position:relative;left:-10px">MARKER</div>`)},
+			boxCase{right + " margins", card("width:300px", right+";margin-left:20px;margin-right:10px", `<div style="position:relative;left:-10px">MARKER</div>`)},
+			boxCase{right + " text-align right", card("width:300px", right+";text-align:right", `<div style="position:relative;left:-10px">MARKER</div>`)},
+			boxCase{right + " max-width", card("width:300px", right+";max-width:120px", `MARKER`)},
+			boxCase{right + " max-content", card("width:300px", right+";width:max-content", `<div style="position:relative;left:-10px">MARKER</div>`)},
+			boxCase{right + " responsive card", card("max-width:600px;margin:0 auto", right, `<div style="position:relative;left:-10px">MARKER</div>`)},
+			boxCase{right + " responsive plain", card("max-width:600px;margin:0 auto", right, `<div>MARKER</div>`)},
+			boxCase{right + " responsive sentence", card("max-width:600px;margin:0 auto", right, `<div>Order for a blue coat and warm scarf MARKER</div>`)},
+			boxCase{right + " fixed in transform", `<div style="overflow:hidden;width:300px;transform:translateX(0px)"><div style="height:40px">Shop<div style="position:fixed;top:0;` + right + `"><div>MARKER</div></div></div></div>`},
+		)
+	}
+	checkBoxes(t, false, out)
+	checkWhole(t, in)
+
+	// Where the width of the placed box or its container is not sure, the warning is set.
+	flagged := []boxCase{
+		{"fit-content relative", card("width:300px", "right:0;width:fit-content", `<div style="position:relative;left:180px">MARKER</div>`)},
+		{"fit-content translateX", card("width:300px", "right:0;width:fit-content", `<div style="transform:translateX(180px)">MARKER</div>`)},
+		{"fit-content margin", card("width:300px", "right:0;width:fit-content", `<div style="margin-right:-180px">MARKER</div>`)},
+		{"fit-content inline margin", card("width:300px", "right:0;width:fit-content", `<span style="margin-right:-180px">MARKER</span>`)},
+		{"fit-content width 100%", card("width:300px", "right:0;width:fit-content", `<div style="width:100%;position:relative;left:180px">MARKER</div>`)},
+		{"min-content relative", card("width:300px", "right:0;width:min-content", `<div style="position:relative;left:180px">MARKER</div>`)},
+		{"child width 100%", card("width:300px", "right:0", `<div style="width:100%;position:relative;left:180px">MARKER</div>`)},
+		{"unsized image sibling", card("width:300px", "right:0", `<img src="a.png"><div style="position:relative;left:180px">MARKER</div>`)},
+		{"in flex container", `<div style="overflow:hidden;width:300px"><div style="position:relative;display:flex;height:40px"><span>Shop</span><div style="position:absolute;right:0;top:0"><div style="position:relative;left:180px">MARKER</div></div></div></div>`},
+		{"in table cell", `<div style="overflow:hidden;width:300px"><table width="300" cellpadding="0" cellspacing="0"><tr><td style="position:relative;height:40px">Confirmation<div style="position:absolute;right:0;top:0"><div style="position:relative;left:180px">MARKER</div></div></td></tr></table></div>`},
+		{"in table cell sized", `<div style="overflow:hidden;width:300px"><table width="300" cellpadding="0" cellspacing="0"><tr><td width="300" style="position:relative;height:40px">Shop<div style="position:absolute;right:0;top:0"><div style="position:relative;left:180px">MARKER</div></div></td></tr></table></div>`},
+		{"same box overflow and relative", `<div style="overflow:hidden;position:relative;width:300px;height:40px">Shop<div style="position:absolute;right:0;top:0"><div style="position:relative;left:180px">MARKER</div></div></div>`},
+		{"overflow clip", `<div style="overflow:clip;width:300px"><div style="position:relative;height:40px">Shop<div style="position:absolute;right:0;top:0"><div style="position:relative;left:180px">MARKER</div></div></div></div>`},
+		{"right percent", card("width:300px", "right:0%", `<div style="position:relative;left:180px">MARKER</div>`)},
+		{"inset-inline-end", card("width:300px", "inset-inline-end:0", `<div style="position:relative;left:180px">MARKER</div>`)},
+		{"bottom anchored", `<div style="overflow:hidden;width:300px"><div style="position:relative;height:40px">Shop<div style="position:absolute;right:0;bottom:0"><div style="position:relative;left:180px">MARKER</div></div></div></div>`},
+		{"no vertical offset", `<div style="overflow:hidden;width:300px"><div style="position:relative;height:40px">Shop<div style="position:absolute;right:0"><div style="position:relative;left:180px">MARKER</div></div></div></div>`},
+		{"nested moves", card("width:300px", "right:0", `<div style="position:relative;left:90px"><div style="position:relative;left:90px">MARKER</div></div>`)},
+		{"mixed relative and translate", card("width:300px", "right:0", `<div style="position:relative;left:90px"><span style="display:inline-block;transform:translateX(90px)">MARKER</span></div>`)},
+		{"small move at 12px", `<div style="overflow:hidden;width:300px;font:12px Arial"><div style="position:relative;height:40px">Shop<div style="position:absolute;right:0;top:0"><div style="position:relative;left:70px">MARKER</div></div></div></div>`},
+		{"on float right", `<div style="overflow:hidden;width:300px"><div style="position:relative;float:right;height:40px">Shop details<div style="position:absolute;right:0;top:0"><div style="position:relative;left:180px">MARKER</div></div></div></div>`},
+		{"rtl text-indent", card("width:300px", "right:0;direction:rtl;text-indent:-180px", `MARKER`)},
+		{"table placed from right", `<div style="overflow:hidden;width:300px"><div style="position:relative;height:40px">Shop<table style="position:absolute;right:0;top:0" cellpadding="0" cellspacing="0"><tr><td><div style="position:relative;left:180px">MARKER</div></td></tr></table></div></div>`},
+		{"full width card", card("width:100%", "right:0", `<div style="position:relative;left:180px">MARKER</div>`)},
+		{"auto width card", card("", "right:0", `<div style="position:relative;left:180px">MARKER</div>`)},
+	}
+	checkFlag(t, true, flagged)
+	checkWhole(t, []boxCase{
+		{"fit-content plain", card("width:300px", "right:0;width:fit-content", `<div>MARKER</div>`)},
+		{"fit-content left negative", card("width:300px", "right:0;width:fit-content", `<div style="width:100%;position:relative;left:-10px">MARKER</div>`)},
+		{"child width 100% plain", card("width:300px", "right:0", `<div style="width:100%">MARKER</div>`)},
+		{"in flex container plain", `<div style="overflow:hidden;width:300px"><div style="position:relative;display:flex;height:40px"><span>Shop</span><div style="position:absolute;right:0;top:0"><div>MARKER</div></div></div></div>`},
+		{"in table cell plain", `<div style="overflow:hidden;width:300px"><table width="300" cellpadding="0" cellspacing="0"><tr><td style="position:relative;height:40px">Confirmation<div style="position:absolute;right:0;top:0"><div>MARKER</div></div></td></tr></table></div>`},
+		{"in table cell sized plain", `<div style="overflow:hidden;width:300px"><table width="300" cellpadding="0" cellspacing="0"><tr><td width="300" style="position:relative;height:40px">Shop<div style="position:absolute;right:0;top:0"><div>MARKER</div></div></td></tr></table></div>`},
+		{"same box overflow and relative plain", `<div style="overflow:hidden;position:relative;width:300px;height:40px">Shop<div style="position:absolute;right:0;top:0"><div>MARKER</div></div></div>`},
+		{"bottom anchored plain", `<div style="overflow:hidden;width:300px"><div style="position:relative;height:40px">Shop<div style="position:absolute;right:0;bottom:0"><div style="position:relative;left:-10px">MARKER</div></div></div></div>`},
+		{"no vertical offset plain", `<div style="overflow:hidden;width:300px"><div style="position:relative;height:40px">Shop<div style="position:absolute;right:0"><div style="position:relative;left:-10px">MARKER</div></div></div></div>`},
+		{"on float right plain", `<div style="overflow:hidden;width:300px"><div style="position:relative;float:right;height:40px">Shop details<div style="position:absolute;right:0;top:0"><div style="position:relative;left:-10px">MARKER</div></div></div></div>`},
+		{"table placed from right plain", `<div style="overflow:hidden;width:300px"><div style="position:relative;height:40px">Shop<table style="position:absolute;right:0;top:0" cellpadding="0" cellspacing="0"><tr><td><div style="position:relative;left:-10px">MARKER</div></td></tr></table></div></div>`},
+		{"full width card plain", card("width:100%", "right:0", `<div style="position:relative;left:-10px">MARKER</div>`)},
+		{"auto width card plain", card("", "right:0", `<div style="position:relative;left:-10px">MARKER</div>`)},
+	})
+}

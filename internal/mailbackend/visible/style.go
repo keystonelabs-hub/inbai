@@ -399,6 +399,7 @@ type computed struct {
 	rightShare            bool          // the same
 	hugs                  fit           // how wide a box with a position of its own is that is as wide as what is in it, with its margins
 	isSnug                bool          // that is known
+	goesRight             bool          // it is placed from the right and it or what is in it can go past that side
 	atEnd                 fit           // the same for a box that stands at the right side of its line, or in the middle: see ends.go
 	endsKnown             bool          // that is known
 	endSure               bool          // and so is the room it stands in: see roomSure

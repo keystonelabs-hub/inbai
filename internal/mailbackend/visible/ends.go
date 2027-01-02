@@ -148,10 +148,21 @@ type placed struct {
 // in the middle and something in it, or the box itself, can go to the right.
 func (w *walker) endly(n *html.Node, c *computed, item bool, depth int) {
 	f := &w.flow
-	c.drifts, c.floatLeft, c.floatRight = false, false, false
+	c.drifts, c.goesRight, c.floatLeft, c.floatRight = false, false, false, false
 	c.atEnd, c.endsKnown, c.endSure, c.endMore, c.endFits, c.endIn, c.spot, c.spots = fit{}, false, false, 0, false, 0, spot{}, nil
-	if !f.on || f.page || f.cut.right == infinite || c.outOfFlow() || !c.boxed(n.Data) || c.own[pDisplay] == "contents" ||
-		layoutOf(n.Data, c.own[pDisplay]) == layoutCell || !w.goesIn(n) && c.movesRight() == 0 && c.pad(pMarginRight) >= 0 && !c.narrowNoWrap() {
+	if !f.on || f.page || f.cut.right == infinite || c.own[pDisplay] == "contents" {
+		return
+	}
+	if c.outOfFlow() {
+		if c.auto(pLeft) && !c.auto(pRight) {
+			c.goesRight = w.goesIn(n) || c.movesRight() > 0 || c.pad(pMarginRight) < 0 || c.opaque(pMarginRight) ||
+				strings.ContainsAny(c.own[pMarginRight], "-(") || c.narrowNoWrap() || c.isSnug && !c.auto(pMaxWidth) ||
+				c.rtl && c.indent < 0 || sizeWord(c.own[pWidth]) == "min-content"
+		}
+		return
+	}
+	if !c.boxed(n.Data) || layoutOf(n.Data, c.own[pDisplay]) == layoutCell ||
+		!w.goesIn(n) && c.movesRight() == 0 && c.pad(pMarginRight) >= 0 && !c.narrowNoWrap() {
 		return
 	}
 	in, goes := unfit, true

@@ -158,7 +158,7 @@ func (w *walker) onceKey(key fitKey, c *computed, depth int) onceKey {
 	of := *c
 	of.around, of.out, of.trim, of.strip, of.maybe, of.lineSrc, of.found, of.sizes = nil, nil, nil, nil, nil, nil, nil, nil
 	of.leastW, of.leastIn, of.wordsW, of.lineW, of.rightW, of.rightLess, of.rightShare = 0, 0, 0, 0, 0, 0, false
-	of.most, of.holds, of.reaches, of.asWide, of.hugs, of.isSnug, of.unshared = 0, 0, extentX{}, false, fit{}, false, false
+	of.most, of.holds, of.reaches, of.asWide, of.hugs, of.isSnug, of.goesRight, of.unshared = 0, 0, extentX{}, false, fit{}, false, false, false
 	of.floatLeft, of.floatRight = false, false
 	of.atEnd, of.endsKnown, of.endSure, of.endMore, of.endFits, of.endIn, of.spot, of.spots = fit{}, false, false, 0, false, 0, spot{}, nil
 	of.lineLast, of.drifts = false, false
@@ -1685,7 +1685,8 @@ func (w *walker) shrinkInline(n *html.Node, c *computed, item bool, depth int) {
 // snugIn is how wide the box c.hugs is about is in this room, and how much narrower it can be.
 func (c *computed) snugIn(room float64) (px, less float64) {
 	px = min(c.hugs.most, max(room, c.hugs.least))
-	return px, min(px, max(0, px-c.hugs.low, c.hugs.less-(c.hugs.most-px)))
+	margins := c.pad(pMarginLeft) + c.pad(pMarginRight)
+	return px, min(max(0, px-margins), max(0, px-c.hugs.low, c.hugs.less-(c.hugs.most-px)))
 }
 
 // fitIn is how wide what is in n is, without the padding of n.
@@ -2073,7 +2074,9 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 		f = w.fieldFit(n, c).wider(pads)
 	case known && part != partTable && part != partCell:
 	default:
-		if f = w.fitIn(n, c, depth).wider(pads); n.Data == "button" {
+		f = w.fitIn(n, c, depth)
+		f.least, f.most, f.low = max(0, f.least), max(0, f.most), max(0, f.low)
+		if f = f.wider(pads); n.Data == "button" {
 			f = f.wider(buttonRoom)
 			f.low -= buttonRoom // its edges can be set to nothing
 		}
