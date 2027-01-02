@@ -100,6 +100,9 @@ func (w *walker) roomInRow(n *html.Node, c *computed, alts []computed, depth int
 	w.m.steps, w.doubt = w.m.rows, false
 	defer func() {
 		was.m.rows = w.m.steps
+		if w.m.canceled {
+			was.m.spent, was.m.canceled = true, true
+		}
 		*w = was
 	}()
 

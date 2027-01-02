@@ -131,8 +131,9 @@ func previewsOf(ctx context.Context, client *Client, accountID string, ids []str
 }
 
 // makePreviews reads the bodies of ids and gives made a preview of each one
-// Stalwart returned. It stops between two messages when the caller has gone.
-// The previews made until then are kept, so the next call starts from there.
+// Stalwart returned. It stops between two messages, or inside one, when the
+// caller has gone. The previews made until then are kept, so the next call
+// starts from there. A message it stopped inside gets no preview.
 //
 // One message with many body parts can make the response larger than
 // maxJMAPResponse, or nested too deep to read. Then the batch is read again in
@@ -176,11 +177,17 @@ func makePreviews(ctx context.Context, client *Client, accountID string, ids []s
 			return err
 		}
 		unread := false
-		text, _, removed := visibleBody(item.emailBody, previewBodyBytes, func(pages []string) ([]string, bool) {
-			texts, removed, ok := work.Parts(pages)
+		text, _, removed, err := visibleBody(item.emailBody, previewBodyBytes, func(pages []string) ([]string, bool, error) {
+			texts, removed, ok, err := work.PartsContext(ctx, pages)
+			if err != nil {
+				return nil, true, err
+			}
 			unread = !ok
-			return texts, removed
+			return texts, removed, nil
 		})
+		if err != nil {
+			return err
+		}
 		made(item.ID, preview{text: visible.Preview(text), removed: removed, unread: unread})
 	}
 	return nil

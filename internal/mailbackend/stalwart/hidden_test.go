@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -1244,6 +1245,67 @@ func TestPreviewsStopWhenTheCallerHasGone(t *testing.T) {
 	}
 	if fetched := inbox.fetched(); !reflect.DeepEqual(fetched, [][]string{ids, {"m2", "m3"}}) {
 		t.Fatalf("bodies read %v", fetched)
+	}
+}
+
+// The list also stops inside one message when its caller has gone, and does not cache the
+// unfinished message.
+func TestPreviewsStopInsideAMessageWhenCancelled(t *testing.T) {
+	heavy := "<style>.a{color:red}</style>" + strings.Repeat("<p class=a>MARKER-2 words</p>", 2000)
+	inbox := &fakeInbox{t: t, mail: map[string]map[string]stored{"alice-id": {
+		"m1": htmlMail("one", "blob-1", "<p>MARKER-1</p>"),
+		"m2": htmlMail("two", "blob-2", heavy),
+		"m3": htmlMail("three", "blob-3", "<p>MARKER-3</p>"),
+	}}}
+	client := inbox.client()
+	ids := []string{"m1", "m2", "m3"}
+	blobs := map[string]string{"m1": "blob-1", "m2": "blob-2", "m3": "blob-3"}
+	var checks atomic.Int32
+	ctx := goneWhen{context.Background(), func() bool {
+		if _, ok := client.previews.get(previewKey{"alice-id", "m1", "blob-1"}); !ok {
+			return false
+		}
+		return checks.Add(1) >= 6
+	}}
+	got, err := previewsOf(ctx, client, "alice-id", ids, blobs, visible.NewBudget(previewWork))
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Fatalf("%+v, %v, want no answer and context.Canceled", got, err)
+	}
+	if _, ok := client.previews.get(previewKey{"alice-id", "m1", "blob-1"}); !ok {
+		t.Fatal("m1 preview was not kept")
+	}
+	if _, ok := client.previews.get(previewKey{"alice-id", "m2", "blob-2"}); ok {
+		t.Fatal("cancelled m2 preview was cached")
+	}
+	full, err := previewsOf(context.Background(), client, "alice-id", ids, blobs, visible.NewBudget(previewWork))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(full["m2"].text, "MARKER-2") || full["m3"].text != "MARKER-3" {
+		t.Fatalf("after retry: m2=%+v m3=%+v", full["m2"], full["m3"])
+	}
+	if fetched := inbox.fetched(); !reflect.DeepEqual(fetched, [][]string{ids, {"m2", "m3"}}) {
+		t.Fatalf("bodies read %v", fetched)
+	}
+}
+
+func TestGetMessageStopsWhenCancelled(t *testing.T) {
+	heavy := "<style>.a{color:red}</style>" + strings.Repeat("<p class=a>MARKER-1 words</p>", 2000)
+	var answered atomic.Bool
+	client := readServer(t, map[string]any{
+		"id": "msg", "subject": "hello",
+		"htmlBody":   []any{part("1", "text/html")},
+		"bodyValues": map[string]any{"1": value(heavy)},
+	}, func(map[string]any) {
+		answered.Store(true)
+	})
+	var checks atomic.Int32
+	ctx := goneWhen{context.Background(), func() bool {
+		return answered.Load() && checks.Add(1) >= 6
+	}}
+	got, err := GetMessage(ctx, client, "alice-id", "msg", "")
+	if !errors.Is(err, context.Canceled) || got.Text != "" {
+		t.Fatalf("got %+v, err %v, want empty message and context.Canceled", got, err)
 	}
 }
 

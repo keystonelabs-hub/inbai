@@ -4,8 +4,11 @@
 package imap
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -890,6 +893,82 @@ func TestThePartsOfAMessageShareOneLimit(t *testing.T) {
 	}
 	if clearMarkup(pages(50)) {
 		t.Error("50 pages are below the limit of one message")
+	}
+}
+
+type cancelAfter struct {
+	context.Context
+	left int
+}
+
+func (c *cancelAfter) Err() error {
+	if c.left <= 0 {
+		return context.Canceled
+	}
+	c.left--
+	return nil
+}
+
+func TestMessageTextContextStopsWhenCancelled(t *testing.T) {
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	raw := []byte("Content-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>")
+	if text, _, _, err := messageTextContext(done, raw, maxMessageBytes); !errors.Is(err, context.Canceled) || text != "" {
+		t.Fatalf("done ctx: text %q, err %v", text, err)
+	}
+
+	// Cancelling while checking unclear markup stops early.
+	unclear := []byte("Content-Type: text/html; charset=utf-8\r\n\r\n<img alt=\xff>" + strings.Repeat("<p>some words</p>", 2000))
+	if text, _, _, err := messageTextContext(&cancelAfter{Context: context.Background(), left: 4}, unclear, maxMessageBytes); !errors.Is(err, context.Canceled) || text != "" {
+		t.Fatalf("unclear cancel: text %q, err %v", text, err)
+	}
+
+	// Cancelling while reading visible HTML stops early.
+	clean := []byte("Content-Type: text/html; charset=utf-8\r\n\r\n<style>.a{color:red}</style>" + strings.Repeat("<p class=a>some words</p>", 2000))
+	if text, _, _, err := messageTextContext(&cancelAfter{Context: context.Background(), left: 8}, clean, maxMessageBytes); !errors.Is(err, context.Canceled) || text != "" {
+		t.Fatalf("visible cancel: text %q, err %v", text, err)
+	}
+}
+
+func TestClearMarkupStopsWhenCancelled(t *testing.T) {
+	pages := []string{"<img alt=\ufffd>" + strings.Repeat("<p>some words</p>", 2000)}
+	ctx := &cancelAfter{Context: context.Background(), left: 1}
+	if clear, err := clearMarkupContext(ctx, pages, []bool{true}); !errors.Is(err, context.Canceled) || clear {
+		t.Fatalf("clear %v, err %v, want false and context.Canceled", clear, err)
+	}
+}
+
+// closeConn calls closed before it closes the connection.
+type closeConn struct {
+	net.Conn
+	closed func()
+}
+
+func (c closeConn) Close() error {
+	c.closed()
+	return c.Conn.Close()
+}
+
+// The connection closes when the whole message is there, so a cancel from then on
+// must stop the reading of its text.
+func TestGetStopsWhenCancelledAfterTheFetch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	backend, _ := replyBackend(t, "Subject: hello\r\nContent-Type: text/html\r\n\r\n", "<p>Hello</p>\r\n")
+	backend.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return closeConn{Conn: conn, closed: cancel}, nil
+	}
+	got, err := backend.Get(ctx, "ada", "4.8")
+	if !errors.Is(err, context.Canceled) || got.Text != "" || got.Subject != "" {
+		t.Fatalf("got %+v, err %v, want no message and context.Canceled", got, err)
+	}
+	if got, err = backend.Get(context.Background(), "ada", "4.8"); err != nil || got.Text != "Hello" {
+		t.Fatalf("after the cancel: got %+v, err %v", got, err)
 	}
 }
 

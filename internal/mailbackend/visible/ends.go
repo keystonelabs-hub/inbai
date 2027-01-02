@@ -72,6 +72,9 @@ func (w *walker) goesIn(n *html.Node) bool {
 			}
 		}
 		w.m.sides = max(0, m.steps)
+		if m.canceled {
+			w.m.spent, w.m.canceled = true, true
+		}
 	}
 	return w.goes.all || w.goes.in[n]
 }

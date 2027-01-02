@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -502,12 +503,15 @@ func readWhole(s string) (v int, ok bool) {
 
 // matcher matches selectors against elements and counts the work it does.
 type matcher struct {
-	steps int  // work left
-	rows  int  // work left for roomInRow
-	sides int  // work left for side
-	sizes int  // work left for measure
-	spent bool // the work budget ran out
-	loose bool // the last match needed a class, id or value that differs in case only
+	ctx      context.Context // stops work when the caller cancels, or nil
+	checks   int             // calls to pay since the last ctx check
+	steps    int             // work left
+	rows     int             // work left for roomInRow
+	sides    int             // work left for side
+	sizes    int             // work left for measure
+	spent    bool            // the work budget ran out, or ctx was cancelled
+	canceled bool            // ctx was cancelled
+	loose    bool            // the last match needed a class, id or value that differs in case only
 }
 
 func (m *matcher) step() bool { return m.pay(1) }
@@ -515,11 +519,14 @@ func (m *matcher) step() bool { return m.pay(1) }
 // left is all the work left.
 func (m *matcher) left() int { return m.steps + m.rows + m.sides + m.sizes }
 
-// pay takes n steps, and is false when there are no more.
+// pay takes n steps, and is false when there are no more or ctx is done.
 func (m *matcher) pay(n int) bool {
 	if m.steps -= n; m.steps < 0 {
 		m.spent = true
+	} else if m.ctx != nil && m.checks&255 == 0 && m.ctx.Err() != nil {
+		m.spent, m.canceled = true, true
 	}
+	m.checks++
 	return !m.spent
 }
 

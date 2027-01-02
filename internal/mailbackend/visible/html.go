@@ -4,6 +4,7 @@
 package visible
 
 import (
+	"context"
 	"math"
 	"math/bits"
 	"slices"
@@ -92,8 +93,15 @@ func HTML(src string) (text string, removed bool) {
 // full, what its style does to the others is not known either: every text is empty and
 // removed is true.
 func Parts(srcs []string) (texts []string, removed bool) {
-	texts, removed, _ = parts(srcs)
+	texts, removed, _, _ = partsContext(context.Background(), srcs)
 	return texts, removed
+}
+
+// PartsContext is Parts, stopping early and returning ctx.Err() when ctx is cancelled.
+// A cancelled read returns no text.
+func PartsContext(ctx context.Context, srcs []string) (texts []string, removed bool, err error) {
+	texts, removed, _, err = partsContext(ctx, srcs)
+	return texts, removed, err
 }
 
 // Budget is the work that reading several messages may take together, such as those on one
@@ -109,16 +117,41 @@ func NewBudget(messages int) *Budget { return &Budget{left: messages * maxSteps}
 // When the budget is used up, the message is not read: ok is false, every text is empty and
 // removed is true.
 func (b *Budget) Parts(srcs []string) (texts []string, removed, ok bool) {
-	if b.left <= 0 {
-		return make([]string, len(srcs)), true, false
+	texts, removed, ok, _ = b.PartsContext(context.Background(), srcs)
+	return texts, removed, ok
+}
+
+// PartsContext is Budget.Parts, stopping early and returning ctx.Err() when ctx is cancelled.
+func (b *Budget) PartsContext(ctx context.Context, srcs []string) (texts []string, removed, ok bool, err error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, true, false, err
+		}
 	}
-	texts, removed, work := parts(srcs)
+	if b.left <= 0 {
+		return make([]string, len(srcs)), true, false, nil
+	}
+	texts, removed, work, err := partsContext(ctx, srcs)
+	if err != nil {
+		return nil, true, false, err
+	}
 	b.left -= work
-	return texts, removed, true
+	return texts, removed, true, nil
 }
 
 // parts is Parts. work is what it took, in steps.
 func parts(srcs []string) (texts []string, removed bool, work int) {
+	texts, removed, work, _ = partsContext(context.Background(), srcs)
+	return texts, removed, work
+}
+
+func partsContext(ctx context.Context, srcs []string) (texts []string, removed bool, work int, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, 0, err
+	}
 	texts = make([]string, len(srcs))
 	valid, css, size := make([]string, len(srcs)), baseCSS, 0
 	for i, src := range srcs {
@@ -126,43 +159,59 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		css += cssPerByte * len(src)
 		size += len(valid[i])
 	}
-	left, m := allow(size), matcher{steps: maxSteps, rows: rowSteps, sides: sideSteps, sizes: sizeSteps}
+	left, m := allowContext(ctx, size), matcher{ctx: ctx, steps: maxSteps, rows: rowSteps, sides: sideSteps, sizes: sizeSteps}
 	more := 0 // the work of reading a part again for the edge of the page
 	defer func() {
 		work = size/sizePerStep + left.steps(size) + maxSteps - m.steps + rowSteps - m.rows + sideSteps - m.sides + sizeSteps - m.sizes + more
 	}()
 	docs, err := parseAll(left, valid)
 	if err != nil {
-		return texts, true, 0
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, true, 0, cerr
+		}
+		return texts, true, 0, nil
 	}
 	altDocs, age := make([]*html.Node, len(docs)), newAge
 	hasAlt := false
 	for i, doc := range docs {
+		if err := ctx.Err(); err != nil {
+			return nil, true, 0, err
+		}
 		age = max(age, ageOf(doc, valid[i]))
 		if !hasTableInParagraph(doc) {
 			continue
 		}
 		alt, err := parse(standardsMode(valid[i]), left)
 		if err != nil {
-			return texts, true, 0
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, true, 0, cerr
+			}
+			return texts, true, 0, nil
 		}
 		sortAttrs(alt)
 		altDocs[i], hasAlt = alt, true
 	}
 	blocks, named := make([][]styleBlock, len(srcs)), titles{}
 	for i, doc := range docs {
+		if err := ctx.Err(); err != nil {
+			return nil, true, 0, err
+		}
 		sortAttrs(doc)
 		if blocks[i] = styleBlocks(doc, &css, &named); css < 0 {
-			return texts, true, 0
+			return texts, true, 0, nil
 		}
 	}
 	named.settle(blocks)
 	// One sheet holds the rules of every part, in the order of the parts, which is their
 	// order on one page. Each rule knows its part.
 	all := newSheet()
+	all.ctx = ctx
 	for i, part := range blocks {
 		all.part = i
 		for _, b := range part {
+			if err := ctx.Err(); err != nil {
+				return nil, true, 0, err
+			}
 			cond := always
 			if b.unsure {
 				cond = all.perhaps(cond)
@@ -178,6 +227,9 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				all.skip(b.css)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, 0, err
 	}
 	var ask asks
 	for _, r := range all.inUse {
@@ -209,8 +261,11 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 		m.steps -= all.settle(r.decls)
 	}
 	views, ok := all.views(ask, &m.steps)
+	if err := ctx.Err(); err != nil {
+		return nil, true, 0, err
+	}
 	if all.tooBig || !ok {
-		return texts, true, 0
+		return texts, true, 0, nil
 	}
 	var seen map[*html.Node]*matched
 	if len(views) > 1 {
@@ -229,6 +284,9 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 	outside := &cutWords{words: map[cutWord]bool{}}
 	labels := map[*html.Node]*html.Node{}
 	for v, grown, again := 0, false, false; v < len(views); v++ {
+		if err := ctx.Err(); err != nil {
+			return nil, true, 0, err
+		}
 		root := rootStyle
 		root.win, root.wide, root.wideBy = &views[v].win, views[v].win.w, rates{}
 		if !root.win.still() {
@@ -285,6 +343,10 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					}
 					off = offs[i]
 					removed = removed || at.cuts > 0
+					if edge.canceled {
+						more += was - edge.left() - again.left()
+						return at
+					}
 					if w == nil {
 						w = read(doc, &m, off, false, single, false)
 					} else if len(off) > 0 {
@@ -297,9 +359,11 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 					was := dated.left() + twice.left()
 					at := read(doc, &dated, off, false, single, true)
 					w.m.steps = m.steps
-					if all, less := w.unseenIn(at, off); less {
-						w = read(doc, &twice, all, false, single, false)
-						w.removed = true
+					if !dated.canceled {
+						if all, less := w.unseenIn(at, off); less {
+							w = read(doc, &twice, all, false, single, false)
+							w.removed = true
+						}
 					}
 					late = late || dated.spent || dated.steps < 0 || twice.spent || twice.steps < 0
 					more += was - dated.left() - twice.left()
@@ -307,6 +371,9 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				return w
 			}
 			w := whole(doc, len(all.conds) == 1 && !hasAlt)
+			if err := ctx.Err(); err != nil {
+				return nil, true, 0, err
+			}
 			grown = outside.add(w.late) && v > 0 || grown
 			switch {
 			case v > 0:
@@ -325,10 +392,19 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				removed = removed || w.removed || cleaned
 			}
 			if m.spent || m.steps < 0 || edge.spent || late {
-				return make([]string, len(srcs)), true, 0
+				if err := ctx.Err(); err != nil {
+					return nil, true, 0, err
+				}
+				return make([]string, len(srcs)), true, 0, nil
 			}
 			if alt := altDocs[i]; alt != nil {
+				if err := ctx.Err(); err != nil {
+					return nil, true, 0, err
+				}
 				w := whole(alt, false)
+				if err := ctx.Err(); err != nil {
+					return nil, true, 0, err
+				}
 				grown = outside.add(w.late) && v > 0 || grown
 				if !m.spent && m.steps >= 0 {
 					if p := newPage(&w.out); m.pay(len(p.lines) / 8) {
@@ -337,13 +413,19 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 				}
 				removed = removed || w.removed
 				if m.spent || m.steps < 0 || edge.spent || late {
-					return make([]string, len(srcs)), true, 0
+					if err := ctx.Err(); err != nil {
+						return nil, true, 0, err
+					}
+					return make([]string, len(srcs)), true, 0, nil
 				}
 			}
 		}
 		if grown && !again && v == len(views)-1 {
 			v, again = -1, true // the views before this one still have the words that were found last
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, 0, err
 	}
 	removed = removed || all.missed || all.short
 	if len(views) > 1 || hasAlt {
@@ -355,7 +437,7 @@ func parts(srcs []string) (texts []string, removed bool, work int) {
 			texts[i], removed = text, removed || dropped
 		}
 	}
-	return texts, removed, 0
+	return texts, removed, 0, nil
 }
 
 type walker struct {

@@ -633,7 +633,10 @@ func (b *Backend) Get(ctx context.Context, account, messageID string) (mailbacke
 		return mailbackend.Message{}, err
 	}
 	var removed bool
-	message.Text, message.TextTruncated, removed = messageText(raw, maxMessageBytes)
+	message.Text, message.TextTruncated, removed, err = messageTextContext(ctx, raw, maxMessageBytes)
+	if err != nil {
+		return mailbackend.Message{}, err
+	}
 	message.HiddenTextRemoved = message.HiddenTextRemoved || removed
 	return message, nil
 }
