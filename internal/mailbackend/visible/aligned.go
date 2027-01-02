@@ -52,7 +52,7 @@ func (w *walker) ends(n *html.Node, c *computed) bool {
 func (f *flow) align(s string, c *computed, at float64) (l aligned) {
 	if f.push == 0 || f.line != 0 || f.x > f.from() || len(f.floats) > 0 || f.longer > 0 || f.figure != nil ||
 		c.indented || c.scaled || c.space != spaceNormal || c.spacing < 0 || c.wordSpace < 0 ||
-		c.facing.own != leftToRight && !(f.fits && c.keepsOrder(s)) || c.facing.own == leftToRight && (f.rtl || c.rtl) ||
+		c.facing.own != leftToRight && (!f.fits || !c.keepsOrder(s)) || c.facing.own == leftToRight && (f.rtl || c.rtl) ||
 		c.facing.letters || c.facing.turned || at+max(0, f.relX) <= min(f.cut.right, f.wideCutX) {
 		return l
 	}

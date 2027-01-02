@@ -82,6 +82,8 @@ func TestHTMLReadsALabelOnABoxAtTheRight(t *testing.T) {
 		{"on a link in the middle", cutCard("", line+`<a href="#" style="position:relative;display:inline-flex">Coat and scarf<b style="position:absolute;top:0;right:-20px">MARKER</b></a></div>`)},
 		{"text at the right in a box at the right", cutCard("", `<div style="float:right;width:200px;text-align:right">Coat <b style="position:relative;left:-10px">MARKER</b></div>`)},
 		{"after a word, from right to left", cutCard("", `<div style="direction:rtl"><div style="width:fit-content">Coat and scarf <b style="display:inline-block;transform:translateX(70px)">MARKER</b></div></div>`)},
+		{"wider than a link at the right", cutCard("", `<div style="text-align:right">`+badge("display:inline-block", "right:-10px")+`</div>`)},
+		{"wider than a link in the middle", cutCard("", line+badge("display:inline-block", "right:-20px;font-size:14px;padding:0 6px")+`</div>`)},
 		{"on a button at the right", cutCard("", `<div style="text-align:right;padding-right:20px">`+badge("display:inline-block;width:120px", "right:-10px")+`</div>`)},
 	})
 	checkBoxes(t, false, []boxCase{
@@ -89,6 +91,9 @@ func TestHTMLReadsALabelOnABoxAtTheRight(t *testing.T) {
 		{"past the side of a float, no width", cutCard("", badge(right, "right:0;width:0;white-space:nowrap"))},
 		{"past the side of a link in a row", cutCard("", `<div style="display:flex;justify-content:flex-end">`+badge("", "left:60px")+`</div>`)},
 		{"before the side of the card", cutCard("", badge(right, "right:330px"))},
+	})
+	checkFlag(t, true, []boxCase{
+		{"on a button that can be past the side", cutCard("", `<div style="display:flex;flex-direction:column;align-items:flex-end"><button style="margin:0;padding:0;position:relative;translate:40px">Coat <b style="position:absolute;bottom:0;right:70px;white-space:nowrap">MARKER</b></button></div>`)},
 	})
 }
 

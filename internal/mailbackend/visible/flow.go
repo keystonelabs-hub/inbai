@@ -1987,6 +1987,17 @@ func (f *flow) enter(c *computed, tag string, item bool) place {
 			f.putBy, f.away = p.before.origin.put, 0
 			f.bendIn(c, &p.before.origin)
 		}
+		if at := &p.before.origin; at.ended && at.outer == nil && c.isSnug && c.own[pPosition] == "absolute" {
+			if v, state := c.px(pRight, at.w); state == lenKnown { // it has the room up to its own right side
+				pads, word := c.pad(pMarginLeft)+c.pad(pMarginRight)+c.pad(pPadLeft)+c.pad(pPadRight), c.hugs.least
+				if word >= c.hugs.most { // and one word is on one line in any font
+					word *= wideLetters
+				}
+				if px := max(at.w-v, word) - pads; px > c.wide {
+					c.wide, c.slim, wide = px, max(c.slim, min(px, max(at.w+at.wBy[2].lo-v, word)-pads)), px
+				}
+			}
+		}
 		clips = clips || c.clipH < infinite // a part of the height of the box around it
 		switch was := &p.before; {
 		case !was.col.on:

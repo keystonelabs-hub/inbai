@@ -337,7 +337,7 @@ func (w *walker) standRow(n *html.Node, c *computed, depth int) spotMap {
 
 // canPut is true when putAtEnd can place the box c.
 func (f *flow) canPut(c *computed) bool {
-	return c.endsKnown && !f.page && !(f.endsNear && (strings.Contains(c.own[pWidth], "%") || strings.Contains(c.own[pMinWidth], "%")))
+	return c.endsKnown && !f.page && (!f.endsNear || !strings.Contains(c.own[pWidth]+c.own[pMinWidth], "%"))
 }
 
 // putAtEnd is how far to the right a box goes that is as wide as c.atEnd says. It makes the room in

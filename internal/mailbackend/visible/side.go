@@ -1979,6 +1979,7 @@ func (w *walker) boxFit(n *html.Node, c *computed, depth int) fit {
 	default:
 		if f = w.fitIn(n, c, depth).wider(pads); n.Data == "button" {
 			f = f.wider(buttonRoom)
+			f.low -= buttonRoom // its edges can be set to nothing
 		}
 	}
 	switch wide = c.boxOf(n.Data, wide, pads); {
