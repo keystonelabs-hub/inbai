@@ -893,8 +893,10 @@ inbai message get --json alice@example.com <message-id>
 Reply to a message.
 
 ```text
-inbai message reply --to <address> [--body <text>] <address|local-part> <message-id>
+inbai message reply --to <address> [--subject <text>] [--body <text>] <address|local-part> <message-id>
 ```
+
+Without --subject, the reply gets the original subject. An agent without read on the inbox must give --subject when --to is not the original sender.
 
 Flags:
 
@@ -905,6 +907,8 @@ Flags:
     	config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)
   -json
     	print JSON
+  -subject string
+    	subject (default: the original subject with Re: in front)
   -to string
     	recipient address
 ```

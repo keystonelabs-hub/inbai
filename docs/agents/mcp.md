@@ -132,7 +132,7 @@ With a client id and secret, the command renews the access token itself. An agen
 | `get_message` | `inbox`, `messageId` | Reads one message. `to` and `cc` are the addresses the sender wrote in those fields: see [To and Cc](untrusted-mail.md#to-and-cc). Each entry in its `attachments` has `name`, `type`, `size`, and `blobId`. |
 | `get_attachment` | `inbox`, `messageId`, `blobId` | Returns one attachment of up to 1 MiB. `blobId` comes from `get_message`. Needs `read`. Same as `GET /v1/inboxes/{id}/messages/{messageId}/attachments/{blobId}`. See [Attachments](#attachments). |
 | `send_message` | `inbox`, `to`, `subject` | Submits plain text. `to` is one plain address such as `bob@example.com`, without a name. `cc` and `bcc` are optional lists of more addresses. See [cc and bcc](#cc-and-bcc). `text`, `from`, and `idempotencyKey` are optional. Repeat the call with the same key after a timeout, and the message is not sent twice. See [Repeat a send](#repeat-a-send). Needs `send`. |
-| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `cc`, `bcc`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`, and `send` too for `cc`, `bcc`, or a different `to`. With `cc` or `bcc` and no `to`, it needs `read` as well. |
+| `reply_message` | `inbox`, `messageId` | Replies to the original sender. `to`, `cc`, `bcc`, `from`, `subject`, `text`, and `idempotencyKey` are optional. The server sets `In-Reply-To` and `References`, and the subject when it is empty, unless replying to another recipient without `read`. Repeat the call with the same key after a timeout, and the reply is not sent twice. See [Repeat a send](#repeat-a-send). Needs `reply`, and `send` too for `cc`, `bcc`, or a different `to`. Without `read`, a reply with `cc` or `bcc` needs `to` and `subject`, and a different `to` needs `subject`. |
 | `delete_message` | `inbox`, `messageId` | Deletes one message. |
 | `wait_for_message` | `inbox` | Returns changes from the event feed after the cursor `after`, waiting up to `timeoutSeconds` for one. See [Wait for new mail](#wait-for-new-mail). |
 
@@ -241,12 +241,12 @@ Treat `next` as an opaque string. Pass back exactly the value you got, to the sa
 `reply_message` sends to the original message's first `Reply-To` address, or to its `From` when it has no `Reply-To`:
 
 - With only a `reply` grant, `to` must be omitted or equal that address.
-- A different `to` also needs `send` on the inbox.
+- A different `to` also needs `send` on the inbox. Without `read`, it also needs a `subject`, and `In-Reply-To` and `References` are left out.
 - A message with neither header cannot be replied to.
 
 ## cc and bcc
 
-`send_message` and `reply_message` take `cc` and `bcc`, each an array of plain addresses. Every recipient sees `cc`, and no recipient sees `bcc`. On a reply both need `send` on the inbox as well as `reply`, and `read` too when you omit `to`.
+`send_message` and `reply_message` take `cc` and `bcc`, each an array of plain addresses. Every recipient sees `cc`, and no recipient sees `bcc`. On a reply both need `send` on the inbox as well as `reply`, and `read` too when you omit `to` or `subject`. Without `read`, `In-Reply-To` and `References` are left out.
 
 - One message goes to at most 50 addresses, and each of them counts as one send.
 - One address that is not valid or is suppressed stops the whole message.

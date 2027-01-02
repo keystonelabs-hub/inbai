@@ -103,11 +103,14 @@ func TestReplyGoesToTheOriginalSender(t *testing.T) {
 	}
 
 	svc.Allow("rex", "inbox-a", PermSend)
-	if _, err := svc.Reply(ctx, rex, "inbox-a", "m", mailbackend.Outbound{To: "eve@elsewhere.test"}, ""); err != nil || mail.last.To != "eve@elsewhere.test" {
-		t.Fatalf("reply with send to %q err %v", mail.last.To, err)
+	if _, err := svc.Reply(ctx, rex, "inbox-a", "m", mailbackend.Outbound{To: "eve@elsewhere.test"}, ""); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("reply to another address without read and no subject: %v", err)
 	}
-	if _, err := svc.Reply(ctx, Caller{Operator: true}, "inbox-a", "m", mailbackend.Outbound{To: "eve@elsewhere.test"}, ""); err != nil {
-		t.Fatalf("operator reply err %v", err)
+	if _, err := svc.Reply(ctx, rex, "inbox-a", "m", mailbackend.Outbound{To: "eve@elsewhere.test", Subject: "hi"}, ""); err != nil || mail.last.To != "eve@elsewhere.test" || len(mail.last.InReplyTo) != 0 || len(mail.last.References) != 0 {
+		t.Fatalf("reply with send and subject to %q reply %+v err %v", mail.last.To, mail.last, err)
+	}
+	if _, err := svc.Reply(ctx, Caller{Operator: true}, "inbox-a", "m", mailbackend.Outbound{To: "eve@elsewhere.test"}, ""); err != nil || mail.last.Subject != "Re: hello" || len(mail.last.InReplyTo) == 0 {
+		t.Fatalf("operator reply %+v err %v", mail.last, err)
 	}
 }
 

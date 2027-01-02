@@ -208,13 +208,14 @@ A message has `"hiddenTextRemoved":true` when text the HTML hides, text shown on
 
 Any other `from` must be an address the mail server lets that inbox send as, compared without case, or the call is `403`. That applies to the operator too.
 
-`POST /v1/inboxes/{id}/messages/{messageId}/reply` takes the same fields and sets `In-Reply-To` and `References` from the original message. The reply goes to the original message's first `Reply-To` address, or to its `From` when it has no `Reply-To`.
+`POST /v1/inboxes/{id}/messages/{messageId}/reply` takes the same fields and sets `In-Reply-To` and `References` from the original message, with the exception below. The reply goes to the original message's first `Reply-To` address, or to its `From` when it has no `Reply-To`.
 
 - `to` may be omitted or set to that address.
 - A different `to` also needs `send` on the inbox, or the call is `403`. So does any address in `cc` or `bcc`.
 - A reply with `cc` or `bcc` that omits `to` needs `read` as well, or the call is `403`, because every recipient sees the address in `to`. Without `read`, give `to` yourself.
+- A reply to another recipient (a different `to`, or any `cc` or `bcc`) without `read` on the inbox also needs a `subject`, or the call is `403`, and leaves out `In-Reply-To` and `References`.
 - A message with neither header is `400`.
-- An empty `subject` becomes the original subject, with `Re: ` added unless it already starts with `Re:` in any letter case.
+- In every other reply, an empty `subject` becomes the original subject, with `Re: ` added unless it already starts with `Re:` in any letter case.
 
 ### cc and bcc
 

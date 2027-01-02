@@ -938,7 +938,9 @@ func (s *Service) Attachment(ctx context.Context, caller Caller, accountID, mess
 // The reply goes to the original sender. See replyRecipient. msg.Cc and msg.Bcc send it to others
 // too, so an agent also needs a send grant for the account when they hold anything. The
 // recipients and the sender follow the same rules as Deliver. When such a reply leaves out msg.To,
-// the agent needs a read grant as well, because every recipient sees msg.To.
+// the agent needs a read grant as well, because every recipient sees msg.To. When a reply goes to
+// another recipient (a different msg.To, or any msg.Cc or msg.Bcc) and the agent has no read grant,
+// it must give a subject, and In-Reply-To and References are left out.
 // It returns the refused recipients, as Deliver does. An agent that leaves out msg.To and holds no
 // read grant is not told who the original sender is. See withoutSender. The full answer is
 // stored with the key, so a repeat follows the grants the agent holds then.
@@ -959,15 +961,23 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 			return nil, fmt.Errorf("%w: cc and bcc on a reply need send on this inbox", ErrForbidden)
 		}
 	}
-	if strings.TrimSpace(msg.To) == "" {
-		reads, lookup := s.allowed(ctx, caller, accountID, PermRead)
+	noTo := strings.TrimSpace(msg.To) == ""
+	noSubject := strings.TrimSpace(msg.Subject) == ""
+	checkedReads, reads := false, false
+	if noTo || others {
+		var lookup error
+		reads, lookup = s.allowed(ctx, caller, accountID, PermRead)
 		if lookup != nil {
 			return nil, lookup
 		}
-		if !reads && others {
+		checkedReads = true
+		if !reads && others && noTo {
 			return nil, fmt.Errorf("%w: a reply with cc or bcc and no to needs read on this inbox", ErrForbidden)
 		}
-		if !reads {
+		if !reads && others && noSubject {
+			return nil, fmt.Errorf("%w: a reply to another recipient with no subject needs read on this inbox", ErrForbidden)
+		}
+		if !reads && noTo {
 			defer func() { refused, err = withoutSender(msg.To, refused, err) }()
 		}
 	}
@@ -975,8 +985,19 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	if err != nil {
 		return nil, err
 	}
-	if msg.To, err = s.replyRecipient(ctx, caller, accountID, original, msg.To); err != nil {
+	var otherTo bool
+	if msg.To, otherTo, err = s.replyRecipient(ctx, caller, accountID, original, msg.To); err != nil {
 		return nil, err
+	}
+	if otherTo && !checkedReads {
+		var lookup error
+		reads, lookup = s.allowed(ctx, caller, accountID, PermRead)
+		if lookup != nil {
+			return nil, lookup
+		}
+	}
+	if !reads && otherTo && noSubject {
+		return nil, fmt.Errorf("%w: a reply to another recipient with no subject needs read on this inbox", ErrForbidden)
 	}
 	if msg, err = plainRecipients(msg); err != nil {
 		return nil, err
@@ -990,8 +1011,10 @@ func (s *Service) Reply(ctx context.Context, caller Caller, accountID, messageID
 	if msg.Subject == "" {
 		msg.Subject = replySubject(original.Subject)
 	}
-	msg.InReplyTo = original.MessageID
-	msg.References = append(append([]string{}, original.References...), original.MessageID...)
+	if reads || (!otherTo && !others) {
+		msg.InReplyTo = original.MessageID
+		msg.References = append(append([]string{}, original.References...), original.MessageID...)
+	}
 	key, err := idempotencyKey(caller, accountID, idemKey)
 	if err != nil {
 		return nil, err
@@ -1036,26 +1059,26 @@ func (s *Service) sender(ctx context.Context, accountID, from string) (string, e
 
 // replyRecipient returns where a reply to original goes: its first Reply-To address, else its From.
 // An empty to, or one equal to that address, needs only the reply grant the caller already passed.
-// A different to also needs send on the inbox.
-func (s *Service) replyRecipient(ctx context.Context, caller Caller, accountID string, original mailbackend.Message, to string) (string, error) {
+// A different to also needs send on the inbox, and sets otherTo true.
+func (s *Service) replyRecipient(ctx context.Context, caller Caller, accountID string, original mailbackend.Message, to string) (string, bool, error) {
 	recipient := firstAddress(original.ReplyTo)
 	if recipient == "" {
 		recipient = firstAddress(original.From)
 	}
 	if recipient == "" {
-		return "", fmt.Errorf("%w: the message has no From or Reply-To address to reply to", ErrInvalid)
+		return "", false, fmt.Errorf("%w: the message has no From or Reply-To address to reply to", ErrInvalid)
 	}
 	if strings.TrimSpace(to) == "" || strings.EqualFold(firstAddress(to), recipient) {
-		return recipient, nil
+		return recipient, false, nil
 	}
 	ok, err := s.allowed(ctx, caller, accountID, PermSend)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if !ok {
-		return "", fmt.Errorf("%w: a reply goes to the original sender; replying to another address needs send on this inbox", ErrForbidden)
+		return "", false, fmt.Errorf("%w: a reply goes to the original sender; replying to another address needs send on this inbox", ErrForbidden)
 	}
-	return to, nil
+	return to, true, nil
 }
 
 // firstAddress returns the first address in an address header value such as "Ada <ada@example.com>, bob@example.com".

@@ -820,7 +820,7 @@ func toolDefs() []map[string]any {
 	const (
 		cc      = "Optional. More addresses to send to, which every recipient sees."
 		bcc     = "Optional. More addresses to send to, which no recipient sees. The sent copy in the inbox does not show them either, so keep your own record."
-		onReply = " Needs send on the inbox as well as reply, and read too when you omit to."
+		onReply = " Needs send on the inbox as well as reply, and read too when you omit to or subject."
 		// counted and refused are the sentences both sending tools end with.
 		counted = " to, cc, and bcc may hold %d addresses together, and each counts as one send. One address that is wrong or suppressed stops the whole message."
 		refused = " When the result has a refused list, the message went out to the others, so do not send it again to everyone."
@@ -856,12 +856,12 @@ func toolDefs() []map[string]any {
 			"subject": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"},
 			"idempotencyKey": idemKey,
 		}),
-		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key."+sending, []string{"inbox", "messageId"}, map[string]any{
+		tool("reply_message", "Reply to a message as the inbox. The reply goes to the original message's Reply-To, or its From when it has none. The server sets the subject when it is empty, and In-Reply-To and References when the caller may read the inbox or replies only to the original sender. Pass an idempotencyKey: after a timeout or a lost answer, repeat the call with the same key and the same content, and the message is not sent twice. A repeat without the key, or with a new one, sends a second message. When the error says that the message may have gone out, check whether it arrived before you send it again with a new key."+sending, []string{"inbox", "messageId"}, map[string]any{
 			"inbox": inbox, "messageId": map[string]any{"type": "string"}, "from": from,
-			"to":             map[string]any{"type": "string", "description": "Optional. Omit it to reply to the original sender. A different address needs send on the inbox as well as reply."},
+			"to":             map[string]any{"type": "string", "description": "Optional. Omit it to reply to the original sender. A different address needs send on the inbox as well as reply, and read too when you omit subject."},
 			"cc":             addresses(cc + onReply),
 			"bcc":            addresses(bcc + onReply),
-			"subject":        map[string]any{"type": "string", "description": "Optional. Omit it and the server uses the original subject, with Re: added unless it already starts with Re:."},
+			"subject":        map[string]any{"type": "string", "description": "Optional when you hold read on the inbox or reply only to the original sender: the server then uses the original subject, with Re: added unless it already starts with Re:. Required when you reply to another address or use cc or bcc without read."},
 			"text":           map[string]any{"type": "string"},
 			"idempotencyKey": idemKey,
 		}),

@@ -374,12 +374,13 @@ func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) s
 	configPath := fs.String("config", "", "config file (default $INBAI_CONFIG, else inbai/config.json in the user config directory)")
 	asJSON := fs.Bool("json", false, "print JSON")
 	to := fs.String("to", "", "recipient address")
+	subject := fs.String("subject", "", "subject (default: the original subject with Re: in front)")
 	body := fs.String("body", "", "plain text body")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 2 || *to == "" {
-		writef(stderr, "usage: inbai message reply --to <address> [--body <text>] <address|local-part> <message-id>\n")
+		writef(stderr, "usage: inbai message reply --to <address> [--subject <text>] [--body <text>] <address|local-part> <message-id>\n")
 		return 2
 	}
 	cfg, _, client, code := openAPI(configPath, stderr, getenv)
@@ -392,7 +393,7 @@ func messageReply(args []string, stdout, stderr io.Writer, getenv func(string) s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	refused, err := client.reply(ctx, accountID, fs.Arg(1), apiSend{From: address, To: *to, Text: *body}, "")
+	refused, err := client.reply(ctx, accountID, fs.Arg(1), apiSend{From: address, To: *to, Subject: *subject, Text: *body}, "")
 	if err != nil {
 		writef(stderr, "message reply: %s\n", err)
 		return 1

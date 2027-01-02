@@ -578,7 +578,7 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 		grant(t, svc, "reads", PermReply, PermSend, PermRead)
 		from := func(header string) { mail.messages = []mailbackend.Message{{ID: "m", Subject: "hello", From: header}} }
 		reply := func(caller Caller, to, key string) ([]mailbackend.Refusal, error) {
-			return svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{To: to, Cc: []string{"cat@two.test"}, Body: "x"}, key)
+			return svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{To: to, Cc: []string{"cat@two.test"}, Subject: "hi", Body: "x"}, key)
 		}
 		// Without read, a reply that leaves out to goes to the sender alone.
 		alone := func(key string) ([]mailbackend.Refusal, error) {
@@ -660,7 +660,7 @@ func TestAReplyDoesNotNameTheSenderToOneWhoMayNotRead(t *testing.T) {
 			address string
 			want    error
 		}{{"gone@two.test", ErrSuppressed}, {"Eve <eve@two.test>", ErrInvalid}} {
-			_, err := svc.Reply(ctx, replies, "inbox-a", "m", mailbackend.Outbound{To: "bob@sender.test", Cc: []string{one.address}}, "")
+			_, err := svc.Reply(ctx, replies, "inbox-a", "m", mailbackend.Outbound{To: "bob@sender.test", Cc: []string{one.address}, Subject: "hi"}, "")
 			if !errors.Is(err, one.want) || !strings.Contains(err.Error(), one.address) {
 				t.Errorf("cc %s: %v, want %v that names it", one.address, err, one.want)
 			}
@@ -742,11 +742,109 @@ func TestAReplyToOthersNeedsReadToLeaveOutTo(t *testing.T) {
 		if mail.count() != 0 {
 			t.Fatalf("delivered %d times", mail.count())
 		}
-		if _, err := svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{To: ada, Cc: []string{"own@two.test"}}, ""); err != nil {
-			t.Errorf("with to: %v", err)
+		if _, err := svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{To: ada, Cc: []string{"own@two.test"}, Subject: "hi"}, ""); err != nil {
+			t.Errorf("with to and subject: %v", err)
 		}
 		if _, err := svc.Reply(ctx, caller, "inbox-a", "m", mailbackend.Outbound{}, ""); err != nil {
 			t.Errorf("to the sender alone: %v", err)
+		}
+	})
+}
+
+// A reply to anyone other than the original sender must not carry the original subject,
+// Message-ID, or References when the caller has no read grant on the inbox.
+func TestAReplyToAnotherRecipientWithoutReadNeedsASubject(t *testing.T) {
+	const ada = "ada@sender.test"
+	idempotencyBackends(t, func(t *testing.T, open func(mailbackend.Backend) *Service) {
+		ctx := context.Background()
+		mail := newGateMail()
+		svc := open(mail)
+		storeAgents(t, svc, "replies", "reads")
+		for _, perm := range []Permission{PermReply, PermSend} {
+			if err := svc.Grant(ctx, operator, anyAgent{}, "replies", "inbox-a", perm); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A read grant on another inbox must not satisfy inbox-a.
+		if err := svc.Grant(ctx, operator, anyAgent{}, "replies", "inbox-b", PermRead); err != nil {
+			t.Fatal(err)
+		}
+		for _, perm := range []Permission{PermReply, PermSend, PermRead} {
+			if err := svc.Grant(ctx, operator, anyAgent{}, "reads", "inbox-a", perm); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mail.messages = []mailbackend.Message{{
+			ID:         "m",
+			Subject:    "Private topic",
+			From:       ada,
+			MessageID:  []string{"<m@sender.test>"},
+			References: []string{"<root@sender.test>"},
+		}}
+		replies, reads := Caller{Agent: "replies"}, Caller{Agent: "reads"}
+
+		for _, tc := range []struct {
+			name string
+			msg  mailbackend.Outbound
+		}{
+			{"different to", mailbackend.Outbound{To: "own@two.test", Body: "x"}},
+			{"different to whitespace subject", mailbackend.Outbound{To: "own@two.test", Subject: " \t", Body: "x"}},
+			{"cc with to", mailbackend.Outbound{To: ada, Cc: []string{"own@two.test"}, Body: "x"}},
+			{"bcc with to", mailbackend.Outbound{To: ada, Bcc: []string{"own@two.test"}, Body: "x"}},
+			{"cc whitespace subject", mailbackend.Outbound{To: ada, Cc: []string{"own@two.test"}, Subject: "   ", Body: "x"}},
+		} {
+			refused, err := svc.Reply(ctx, replies, "inbox-a", "m", tc.msg, "")
+			if !errors.Is(err, ErrForbidden) || refused != nil || !strings.Contains(err.Error(), "needs read on this inbox") {
+				t.Errorf("%s without read: refused %v err %v", tc.name, refused, err)
+			}
+		}
+		if mail.count() != 0 {
+			t.Fatalf("refused replies delivered %d times", mail.count())
+		}
+
+		// With an explicit subject, the reply goes out without In-Reply-To or References.
+		for _, tc := range []struct {
+			name string
+			msg  mailbackend.Outbound
+		}{
+			{"different to with subject", mailbackend.Outbound{To: "own@two.test", Subject: "Update", Body: "x"}},
+			{"cc with subject", mailbackend.Outbound{To: ada, Cc: []string{"own@two.test"}, Subject: "Update", Body: "x"}},
+			{"bcc with subject", mailbackend.Outbound{To: ada, Bcc: []string{"own@two.test"}, Subject: "Update", Body: "x"}},
+		} {
+			if _, err := svc.Reply(ctx, replies, "inbox-a", "m", tc.msg, ""); err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			got := mail.delivered[len(mail.delivered)-1]
+			if got.Subject != "Update" || len(got.InReplyTo) != 0 || len(got.References) != 0 {
+				t.Errorf("%s: got subject %q inReplyTo %v refs %v", tc.name, got.Subject, got.InReplyTo, got.References)
+			}
+		}
+
+		// A reply to the original sender alone still fills subject and threading headers without read.
+		for _, to := range []string{"", ada} {
+			if _, err := svc.Reply(ctx, replies, "inbox-a", "m", mailbackend.Outbound{To: to, Body: "x"}, ""); err != nil {
+				t.Fatalf("to sender (%q) without read: %v", to, err)
+			}
+			got := mail.delivered[len(mail.delivered)-1]
+			if got.Subject != "Re: Private topic" || len(got.InReplyTo) != 1 || len(got.References) != 2 {
+				t.Errorf("to sender (%q): got subject %q inReplyTo %v refs %v", to, got.Subject, got.InReplyTo, got.References)
+			}
+		}
+
+		// With read (or operator), omitting subject works for other recipients and keeps threading headers.
+		for _, caller := range []Caller{reads, operator} {
+			for _, msg := range []mailbackend.Outbound{
+				{To: "own@two.test", Body: "x"},
+				{To: ada, Cc: []string{"own@two.test"}, Body: "x"},
+			} {
+				if _, err := svc.Reply(ctx, caller, "inbox-a", "m", msg, ""); err != nil {
+					t.Fatalf("%+v %+v: %v", caller, msg, err)
+				}
+				got := mail.delivered[len(mail.delivered)-1]
+				if got.Subject != "Re: Private topic" || len(got.InReplyTo) != 1 || len(got.References) != 2 {
+					t.Errorf("%+v %+v: got subject %q inReplyTo %v refs %v", caller, msg, got.Subject, got.InReplyTo, got.References)
+				}
+			}
 		}
 	})
 }

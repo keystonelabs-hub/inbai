@@ -4,6 +4,18 @@ Status: current
 
 Versions follow semantic versioning. What stays stable during beta is in [What beta promises](docs/contributing/releasing.md#what-beta-promises). A change that needs action from you has a bold **Upgrade:** line. The release process is in [releasing.md](docs/contributing/releasing.md).
 
+## Unreleased
+
+Read the **Upgrade** line under Changed before upgrading.
+
+### Added
+
+- `inbai message reply` takes `--subject`.
+
+### Changed
+
+- **Upgrade:** a reply to another address (a different `to`, or any `cc` or `bcc`) by an agent without `read` on the inbox now needs a `subject`, or the call is `403`, and it leaves out `In-Reply-To` and `References`. If such an agent replies to another address, give `subject` in the call (`--subject` with `inbai message reply`), or grant it `read`. With `read`, or when replying only to the original sender, nothing changes.
+
 ## v0.1.0-beta.10 (2027-01-02)
 
 Beta release. Changes since `v0.1.0-beta.9`. Read the **Upgrade** lines under Changed and Fixed before upgrading.
